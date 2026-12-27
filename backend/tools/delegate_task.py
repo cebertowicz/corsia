@@ -115,7 +115,7 @@ class DelegateTaskTool(Tool):
     async def execute(self, task: str, **kwargs: Any) -> str:
         from plans import public
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         parent_thread_id, parent = context
