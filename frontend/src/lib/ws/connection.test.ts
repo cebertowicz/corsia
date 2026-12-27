@@ -323,7 +323,7 @@ describe('connection ownership lifecycle', () => {
 	});
 });
 
-describe('URL identity precedence (Governance controls)', () => {
+describe('URL identity precedence (identity controls)', () => {
 	it.each(['connecting', 'open', 'authenticated'] as const)(
 		'G-a: a different URL session wins over a cached owner that is %s',
 		(stage) => {
@@ -394,7 +394,7 @@ describe('URL identity precedence (Governance controls)', () => {
 	});
 });
 
-describe('stale frames and recovery (Turn & Delivery controls)', () => {
+describe('stale frames and recovery (turn and delivery controls)', () => {
 	it('TD-1: a stale auth_ok with an older snapshot changes nothing after B is current', () => {
 		authenticated('session-a', 'user-a');
 		const a = sockets()[0];

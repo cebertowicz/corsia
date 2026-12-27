@@ -23,7 +23,7 @@ from host_access import (
 )
 from host_access.browser_dom_hit import Located
 from host_access.browser_session_state import BrowserSessionError
-from infra import key_store, saved_item_fills
+from infra import key_store, key_store_values, saved_item_fills
 from infra.database import get_db
 from tools import browser_saved_login
 
@@ -279,6 +279,24 @@ async def test_a_grant_that_ends_before_the_read_fills_nothing(world, caplog, mo
     monkeypatch.setattr(saved_item_fills, "granted_site", lambda *_a, **_kw: answers.pop(0))
     text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
     assert text == _line("no_grant") and "fill" not in world.steps and _audit() == []
+    assert not browser_saved_fills.saved_fill_session(THREAD, "s1")  # nothing was filled, so nothing is limited
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_is_gone_fills_nothing_and_limits_nothing(world):
+    _grant()
+    key_store_values._write({})
+    assert await item_fill.fill_saved_item(THREAD, NAME, "@e5") == _line("missing")
+    assert "fill" not in world.steps and not browser_saved_fills.saved_fill_session(THREAD, "s1")
+
+
+@pytest.mark.asyncio
+async def test_the_session_is_marked_once_the_value_is_read_and_before_it_is_filled(world, monkeypatch):
+    _grant()
+    real = item_fill._saved_value
+    monkeypatch.setattr(item_fill, "_saved_value", lambda *a: (world.steps.append("read"), real(*a))[1])
+    await item_fill.fill_saved_item(THREAD, NAME, "@e5")
+    assert world.steps[-3:] == ["read", "mark", "fill"]
 
 
 @pytest.mark.asyncio

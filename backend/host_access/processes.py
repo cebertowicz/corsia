@@ -37,6 +37,7 @@ from host_access.process_launch import (
     bind_process_launch,
     check_spawn_request,
     close_fd,
+    delete_files,
     gated_launch_spec,
     prepare_spawn,
 )
@@ -465,21 +466,20 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 finished.append(runtime.record.log_path)
         return finished
 
-    def _cleanup_runtime_paths(self, runtime: _RuntimeProcess) -> None:
-        """Remove private files whose lifetime is owned by this process."""
-        retained: list[Path] = []
-        for path in runtime.cleanup_paths:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                retained.append(path)
-        runtime.cleanup_paths = tuple(retained)
-        if retained:
-            raise ProcessCleanupError(
-                f"owned process retained {len(retained)} cleanup path(s)"
-            )
+    async def _cleanup_runtime_paths(self, runtime: _RuntimeProcess) -> None:
+        """Remove private files whose lifetime is owned by this process, off the event loop."""
+        if not runtime.cleanup_paths:
+            return  # nothing to delete, so no suspension point
+        remaining = list(runtime.cleanup_paths)
+        try:
+            await run_off_db(delete_files, remaining)
+        finally:
+            # A cancel raises here after the job has finished; what it could not delete stays owned.
+            runtime.cleanup_paths = tuple(remaining)
+        if remaining:
+            raise ProcessCleanupError(f"owned process retained {len(remaining)} cleanup path(s)")
 
-    def _set_state(
+    async def _set_state(
         self,
         runtime: _RuntimeProcess,
         terminal_state: TerminalState,
@@ -491,7 +491,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         if terminal_state in _TERMINAL_STATES and terminal_state != "death_unverified":
             if runtime.record.mode == "background":
                 self._close_record(runtime)
-            self._cleanup_runtime_paths(runtime)
+            await self._cleanup_runtime_paths(runtime)
         return runtime.record
 
     async def spawn(
@@ -698,11 +698,11 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 group_exists = await asyncio.to_thread(self._owned_group_exists, runtime.record)
                 marker_exists = bool(await self._runtime_marker_processes(runtime))
             except ProcessCleanupError as exc:
-                self._set_state(runtime, "death_unverified")
+                await self._set_state(runtime, "death_unverified")
                 self._retain_failure(exc)
                 raise
             if not group_exists and not marker_exists:
-                self._set_state(runtime, "exited")
+                await self._set_state(runtime, "exited")
                 return False
             await self._terminate_locked(
                 runtime,
@@ -712,7 +712,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 raise ProcessCleanupError(
                     f"owned process group {runtime.record.pgid} survived cleanup"
                 )
-            self._set_state(runtime, "undeclared_background_stopped")
+            await self._set_state(runtime, "undeclared_background_stopped")
             return True
 
     def _assert_group_binding(self, record: ProcessRecord) -> None:
@@ -1005,7 +1005,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             runtime.record.terminal_state != "running"
             and runtime.record.terminal_state != "death_unverified"
         ):
-            self._cleanup_runtime_paths(runtime)
+            await self._cleanup_runtime_paths(runtime)
             return runtime.record
         record = runtime.record
         group_killed = False
@@ -1032,9 +1032,9 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             )
             await self._wait_for_process_exit(runtime, self.kill_grace_seconds)
         except ProcessCleanupError:
-            self._set_state(runtime, "death_unverified")
+            await self._set_state(runtime, "death_unverified")
             raise
-        self._set_state(runtime, terminal_state)
+        await self._set_state(runtime, terminal_state)
         return runtime.record
 
     async def _terminate_runtime(

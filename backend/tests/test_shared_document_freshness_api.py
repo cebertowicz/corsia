@@ -24,7 +24,7 @@ def _project_and_category(client, workspace):
 def _thread(client, project_id):
     response = client.post(
         "/api/threads" + _AUTH,
-        json={"title": "Documents & Artifacts", "project_id": project_id},
+        json={"title": "Drawings & Archivists", "project_id": project_id},
     )
     assert response.status_code == 200, response.text
     return response.json()["thread_id"]
@@ -83,12 +83,12 @@ def test_content_revision_tree_and_verify_endpoint_share_registry_freshness(
 
     assert content.status_code == revision.status_code == tree.status_code == 200
     assert content.json()["freshness"]["state"] == "never_verified"
-    assert content.json()["freshness"]["owner_name"] == "Documents & Artifacts"
+    assert content.json()["freshness"]["owner_name"] == "Drawings & Archivists"
     assert revision.json()["artifact"]["id"] == artifact["id"]
     assert revision.json()["freshness"]["state"] == "never_verified"
     nodes = [node for root in tree.json()["roots"] for node in root["nodes"]]
     tree_row = next(node for node in nodes if node["name"] == "reference.md")
-    assert tree_row["owner_name"] == "Documents & Artifacts"
+    assert tree_row["owner_name"] == "Drawings & Archivists"
     assert tree_row["freshness"] == {"state": "never_verified"}
 
     verified = integration_client.post(
@@ -139,14 +139,14 @@ def test_verify_endpoint_status_codes(
     assert non_shared.status_code == 400
 
     def denied(*_args, **_kwargs):
-        raise PermissionError("status.md is owned by Documents & Artifacts")
+        raise PermissionError("status.md is owned by Drawings & Archivists")
 
     monkeypatch.setattr("api.registry_pane.mark_verified", denied)
     forbidden = integration_client.post(
         f"/api/artifacts/{shared_artifact['id']}/verify" + _AUTH
     )
     assert forbidden.status_code == 403
-    assert "owned by Documents & Artifacts" in forbidden.text
+    assert "owned by Drawings & Archivists" in forbidden.text
 
 
 def test_tree_resolves_only_walked_artifact_paths(

@@ -3,7 +3,7 @@
 
 	/**
 	 * A setup-rail section: a small-caps label over `RailRow`s with a hairline between sections.
-	 * Any use outside setup needs a Product Experience decision.
+	 * Any use outside setup needs a design decision.
 	 */
 	interface Props {
 		label: string;

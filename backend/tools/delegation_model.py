@@ -48,7 +48,7 @@ class DelegateSetModelTool(Tool):
         from thread.model import switch_model
         from thread.model_state import ModelSwitchConflict, ModelSwitchOutcome, ModelSwitchPreparationError
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         from_thread_id, current = context
