@@ -19,6 +19,8 @@ from infra.config import WORKSPACE
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
 KB_ROOT = WORKSPACE / "memory" / "kb"
 _SAVING = threading.Lock()  # one save at a time, so two of one entry can't mix
+# Reads every value as text. The C parser where PyYAML has it, as frontmatter does: same answer, about 7 times faster.
+_TEXT_LOADER = getattr(yaml, "CBaseLoader", yaml.BaseLoader)
 FOLDER_CLOSED = (
     "The knowledge folder is behind a link to a place these tools can't use, so no entry was read or saved. "
     "Move the folder itself back into the workspace, at memory/kb, and they will work again."
@@ -91,7 +93,7 @@ def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         return {"tags": []}, text
     try:
         block, body = header.split(text)
-        meta = yaml.load(block, Loader=yaml.BaseLoader) or {}
+        meta = yaml.load(block, Loader=_TEXT_LOADER) or {}
         tags = meta.get("tags") or []
         meta["tags"] = [str(tag) for tag in tags] if isinstance(tags, list) else [str(tags)]
     except (ValueError, AttributeError, yaml.YAMLError):  # no end, not a list of names, or not YAML
