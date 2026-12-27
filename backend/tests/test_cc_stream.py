@@ -1003,6 +1003,52 @@ class TestExitCausality:
         assert session.returncode == 0
 
     @pytest.mark.asyncio
+    async def test_close_after_exit_outlasts_a_reader_slower_than_the_drain_limit(
+        self, fake_claude,
+    ):
+        """The process is gone at the limit: there is nothing to kill, only its reader to join."""
+        from subagents.cc_stream import CCStreamSession
+
+        exit_reported = asyncio.Event()
+        limit_passed = asyncio.Event()
+        exits: list[tuple[int | None, str]] = []
+
+        async def on_exit(code: int | None, stderr: str) -> None:
+            exit_reported.set()
+            await limit_passed.wait()
+            exits.append((code, stderr))
+
+        session = CCStreamSession(binary=fake_claude, session_id="slow-exit", on_exit=on_exit)
+        await session.start()
+        session._proc.stdin.close()  # end of input: the process exits by itself
+        await asyncio.wait_for(exit_reported.wait(), 15)
+        assert session.returncode == 0
+
+        drain, drains = session._drain_reader, []
+
+        async def drain_again_after_the_limit() -> None:
+            drains.append(None)
+            if len(drains) == 2:
+                limit_passed.set()
+            await drain()
+
+        session._drain_reader = drain_again_after_the_limit
+        assert await asyncio.wait_for(session.close(timeout=0.01), 15) == 0
+        assert exits == [(0, "")]
+
+    @pytest.mark.asyncio
+    async def test_close_kills_a_process_still_running_at_the_drain_limit(self, tmp_path):
+        from subagents.cc_stream import CCStreamSession
+
+        deaf = tmp_path / "deaf_claude"
+        deaf.write_text(f"#!{sys.executable}\nimport signal\nsignal.pause()\n")
+        deaf.chmod(deaf.stat().st_mode | stat.S_IEXEC)
+        session = CCStreamSession(binary=str(deaf), session_id="deaf")
+        await session.start()
+
+        assert await asyncio.wait_for(session.close(timeout=0.01), 15) == -9
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("method", "expected_exits"),
         [("close", [(7, "natural failure detail")]), ("terminate", [])],
