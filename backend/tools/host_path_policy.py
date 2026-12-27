@@ -40,9 +40,9 @@ _CONTROL_FILES = (
 )
 _RAW_DEVICE_RE = re.compile(r"^/dev/(?:r?disk)[^/]*$")
 GENERATED_WORKSPACE_PROJECTIONS = (Path(".corsia/context"), Path(".corsia/skills"))
-# Hard-floor denials cannot be opened by a host-access lease.
+# Only for a place no host-access lease can open. Elsewhere it would turn an agent away from a review it may ask for.
 _NO_LEASE = " No host-access lease can open it."
-_PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode." + _NO_LEASE
+_PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode."
 _CREDENTIAL_DENIAL = "Stored secrets are closed to every agent route." + _NO_LEASE
 _BROWSER_DENIAL = "This folder belongs to CORSIA's shared browser. Use the browser tools instead." + _NO_LEASE
 _NUMBERED_DENIAL = "This path is a number, not a file's name. Give the file's own path." + _NO_LEASE
@@ -193,10 +193,10 @@ class ProtectedHostPathPolicy:
                 or contains(self.ssh_root / "config.d", candidate)
             ):
                 return None
-            return "SSH private material is blocked in protected mode." + _NO_LEASE
+            return "SSH private material is blocked in protected mode."
 
         if _RAW_DEVICE_RE.fullmatch(str(candidate)):
-            return "Raw device access is blocked in protected mode." + _NO_LEASE
+            return "Raw device access is blocked in protected mode."
 
         if not for_write:
             return None
@@ -207,13 +207,10 @@ class ProtectedHostPathPolicy:
             return "CORSIA manages the context and skills files under .corsia, so they cannot be changed in protected mode."
 
         if any(contains(path, candidate) for path in self.control_files):
-            return "CORSIA control-file writes are blocked in protected mode." + _NO_LEASE
+            return "CORSIA control-file writes are blocked in protected mode."
         launch_agents = self.home / "Library" / "LaunchAgents"
         if containment_key(candidate.parent) == containment_key(launch_agents) and is_corsia_plist(candidate.name):
-            return (
-                "CORSIA launch-agent files are blocked in protected mode."
-                + _NO_LEASE
-            )
+            return "CORSIA launch-agent files are blocked in protected mode."
         if containment_key(candidate) in {"/", containment_key(self.home)}:
             return (
                 "Root and home-directory writes are blocked in protected mode."
