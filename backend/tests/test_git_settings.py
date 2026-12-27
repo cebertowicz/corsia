@@ -209,6 +209,8 @@ CHOICES = {
         clone, "config", "--global", "http.sslBackend", "secure-transport"),
     "keychain for this address": lambda clone, _own, _env: _git(
         clone, "config", "--global", f"http.{_address(clone)}/.sslBackend", "secure-transport"),
+    "keychain in this repository": lambda clone, _own, _env: _git(
+        clone, "config", "http.sslBackend", "secure-transport"),
     "keychain in the environment": lambda _clone, _own, env: env("CURL_SSL_BACKEND", "secure-transport"),
 }
 
@@ -221,14 +223,11 @@ def test_each_way_of_choosing_a_list_leaves_git_alone(choose, shipped, clone_fro
     assert https_context.git_settings(clone, "origin") == {}
 
 
-def test_a_repository_cannot_choose_the_keychain(shipped, clone_from):
+def test_a_value_with_a_line_break_does_not_pass_for_a_choice(shipped, clone_from):
     clone = clone_from(shipped)
     given = https_context.git_settings(clone, "origin")
-    _git(clone, "config", "http.sslBackend", "secure-transport")
+    _git(clone, "config", "http.userAgent", "x\nhttp.sslbackend secure-transport\nhttp.sslcainfo /own")
     assert given and https_context.git_settings(clone, "origin") == given
-    _git(clone, "config", "--unset", "http.sslBackend")
-    _git(clone, "config", "http.userAgent", "x\nglobal\thttp.sslbackend secure-transport")
-    assert https_context.git_settings(clone, "origin") == given
 
 
 def test_a_setting_that_is_not_utf_8_changes_nothing(shipped, clone_from, tmp_path, monkeypatch):

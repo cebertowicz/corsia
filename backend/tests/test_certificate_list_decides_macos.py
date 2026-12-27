@@ -2,7 +2,7 @@
 
 Apple's curl and git can also accept what macOS's own trust does. The throwaway servers of the other tests
 can't show that, because macOS doesn't trust them either. So these tests ask github.com, which macOS trusts,
-with a list that doesn't cover it, and need the network. Nothing is downloaded: each connection is refused.
+with a list that doesn't cover it, and need the network.
 """
 
 from __future__ import annotations
@@ -44,9 +44,9 @@ def test_git_refuses_a_server_only_macos_trusts(reaches, github, tmp_path, monke
     assert not reaches(github, tmp_path, monkeypatch)
 
 
-def test_a_repository_that_asks_for_the_keychain_is_refused_too(github, tmp_path, monkeypatch):
+def test_git_set_to_the_keychain_still_uses_it(github, tmp_path, monkeypatch):
     _git(github, "config", "http.sslBackend", "secure-transport")
-    assert not _behind_notice(github, tmp_path, monkeypatch)
+    assert _behind_notice(github, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("trusts", [_vendor_script, _omlx_download])

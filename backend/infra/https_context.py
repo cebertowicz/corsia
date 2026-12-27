@@ -56,10 +56,9 @@ def git_settings(repo: Path, remote: str | None = None, env: Mapping[str, str] |
     """The environment that makes one ``git`` command to ``remote`` trust the same authorities.
 
     A list the person gave git in the environment comes back as it is. Empty, so git decides as it always
-    did, when the address isn't https, when any config git reads for that address names a list, when the
-    person's own config or ``CURL_SSL_BACKEND`` chooses the keychain, and when they named a list in
-    ``SSL_CERT_FILE``, which git doesn't read. A repository's config can't choose the keychain: a program
-    working in it can write that file. No ``remote`` means the one a plain ``git pull`` would use.
+    did, when the address isn't https, when any config git reads for that address names a list or chooses
+    the keychain, when ``CURL_SSL_BACKEND`` chooses it, and when the person named a list in
+    ``SSL_CERT_FILE``, which git doesn't read. No ``remote`` means the one a plain ``git pull`` would use.
     Anything but a remote, such as a branch that follows it in the command, also comes back empty, with no
     error. Contacts nothing.
     """
@@ -78,12 +77,9 @@ def git_settings(repo: Path, remote: str | None = None, env: Mapping[str, str] |
     address = ask("ls-remote", "--get-url", *([remote] if remote else [])).strip()
     if not address.lower().startswith("https:"):
         return {}
-    # A zero byte after each scope and each setting: a value can hold a line break, never a zero byte.
-    fields = ask("config", "-z", "--show-scope", "--get-urlmatch", "http", address).lower().split("\0")
-    for scope, setting in zip(fields[::2], fields[1::2]):
+    # A zero byte after each setting: a value can hold a line break, never a zero byte.
+    for setting in ask("config", "-z", "--get-urlmatch", "http", address).lower().split("\0"):
         name, _, value = setting.partition("\n")
-        if name in ("http.sslcainfo", "http.sslcapath"):
-            return {}
-        if name == "http.sslbackend" and value == _KEYCHAIN and scope in ("system", "global", "command"):
+        if name in ("http.sslcainfo", "http.sslcapath") or (name == "http.sslbackend" and value == _KEYCHAIN):
             return {}
     return {"GIT_SSL_CAINFO": trusted["SSL_CERT_FILE"], "GIT_SSL_CAPATH": trusted["SSL_CERT_DIR"], **_ONLY_THE_LIST}
