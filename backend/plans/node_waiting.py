@@ -115,7 +115,7 @@ def _spans_where(spans, keep) -> list[Interval]:
 def _read_by_waiters(spans: list[tuple[str, float, float]], ended: dict | None) -> list[tuple[str, float, float]]:
     """A prerequisite's spans as work waiting on it reads them (``node_waits.prerequisite_state_sql``).
 
-    A pending workflow run reads as its one recorded end (``run_end.records``) from the moment
+    An unsettled workflow run reads as its one recorded end (``run_end.records``) from the moment
     it was recorded: completed as accepted, failed as failed. Any other stretch reads as stored.
     """
     if not ended:
@@ -126,7 +126,7 @@ def _read_by_waiters(spans: list[tuple[str, float, float]], ended: dict | None) 
         return spans
     found = []
     for state, start, end in spans:
-        if state != "pending" or end <= at:
+        if state in _TERMINAL_STATES or end <= at:
             found.append((state, start, end))
             continue
         if start < at:

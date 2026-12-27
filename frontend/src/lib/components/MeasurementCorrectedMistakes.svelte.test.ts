@@ -699,7 +699,7 @@ describe('MeasurementCorrectedMistakes, opening a row', () => {
 		await vi.waitFor(() => { flushSync(); expect(words(rows()[0])).toContain('Couldn’t open it. Try again.Reference: ref-2'); });
 		expect(recorded.mock.calls).toEqual([
 			['measurement', 'corrected_list_opened', { list: 'sorted' }],
-			['measurement', 'corrected_point_opened', { list: 'sorted', outcome: 'failed', why: 'unreachable' }],
+			['measurement', 'corrected_point_opened', { list: 'sorted', opened: 'correction', outcome: 'failed', why: 'unreachable' }],
 		]);
 		recorded.mockRestore();
 	});

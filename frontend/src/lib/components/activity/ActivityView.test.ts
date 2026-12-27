@@ -237,6 +237,7 @@ describe('Activity browser steps', () => {
 	it('starts the open steps with the whole title when the bar’s line cuts it', async () => {
 		const bar = await openBrowserTask(500);
 		const details = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(bar.classList.contains('short-status')).toBe(false); // an agent's own words rest on one line
 		expect(details.firstElementChild?.classList.contains('rb-details-heading')).toBe(true);
 		expect(details.firstElementChild?.textContent).toBe(longTitle);
 		expect(details.textContent).toContain('Enter your password.');
@@ -1978,6 +1979,7 @@ describe('Activity’s bottom band at rest', () => {
 		const band = pane().querySelector<HTMLElement>('.rb-dock')!;
 		expect(band.classList.contains('open')).toBe(false);
 		expect(band.classList.contains('asker')).toBe(true);
+		expect(band.classList.contains('short-status')).toBe(true);
 		expect(band.querySelector('.rb-dock-who')?.textContent).toBe(agent);
 		expect(band.querySelector('.rb-dock-q')?.textContent).toBe(status);
 	});
@@ -1990,16 +1992,16 @@ describe('Activity’s bottom band at rest', () => {
 		};
 		// At rest the band's own line is not cut to one line: the pane beside the list, or with the Workspace panel
 		// open, is narrow at any window width, so the asker and its question wrap instead of being truncated.
-		const line = rule('.rb-dock.asker:not(.open) .rb-dock-text');
+		const line = rule('.rb-dock.asker.short-status:not(.open) .rb-dock-text');
 		expect(line).toContain('display: flex; flex-wrap: wrap;');
 		expect(line).toContain('line-clamp: none;');
 		// The question wraps as a whole to the line under the name, where it is as wide as the band and no wider.
-		expect(rule('.rb-dock.asker:not(.open) .rb-dock-q')).toContain('flex: 0 1 auto; min-width: 0; max-width: 100%;');
+		expect(rule('.rb-dock.asker.short-status:not(.open) .rb-dock-q')).toContain('flex: 0 1 auto; min-width: 0; max-width: 100%;');
 		// The dot between them is the question's own, drawn in the room before it, and that room is clipped off the
 		// line's start: a question that took the next line never leaves a dot behind the name or leads with one.
 		expect(line).toContain('margin-left: calc(-1 * var(--sep));');
 		expect(line).toContain('clip-path: inset(0 0 0 var(--sep));');
-		const dot = rule('.rb-dock.asker:not(.open) .rb-dock-q::before');
+		const dot = rule('.rb-dock.asker.short-status:not(.open) .rb-dock-q::before');
 		expect(dot).toContain("content: '·';");
 		expect(dot).toContain('width: var(--sep); margin-left: calc(-1 * var(--sep));');
 		// In that narrow pane the band's controls wrap inside it instead of running past its edge; the rule is the
@@ -2012,12 +2014,20 @@ describe('Activity’s bottom band at rest', () => {
 
 	it('keeps the name shown on the resting line', () => {
 		// The docked card hides the asker at rest everywhere else; this rule is what shows it in Activity.
-		const selector = '.rb-dock.asker:not(.open) .rb-dock-by {';
+		const selector = '.rb-dock.asker.short-status:not(.open) .rb-dock-by {';
 		const start = shellSource.indexOf(selector);
 		expect(start).toBeGreaterThan(-1);
 		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: flex;');
 		// It must come after the rule that hides it, or that rule wins.
 		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by {'));
+	});
+
+	it('leads the resting line of a document’s ask with the asker and a dot', () => {
+		// An ask an agent wrote isn't a short status, so this rule alone shows its asker and the dot at rest.
+		const selector = '.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open):not(.short-status) .rb-dock-sep {';
+		const start = shellSource.indexOf(selector);
+		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by { display: none; }'));
+		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: inline;');
 	});
 });
 
