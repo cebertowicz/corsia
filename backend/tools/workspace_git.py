@@ -52,14 +52,10 @@ def _check_path(repo: Path, path: str, fence, projects: set[str], *, history: bo
 
 
 def _current_projects(repo: Path, db) -> set[str]:
-    from core.project_context import resolve_project_row_paths
+    from registry.shared_principals import project_roots
 
-    result = set()
-    for row in db.execute("SELECT name, path FROM projects"):
-        _, root = resolve_project_row_paths(repo, project_name=row["name"], raw_path=row["path"])
-        if root is not None and root.parent == repo / "projects":
-            result.add(_normal_name(root.name))
-    return result
+    roots = (root for root, _id in project_roots(workspace=repo, db=db))
+    return {_normal_name(root.name) for root in roots if root.parent == repo / "projects"}
 
 
 def _read_file(repo: Path, path: str) -> bytes | None:

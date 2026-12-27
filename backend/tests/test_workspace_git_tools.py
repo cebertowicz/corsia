@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.project_ref_helpers import project_ref, select_workspace
 from tools import workspace_git
 from tools.project_fence import Fence, FencedRoot
 
@@ -245,3 +246,19 @@ async def test_native_tools_use_live_fence_and_author(tmp_path, isolated_db, mon
     (repo / "projects/other/file.txt").write_text("workspace access")
     assert "Committed" in await commit.execute(_thread_id="corsia", paths=["projects/other/file.txt"], message="workspace")
     assert "workspace access" in await history.execute(_thread_id="corsia", path="projects/other/file.txt")
+
+    # One project's folder can't be resolved: the others carry on, and it stays closed to everyone.
+    select_workspace(monkeypatch, repo)
+    with get_db() as db:
+        for name in ("own", "other"):
+            db.execute("UPDATE projects SET path=? WHERE id=?", (project_ref(name), name))
+        db.commit()
+    (repo / "projects/other").rename(tmp_path / "moved")
+    (repo / "projects/other").symlink_to(tmp_path / "moved", target_is_directory=True)
+    (repo / "projects/own/file.txt").write_text("changed again")
+    for thread_id in ("agent", "corsia"):
+        refused = await commit.execute(_thread_id=thread_id, paths=["projects/other/file.txt"], message="linked")
+        assert refused == "Error: Path is not in a current project."
+        assert await history.execute(_thread_id=thread_id, path="projects/other/file.txt") == refused
+    assert "Committed" in await commit.execute(_thread_id="agent", paths=["projects/own/file.txt"], message="again")
+    assert "changed again" in await history.execute(_thread_id="agent", path="projects/own/file.txt")

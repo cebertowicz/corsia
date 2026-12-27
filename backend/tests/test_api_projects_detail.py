@@ -388,3 +388,24 @@ class TestProjectArchiveLifecycle:
         )
         assert restored.status_code == 200, restored.text
         assert pid in _active_ids()
+
+
+def test_a_project_is_created_while_another_projects_folder_is_a_link(integration_client, tmp_path):
+    """One project whose folder can't be resolved doesn't stop the next one."""
+    def create(name):
+        return integration_client.post(
+            f"/api/projects?token={_TOKEN}", json={"name": _unique_name(name)}
+        )
+
+    folder = Path(create("linked-folder").json()["project"]["path"])
+    folder.rename(tmp_path / "moved")
+    folder.symlink_to(tmp_path / "moved", target_is_directory=True)
+    try:
+        created = create("after-linked-folder")
+    finally:
+        # The other tests share this workspace and database.
+        folder.unlink()
+        (tmp_path / "moved").rename(folder)
+
+    assert created.status_code == 200, created.text
+    assert Path(created.json()["project"]["path"]).is_dir()
