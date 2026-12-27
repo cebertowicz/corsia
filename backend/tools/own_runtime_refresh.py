@@ -49,7 +49,7 @@ def refresh_own_runtimes() -> None:
                 for link in behind:
                     _point(link, pinned.with_name(link.name))
             elif managed_runtime.installed_runtime_path(kind) is not None:
-                # The pinned copy was here before this start, so nothing started since uses another.
+                # No link was on an older copy, and CORSIA only runs the pinned one, so nothing uses another.
                 managed_runtime.remove_other_versions(kind)
         except (ManagedRuntimeError, OSError) as exc:
             log.warning("could not move CORSIA's %s to its pinned version: %s", kind, exc)
