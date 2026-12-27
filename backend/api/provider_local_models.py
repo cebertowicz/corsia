@@ -193,9 +193,9 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
             return {"ok": True}
         raise HTTPException(404, "Couldn't find this local model download. Refresh the list and try again.")
     downloaded = local_downloads.get(model_id)
-    from llm.providers.omlx_endpoints import OmlxAdminError, OmlxSignInError, admin_request
+    from llm.providers.omlx_endpoints import OmlxAdminError, OmlxSignInError, admin_request, path_name
     try:
-        response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
+        response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{path_name(model_id)}", timeout=30.0)
         answered = True
     except OmlxAdminError as exc:  # raised before the delete is sent
         log.warning("couldn't ask oMLX to delete %s: %s", model_id, exc)

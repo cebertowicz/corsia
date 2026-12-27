@@ -131,7 +131,8 @@ listener and profile selection with the managed owner before Chrome starts, incl
 single-dash and split-value spellings. Remove those settings from `AGENT_BROWSER_ARGS`
 to retry; other inherited settings are preserved. The inventory permits eight concurrent
 sessions when free; other services occupying ports reduce that capacity, and
-allocation skips busy ports. With fewer than two free ports, the allocator raises
+allocation first skips busy ports. With fewer than two free ports, it also takes ports
+that closed browsers left waiting. If it still cannot hold two, the allocator raises
 "managed browser listener ports are unavailable; close an unused browser and retry"
 and releases any partial reservation. The managed owner retires the failed startup
 and reports that startup failed and its processes were closed. Its stream port is supplied

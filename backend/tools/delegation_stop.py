@@ -213,7 +213,7 @@ class DelegateStopTool(Tool):
     async def execute(self, thread_id: str, reason: str | None = None, **kwargs: Any) -> str:
         from tools import delegation
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         caller, current = context

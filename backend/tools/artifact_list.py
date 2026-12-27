@@ -19,7 +19,7 @@ from registry.shared_principals import (
     shared_roots,
 )
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.artifact_tool_helpers import to_json
 
 _PAGE_SIZE = 50
@@ -138,7 +138,7 @@ class ArtifactListTool(Tool):
         cursor: str | None = None,
         **kwargs: Any,
     ) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context

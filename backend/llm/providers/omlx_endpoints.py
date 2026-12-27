@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -60,6 +61,17 @@ def _admin_base(cfg: dict) -> str | None:
     if not host or not port:
         return None
     return f"{http_origin(host, port)}/admin/api"
+
+
+def path_name(name: str) -> str:
+    """A model's or task's name as one part of an oMLX address, whatever it holds.
+
+    The oMLX routes CORSIA calls take a name as one part. A slash is escaped twice because the
+    server undoes one escape before it picks the route, and a name that is only
+    dots is escaped because the client would otherwise resolve it as a folder step.
+    """
+    part = quote(name, safe="").replace("%2F", "%252F")
+    return part.replace(".", "%2E") if part in {".", ".."} else part
 
 
 def health_url(host: str, port: int) -> str:
@@ -209,7 +221,7 @@ async def post_model_route(
     omlx/admin/routes.py: "sub keys must not grant admin login"), so they are
     not used here: a refusal or a missing model is the public route's answer.
     """
-    url = f"{api_base}/models/{model_key}/{action}"
+    url = f"{api_base}/models/{path_name(model_key)}/{action}"
     headers = await public_headers(cfg, url=url)
     async with httpx.AsyncClient(timeout=timeout) as client:
         return await client.post(url, headers=headers)

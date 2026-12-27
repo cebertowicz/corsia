@@ -24,7 +24,7 @@ from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.document_comment_listing import select_comment_threads
 from tools.document_comment_leave import leave_comment_thread
 from tools.document_comment_target import (
@@ -65,7 +65,7 @@ class DocCommentsListTool(Tool):
         if status not in ("open", "all"):
             return "Error: status must be 'open' or 'all'"
         comment_id = kwargs.get("comment_id")
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -153,7 +153,7 @@ class DocCommentCreateTool(Tool):
         })
 
     async def execute(self, body: str | None = None, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -257,7 +257,7 @@ class DocCommentUpdateTool(Tool):
         }, ["comment_id"])
 
     async def execute(self, comment_id: str, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
