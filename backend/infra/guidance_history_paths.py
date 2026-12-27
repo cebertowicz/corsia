@@ -6,6 +6,8 @@ import os
 import stat
 from pathlib import Path
 
+from infra.fs_durability import stage_beside
+
 # Appended to a file's last commit when its working copy differs: two drafts can share it.
 LOCAL_EDIT_MARK = "·dirty"
 
@@ -26,6 +28,29 @@ def write_bytes(path: Path, data: bytes) -> None:
     from doceditor.comment_snapshots import adopt_before_write
     adopt_before_write(path)
     path.write_bytes(data)
+
+
+def stage_bytes(path: Path, data: bytes) -> Path | None:
+    """Write guidance bytes beside ``path``, with its permissions, ready to be renamed over it.
+
+    None for the two kinds of file a rename can't replace, which are written in place: one with several
+    hard links, and one whose folder permits no new file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = None
+    try:
+        # A rename would replace a read-only file, so ask for write access to the file itself first.
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        pass
+    else:
+        held = os.fstat(fd)
+        os.close(fd)
+        if held.st_nlink > 1 or not os.access(path.parent, os.W_OK | os.X_OK):
+            return None
+        mode = stat.S_IMODE(held.st_mode)
+    from doceditor.comment_snapshots import adopt_before_write
+    adopt_before_write(path)
+    return stage_beside(path, data, mode=mode)
 
 
 def read_regular(path: Path) -> bytes | None:

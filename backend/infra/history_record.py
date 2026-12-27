@@ -9,6 +9,7 @@ documents alike, so nothing sits between a save's write and its commit.
 from __future__ import annotations
 
 import hashlib
+import os
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Callable
 
 from core.document_history_paths import is_history_text
 from infra.guidance_cas import stale_result
-from infra.guidance_history_paths import read_regular, write_bytes
+from infra.guidance_history_paths import read_regular, stage_bytes, write_bytes
 from infra.guidance_messages import REASON_PREFIX, UNRECORDED_REASON
 from infra.guidance_save_types import KnownHead, _Commit
 from infra.guidance_states import GitFault
@@ -42,6 +43,44 @@ def write_checked(writes: dict[Path, bytes | None], expected, write: Callable[[P
     for path, data in writes.items():
         path.unlink(missing_ok=True) if data is None else write(path, data)
     return prior
+
+
+def write_whole(writes: dict[Path, bytes | None], expected):
+    """:func:`write_checked` for guidance bytes, where a failure leaves every file as it was. All new bytes are on
+    disk before the check and the first change, so a full disk is met while there is nothing to undo."""
+    staged: dict[Path, Path | None] = {}
+    try:
+        for path, data in writes.items():
+            if data is not None:
+                staged[path] = stage_bytes(path, data)
+        if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
+            return stale
+        prior = {path: read_regular(path) for path in writes}
+        try:
+            for path, data in writes.items():
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif (stage := staged[path]) is not None:
+                    os.replace(stage, path)
+                else:
+                    _write_in_place(path, data, prior[path])
+        except Exception:
+            put_back(prior, writes)
+            raise
+        return prior
+    finally:
+        for stage in filter(None, staged.values()):
+            stage.unlink(missing_ok=True)
+
+
+def _write_in_place(path: Path, data: bytes, old: bytes | None) -> None:
+    """Write a file a rename can't replace; one cut short by a failure gets its old bytes back."""
+    try:
+        write_bytes(path, data)
+    except Exception:
+        if old is not None:
+            path.write_bytes(old)
+        raise
 
 
 def put_back(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None]) -> None:
