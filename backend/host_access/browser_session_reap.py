@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import sys
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -189,9 +190,28 @@ async def free_profile(owner: Any, profile: str | None) -> None:
             await _reap_finished(owner, holder)
 
 
+def _waits_to_copy(owner: Any, runtime: Any) -> bool:
+    return bool(runtime.record.copy_of and launch.not_started(runtime) and owner._sessions.get(runtime.record.thread_id) is runtime)
+
+
+async def _choose_again(owner: Any, runtime: Any) -> None:
+    """A command refused before its browser started leaves a session waiting to copy one that may have gone since:
+    decide again, as for a new session, whether it opens on the saved profile itself."""
+    if not _waits_to_copy(owner, runtime):
+        return
+    profile = runtime.record.site_profile
+    await free_profile(owner, profile)
+    async with owner._owner_lock:
+        if _waits_to_copy(owner, runtime):  # Another command of this thread may have decided meanwhile.
+            shared, copy_of = launch.assign(owner._sessions, profile, runtime.record.thread_id)
+            launch.drop_copy(runtime.record)
+            runtime.record = replace(runtime.record, profile=shared, copy_of=copy_of)
+
+
 async def admit(owner: Any, thread_id: str, **kwargs: Any) -> Any:
     """The thread's runtime for its next action: a fresh one when the old one's close failed or finished late."""
     runtime = await owner._admit(thread_id, **kwargs)
     if await reap_ended(owner, runtime):
         runtime = await owner._admit(thread_id, **kwargs)
+    await _choose_again(owner, runtime)
     return runtime

@@ -1,11 +1,14 @@
 """A close the daemon acknowledged but was slow to finish: the thread's next command goes on once it is gone (#5245)."""
 import asyncio
+import threading
 from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_grant_cleanup, browser_grant_records as records, browser_identity as identity, browser_launch
-from host_access import browser_session_commands as commands, browser_session_reap as reap, browser_sessions as sessions
+from host_access import browser_grant_cleanup, browser_grant_copy, browser_grant_records as records
+from host_access import browser_identity as identity, browser_launch
+from host_access import browser_session_commands as commands, browser_session_launch as launch
+from host_access import browser_session_reap as reap, browser_sessions as sessions
 from tests.browser_process_fixture import EXIT_TIMEOUT, synthetic_browser  # noqa: F401
 
 
@@ -115,6 +118,86 @@ async def test_another_chat_opens_on_the_saved_profile_once_a_slow_close_has_fin
     assert cleared.await_count == clear_pending and not records.fenced(saved_profile)
     # The chat whose browser it was is the one told, when it comes back.
     assert fake.owner._restart_notices == {'thread': commands.SESSION_RESTARTED}
+
+
+@pytest.mark.parametrize('order', [('other', 'thread'), ('thread', 'other')])
+async def test_a_chat_refused_while_a_slow_close_was_ending_is_let_in_after_it(
+        synthetic_browser, saved_profile, slow_close, order, monkeypatch):
+    """A site is still owed its clear, so the early command is refused and leaves a session that never started."""
+    fake, old = synthetic_browser, slow_close
+    cleared = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_grant_cleanup, '_clear_site', cleared)
+    monkeypatch.setattr(launch.browser_copy_state, 'read', AsyncMock(return_value={'cookies': [], 'origins': []}))
+    records.end(saved_profile, 'https://example.com')
+    with pytest.raises(sessions.BrowserSessionError):
+        await fake.owner.run('other', ['snapshot'])
+    assert fake.owner._sessions['other'].record.copy_of == 'thread' and fake.owner._sessions['thread'] is old
+    _exit(fake, old)
+
+    for thread_id in order:
+        await fake.owner.run(thread_id, ['snapshot'])
+
+    first, second = (fake.owner._sessions[thread_id].record for thread_id in order)
+    assert first.profile == saved_profile and first.copy_of is None
+    assert second.profile is None and second.copy_of == order[0]
+    assert first.terminal_state == second.terminal_state == 'running'
+    assert cleared.await_count == 1 and not records.fenced(saved_profile)
+
+
+@pytest.fixture
+async def copy_left(synthetic_browser, saved_profile, monkeypatch):
+    """A session that never started, whose holder has closed: the session, its copy's path, and a call that writes it."""
+    owner = synthetic_browser.owner
+    monkeypatch.setattr(launch.browser_copy_state, 'read', AsyncMock(return_value={'cookies': [], 'origins': []}))
+    write, begun, go_on, written = browser_grant_copy.write_state, threading.Event(), threading.Event(), threading.Event()
+
+    def held(*args):
+        begun.set()
+        go_on.wait(EXIT_TIMEOUT)
+        write(*args)
+        written.set()
+
+    monkeypatch.setattr(browser_grant_copy, 'write_state', held)
+    await owner.run('thread', ['snapshot'])
+    stopped = asyncio.create_task(owner.run('other', ['snapshot']))
+    assert await asyncio.to_thread(begun.wait, EXIT_TIMEOUT)
+    stopped.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopped
+    await owner.close_thread('thread')
+    waiting = owner._sessions['other']
+    copy = browser_launch.copy_path(waiting.record.session)
+    assert waiting.record.copy_of == 'thread' and launch.not_started(waiting) and not copy.exists()
+
+    async def finish():
+        go_on.set()
+        assert await asyncio.to_thread(written.wait, EXIT_TIMEOUT) and copy.is_file()
+
+    yield waiting, copy, finish
+    go_on.set()
+
+
+async def test_a_session_given_the_saved_profile_has_no_copy(synthetic_browser, saved_profile, copy_left):
+    waiting, copy, finish = copy_left
+    await finish()
+    assert await reap.admit(synthetic_browser.owner, 'other', lease_id=None) is waiting
+    assert waiting.record.profile == saved_profile and waiting.record.copy_of is None
+    assert not copy.exists()
+
+
+@pytest.mark.parametrize('ended_by', ['close', 'site clear'])
+async def test_a_session_on_the_saved_profile_leaves_no_copy(
+        synthetic_browser, saved_profile, copy_left, ended_by):
+    owner, (waiting, copy, finish) = synthetic_browser.owner, copy_left
+    assert await reap.admit(owner, 'other', lease_id=None) is waiting
+    assert waiting.record.profile == saved_profile
+    await finish()
+    if ended_by == 'close':
+        await owner.close_thread('other')
+    else:
+        records.end(saved_profile, 'https://example.com')
+        await browser_grant_cleanup.clear_running(owner, saved_profile, 'example.com', 'revoked')
+    assert not copy.exists()
 
 
 async def test_another_chat_leaves_a_slow_close_that_is_still_ending(synthetic_browser, saved_profile, slow_close):
