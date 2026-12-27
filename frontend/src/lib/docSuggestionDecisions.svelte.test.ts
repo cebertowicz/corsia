@@ -5,10 +5,12 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 const api = vi.hoisted(() => ({ decideSuggestion: vi.fn() }));
 const comments = vi.hoisted(() => ({ loadComments: vi.fn() }));
 const queue = vi.hoisted(() => ({ flushDraft: vi.fn(), seedDraft: vi.fn() }));
+const versions = vi.hoisted(() => ({ versionRecorded: vi.fn() }));
 
 vi.mock('$lib/api/commentSuggestions', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/api/commentSuggestions')>()), decideSuggestion: api.decideSuggestion }));
 vi.mock('$lib/stores/docComments', () => comments);
 vi.mock('$lib/stores/docSaveQueue', () => queue);
+vi.mock('$lib/stores/recordedVersions', () => versions);
 
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import { createSuggestionDecisions } from './docSuggestionDecisions.svelte';
@@ -43,6 +45,16 @@ describe('a suggestion decision the server applied or refused', () => {
 		try {
 			await test.decisions.decideOne('c1', 'accept');
 			expect(onSuggestionAccepted).toHaveBeenCalledWith('accepted text', { eventId: 'event', ids: ['c1'] });
+		} finally { test.stop(); }
+	});
+
+	it.each([['v1', true], [null, false]])('says whether the accept recorded a version of the file (%s)', async (version, versioned) => {
+		api.decideSuggestion.mockResolvedValue({ text: 'accepted text', revision: 'r2', version });
+		versions.versionRecorded.mockClear();
+		const test = setup({});
+		try {
+			await test.decisions.decideOne('c1', 'accept');
+			expect(versions.versionRecorded.mock.calls).toEqual(versioned ? [['a.md']] : []);
 		} finally { test.stop(); }
 	});
 

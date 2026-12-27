@@ -155,15 +155,22 @@ async def deliver_to_thread(
     chip: str | None = None,
     notice: str | None = None,
     resend_failed: bool = False,
+    thread_row: Any | None = None,
 ) -> bool:
     """Accept, visibly project, and drive one routed event exactly once.
 
     A repeated event whose first input failed is refused with that failure.
     ``resend_failed`` is for a caller that may send the same event again later:
     it goes out as a new input once the agent has run, unless a Retry in the
-    chat already sent it (``_id_to_send``).
+    chat already sent it (``_id_to_send``). ``thread_row`` is the chat's row a
+    router already read on its preparation job; without it the row is read on
+    the database pool, never on the loop, and the check, results and log line
+    below are the same either way.
     """
-    thread_row = get_thread(thread_id)
+    if thread_row is None:
+        from infra.db_async import run_in_db
+
+        thread_row = await run_in_db(get_thread, thread_id)
     if not thread_is_available(thread_row):
         logger.error("event-routing: owning task {} is unavailable", thread_id)
         return False
@@ -215,6 +222,7 @@ async def deliver_and_resolve_to_thread(
     delivery_id: str | None = None,
     chip: str | None = None,
     notice: str | None = None,
+    thread_row: Any | None = None,
 ) -> bool:
     """Deliver one event, then resolve the watches this exact delivery ends.
 
@@ -225,6 +233,7 @@ async def deliver_and_resolve_to_thread(
     delivered = await deliver_to_thread(
         thread_id, internal_event, summary, details,
         delivery_id=delivery_id, chip=chip, notice=notice,
+        thread_row=thread_row,
     )
     if delivered:
         from infra.db_async import run_in_db

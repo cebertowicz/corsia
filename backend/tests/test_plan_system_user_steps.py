@@ -263,7 +263,7 @@ def test_settle_after_the_step_ended_does_nothing(db, ending):
 
 
 @pytest.mark.parametrize(("operation", "ended", "wake"), [
-    ("close_node", "closed", "plan-wake:prerequisite_settled:{task}:{revision}:{step}:closed"),
+    ("close_node", "closed", "plan-wake:prerequisite_settled:{task}:0:{step}:closed"),
     ("mark_done", "accepted", "plan-wake:work_selected:{task}:{revision}"),
 ], ids=["declined", "marked-done"])
 def test_the_persons_own_ending_releases_and_wakes_the_waiting_task(db, operation, ended, wake):

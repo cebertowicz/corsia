@@ -106,13 +106,16 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
     from api.files_load import read_document
 
     result = await run_in_db(read_document, path, user["id"], project_id, thread_id)
-    document = result.pop("_document")
-    if result.pop("_recorded"):
+    recorded = result.pop("_history")
+    # The path CORSIA keeps this file's versions under, or null when it keeps none. The lookup below reads the latest
+    # version only, so the viewer asks the version list when this is set and that found nothing.
+    result["history_path"] = str(recorded[0]) if recorded else None
+    if recorded:
         from infra.document_history import history_offered
 
-        # The repository is read from Git once per workspace; a document's open asks whether HEAD holds
-        # it (one lookup, whatever the history's length), any other file asks Git nothing.
-        result["history"] = await run_off_db(history_offered, Path(config.WORKSPACE), document)
+        # The repository is read from Git once per workspace; the open asks whether HEAD holds the file
+        # (one lookup, whatever the history's length).
+        result["history"] = await run_off_db(history_offered, Path(config.WORKSPACE), recorded)
     else:
         result["history"] = False
     notification = result.pop("_notification")

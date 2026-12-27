@@ -233,10 +233,11 @@ class LiveDocuments:
                 raise
             policy = SharedLivePolicy(live, owner=self)
             def replace_file(text, prior_hash, operation):
-                write_live_text(path, text, prior_hash, operation)
-                return file_hash(text.encode("utf-8"))
+                recorded = write_live_text(path, text, prior_hash, operation)
+                return file_hash(text.encode("utf-8")), recorded
             async def writer(text, prior_hash, operation=None):
-                live.on_disk = (await asyncio.to_thread(replace_file, text, prior_hash, operation), text)
+                digest, recorded = await asyncio.to_thread(replace_file, text, prior_hash, operation)
+                live.on_disk, live.versioned = (digest, text), live.versioned or recorded
             async def validate_actor(text, caller):
                 await asyncio.to_thread(validate_live_write, path, text, caller)
             lane = DocumentLane(live, validate_actor=validate_actor, write=writer,

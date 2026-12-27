@@ -99,6 +99,8 @@ class LiveDocument:
         self.typist: WriteActor | None = None
         # (hash, text) of the file as this session last wrote or imported it.
         self.on_disk: tuple[str, str] = ("", "")
+        # A write of this session recorded a version, so its viewers offer History.
+        self.versioned = False
         self._sender = None
         self._merged: list[tuple[bytes, object, dict | None]] = []
         self._author: dict | None = None

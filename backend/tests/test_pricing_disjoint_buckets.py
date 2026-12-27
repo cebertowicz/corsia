@@ -8,29 +8,20 @@ import pytest
 
 
 def _cost_for(usage: dict) -> float | None:
-    """Price ``usage`` against a row with a distinct rate per bucket."""
+    """Price ``usage`` for an own-key model with a distinct rate per bucket."""
+    import litellm
+
     from llm import pricing
 
     rates = {
-        "input_cost_per_token": 1.0,
-        "output_cost_per_token": 10.0,
-        "cache_creation_cost_per_token": 2.0,
-        "cache_read_cost_per_token": 0.1,
+        "litellm_provider": "anthropic",
+        "input_cost_per_token": 1e-06,                    # $1 per million
+        "output_cost_per_token": 1e-05,                   # $10
+        "cache_creation_input_token_cost": 2e-06,         # $2
+        "cache_read_input_token_cost": 1e-07,             # $0.10
     }
-
-    class _Cursor:
-        def fetchone(self):
-            return rates
-
-    class _Db:
-        def execute(self, *_args, **_kwargs):
-            return _Cursor()
-
-        def close(self):
-            return None
-
-    with patch.object(pricing, "get_db", lambda: _Db()):
-        return pricing.calculate_cost("some/model", usage)
+    with patch.object(litellm, "model_cost", {"disjoint-test": rates}):
+        return pricing.calculate_cost("anthropic/disjoint-test", usage)
 
 
 def test_uncached_prompt_is_billed_even_when_cache_traffic_is_larger():
@@ -46,8 +37,8 @@ def test_uncached_prompt_is_billed_even_when_cache_traffic_is_larger():
         "cache_creation_tokens": 0,
         "cache_read_tokens": 300,
     })
-    # 100 fresh @1.0 + 300 cache reads @0.1
-    assert cost == pytest.approx(130.0)
+    # 100 fresh @$1 + 300 cache reads @$0.10, per million = $0.00013
+    assert cost == pytest.approx(0.00013)
 
 
 def test_each_bucket_is_priced_on_its_own_rate():
@@ -57,8 +48,8 @@ def test_each_bucket_is_priced_on_its_own_rate():
         "cache_creation_tokens": 20,
         "cache_read_tokens": 40,
     })
-    # 10*1 + 5*10 + 20*2 + 40*0.1
-    assert cost == pytest.approx(104.0)
+    # 10 x $1 + 5 x $10 + 20 x $2 + 40 x $0.10, per million = $0.000104
+    assert cost == pytest.approx(0.000104)
 
 
 def test_missing_buckets_remain_unknown_without_failing():

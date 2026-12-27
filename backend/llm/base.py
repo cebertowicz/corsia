@@ -189,7 +189,7 @@ def parse_response(
     cost_usd: float | None = None
     try:
         from llm.pricing import calculate_cost
-        cost_usd = calculate_cost(model, usage)
+        cost_usd = None if api_base else calculate_cost(model, usage)  # not the vendor
     except Exception as e:
         logger.warning("cost calculation failed for {}: {}", model, e)
     usage["cost_usd"] = cost_usd
