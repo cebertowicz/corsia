@@ -47,6 +47,9 @@ test('A long ask in Activity rests on one line on a phone, and a tap opens and c
 	await expect(page.locator('.pane-col .cm-content')).toContainText(a.body);
 	await expect(card(page)).toBeVisible();
 	const rest = await measure(page);
+	// The asker's name and a dot lead the question on its one line.
+	await expect.soft(card(page).locator('.rb-dock-who')).toBeVisible();
+	await expect.soft(card(page).locator('.rb-dock-sep')).toBeVisible();
 	await shot('rest');
 	await card(page).locator('.rb-dock-ask').click();
 	const open = await measure(page);

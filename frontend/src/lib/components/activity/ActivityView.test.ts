@@ -2021,6 +2021,14 @@ describe('Activity’s bottom band at rest', () => {
 		// It must come after the rule that hides it, or that rule wins.
 		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by {'));
 	});
+
+	it('leads the resting line of a document’s ask with the asker and a dot', () => {
+		// An ask an agent wrote isn't a short status, so this rule alone shows its asker and the dot at rest.
+		const selector = '.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open):not(.short-status) .rb-dock-sep {';
+		const start = shellSource.indexOf(selector);
+		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by { display: none; }'));
+		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: inline;');
+	});
 });
 
 describe('item bodies', () => {
