@@ -15,8 +15,8 @@ from typing import Any
 import httpx
 
 from llm.providers.omlx_endpoints import _TIMEOUT, OmlxAdminError, OmlxSignInError, _api_base
-from llm.providers.omlx_model_names import NamesUnreadable, download_tasks, under_way
-from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
+from llm.providers.omlx_model_names import NamesUnreadable, download_tasks, read_public, under_way, uptime
+from llm.providers.omlx_public_auth import OmlxPublicAuthError
 from llm.providers.omlx_supervisor_config import is_managed_server
 
 log = logging.getLogger("llm.providers.omlx")
@@ -74,21 +74,10 @@ async def _downloads(cfg: dict) -> list[list[dict]]:
         return []
 
 
-async def _read(client: httpx.AsyncClient, cfg: dict, url: str) -> dict:
-    response = await client.get(url, headers=await public_headers(cfg, url=url))
-    payload = response.json() if response.status_code == 200 else None
-    if not isinstance(payload, dict):
-        raise NamesUnreadable(f"oMLX gave no answer (HTTP {response.status_code})")
-    return payload
-
-
 async def _started_at(client: httpx.AsyncClient, cfg: dict, api_base: str) -> float:
     """When this server started, or up to a moment before; it lists every model from disk as it starts."""
     asked = time.time()
-    up = (await _read(client, cfg, f"{api_base.removesuffix('/v1')}/api/status")).get("uptime_seconds")
-    if not isinstance(up, (int, float)):
-        raise NamesUnreadable("oMLX gave no uptime")
-    return asked - up - 1.0
+    return asked - await uptime(client, cfg, api_base)
 
 
 def _lands_in(row: dict, repo_id: str) -> bool:
@@ -137,7 +126,7 @@ async def person_only_model(cfg: dict, model_id: str) -> dict[str, Any] | None:
         downloads = await _downloads(cfg)
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             started = await _started_at(client, cfg, api_base) if any(downloads) else 0.0
-            rows = (await _read(client, cfg, f"{api_base}/models/status")).get("models")
+            rows = (await read_public(client, cfg, f"{api_base}/models/status")).get("models")
         if not isinstance(rows, list):
             return unreadable
         row = next((row for row in rows if isinstance(row, dict) and row.get("id") == model_id), None)

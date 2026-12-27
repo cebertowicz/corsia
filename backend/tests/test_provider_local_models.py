@@ -141,6 +141,11 @@ def _route_with_known_model(monkeypatch) -> None:
 
     monkeypatch.setattr("llm.local_settings_download.note_reachable", already_online)
 
+    async def one_copy(_config, _name):
+        return None
+
+    monkeypatch.setattr("llm.providers.omlx_model_names.shared_name", one_copy)
+
 
 @pytest.mark.asyncio
 async def test_delete_known_omlx_model_without_settings_record(monkeypatch, tmp_path) -> None:

@@ -248,14 +248,14 @@ async def load_model(server_id: str, body: ModelBody, user: dict = Depends(requi
     _refuse_external(server)
     cfg = {"server_id": server_id}
     pv = for_provider(server["provider"])
-    from llm.local_model_load import seat_until_answered
+    from llm.local_model_load import seat_lock
     from llm.server_observation import observation_generation
 
-    async with seat_until_answered(server_id) as run:
+    async with seat_lock(server_id):
         await require_person_for_model(server, body.model, user)
         forget_failure(server_id, body.model)
         generation = observation_generation(server_id)
-        result = await run(pv.load_model(cfg, body.model))
+        result = await pv.load_model(cfg, body.model)
 
     if not result.get("ok"):
         upstream = result.get("status")

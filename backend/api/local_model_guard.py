@@ -44,14 +44,26 @@ def require_person_for_setting(refused: tuple[str, str] | None, user: dict, serv
 async def require_person_for_model(server: dict, model_id: str, user: dict) -> None:
     """Refuse an agent's load or pin of a model that only the signed-in person may load or keep loaded.
 
-    Call it holding ``seat_lock``, and hold that until the server has answered the load or the pin: an agent's
-    download takes the same lock to start, so the name can't become another model's in between.
+    Call it holding ``seat_lock``, and send the load or the pin before letting go: an agent's download takes the
+    same lock to start, so none starts between this check and the change. What the server does with the name
+    later is ``free_model_name``'s and ``require_one_copy``'s to keep safe.
     """
     if is_person_session(user):
         return
     refused = await for_provider(server["provider"]).person_only_model({"server_id": server["id"]}, model_id)
     if refused is not None:
         _refuse(user, server["id"], model_id, status=refused["status"], reason=refused["message"])
+
+
+async def require_one_copy(server_id: str, name: str, user: dict) -> None:
+    """Refuse an agent's delete of a model name that two models on this computer share."""
+    from llm.providers.omlx_model_names import shared_name
+
+    if is_person_session(user):
+        return
+    refused = await shared_name({"server_id": server_id}, name)
+    if refused is not None:
+        _refuse(user, server_id, name, status=refused["status"], reason=refused["message"])
 
 
 @asynccontextmanager

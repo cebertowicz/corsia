@@ -2,22 +2,30 @@
 
 oMLX names a model by the last part of its folder, or a GGUF model by its file, and leaves
 the owner out, so two repositories can give the same name. A name is a repository's only when
-its files are in the folder that repository downloads into. oMLX has reported that path in every version CORSIA runs; ``source_repo_id`` is empty
-for an ordinary download before 0.8.9. Names that differ only by case count as the same,
-as they do on a Mac's disk and on Hugging Face.
+its files are in the folder that repository downloads into. oMLX has reported that path in every
+version CORSIA runs; ``source_repo_id`` is empty for an ordinary download before 0.8.9. Names that
+differ only by case count as the same, as they do on a Mac's disk and on Hugging Face.
+
+oMLX can keep a load waiting long after whoever asked for it has gone, and looks the name up again
+when the load's turn comes. So while the server runs, an agent may not make a name another model's:
+see ``name_taken`` and ``shared_name``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from llm.providers.omlx_endpoints import ADMIN_KEY_NEEDED, OmlxAdminError, admin_request
+from llm.providers.omlx_endpoints import _TIMEOUT, ADMIN_KEY_NEEDED, OmlxAdminError, _api_base, admin_request
 from llm.providers.omlx_lifecycle import read_models_status
+from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
 from llm.providers.omlx_supervisor import is_restarting
 
 log = logging.getLogger("llm.providers.omlx")
@@ -28,6 +36,9 @@ _SPLIT_PART = re.compile(r"-\d+-of-\d+$")
 # A projector, an imatrix or a draft head: oMLX names no model after one (``gguf.file_kind`` in 0.8.8 and
 # 0.8.9), and unrelated repositories often hold one of the same name.
 _HELPER_FILE = re.compile(r"mmproj|imatrix|^dflash-|^mtp-", re.IGNORECASE)
+
+# When a delete of each name was last sent, by server, on the monotonic clock.
+_DELETED: dict[str, dict[str, float]] = {}
 
 UNREADABLE = "CORSIA couldn't check whether this model's name is already in use, so it wasn't downloaded. Try again."
 
@@ -100,6 +111,74 @@ async def _repository_names(cfg: dict, repo_id: str) -> set[str]:
     return _names(repo_id, [str(file.get("name") or "") for file in files if isinstance(file, dict)])
 
 
+def _folders_named(folder: str, names: set[str]) -> list[str]:
+    """What under ``folder`` could give one of ``names``, listed or not: ``owner/repo``, or a file loose in it.
+
+    oMLX looks at the disk again only when a download completes or a model is deleted. Until then it doesn't
+    list a model whose download wrote its files and then stopped, or the second of two with one name.
+    """
+    root, gguf = Path(folder), "*.[gG][gG][uU][fF]"
+    found = [file.name for file in root.glob(gguf) if file.is_file() and names & _names(file.name, [file.name])]
+    for depth, ggufs in (("[!.]*", [gguf]), ("[!.]*/[!.]*", [gguf, f"*/{gguf}"])):
+        for path in root.glob(depth):
+            files = [file.relative_to(path).as_posix() for pattern in ggufs for file in path.glob(pattern)]
+            if (files or (path / "config.json").is_file()) and names & _names(path.name, files):
+                found.append(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+async def shared_name(cfg: dict, name: str) -> dict[str, Any] | None:
+    """Why an agent may not delete ``name``, as ``status`` and ``message``; None when it may.
+
+    With two copies on disk, oMLX picks the one it deletes, and gives the name to the other at once.
+    """
+    try:
+        copies = await asyncio.to_thread(_folders_named, await _download_folder(cfg), {name.casefold()})
+    except (httpx.HTTPError, OmlxAdminError, NamesUnreadable, ValueError) as e:
+        log.warning("Could not check a model's name before its delete: %s", type(e).__name__)
+        return {"status": 503, "message": f"CORSIA couldn't check whether another model is named {name}, so it wasn't deleted. Try again."}
+    if len(copies) < 2:
+        return None
+    return {"status": 403, "message": (
+        f"This computer has more than one model named {name} ({', '.join(copies)}), and the local model server chooses "
+        "which one a delete removes, so an agent can't delete it. Ask the signed-in person to."
+    )}
+
+
+def note_delete(server_id: str, name: str) -> None:
+    """Hold ``name`` back from agents' downloads until the server next starts. Call it before the delete is sent."""
+    _DELETED.setdefault(server_id, {})[name.casefold()] = time.monotonic()
+
+
+async def read_public(client: httpx.AsyncClient, cfg: dict, url: str) -> dict:
+    response = await client.get(url, headers=await public_headers(cfg, url=url))
+    payload = response.json() if response.status_code == 200 else None
+    if not isinstance(payload, dict):
+        raise NamesUnreadable(f"oMLX gave no answer (HTTP {response.status_code})")
+    return payload
+
+
+async def uptime(client: httpx.AsyncClient, cfg: dict, api_base: str) -> float:
+    """Seconds since this server started, or up to a moment more: oMLX rounds it."""
+    up = (await read_public(client, cfg, f"{api_base.removesuffix('/v1')}/api/status")).get("uptime_seconds")
+    if not isinstance(up, (int, float)):
+        raise NamesUnreadable("oMLX gave no uptime")
+    return up + 1.0
+
+
+async def _deleted_since_start(cfg: dict, names: set[str]) -> str | None:
+    """One of ``names`` that was deleted since the server started; a start drops every load that was waiting."""
+    deleted = {name: at for name, at in _DELETED.get(cfg["server_id"], {}).items() if name in names}
+    if not deleted:
+        return None
+    api_base = _api_base(cfg)
+    if not api_base:
+        raise NamesUnreadable("the server has no address")
+    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        up = await uptime(client, cfg, api_base)
+    return next((name for name, at in deleted.items() if time.monotonic() - at <= up), None)
+
+
 def under_way(task: dict) -> bool:
     """Whether a download is waiting or running."""
     return str(task.get("status") or "").casefold() in {"pending", "downloading"}
@@ -146,8 +225,9 @@ async def name_taken(cfg: dict, repo_id: str, names: dict[str, set[str]]) -> dic
     ``names`` holds what ``look_up_names`` has read so far. When a repository this answer needs is not in
     it, the answer is ``look_up``, those repositories, and nothing is decided yet.
 
-    Each name is compared with the models oMLX lists and with the downloads under way. A repository whose
-    model is already listed is the signed-in person's to download again: that replaces the model's files.
+    Each name is compared with the models oMLX lists, the downloads under way, the names deleted since the
+    server started and the model folders on disk. A repository whose model is already listed is the signed-in
+    person's to download again: that replaces the model's files.
     An agent can retry a download that stopped partway only while oMLX lists no model from it; oMLX can list
     one with files missing, and the person deletes that copy first.
     While CORSIA restarts the server, nothing may take a name: it loads again, by name, what was loaded before.
@@ -175,7 +255,22 @@ async def name_taken(cfg: dict, repo_id: str, names: dict[str, set[str]]) -> dic
             if unknown := sorted(other for other in others if other.casefold() not in names):
                 return {"look_up": unknown}
             taken = min((name for other in others for name in own & names[other.casefold()]), default=None)
-    except (httpx.HTTPError, OmlxAdminError, NamesUnreadable, ValueError) as e:
+        if taken is None:
+            # After the list: a model gone from it by now was noted as deleted before that.
+            if deleted := await _deleted_since_start(cfg, own):
+                return {"status": 403, "message": (
+                    f"A model named {deleted} was deleted since the local model server last started, and the server may still "
+                    f"have a load of that name waiting, so {repo_id} wasn't downloaded. Try again after the server next "
+                    "starts, or use a different model."
+                )}
+            on_disk = await asyncio.to_thread(_folders_named, folder, own)
+            if other := next((path for path in on_disk if path.casefold() != repo_id.casefold()), None):
+                return {"status": 403, "message": (
+                    f"This computer has files from {other}, whose model would have the same name, and the local model server "
+                    f"can't tell the two apart, so {repo_id} wasn't downloaded. Use a different model, or download {other} "
+                    "again if it stopped partway."
+                )}
+    except (httpx.HTTPError, OmlxAdminError, OmlxPublicAuthError, NamesUnreadable, ValueError) as e:
         return _unreadable(e)
     if taken is None:
         return None

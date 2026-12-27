@@ -47,8 +47,10 @@ _PERSONS_MODELS = [
 @pytest.fixture(autouse=True)
 def _listed(monkeypatch, omlx, tmp_path):  # noqa: F811
     from llm import local_model_load, network_discovery, network_endpoints
+    from llm.providers import omlx_model_names
 
     monkeypatch.setattr(local_model_load, "_SEAT_LOCKS", {})  # a lock belongs to the event loop it first waited in
+    monkeypatch.setattr(omlx_model_names, "_DELETED", {})
     monkeypatch.setattr(network_discovery, "discover_and_notify", AsyncMock())
     monkeypatch.setattr(network_endpoints, "get_endpoints", lambda _sid: [{"host": "127.0.0.1"}])
     monkeypatch.setattr(network_endpoints, "_server_port", lambda sid: _SERVERS[sid]["port"])
@@ -388,30 +390,189 @@ def _slow_load(monkeypatch):
     return models, asked, answer
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["agent", "session"])
-async def test_a_load_its_caller_gave_up_on_still_holds_back_downloads(client, omlx, monkeypatch, kind):  # noqa: F811
-    """An agent's call ends at 30 seconds, and oMLX still loads that name when its turn comes."""
-    from api import network_server_lifecycle, network_servers
+_AGENT, _SESSION = {"token_kind": "agent"}, {"token_kind": "session"}
 
-    _models, asked, answer = _slow_load(monkeypatch)
-    body = network_servers.ModelBody(model="text")
-    load = asyncio.create_task(network_servers.load_model("ns-test", body, user={"token_kind": kind}))
-    await asyncio.wait_for(asked.wait(), 5)
-    load.cancel()
-    await asyncio.wait({load})
-    assert load.cancelled()
 
+@pytest.fixture
+def disk(omlx, monkeypatch, tmp_path):  # noqa: F811
+    """The server's download folder, with ``acme/text`` in it, and the delete route able to run."""
+    from api import provider_local_models
+    from llm import catalog_network_models, local_downloads, local_settings_download, server_observation
+
+    async def server():
+        return {**_SERVERS["ns-test"], "status": "online"}
+
+    monkeypatch.setattr(provider_local_models, "_server", server)
+    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: None)
+    monkeypatch.setattr(local_downloads, "get", lambda _model: None)
+    monkeypatch.setattr(local_settings_download, "note_reachable", AsyncMock())
+    monkeypatch.setattr(catalog_network_models, "discover_network_models", AsyncMock(return_value={"ok": True}))
+    monkeypatch.setattr(server_observation, "record_discovery", lambda *_: None)
+    monkeypatch.setattr("llm.local_model.set_up_model", lambda: None)
+    monkeypatch.setattr("llm.local_setup._emit", lambda *_, **__: None)
+    monkeypatch.setattr("llm.providers.omlx_lifecycle.list_loaded", AsyncMock(return_value=[]))
+    monkeypatch.setattr("infra.state.ws.notify_models_changed", lambda *_, **__: None)
+    omlx.saved["model"] = {"model_dir": str(tmp_path)}
+    omlx.models = [{**row, "loaded": False} for row in omlx.models if row["id"] == "text"]
+    for folder in (tmp_path / "acme").iterdir():
+        if folder.name != "text":
+            (folder / "config.json").unlink()
+    return tmp_path
+
+
+async def _delete(omlx, disk, user=_AGENT):  # noqa: F811
+    """Delete ``acme/text`` through the route, as oMLX would."""
+    from api import provider_local_models
+
+    await provider_local_models.delete_download("text", user)
     omlx.models = [row for row in omlx.models if row["id"] != "text"]
-    wanted = network_server_lifecycle.ModelDownload(repo_id="other/text")
-    download = asyncio.create_task(
-        network_server_lifecycle.download_daemon_model("ns-test", wanted, user={"token_kind": "agent"}))
-    await asyncio.sleep(0.1)
-    assert "/admin/api/hf/download" not in omlx.paths
+    (disk / "acme" / "text" / "config.json").unlink(missing_ok=True)
 
-    answer.set()
-    await asyncio.wait_for(download, 5)
-    assert "/admin/api/hf/download" in omlx.paths
+
+async def _download(repo, user=_AGENT):
+    """What a download is refused with, or None once it has started."""
+    from fastapi import HTTPException
+
+    from api import network_server_lifecycle
+
+    wanted = network_server_lifecycle.ModelDownload(repo_id=repo)
+    try:
+        await asyncio.wait_for(network_server_lifecycle.download_daemon_model("ns-test", wanted, user=user), 5)
+    except HTTPException as refused:
+        return refused.status_code, refused.detail
+    return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["load_model", "update_model_settings"])
+async def test_a_deleted_name_is_not_reused_while_the_server_may_still_load_it(  # noqa: F811
+    client, omlx, disk, monkeypatch, change,
+):
+    """A load or a settings change can leave oMLX with a load of that name waiting after its caller has gone."""
+    from api import network_server_lifecycle, network_servers
+    from llm.providers import omlx as provider
+
+    asked = asyncio.Event()
+
+    async def waiting(cfg, model_id, *_body):
+        asked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(provider, change, waiting)
+    if change == "load_model":
+        call = network_servers.load_model("ns-test", network_servers.ModelBody(model="text"), user=_AGENT)
+    else:
+        call = network_server_lifecycle.update_daemon_model_settings("ns-test", "text", {"index_cache_freq": 4}, user=_AGENT)
+    call = asyncio.create_task(call)
+    await asyncio.wait_for(asked.wait(), 5)
+    call.cancel()
+    await asyncio.wait({call})
+
+    await _delete(omlx, disk)
+    for repo in ("other/text", "other/TEXT", "acme/text"):
+        status, reason = await _download(repo)
+        assert status == 403 and "was deleted since" in reason
+    assert "/admin/api/hf/download" not in omlx.paths
+    assert await _download("other/new") is None  # any other name is free
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_name_is_free_again_once_the_server_has_started(client, omlx, disk):  # noqa: F811
+    await _delete(omlx, disk)
+    assert (await _download("other/text"))[0] == 403
+
+    omlx.uptime = -1.5  # less than the time since the delete, with the second that covers oMLX's rounding
+    assert await _download("other/text") is None
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_name_stays_held_when_the_servers_start_cannot_be_read(client, omlx, disk):  # noqa: F811
+    await _delete(omlx, disk)
+    omlx.uptime = None
+
+    assert (await _download("other/text"))[0] == 503
+    assert await _download("other/new") is None  # nothing to ask about
+
+
+@pytest.mark.asyncio
+async def test_the_signed_in_persons_delete_holds_the_name_for_agents_only(client, omlx, disk):  # noqa: F811
+    await _delete(omlx, disk, _SESSION)
+
+    assert (await _download("other/text"))[0] == 403
+    assert await _download("other/text", _SESSION) is None
+
+
+@pytest.mark.asyncio
+async def test_a_name_is_held_before_its_delete_is_sent(client, omlx, disk, monkeypatch):  # noqa: F811
+    """oMLX removes the files and drops the model from its list before it answers the delete."""
+    from llm.providers import omlx_endpoints
+
+    refused, real = [], omlx_endpoints.admin_request
+
+    async def request(cfg, method, path, **kwargs):
+        if method == "DELETE":
+            omlx.models = []
+            (disk / "acme" / "text" / "config.json").unlink()
+            refused.append(await _download("other/text"))
+        return await real(cfg, method, path, **kwargs)
+
+    monkeypatch.setattr(omlx_endpoints, "admin_request", request)
+    await _delete(omlx, disk)
+    assert refused and refused[0][0] == 403 and "was deleted since" in refused[0][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("files,taken", [
+    (["zzz/text/config.json"], True),
+    (["zzz/Text/config.json"], True),
+    (["text/config.json"], True),
+    (["zzz/some-gguf/text.gguf"], True),
+    (["zzz/some-gguf/q4/text-00001-of-00002.gguf"], True),
+    (["zzz/some-gguf/text.GGUF"], True),
+    (["text.gguf"], True),
+    (["zzz/text/README.md"], False),
+    (["zzz/text-2/config.json"], False),
+    (["text/other/config.json"], False),
+    (["other/text/config.json"], False),
+    ([".cache/text/config.json"], False),
+], ids=["same name", "other case", "no owner", "gguf", "split gguf", "gguf in capitals", "loose gguf", "nothing to load", "near name", "owner's name",
+        "its own files", "hidden"])
+async def test_a_name_on_disk_is_taken_before_the_server_lists_it(client, omlx, disk, files, taken):  # noqa: F811
+    """A download that wrote its files and then stopped is not listed until oMLX next looks; a delete makes it look."""
+    omlx.models = []
+    (disk / "acme" / "text" / "config.json").unlink()
+    for file in files:
+        (disk / file).parent.mkdir(parents=True, exist_ok=True)
+        (disk / file).write_text("{}")
+
+    refused = await _download("other/text")
+    if taken:
+        assert refused[0] == 403 and files[0].rsplit("/", 1)[0].split("/q4")[0] in refused[1]
+    else:
+        assert refused is None
+
+
+@pytest.mark.asyncio
+async def test_an_agent_does_not_delete_one_of_two_models_with_one_name(client, omlx, disk):  # noqa: F811
+    """oMLX picks the copy it deletes, and the name is the other's at once."""
+    from fastapi import HTTPException
+
+    from api import provider_local_models
+
+    (disk / "zzz" / "text").mkdir(parents=True)
+    (disk / "zzz" / "text" / "config.json").write_text("{}")
+
+    with pytest.raises(HTTPException) as refused:
+        await provider_local_models.delete_download("text", _AGENT)
+    assert refused.value.status_code == 403 and "acme/text, zzz/text" in refused.value.detail
+    omlx.saved["model"] = {}
+    with pytest.raises(HTTPException) as refused:
+        await provider_local_models.delete_download("text", _AGENT)
+    assert refused.value.status_code == 503
+    assert not [path for method, path, _body in omlx.bodies if method == "DELETE"]
+
+    await provider_local_models.delete_download("text", _SESSION)
+    assert [path for method, path, _body in omlx.bodies if method == "DELETE"] == ["/admin/api/hf/models/text"]
 
 
 @pytest.mark.asyncio

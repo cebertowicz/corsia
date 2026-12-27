@@ -23,11 +23,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from infra.background_tasks import track_background_task
 from infra.host_resources import load_verdict, model_room_bytes
@@ -144,35 +142,6 @@ _LOADS: dict[tuple[str, str], asyncio.Task[None]] = {}
 def seat_lock(server_id: str) -> asyncio.Lock:
     """The lock every load on ``server_id`` holds: ``ensure_loaded``'s, and any other loader's that must not overlap it."""
     return _SEAT_LOCKS.setdefault(server_id, asyncio.Lock())
-
-
-@asynccontextmanager
-async def seat_until_answered(
-    server_id: str,
-) -> AsyncIterator[Callable[[Coroutine[Any, Any, dict[str, Any]]], Awaitable[dict[str, Any]]]]:
-    """Hold the seat's lock for a load whose caller may stop waiting; run the load with what this gives.
-
-    oMLX keeps a load queued after its caller has gone, and looks the name up again when its turn comes.
-    So the lock is let go when the load ends, not when the caller does. A caller that goes while still
-    waiting for the lock loads nothing.
-    """
-    lock = seat_lock(server_id)
-    await lock.acquire()
-    load: asyncio.Task[dict[str, Any]] | None = None
-
-    async def run(work: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
-        nonlocal load
-        load = asyncio.create_task(work, name="local_model_load:route")
-        track_background_task(load)
-        return await asyncio.shield(load)
-
-    try:
-        yield run
-    finally:
-        if load is None or load.done():
-            lock.release()
-        else:
-            load.add_done_callback(lambda _: lock.release())
 
 
 def _emit_load(server_id: str, model_id: str, action: str, error: str | None = None) -> None:
