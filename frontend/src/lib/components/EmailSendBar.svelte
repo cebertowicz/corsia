@@ -4,7 +4,7 @@
 	import { acknowledgeEmailDraft, discardEmailDraft, sendEmailDraft, type DraftActionResult } from '$lib/api/emailDrafts';
 	import { ACTIVITY_EMAIL_REVIEW, type ActivityEmailReview } from '$lib/activityEmailReview';
 	import { EMAIL_DRAFT_SETTLED, type ConversationFailure, type EmailDraftState } from '$lib/emailDraft';
-	import { noteActionState } from '$lib/stores/emailDraftHeaders';
+	import { noteActionState, sendsUnderWay, whileSending } from '$lib/stores/emailDraftHeaders';
 
 	let { artifactId, draftId = null, text, targetVersion = null, readAt = null, initialState = 'open', readOnly = false, connected = true, blocker = null, ended = $bindable(false), flush = async () => true, readState = async () => null, onReread = () => {}, onRefused = () => {} }: {
 		artifactId: string; draftId?: string | null; text: () => string; targetVersion?: string | null; readAt?: string | null; initialState?: EmailDraftState;
@@ -21,20 +21,24 @@
 	$effect(() => review?.registerRequest(() => requestButton?.focus()));
 	type Step = 'draft' | 'confirm' | 'sending' | 'sent' | 'failed' | 'declined' | 'unconfirmed';
 	const fromState = (state: EmailDraftState): Step => state === 'sent' ? 'sent' : state === 'discarded' ? 'declined' : state === 'sending' ? 'unconfirmed' : 'draft';
-	let step = $state<Step>(untrack(() => fromState(initialState)));
+	/** What the bar shows when none of its own actions is running. Open again after a send means the email didn't leave. */
+	function follow(state: EmailDraftState, sending: boolean, shown: Step): Step {
+		if (state === 'sent' || state === 'discarded') return fromState(state);
+		if (sending) return 'sending';
+		if (state === 'sending') return 'unconfirmed';
+		return shown === 'sending' || shown === 'unconfirmed' ? 'failed' : shown;
+	}
+	let step = $state<Step>(untrack(() => follow(initialState, $sendsUnderWay.has(artifactId), 'draft')));
 	let message = $state('');
 	let notDeliveredTo = $state<string[]>([]);
 	// Don't send is on its way: the question stays on screen with its buttons held, never 'Sending…'.
 	let declining = $state(false);
-	// The answer to an action pressed before another draft was opened, and every later load, reach this bar only as the
-	// draft's stored state. Open again after a send means the email didn't leave.
+	// This bar's own send is running, and its end sets the step.
+	let sendingHere = false;
+	// An action pressed before another draft was opened, and every later load, reach this bar only through the store.
 	$effect(() => {
-		const state = initialState;
-		untrack(() => {
-			if (step === 'sending' || declining || step === 'sent' || step === 'declined') return;
-			if (state !== 'open') step = fromState(state);
-			else if (step === 'unconfirmed') step = 'failed';
-		});
+		const state = initialState, sending = $sendsUnderWay.has(artifactId);
+		untrack(() => { if (!sendingHere && !declining && step !== 'sent' && step !== 'declined') step = follow(state, sending, step); });
 	});
 	let acknowledging = $state(false);
 	let acknowledgeError = $state('');
@@ -106,11 +110,14 @@
 	async function startSend() {
 		if (!canSend || (step !== 'draft' && step !== 'failed')) return;
 		const on = { artifactId, draftId }, shown = text(), version = targetVersion, read = readAt;
-		step = 'sending'; message = '';
-		if (!await flush().catch(() => false)) {
-			message = 'Couldn’t save your last edit, so nothing was sent. Press Send now again.'; settle(null, on, 'draft'); return;
-		}
-		try { await apply(await sendEmailDraft(on.artifactId, shown, version, read), 'send', on); } catch { await settleFromServer('send', on); }
+		step = 'sending'; message = ''; sendingHere = true;
+		await whileSending(on.artifactId, async () => {
+			if (!await flush().catch(() => false)) {
+				message = 'Couldn’t save your last edit, so nothing was sent. Press Send now again.'; settle(null, on, 'draft'); return;
+			}
+			try { await apply(await sendEmailDraft(on.artifactId, shown, version, read), 'send', on); } catch { await settleFromServer('send', on); }
+		});
+		sendingHere = false;
 	}
 	async function decline() {
 		if (step !== 'confirm' || declining || !connected || readOnly) return;

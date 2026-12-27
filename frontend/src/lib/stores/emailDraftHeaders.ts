@@ -33,6 +33,18 @@ export function noteActionState(artifactId: string, draftId: string | null, lear
 	return learned;
 }
 
+/**
+ * The drafts whose send was pressed on this page and hasn't ended, by artifact id. The server's state alone can't say it:
+ * a draft reads as sending both while its send runs and after one that couldn't be confirmed.
+ */
+export const sendsUnderWay = writable<ReadonlySet<string>>(new Set());
+
+/** Runs a send, and keeps its draft in `sendsUnderWay` until the send has ended, however it ends. */
+export async function whileSending(artifactId: string, send: () => Promise<void>): Promise<void> {
+	sendsUnderWay.update((all) => new Set(all).add(artifactId));
+	try { await send(); } finally { sendsUnderWay.update((all) => new Set([...all].filter((id) => id !== artifactId))); }
+}
+
 /** A live frame's newer reading of the header, for a document its load found to be an email draft. */
 export function noteLiveHeader(artifactId: string | undefined, draft: EmailDraftInfo | undefined): void {
 	if (!artifactId || !draft) return;

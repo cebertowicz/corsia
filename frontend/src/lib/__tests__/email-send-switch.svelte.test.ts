@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import DocViewerEditorSurface from '$lib/components/DocViewerEditorSurface.svelte';
 import { headerLayout, type EmailDraftInfo } from '$lib/emailDraft';
-import { emailDraftHeaders, noteDocumentLoad } from '$lib/stores/emailDraftHeaders';
+import { emailDraftHeaders, noteDocumentLoad, sendsUnderWay } from '$lib/stores/emailDraftHeaders';
 
 /**
  * Send now and Don't send belong to the draft they were pressed on. The pane keeps one document surface and swaps the
@@ -61,6 +61,7 @@ afterEach(async () => {
 	component = null;
 	host.remove();
 	emailDraftHeaders.set({});
+	sendsUnderWay.set(new Set());
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
@@ -151,7 +152,7 @@ describe('an email draft action when another draft is opened before it finishes'
 		if (answeredFirst) { answer(reply({ state: 'failed' })); await settle(); }
 		await toA();
 		if (!answeredFirst) {
-			expect(bar().textContent).toContain('Couldn\u2019t confirm the email left.');
+			expect(line()).toBe('Sending\u2026');
 			answer(reply({ state: 'failed' }));
 			await settle();
 			expect(bar().textContent).toContain('Couldn\u2019t send. The email didn\u2019t leave, and the draft is kept.');
@@ -203,21 +204,54 @@ describe('an email draft action when another draft is opened before it finishes'
 		expect(line()).toBe('Sent');
 	});
 
-	it.each([['sent', 'failed', 'Sent'], ['failed', 'sent', 'Sent'], ['failed', 'unconfirmed', UNCONFIRMED]])('ends on what the server holds when the first of two sends answers %s and the second %s', async (first, second, shown) => {
+	const FAILED = 'Couldn\u2019t send. The email didn\u2019t leave, and the draft is kept.';
+	it.each([
+		['sent', { state: 'sent' }, 200, 'Sent'], ['unconfirmed', { state: 'unconfirmed' }, 200, UNCONFIRMED], ['failed', { state: 'failed' }, 200, FAILED],
+		['refused', { detail: { state: 'newer', message: 'A newer email came in.' } }, 409, FAILED],
+	])('says Sending on coming back while the send is under way, offers no second one, and then says how it ended: %s', async (_how, body, status, shown) => {
 		const { toB, toA } = await openA();
 		press('Send now');
 		await settle();
-		const answerFirst = answer;
 		await toB();
 		await toA();
-		press('Send now');
-		await settle();
-		answerFirst(reply({ state: first }));
-		await settle();
-		answer(reply({ state: second }));
+		expect(line()).toBe('Sending\u2026');
+		expect(bar().querySelectorAll('button')).toHaveLength(0);
+		answer(reply(body, status));
 		await settle();
 		expect(line()).toBe(shown);
-		expect(bar().textContent).not.toContain('Send now');
+		expect(get(sendsUnderWay).size).toBe(0);
+	});
+
+	it('says Sending while the last edit is still being saved, and that nothing left when that save fails', async () => {
+		let saved!: (ok: boolean) => void;
+		const { toB, toA } = await openA(() => new Promise((done) => { saved = done; }));
+		press('Send now');
+		await toB();
+		await toA();
+		expect(line()).toBe('Sending\u2026');
+		saved(false);
+		await settle();
+		expect(actions()).toEqual([]);
+		expect(line()).toBe(FAILED);
+	});
+
+	it('keeps the refusal\u2019s own line on a bar that never left', async () => {
+		await openA();
+		press('Send now');
+		await settle();
+		load('a', 'sending');
+		answer(reply({ detail: { state: 'newer', message: 'A newer email came in.' } }, 409));
+		await settle();
+		expect(line()).toBe('A newer email came in.');
+		expect(bar().textContent).toContain('Send now');
+	});
+
+	it('says a send this page didn\u2019t start couldn\u2019t be confirmed, as before', async () => {
+		const { toB, toA } = await openA();
+		await toB();
+		load('a', 'sending');
+		await toA();
+		expect(line()).toBe(UNCONFIRMED);
 	});
 
 	it('keeps saying Sent when a later load reads the draft as still under way', async () => {
