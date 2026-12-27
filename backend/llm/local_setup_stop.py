@@ -111,21 +111,39 @@ def _remove(folder: Path) -> bool:
     return True
 
 
+async def _until_next_look(folder: Path, silent: bool) -> None:
+    """Wait for the next look: a long wait while oMLX is silent, but over soon once a new download wants the folder."""
+    until = time.monotonic() + (local_setup_download.DOWNLOAD_BACKGROUND_POLL_SECONDS if silent else 0)
+    await asyncio.sleep(local_setup_download.DOWNLOAD_POLL_SECONDS)
+    while folder in _deletes and time.monotonic() < until:
+        await asyncio.sleep(local_setup_download.DOWNLOAD_POLL_SECONDS)
+
+
 async def _delete(folder: Path, server_id: str, repository: str) -> None:
     """Remove the folder at once, then again if a file that was about to begin at the stop brings it back.
 
     Only at a look where oMLX says nobody else is downloading the model. oMLX knows only its own downloads, so once
     the folder has been gone, any whole file in it may be someone else's: then everything there stays.
+    A look oMLX doesn't answer says nothing, so the time a late file has starts again after it.
     """
     gone = False  # whether it has been gone at any time since the stop
+    silent = False
     last_there = time.monotonic()
     try:
         while time.monotonic() - last_there < LATE_FILE_SECONDS:
-            wanted = await local_setup_download.being_downloaded(server_id, repository)
+            try:
+                wanted = await local_setup_download.being_downloaded(server_id, repository)
+            except Exception:  # noqa: BLE001 - whatever went wrong, the answer is not known
+                if not silent:
+                    log.warning("oMLX doesn't say what it is downloading, so deleting %s waits until it does reference=%s",
+                                folder, new_reference("local"), exc_info=True)
+                wanted, silent, last_there = False, True, time.monotonic()
+            else:
+                silent = False
             if wanted or folder not in _deletes:
                 log.info("left %s to a newer download", folder)
                 return
-            if wanted is False:
+            if not silent:
                 if not await asyncio.to_thread(os.path.lexists, folder):
                     gone = True
                 elif gone and await asyncio.to_thread(_holds_files, folder):
@@ -134,12 +152,8 @@ async def _delete(folder: Path, server_id: str, repository: str) -> None:
                 else:
                     gone = await asyncio.to_thread(_remove, folder) or gone
                     last_there = time.monotonic()
-            await asyncio.sleep(local_setup_download.DOWNLOAD_POLL_SECONDS)
-        if wanted is None:
-            log.warning("oMLX didn't say what it is downloading, so nothing more is deleted from %s reference=%s",
-                        folder, new_reference("local"))
-        else:
-            log.info("deleted stopped download %s", folder)
+            await _until_next_look(folder, silent)
+        log.info("deleted stopped download %s", folder)
     except OSError:
         log.exception("couldn't delete stopped download %s reference=%s", folder, new_reference("local"))
     finally:

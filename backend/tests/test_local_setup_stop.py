@@ -22,6 +22,7 @@ def models(monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(local_setup_operation, "_state_root", lambda: tmp_path / "state")
     monkeypatch.setattr(local_setup, "_emit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(local_setup_download, "DOWNLOAD_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(local_setup_download, "DOWNLOAD_BACKGROUND_POLL_SECONDS", 0.02)
     monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.05)
     monkeypatch.setattr(local_setup_stop, "_deletes", {})
     root = tmp_path / "models"
@@ -372,12 +373,79 @@ def test_a_newer_download_of_the_model_by_someone_else_is_left_alone(monkeypatch
     assert (folder / ".cache/huggingface/download/part.incomplete").exists()
 
 
+def _omlx_silent(monkeypatch, failure: int | Exception) -> asyncio.Event:
+    """oMLX that doesn't say what it is downloading until the returned event is set."""
+    answering = asyncio.Event()
+
+    class Response:
+        def __init__(self):
+            self.status_code = 200 if answering.is_set() else failure
+
+        def json(self):
+            return {"tasks": []}
+
+    async def admin_request(*_args, **_kwargs):
+        if isinstance(failure, Exception) and not answering.is_set():
+            raise failure
+        return Response()
+
+    monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
+    return answering
+
+
 @pytest.mark.parametrize("failure", [503, ConnectionError("refused")], ids=["an error status", "no answer"])
-def test_the_files_stay_while_omlx_does_not_say_what_it_is_downloading(monkeypatch, models, caplog, failure):
-    folder = models / MODEL.repository
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), looks=[failure] * 1_000)
+def test_silence_from_omlx_never_ends_the_delete(monkeypatch, models, caplog, failure):
+    """Nothing is learned from a look without an answer, so it neither deletes anything nor uses the time up."""
+    folder = _write(models / MODEL.repository, SHARDS[0])
+    _began_before(folder)
+    answering = _omlx_silent(monkeypatch, failure)
+
+    async def scenario():
+        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
+        (deleting,) = local_setup_stop.delete_tasks()
+        await asyncio.sleep(local_setup_stop.LATE_FILE_SECONDS * 6)
+        assert not deleting.done() and (folder / SHARDS[0]).exists()
+        assert caplog.text.count("reference=") == 1  # said once, not at every look
+        answering.set()
+        await asyncio.wait_for(asyncio.wait({deleting}), 5)
+
+    asyncio.run(scenario())
+    assert not folder.exists()
+
+
+def test_closing_corsia_ends_a_delete_that_waits_for_omlx(monkeypatch, models):
+    folder = _write(models / MODEL.repository, SHARDS[0])
+    _began_before(folder)
+    _omlx_silent(monkeypatch, 503)
+
+    async def scenario():
+        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
+        (deleting,) = local_setup_stop.delete_tasks()
+        await asyncio.sleep(0.05)
+        deleting.cancel()
+        await asyncio.wait_for(asyncio.wait({deleting}), 5)
+        assert deleting.cancelled() and local_setup_stop.delete_tasks() == []
+
+    asyncio.run(scenario())
     assert (folder / SHARDS[0]).exists()
-    assert "so nothing more is deleted" in caplog.text and "reference=" in caplog.text
+
+
+def test_a_new_download_does_not_wait_for_the_next_look_at_a_silent_omlx(monkeypatch, models):
+    """Those looks are far apart."""
+    folder = _write(models / MODEL.repository, SHARDS[0])
+    _began_before(folder)
+    _omlx_silent(monkeypatch, 503)
+    monkeypatch.setattr(local_setup_download, "DOWNLOAD_BACKGROUND_POLL_SECONDS", 30.0)
+
+    async def scenario():
+        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
+        await asyncio.sleep(0.05)
+        assert local_setup._claim_operation("setup", MODEL)
+        await asyncio.wait_for(local_setup_stop.note_own_download(models, MODEL.repository), 2)
+
+    asyncio.run(scenario())
+    local_setup._release_operation_lock()
+    assert (folder / SHARDS[0]).exists()
 
 
 @pytest.mark.parametrize("failure", [503, ConnectionError("refused")], ids=["an error status", "no answer"])

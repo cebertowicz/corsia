@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import Callable
@@ -12,8 +11,6 @@ from llm import local_setup_operation
 from llm.local_model import LocalModel
 from llm.local_profiles import format_size
 from llm.local_setup_results import DownloadProgress, task_from_payload
-
-log = logging.getLogger(__name__)
 
 DOWNLOAD_WAIT_SECONDS = 60 * 60
 DOWNLOAD_POLL_SECONDS = 2.0
@@ -105,22 +102,18 @@ async def ended_unfinished(server_id: str, task_id: str) -> bool:
     return task is not None and str(task.get("status") or "").lower() in _ENDED_UNFINISHED
 
 
-async def being_downloaded(server_id: str, repository: str) -> bool | None:
-    """Whether oMLX says it is downloading ``repository`` now; None when it doesn't say.
+async def being_downloaded(server_id: str, repository: str) -> bool:
+    """Whether oMLX says it is downloading ``repository`` now. Raises when it doesn't say.
 
     Letter case doesn't count: oMLX takes names that differ only in it for one model, and so does a Mac's disk.
     """
     from llm.providers.omlx_endpoints import admin_request
 
-    try:
-        response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
-        if response.status_code != 200:
-            raise RuntimeError(f"HTTP {response.status_code}")
-        tasks = response.json()["tasks"]
-        return any(task["repo_id"].casefold() == repository.casefold() and task["status"] in _ACTIVE for task in tasks)
-    except Exception:  # noqa: BLE001 - whatever went wrong, the answer is not known
-        log.info("oMLX didn't say what it is downloading", exc_info=True)
-        return None
+    response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
+    if response.status_code != 200:
+        raise RuntimeError(f"oMLX could not read its downloads (HTTP {response.status_code}).")
+    tasks = response.json()["tasks"]
+    return any(task["repo_id"].casefold() == repository.casefold() and task["status"] in _ACTIVE for task in tasks)
 
 
 async def download_dir(server_id: str) -> Path | None:
