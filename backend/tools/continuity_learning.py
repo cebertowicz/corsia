@@ -6,7 +6,22 @@ import json
 from typing import Any
 
 
-def live_operation(db: Any, thread_id: str, operation: str, params: dict[str, Any]) -> dict[str, Any] | None:
+def read_first(db: Any, thread_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    """What a triage needs from the thread's history, read before its write opens."""
+    from core.correction_learning import serious_proposed
+    from infra.continuity_store import ContinuityError
+
+    if params.get("tier") == "not_correction":  # records only its tier
+        return {"proposed_serious": False}
+    try:
+        return {"proposed_serious": serious_proposed(db, thread_id, params["subject_key"])}
+    except ValueError as exc:
+        raise ContinuityError(str(exc)) from exc
+
+
+def live_operation(
+    db: Any, thread_id: str, operation: str, params: dict[str, Any], checked: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Record immutable learning facts, or leave another operation to continuity."""
     if operation not in {"triage", "outcome"}:
         return None
@@ -16,7 +31,7 @@ def live_operation(db: Any, thread_id: str, operation: str, params: dict[str, An
     arguments = {key: value for key, value in params.items() if key != "operation"}
     record = correction_learning.record_triage if operation == "triage" else correction_learning.record_terminal_outcome
     try:
-        return {"operation": operation, **record(db, thread_id=thread_id, **arguments)}
+        return {"operation": operation, **record(db, thread_id=thread_id, **arguments, **(checked or {}))}
     except ValueError as exc:  # a refused field of this fact, returned to the caller to correct
         raise ContinuityError(str(exc)) from exc
 

@@ -70,6 +70,7 @@ async def bounded_stream(
     stream: Any,
     *,
     is_progress: Callable[[Any], bool] | None = None,
+    last_token_age: Callable[[], Awaitable[float | None]] | None = None,
 ) -> AsyncIterator[AsyncIterator[Any]]:
     """Yield an iterator over ``stream`` that raises when progress stops.
 
@@ -79,35 +80,77 @@ async def bounded_stream(
     ``is_progress`` marks items that carry model output. Heartbeat items that do
     not are still yielded but leave the deadline unchanged, so they cannot keep
     a silent call alive (#2422 review).
+
+    ``last_token_age`` asks the provider how many seconds ago it last wrote a
+    token for this call. It is asked only when the bound runs out, and an answer
+    inside the bound moves the deadline to one bound after that token (#5130).
     """
     try:
-        yield _iterate_with_deadline(stream, is_progress)
+        yield _iterate_with_deadline(stream, is_progress, last_token_age)
     finally:
         await _close_stream(stream)
 
 
 async def _iterate_with_deadline(
     stream: Any, is_progress: Callable[[Any], bool] | None,
+    last_token_age: Callable[[], Awaitable[float | None]] | None,
 ) -> AsyncIterator[Any]:
     idle = constants.LLM_STREAM_IDLE_TIMEOUT_S
+    progresses = is_progress or (lambda _item: True)
     iterator = stream.__aiter__()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + idle
     while True:
         try:
-            async with asyncio.timeout_at(deadline) as scope:
-                item = await iterator.__anext__()
+            if last_token_age is None:
+                item = await _next_before(iterator, deadline, idle)
+            else:
+                item, deadline = await _next_while_writing(iterator, deadline, idle, progresses, last_token_age)
         except StopAsyncIteration:
             return
-        except TimeoutError:
-            if scope.expired():
-                raise ProviderStreamStalled(idle, "streaming the response") from None
-            raise
-        progressed = is_progress is None or is_progress(item)
+        progressed = progresses(item)
         yield item
         if progressed:
             # Time the consumer spent handling the item is not provider silence.
             deadline = loop.time() + idle
+
+
+async def _next_before(iterator: Any, deadline: float, idle: float) -> Any:
+    try:
+        async with asyncio.timeout_at(deadline) as scope:
+            return await iterator.__anext__()
+    except TimeoutError:
+        if scope.expired():
+            raise ProviderStreamStalled(idle, "streaming the response") from None
+        raise
+
+
+async def _next_while_writing(
+    iterator: Any, deadline: float, idle: float, progresses: Callable[[Any], bool],
+    last_token_age: Callable[[], Awaitable[float | None]],
+) -> tuple[Any, float]:
+    """The next item and the deadline now in force.
+
+    The read is held while the provider is asked: cancelling a read ends the
+    stream for good, so it is cancelled only once the call is given up. An item
+    that lands meanwhile outweighs an answer of "not writing" only if it is progress.
+    """
+    loop = asyncio.get_running_loop()
+    read = asyncio.ensure_future(iterator.__anext__())
+    try:
+        while True:
+            await asyncio.wait({read}, timeout=max(0.0, deadline - loop.time()))
+            if read.done():
+                return read.result(), deadline
+            age = await last_token_age()
+            if age is not None and age < idle:
+                deadline = loop.time() + idle - age
+            elif not (read.done() and progresses(read.result())):
+                raise ProviderStreamStalled(idle, "streaming the response")
+    finally:
+        if not read.done():
+            read.cancel()
+            await asyncio.gather(read, return_exceptions=True)
 
 
 async def _close_stream(stream: Any) -> None:
