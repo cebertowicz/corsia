@@ -24,7 +24,7 @@ export function docOpenRefusal(value: unknown): DocOpenRefusal | null {
 	return { ...detail, message: openRefusalMessage(String(detail.code), detail.message) } as unknown as DocOpenRefusal;
 }
 
-const UNAVAILABLE_TITLE = 'Live editing is unavailable for this document.';
+export const UNAVAILABLE_TITLE = 'Live editing is unavailable for this document.';
 
 /** Why a live open answered as a non-live file; the tab stays editable through the legacy save. */
 export type LiveUnavailable = 'store_damaged';

@@ -50,7 +50,7 @@ afterEach(async () => {
 it('curates a typed setup-open refusal before returning its public error', async () => {
 	const outcome = begin();
 	const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-	emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: 'setup_failed', code: 'setup_failed',
+	emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: 'setup_failed',
 		title: '', message: 'Document setup failed; open it again to retry (private fixture reason)' });
 	const result = await settled(outcome) as { error: DocOpenError };
 	expect(result.error).toBeInstanceOf(DocOpenError);
@@ -117,22 +117,16 @@ it('opens a session held read-only again in place, for the same artifact', async
 it.each([
 	['a non-live answer', { type: 'doc_opened', live: false, live_unavailable: 'store_damaged' }, 'store_damaged'],
 	['another artifact', { type: 'doc_opened', live: true, writable: true, artifact_id: 'other', store_id: 'store', update: 'AAA=', vector: 'AA==' }, 'not_live'],
-	['a typed refusal', { type: 'doc_error', kind: 'setup_failed', code: 'setup_failed', title: '', message: '' }, 'setup_failed'],
+	// The server's own frames: a refusal's type is its `kind`, and one of a failed setup has no title.
+	['a failed setup', { type: 'doc_error', kind: 'setup_failed', blocking: false, message: 'Document setup failed' }, 'setup_failed'],
+	['a store that cannot be opened now', { type: 'doc_error', kind: 'store_unavailable', blocking: true, title: 'Live editing is unavailable for this document.', message: 'Retry' }, 'store_unavailable'],
+	['an error of any other kind', { type: 'doc_error', kind: 'internal', message: 'no' }, 'not_live'],
 ])('keeps the session held read-only on %s', async (_answer, frame, code) => {
 	const { held, again, request } = await reopenHeld();
 	emit(frame.type, { ...frame, request_id: request.request_id });
 	expect(await settled(again)).toEqual({ value: held });
 	expect(get(liveDocumentBindings)).toEqual({ opening: held });
 	expect([held.writable, held.connection, held.refusal?.code]).toEqual([false, 'refused', code]);
-});
-
-it('keeps the session held read-only and connected on an untyped failure', async () => {
-	const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const { held, again, request } = await reopenHeld();
-	emit('doc_error', { type: 'doc_error', request_id: request.request_id, message: 'no' });
-	expect(await settled(again)).toEqual({ value: held });
-	expect([held.writable, held.connection]).toEqual([false, 'connected']);
-	expect(logged).toHaveBeenCalled();
 });
 
 it('says a tab closed while its held session was opening again, and tells the server', async () => {

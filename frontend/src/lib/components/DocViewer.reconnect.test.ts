@@ -122,7 +122,7 @@ describe('a live session whose reconnect is refused', () => {
 	});
 
 	it('a reconnect refused by a typed doc_error keeps the text read-only, offers Copy and Retry, and sends nothing', async () => {
-		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', code: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0].querySelector('p')?.textContent).toBe(UNAVAILABLE);
 		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
@@ -137,7 +137,7 @@ describe('a live session whose reconnect is refused', () => {
 	});
 
 	it('renders only curated setup copy on typed reconnect refusal and keeps full text Copy and Retry', async () => {
-		const { copy, view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'setup_failed', code: 'setup_failed',
+		const { copy, view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'setup_failed',
 			title: TITLE, message: 'Document setup failed; open it again to retry (private fixture reason)' });
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0].querySelector('p')?.textContent).toBe("Live editing couldn't start for this document.");
@@ -151,7 +151,7 @@ describe('a live session whose reconnect is refused', () => {
 	});
 
 	it("Retry re-runs the session's own open once, and a live answer clears the refusal and restores writing", async () => {
-		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', code: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		[...rows()[0].querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		expect(wire.frames.slice(reopen + 1).map(frame => frame.type)).toEqual(['doc_open']);
@@ -167,7 +167,7 @@ describe('a live session whose reconnect is refused', () => {
 	});
 
 	it('a Retry answered by a damaged store stays refused, with no Retry', async () => {
-		await reconnectAnsweredWith({ type: 'doc_error', code: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+		await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		[...rows()[0].querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		emit('doc_opened', { type: 'doc_opened', request_id: opens()[2].request_id, live: false, live_unavailable: 'store_damaged' });

@@ -182,6 +182,43 @@ describe('a draft opened again while its send is under way', () => {
 		expect(host.querySelector('.cm-content')?.textContent).toContain('Eight so far.');
 	});
 
+	it.each([
+		['a server error', new Error('500 Internal Server Error')],
+		['no connection', new TypeError('Failed to fetch')],
+	])('stays on screen, and can be sent, when the read after the send fails with %s', async (_name, error) => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await open();
+		await press('Send now');
+		await closeTab();
+		await open();
+		const shown = editor();
+		api.fetchContent.mockRejectedValue(error);
+		await refuse();
+		await answerOpens();
+		expect(host.textContent).not.toContain('Couldn\u2019t open');
+		expect(editor()).toBe(shown);
+		expect(shown.state.readOnly).toBe(false);
+		expect(line()).toBe(FAILED);
+		await press('Retry');
+		expect(sends).toHaveLength(2);
+	});
+
+	it('says on the document why it is still read-only when neither the read nor the live editor answers', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await open();
+		await press('Send now');
+		await closeTab();
+		await open();
+		api.fetchContent.mockRejectedValue(new Error('500 Internal Server Error'));
+		await refuse();
+		for (; answered < opens().length; answered += 1) emit('doc_error', { type: 'doc_error', kind: 'internal', request_id: opens()[answered].request_id, message: 'no' });
+		await settle();
+		expect(editor().state.readOnly).toBe(true);
+		expect(host.querySelector('.cm-content')?.textContent).toContain('Eight so far.');
+		expect(line()).toBe(FAILED);
+		expect(host.querySelector('.live-block')?.textContent).toContain('Live editing is unavailable for this document.');
+	});
+
 	it('is not opened again by a send that ends after its tab was closed', async () => {
 		await open();
 		await press('Send now');

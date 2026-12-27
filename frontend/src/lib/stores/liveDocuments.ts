@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { DocOpenError, docOpenRefusal, liveUnavailable, sessionRefusal, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
+import { DocOpenError, docOpenRefusal, liveUnavailable, sessionRefusal, UNAVAILABLE_TITLE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 import { get, writable } from 'svelte/store';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { connectionState } from './connection';
@@ -200,7 +200,7 @@ async function handle(frame: DocumentFrame): Promise<void> {
 	const opening = openings.get(frame.request_id ?? '');
 	if (frame.type === 'doc_error' && opening) {
 		openings.delete(frame.request_id!);
-		const refusal = docOpenRefusal(frame);
+		const refusal = docOpenRefusal({ title: UNAVAILABLE_TITLE, ...frame, code: frame.kind });
 		opening.reject(refusal ? new DocOpenError(refusal) : new LiveOperationError(frame.kind, frame.message ?? 'Couldn’t open live document'));
 		return;
 	}
@@ -235,15 +235,16 @@ export function reopenLiveSession(session: LiveDocumentSession): void {
 	if (binding) { session.reconnecting(); void reopen(binding, session); }
 }
 
-/** Never takes the non-live path: a non-live answer or a typed refusal refuses the session in place. Settles once answered. */
+/** Never takes the non-live path: a non-live answer or a refusal refuses the session in place. Settles once answered. */
 function reopen(binding: Binding, session: LiveDocumentSession): Promise<void> {
 	return new Promise(done => requestOpen({ binding, controller: new AbortController(), expectedArtifactId: session.artifactId,
 		resolve: outcome => { if (!outcome || typeof outcome === 'string') session.refuse(sessionRefusal(outcome)); done(); },
 		reject: error => {
-			const refusal = docOpenRefusal(error);
+			const untyped = error instanceof LiveOperationError && session.connection === 'connected';
+			const refusal = docOpenRefusal(error) ?? (untyped ? sessionRefusal(null) : null);
 			if (refusal) session.refuse(refusal);
 			else if (session.connection === 'reconnecting') session.disconnected();
-			if (!refusal) console.error('document reopen failed', error);
+			if (!refusal || untyped) console.error('document reopen failed', error);
 			done();
 		} }));
 }
