@@ -1,14 +1,17 @@
 """Real SQLite connections follow their worker lifetime, including thread churn."""
 
+import asyncio
+import contextlib
 import os
 import queue
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from infra import database
+from infra import database, db_async
 from infra.db_connection import PooledConnection
 
 
@@ -100,33 +103,29 @@ def test_failed_configuration_closes_partial_connection(isolated_db, monkeypatch
 
 
 @pytest.mark.parametrize("first_closer", ["thread_exit", "shutdown"])
-def test_thread_exit_and_shutdown_close_each_connection_once(isolated_db, monkeypatch, first_closer):
+def test_a_busy_threads_connection_is_closed_once_by_that_thread(isolated_db, monkeypatch, first_closer):
     database.close_thread_db()
-    ready = threading.Event()
-    exit_worker = threading.Event()
-    closing = threading.Event()
-    finish_close = threading.Event()
-    handles = queue.Queue()
-    closes = queue.Queue()
+    ready, exit_worker = threading.Event(), threading.Event()
+    closing, finish_close = threading.Event(), threading.Event()
+    closers = queue.Queue()
     real_connect = sqlite3.connect
 
     class Connection(PooledConnection):
         def close(self):
-            closes.put(self)
+            closers.put(threading.get_ident())  # an ending thread's current_thread() is a stand-in
             closing.set()
             assert finish_close.wait(timeout=5)
             super().close()
 
     def connect(*args, **kwargs):
-        return real_connect(*args, **{**kwargs, "factory": Connection})
+        return real_connect(*args, **({**kwargs, "factory": Connection} if "factory" in kwargs else kwargs))
 
     monkeypatch.setattr(database.sqlite3, "connect", connect)
 
     def work():
-        db = database.get_db()
-        handles.put(db._conn)
+        db = database.get_db()  # held until this thread ends, as a caller's local is
         assert db.execute("SELECT 1").fetchone()[0] == 1
-        ready.set()  # SQL is finished before either close path starts.
+        ready.set()
         assert exit_worker.wait(timeout=5)
 
     worker = threading.Thread(target=work)
@@ -137,15 +136,10 @@ def test_thread_exit_and_shutdown_close_each_connection_once(isolated_db, monkey
         if first_closer == "thread_exit":
             exit_worker.set()
             assert closing.wait(timeout=5)
-            shutdown.start()
-            shutdown.join(timeout=5)
-            assert not shutdown.is_alive()
-        else:
-            shutdown.start()
-            assert closing.wait(timeout=5)
-            exit_worker.set()
-            worker.join(timeout=5)
-            assert not worker.is_alive()
+        shutdown.start()
+        shutdown.join(timeout=5)
+        assert not shutdown.is_alive()
+        assert closing.is_set() == (first_closer == "thread_exit")
     finally:
         exit_worker.set()
         finish_close.set()
@@ -153,11 +147,155 @@ def test_thread_exit_and_shutdown_close_each_connection_once(isolated_db, monkey
         if shutdown.ident is not None:
             shutdown.join(timeout=5)
 
-    assert not worker.is_alive() and not shutdown.is_alive()
-    assert closes.qsize() == 1
+    assert not worker.is_alive()
+    assert [closers.get_nowait() for _ in range(closers.qsize())] == [worker.ident]
     assert not database._all_connections
+
+
+def test_pool_close_closes_its_own_threads_connections_and_leaves_shared_threads_theirs(isolated_db):
+    """``run_off_db`` jobs share the default executor with other work, so theirs may be in use."""
+    async def scenario():
+        in_pool = await db_async.run_in_db(lambda: database.get_db()._conn)
+        shared = await db_async.run_off_db(lambda: database.get_db()._conn)
+        # Its own thread: to_thread could pick the shared one, which may close its own connection.
+        closing_thread = threading.Thread(target=database.shutdown_pool)
+        closing_thread.start()
+        closing_thread.join(timeout=5)
+        assert not closing_thread.is_alive()
+        assert shared.retired and not shared.closed
+        reopened = await db_async.run_in_db(lambda: database.get_db().execute("SELECT 3").fetchone()[0])
+        return in_pool, shared, reopened
+
+    in_pool, shared, reopened = asyncio.run(scenario())  # ends the default executor's threads
+    assert reopened == 3
+    assert in_pool.closed and in_pool not in database._all_connections
+    assert shared.closed and shared not in database._all_connections
+
+
+def test_pool_close_drops_a_connection_its_owner_closed_directly(isolated_db):
+    """Nothing else would: only a thread's own pooled connection has a lifetime that releases it."""
+    closed_directly = database._make_connection(str(database.DB_PATH))
+    closed_directly.close()
+    assert closed_directly in database._all_connections
+
+    database.shutdown_pool()
+
+    assert closed_directly not in database._all_connections
+
+
+def test_pool_close_leaves_a_running_statement_to_its_thread(isolated_db, monkeypatch):
+    """Nothing calls into a connection while another thread is inside a statement on it.
+
+    SQLite would make that call wait for the statement, holding the GIL the statement
+    needs, or crash without one. So the double refuses the call, where the real one would hang.
+    """
+    database.close_thread_db()
+    inside, finish = threading.Event(), threading.Event()
+    touched, out = [], {}
+    real_connect = sqlite3.connect
+
+    def untouched_by_others(name):
+        def method(self, *args, **kwargs):
+            if inside.is_set() and not finish.is_set() and threading.get_ident() != self.opened_by:
+                touched.append(name)
+                raise sqlite3.OperationalError(f"{name} from another thread during a statement")
+            return getattr(PooledConnection, name)(self, *args, **kwargs)
+        return method
+
+    names = ("close", "commit", "rollback", "execute", "set_authorizer", "set_progress_handler")
+    guarded = type("Guarded", (PooledConnection,), {name: untouched_by_others(name) for name in names})
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **({**kwargs, "factory": guarded} if "factory" in kwargs else kwargs))
+        if isinstance(conn, guarded):
+            conn.opened_by = threading.get_ident()
+        return conn
+
+    monkeypatch.setattr(database.sqlite3, "connect", connect)
+
+    def block(value):
+        inside.set()
+        assert finish.wait(timeout=10)
+        return value
+
+    def work():
+        db = database.get_db()
+        db.create_function("block", 1, block)
+        out["row"] = db.execute("SELECT block(7)").fetchone()[0]
+        try:
+            db.execute("SELECT 1")
+        except sqlite3.ProgrammingError as error:
+            out["next"] = str(error)
+        out["reopened"] = database.get_db().execute("SELECT 2").fetchone()[0]
+
+    worker = threading.Thread(target=work)
+    shutdown = threading.Thread(target=database.shutdown_pool)
+    worker.start()
+    try:
+        assert inside.wait(timeout=5)
+        shutdown.start()
+        shutdown.join(timeout=5)
+        returned_first = not shutdown.is_alive() and worker.is_alive()
+    finally:
+        finish.set()
+        worker.join(timeout=5)
+        if shutdown.ident is not None:
+            shutdown.join(timeout=5)
+
+    assert touched == []
+    assert returned_first, "the pool close waited for another thread's statement"
+    assert out == {"row": 7, "next": "Cannot operate on a closed database.", "reopened": 2}
+
+
+def test_pool_close_during_a_threads_write_keeps_all_of_it_or_none(isolated_db):
+    path = str(database.DB_PATH)
+    with database.write_transaction(None, scope="probe_schema") as db:
+        db.execute("CREATE TABLE close_probe (part TEXT)")
+    halfway = threading.Event()
+    refused = []
+
+    def work():
+        with database.write_transaction(None, scope="whole_write") as db:
+            db.executemany("INSERT INTO close_probe VALUES (?)", [("kept",), ("kept",)])
+        try:
+            with database.write_transaction(None, scope="half_write") as db:
+                db.execute("INSERT INTO close_probe VALUES ('half')")
+                halfway.set()
+                deadline = time.monotonic() + 5
+                while not getattr(db, "retired", False) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                db.execute("INSERT INTO close_probe VALUES ('half')")
+        except sqlite3.ProgrammingError as error:
+            refused.append(str(error))
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    assert halfway.wait(timeout=5)
+    database.shutdown_pool()
+    worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert refused == ["Cannot operate on a closed database."]
+    with contextlib.closing(sqlite3.connect(path, timeout=0)) as after:
+        assert after.execute("SELECT part FROM close_probe").fetchall() == [("kept",), ("kept",)]
+        after.execute("INSERT INTO close_probe VALUES ('next writer')")  # the refused write left no lock
+
+
+def test_pool_close_ends_the_closing_threads_own_transaction(isolated_db):
+    held = database.get_db()
+    held.execute("CREATE TABLE IF NOT EXISTS own_probe (value TEXT)")
+    held.commit()
+    held.execute("INSERT INTO own_probe VALUES ('uncommitted')")
+    assert held.in_transaction
+
+    database.shutdown_pool()
+
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        handles.get_nowait().execute("SELECT 1")
+        held.execute("SELECT 1")
+    with contextlib.closing(sqlite3.connect(str(database.DB_PATH), timeout=0)) as other:
+        other.execute("INSERT INTO own_probe VALUES ('next writer')")
+        other.commit()
+        assert other.execute("SELECT value FROM own_probe").fetchall() == [("next writer",)]
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="fork-only regression")
