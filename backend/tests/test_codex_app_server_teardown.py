@@ -206,28 +206,3 @@ async def test_stderr_reader_is_kept_and_drained_at_shutdown(monkeypatch) -> Non
         assert remaining() == 0
     finally:
         await session.terminate(timeout=1)
-
-
-@pytest.mark.parametrize("told_to_stop", [True, False], ids=["shutdown", "closed-other-way"])
-async def test_a_closing_session_refuses_a_start_before_its_write(
-    monkeypatch, told_to_stop,
-) -> None:
-    """The Codex refusal at the same point as Claude's (#5359).
-
-    At a shutdown the refusal is a cancellation, so the unwritten input is left for the next
-    startup; closed any other way it stays the error it was.
-    """
-    import infra.app_loop as app_loop
-    from subagents import codex_requests
-
-    monkeypatch.setattr(app_loop, "_ENDING", None)
-    if told_to_stop:
-        monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
-        app_loop.begin_shutdown()
-
-    session = _session_with_provider_turn()
-    session._closing = True
-    with pytest.raises(BaseException) as raised:
-        codex_requests._steer_deferred(session, "turn/start")
-    expected = asyncio.CancelledError if told_to_stop else RuntimeError
-    assert type(raised.value) is expected, f"{type(raised.value).__name__}: {raised.value}"

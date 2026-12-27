@@ -31,6 +31,17 @@ def _rows(sql: str) -> list[tuple]:
         db.close()
 
 
+def _claimed_by_next_startup() -> list[str]:
+    """Every input the next startup takes again, once each.
+
+    A running Turn's input rides the successor its settlement returns; an idle thread's starts a
+    Turn of its own. Reading only the second misses the first.
+    """
+    recovered = _next_startup()
+    batches = [*recovered.batches, *(s.successor for s in recovered.settlements)]
+    return [item.message_id for batch in batches if batch is not None for item in batch.items]
+
+
 def _wakes() -> int:
     """Recovery and resume inputs in the message queue, whatever their state."""
     return _rows("SELECT COUNT(*) FROM messages WHERE json_valid(metadata) AND "
@@ -465,14 +476,138 @@ async def test_a_first_message_refused_by_a_closing_session(
         assert isinstance(feed_error.__cause__, asyncio.CancelledError), observed
         assert turns == [("running",)], observed
         assert inputs == [("queued", None, None)], observed
-        claimed = [item.message_id for b in _next_startup().batches for item in b.items]
-        assert claimed == ["first"], f"the next startup claimed {claimed}: {observed}"
-        # Last: what the shutdown made of the live the feed had bound a Turn to.
+        # Last: what the shutdown made of the live the feed had bound a Turn to. It retires it
+        # without ending the Turn, and raises nothing.
         assert shutdown_error is None, observed
+        assert _LIVE.ids() == (), f"the shutdown kept the live: {observed}"
+        claimed = _claimed_by_next_startup()
+        assert claimed == ["first"], f"the next startup claimed {claimed}: {observed}"
     else:
         # Closed for no shutdown's reason, the refusal ends the Turn as it always did.
         assert isinstance(feed_error, _CommittedTerminalFailure), observed
         assert isinstance(feed_error.__cause__, RuntimeError), observed
         assert turns == [("error",)], observed
         assert inputs != [("queued", None, None)], observed
-        assert _next_startup().batches == (), observed
+        assert _claimed_by_next_startup() == [], observed
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_retires_a_turn_bound_while_its_frame_waits(
+    thread, drained, monkeypatch,
+):
+    """The shutdown finalizes a Turn whose frame has not fed yet (#5359).
+
+    The window is between the bind and the frame: the Turn is bound and active, the frame has
+    not taken ``event_lock``, and the close has already waited out the process's exit. The
+    shutdown reads the identity again, so it retires this live, writes no frame, and leaves the
+    input for the next startup to claim exactly once.
+
+    The hold is at the Stop boundary production passes between those two points (``cc_feed``),
+    so the bind, the close and the finalize are all the real ones.
+    """
+    import infra.app_loop as app_loop
+    from infra.db_async import run_in_db
+    from infra.input_writes import dispatch_fenced_batch, lift_batch_fence
+    from infra.provider_write_evidence import ProviderWriteEvidence
+    from infra.shutdown_claims import shutdown_cancelled
+    from infra.thread_input_types import TurnIdentity
+    from subagents import cc_accept, cc_shutdown, vendor_write_admission
+    from subagents.cc_runtime_state import _LIVE, _Live
+    from subagents.cc_stream import CCStreamSession
+
+    batch = _send("first", "closing-turn", intent="apply_now")
+    identity = TurnIdentity(batch.turn_id, batch.turn_order)
+
+    monkeypatch.setattr(
+        vendor_write_admission, "require_session_write",
+        lambda _session, _provider: "acct-1",
+    )
+
+    provider = _Provider(hold_exit=True)
+    session = CCStreamSession(binary="claude", session_id="s1", corsia_thread_id=THREAD)
+    session._proc = provider
+    live = _Live(
+        session=session, parent_thread_id=None, name="cc",
+        corsia_turn=None, turn_active=False,
+    )
+    _LIVE.put(THREAD, live)
+
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    monkeypatch.setattr(app_loop, "_ENDING", None)
+    app_loop.begin_shutdown()
+    assert app_loop.shutting_down()
+    shutdown = asyncio.create_task(cc_shutdown.shutdown_all())
+    await asyncio.wait_for(provider.exiting.wait(), _HANG_GUARD_SECONDS)
+    assert session._closing is True
+
+    frame = SimpleNamespace(
+        turn_text="first", snapshot_id="snap-1",
+        snapshot=SimpleNamespace(to_dict=lambda: {}), continuity_accounting=None,
+    )
+    bound, release_feed = asyncio.Event(), asyncio.Event()
+
+    async def stop_boundary(_live, _identity):
+        """Held here, after the bind and before the frame's lock: the close goes on past it."""
+        bound.set()
+        await release_feed.wait()
+        return _live, frame
+
+    settled: list[str] = []
+
+    async def settle_terminal(outcome, error):
+        settled.append(outcome)
+        if shutdown_cancelled(outcome, error):
+            await run_in_db(lift_batch_fence, batch, attempt_id="write")
+
+    async def dispatch(write_evidence):
+        return await cc_accept.accept_reconstructed_input(
+            THREAD, live, frame, turn_id=batch.turn_id,
+            mark_accepted=write_evidence.mark_accepted,
+            mark_ambiguous=write_evidence.mark_ambiguous,
+            settle_delivery_terminal=settle_terminal,
+            transfer_delivery_to_turn=write_evidence.transfer_to_turn,
+            preadmitted_turn=identity, before_provider_write=stop_boundary,
+            bcast=lambda _sid, _message: None,
+        )
+
+    feed = asyncio.create_task(dispatch_fenced_batch(
+        batch, dispatch, attempt_id="write", started_at="t1",
+        evidence=ProviderWriteEvidence(),
+    ))
+    await asyncio.wait_for(bound.wait(), _HANG_GUARD_SECONDS)
+    assert live.corsia_turn == identity, "the feed never bound the Turn"
+    assert live.turn_active, "the bound Turn is not active"
+    assert not live.event_lock.locked(), "the frame already took the lock"
+
+    provider.let_exit()  # the close, waiting for the exit, may now go on to the finalize
+    shutdown_error = None
+    try:
+        await asyncio.wait_for(shutdown, _HANG_GUARD_SECONDS)
+    except BaseException as exc:  # noqa: BLE001 - what the shutdown did is a fact too
+        shutdown_error = f"{type(exc).__name__}: {exc}"
+
+    release_feed.set()
+    feed_error = None
+    try:
+        await asyncio.wait_for(feed, _HANG_GUARD_SECONDS)
+    except BaseException as exc:  # noqa: BLE001 - the test reports what the feed raised
+        feed_error = exc
+
+    turns = _rows("SELECT status FROM active_turns")
+    inputs = _rows(
+        "SELECT delivery_state,write_started_at,write_outcome FROM messages WHERE id='first'"
+    )
+    observed = (
+        f"frames={len(provider.stdin.written)} settled={settled} "
+        f"shutdown_error={shutdown_error} feed_error={type(feed_error).__name__}: {feed_error} "
+        f"turn_active={live.turn_active} live={_LIVE.ids()} turns={turns} inputs={inputs}"
+    )
+    assert provider.stdin.written == [], f"a frame reached the process: {observed}"
+    assert shutdown_error is None, f"the shutdown raised: {observed}"
+    # The finalize retires the live and ends nothing: the Turn keeps its place, its input keeps
+    # its claim, and the next startup takes it once — not zero times and not twice.
+    assert _LIVE.ids() == (), f"the shutdown kept the live: {observed}"
+    assert turns == [("running",)], f"the finalize ended the Turn: {observed}"
+    assert inputs == [("queued", None, None)], f"the input lost its claim: {observed}"
+    claimed = _claimed_by_next_startup()
+    assert claimed == ["first"], f"the next startup claimed {claimed}: {observed}"
