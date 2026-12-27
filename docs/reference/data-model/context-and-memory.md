@@ -160,7 +160,7 @@ Source: `backend/infra/continuity_schema.py`.
 | `placement_detail` | TEXT | No | No | — | — |
 | `reviewed_at` | TEXT | No | No | — | — |
 
-Indexes: `idx_continuity_entries_active` (thread_id, history_epoch, field, state), `sqlite_autoindex_continuity_entries_1` (thread_id, history_epoch, entry_id, unique).
+Indexes: `idx_continuity_entries_active` (thread_id, history_epoch, field, state), `idx_continuity_entries_selected` (thread_id, history_epoch, revision, placement_revision), `sqlite_autoindex_continuity_entries_1` (thread_id, history_epoch, entry_id, unique).
 
 ### `continuity_store`
 

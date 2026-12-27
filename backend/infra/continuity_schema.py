@@ -1,4 +1,4 @@
-"""Continuity schema: the two durable entry tables and their index.
+"""Continuity schema: the two durable entry tables and their indexes.
 
 Split from `continuity_store.py` under the same convention as `plan_schema.py`
 and `checkpoint_schema.py`, so the table declarations have one home and the
@@ -61,6 +61,14 @@ CONTINUITY_DDL = (
     CREATE INDEX IF NOT EXISTS idx_continuity_entries_active
         ON continuity_entries(thread_id, history_epoch, field, state)
     """,
+    # For counting the lessons waiting to be saved (infra/placement_marks.py, _QUEUED), which
+    # writers do while they hold the write lock. It holds every active entry marked `selected`,
+    # waiting or not: a mark outlives a rewrite and a new history epoch. Every column the count
+    # reads is in it, so the count never opens an entry or its text.
+    """
+    CREATE INDEX IF NOT EXISTS idx_continuity_entries_selected
+        ON continuity_entries(thread_id, history_epoch, revision, placement_revision)
+        WHERE state='active' AND placement_state='selected'""",
 )
 
 CONTINUITY_SCHEMA_SQL = ";\n".join(CONTINUITY_DDL) + ";"

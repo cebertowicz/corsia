@@ -1,4 +1,4 @@
-"""Schema 236 -> 237: each comment counts the times someone moved it to other words.
+"""Schema 237 -> 238: each comment counts the times someone moved it to other words.
 
 Every stored comment starts at 0, which is also what a save recorded by an older build reads as, so
 nothing already stored counts as moved. Adding the column rewrites no row.
@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 
 
-def migrate_236_to_237(conn: sqlite3.Connection) -> None:
+def migrate_237_to_238(conn: sqlite3.Connection) -> None:
     columns = {column[1] for column in conn.execute("PRAGMA table_info(doc_comments)")}
     # Without the table yet, it is created on demand from infra/doc_comments_schema.py, column included.
     if columns and "anchor_moves" not in columns:
