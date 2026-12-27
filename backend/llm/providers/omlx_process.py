@@ -57,7 +57,7 @@ def asked_to_end(pid: int) -> bool:
 
 
 def did_not_end(pid: int) -> None:
-    """The stop failed, or the number now names a new process: a later exit is a crash again."""
+    """The stop failed, or the number was recorded for a new process: a later exit is a crash again."""
     _ending.discard(pid)
 
 
@@ -119,6 +119,7 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
 
 def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
     """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
+    did_not_end(pid)
     try:
         proc = psutil.Process(pid)
         created, started = proc.create_time(), start_time(proc)
@@ -280,13 +281,11 @@ def spawn_process(argv: list[str], log_path: Path, api_key: str | None = None) -
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         log_fh = log_path.open("ab", buffering=0)
-        child = subprocess.Popen(
+        return subprocess.Popen(
             argv, env=env,
             stdout=log_fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
-        did_not_end(child.pid)
-        return child
     except Exception as exc:
         log.exception("Failed to spawn oMLX")
         return {"ok": False, "message": "Couldn’t start the model server. Try again.", "error": str(exc)}
