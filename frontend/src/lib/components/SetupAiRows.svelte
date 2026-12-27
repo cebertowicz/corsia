@@ -104,7 +104,7 @@
 	.inrow { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-2); margin: var(--space-1) 0 0 calc(var(--space-2) * -1); }
 	/* Stopping deletes the download, so a slip off Keep downloading must not land on it. */
 	.choice { column-gap: var(--space-7); }
-	@media (max-width: 768px), (pointer: coarse) {
+	@media (max-width: 48em), (pointer: coarse) {
 		.item { --toggle-hit: var(--touch-target); }
 		.choice { column-gap: var(--touch-target); }
 	}
