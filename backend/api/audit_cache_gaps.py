@@ -288,12 +288,14 @@ _MAIN_SQL = (
 )
 
 #: Whether some checkpoint was installed before ``checkpoint_sizes`` existed, so
-#: has no row there. Walks back from the first checkpoint with a row and stops at
-#: the first installed one; ``status`` comes before the row's large text.
+#: has no row there. Such a checkpoint was installed, so started, before the first
+#: saved install. The walk goes in start order and ends at the first one without a
+#: row (1) or the first that started after that install (0), so it reads a few
+#: checkpoints however many there are. ``started_at`` lies past a row's large text.
 _UNSAVED_INSTALL_SQL = (
-    "SELECT 1 FROM checkpoints WHERE status='installed' AND generation_order<"
-    "COALESCE((SELECT min(generation_order) FROM checkpoint_sizes),9223372036854775807) "
-    "ORDER BY generation_order DESC LIMIT 1"
+    "SELECT unsaved FROM (SELECT c.generation_order, c.started_at, c.status='installed' AND NOT EXISTS "
+    "(SELECT 1 FROM checkpoint_sizes s WHERE s.generation_order=c.generation_order) AS unsaved "
+    "FROM checkpoints c) WHERE unsaved OR started_at>=:first ORDER BY generation_order LIMIT 1"
 )
 
 
@@ -303,19 +305,25 @@ def _stored(text: str) -> str:
 
 
 def _refuse_unknown_installs(db: sqlite3.Connection, lookback: str) -> None:
-    """Refuse a window whose gaps can hold an install that no row records."""
-    if db.execute(_UNSAVED_INSTALL_SQL).fetchone() is None:
-        return
+    """Refuse a window whose gaps can hold an install that no row records.
+
+    Every install since the first saved one has a row, so only a window that
+    reaches back before it needs the walk over the oldest checkpoints.
+    """
     first = db.execute(COUNTS_FROM_SQL).fetchone()
+    if first is not None and lookback >= first[0]:
+        return
+    oldest = db.execute(_UNSAVED_INSTALL_SQL, {"first": first and first[0]}).fetchone()
+    if oldest is None or not oldest[0]:
+        return
     if first is None:
         raise AuditReadError(
             "invalid_window", "cache_gaps cannot answer yet: it needs saved checkpoint install times, "
             "and no checkpoint has been installed since this install began saving them.")
-    if lookback < first[0]:
-        start = datetime.fromisoformat(first[0]) + _LOOKBACK
-        raise AuditReadError(
-            "invalid_window", f"cache_gaps can answer for windows that start at {start.isoformat()}Z or "
-            "later: checkpoint install times were not saved before then.")
+    start = datetime.fromisoformat(first[0]) + _LOOKBACK
+    raise AuditReadError(
+        "invalid_window", f"cache_gaps can answer for windows that start at {start.isoformat()}Z or "
+        "later: checkpoint install times were not saved before then.")
 
 
 def _claude_models(db: sqlite3.Connection) -> str:
