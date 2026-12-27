@@ -1,6 +1,6 @@
 """Run a command that may bind or connect TCP on one port only (Linux Landlock).
 
-Usage: python linux_network_guard.py PORT COMMAND [ARG ...]
+Usage: python -I -S linux_network_guard.py PORT COMMAND [ARG ...]
 
 The rules apply to this process, survive ``exec`` and pass to every descendant.
 A refused call fails with EACCES. Without kernel support the command never starts.

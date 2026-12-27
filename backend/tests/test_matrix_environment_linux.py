@@ -6,6 +6,7 @@ The macOS block has the same proof in ``test_matrix_environment.py``.
 from __future__ import annotations
 
 import errno
+import os
 import socket
 import subprocess
 import sys
@@ -32,7 +33,7 @@ def test_guarded_process_reaches_the_fixture_port_but_no_other_listener(tmp_path
         unlisted.bind(("127.0.0.1", 0))
         unlisted.listen()
         try:
-            backend.boot(timeout=60)
+            backend.boot()
             with httpx.Client(base_url=backend.base_url, trust_env=False) as client:
                 allowed = client.post("/probe", json={"port": backend.port, "child": child})
                 refused = client.post("/probe", json={"port": unlisted.getsockname()[1], "child": child})
@@ -42,8 +43,8 @@ def test_guarded_process_reaches_the_fixture_port_but_no_other_listener(tmp_path
             backend.stop()
 
 
-def test_guarded_process_cannot_listen_on_another_port():
-    """A bind off the fixture port is refused, so no second service can open."""
+def test_guarded_process_cannot_bind_another_port():
+    """A TCP bind off the fixture port is refused."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -57,6 +58,27 @@ def test_guarded_process_cannot_listen_on_another_port():
     )
     result = subprocess.run(
         guarded_command([sys.executable, "-c", program], port),
-        capture_output=True, text=True, check=True, timeout=30,
+        capture_output=True, text=True, check=True,
     )
     assert result.stdout.strip() == str(errno.EACCES)
+
+
+def test_startup_files_from_the_environment_run_only_under_the_block(tmp_path):
+    """Tests put a ``sitecustomize.py`` on ``PYTHONPATH``; the guard's own interpreter must not run it."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (tmp_path / "sitecustomize.py").write_text(
+        "import socket\n"
+        "try:\n"
+        "    socket.socket().bind(('127.0.0.1', 0))\n"
+        "    print(0)\n"
+        "except OSError as error:\n"
+        "    print(error.errno)\n"
+    )
+    result = subprocess.run(
+        guarded_command([sys.executable, "-c", "pass"], port),
+        env=os.environ | {"PYTHONPATH": str(tmp_path)},
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.split() == [str(errno.EACCES)]

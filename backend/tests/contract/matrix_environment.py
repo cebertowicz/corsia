@@ -2,8 +2,8 @@
 
 Seatbelt (macOS) and Landlock (Linux) restrictions are inherited by subprocesses,
 unlike a Python socket mock. On macOS only the exact loopback fixture endpoint is
-reachable. On Linux TCP is limited to the fixture port number. Either way, other
-loopback TCP services are excluded too.
+reachable. On Linux TCP bind and connect are limited to the fixture port number.
+Either way, other loopback TCP services can't be reached.
 """
 
 from __future__ import annotations
@@ -45,7 +45,8 @@ def guarded_command(arguments: list[str], fixture_port: int) -> list[str]:
         raise ValueError("Contract matrix requires an allocated fixture port")
     if sys.platform == "linux":
         guard = Path(__file__).with_name("linux_network_guard.py")
-        return [sys.executable, str(guard), str(fixture_port), *arguments]
+        # -I -S: this interpreter runs no startup file from the environment before the rules apply.
+        return [sys.executable, "-I", "-S", str(guard), str(fixture_port), *arguments]
     sandbox = Path("/usr/bin/sandbox-exec")
     if sys.platform != "darwin" or not sandbox.is_file():
         raise RuntimeError("Contract matrix requires macOS sandbox-exec or Linux Landlock; refusing unguarded inference")
