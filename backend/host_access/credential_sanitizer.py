@@ -11,8 +11,9 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 import re
 from typing import Any
 
-from host_access.credential_value_forms import (
-    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, labelled_values, line_breaks,
+from host_access.credential_value_forms import labelled_values, line_breaks
+from host_access.credential_value_patterns import (
+    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY,
 )
 
 

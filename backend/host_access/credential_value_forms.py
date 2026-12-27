@@ -9,113 +9,42 @@ with the text also when many labels' values run far.
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 import re
 
-
-CREDENTIAL_KEY = (
-    r"(?:pgpassword|"
-    r"(?:[A-Za-z0-9]+[-_])*(?:"
-    r"api[-_]?key|token|secret|password|passwd|credentials?|"
-    r"private[-_]?key|secret[-_]access[-_]key))"
-)
-# Text that is itself in a JSON string has its quotes escaped: \" one string deep, \\\" two, and
-# seven backslashes three deep. A quote inside the value stands one level deeper than the value's own.
-_ESCAPE = r"\\{0,7}"
-_STRING_PREFIX = r"(?:(?:[rubft]{1,3}|\$)(?=\\*[\"'])|String\.raw(?=`))?"
-_OPENING = rf"{_STRING_PREFIX}{_ESCAPE}[\"'`]"
-
-
-def _to_closing(escape: str, quote: str, any_character: str) -> str:
-    """The rest of a string after its opening quote, and its closing quote.
-
-    With k backslashes before the opening quote, a quote closes the string when k more than a
-    multiple of 2k + 2 stand before it. When none does, the first quote of the same form closes it.
-    """
-    pairs = rf"(?:(?P={escape})(?P={escape})\\\\)*"
-    return (
-        rf"(?:{any_character}*?(?<!\\)(?={pairs}(?P={quote}))"
-        rf"|{any_character}*?(?=(?P={quote}))){pairs}(?P={quote})"
-    )
-
-
-_STRING_RE = re.compile(
-    rf"{_STRING_PREFIX}(?:"
-    rf"(?P<long>(?P<deep>{_ESCAPE})(?P<mark>[\"'])(?:(?P=deep)(?P=mark)){{2}})" + _to_closing("deep", "long", r"[\s\S]")
-    + rf"|(?P<quote>(?P<escape>{_ESCAPE})[\"'])(?!(?P=quote){{2}})" + _to_closing("escape", "quote", ".")
-    # 'it''s': YAML and SQL write a quote inside a string as two. One left open hides its line.
-    + r"(?:(?<=[^\"'][\"'])(?P=quote)(?:.*?(?P=quote)|[^\r\n]*))*)",
-    re.IGNORECASE,
-)
-_OPENING_RE = re.compile(_OPENING, re.IGNORECASE)
-_HOLDER_RE = re.compile(r"(?<![\\\"'`])\\{0,7}[\"'`]\Z")
-_LONG_OPENING_RE = re.compile(rf"{_STRING_PREFIX}{_ESCAPE}(?:\"\\*\"\\*\"|'\\*'\\*'|(?P<template>`))", re.IGNORECASE)
-_GAP = r"(?:\s|\\{1,7}[nrt])*+"
-_JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
-# In a shell, 'abc'def is one value.
-_GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*")
-_UNBROKEN_END_RE = re.compile(r"[\s,;&}\]]")
-_WORD_RE = re.compile(r"\w")
-_LINE_END_RE = re.compile(r"[\r\n]")
-_ANY_LINE_END_RE = re.compile(r"[\r\n]|\\{1,7}[nr]")
-
-_LIST_START_RE = re.compile(r"(?:[,(\[]|\s|\\{1,7}[nrt])*+")
-_COMMENT_RE = re.compile(r"#|//|/\*[^*\r\n]*\*/")
-# In brackets: a quote, a bracket or a comment. In a template string: its end, or ${ and what it holds.
-_CODE_RE = re.compile(r"\\*[\"'`]|[(\[{]|[)\]}]|(?<![\w.$&])#|(?<![\w)\].:/])//|/\*[^*\r\n]*\*/")
-_TEMPLATE_RE = re.compile(r"(?P<escape>\\*)(?:`|\$\{)")
-# A list whose end isn't in the text goes on over the lines that hold only strings and comments.
-_LIST_LINE_RE = re.compile(rf"(?:\r\n|\n|\r)[ \t]*(?={_OPENING}|#|//|[)\]])", re.IGNORECASE)
-
-_BLOCK_RE = re.compile(r"[|>][0-9+-]{0,2}[ \t]*(?=#|[\r\n]|\\{1,7}[nr])")
-_BLOCK_LEAD_RE = re.compile(r"[+-]?[ \t]*(?:-[ \t]+)*")
-
-
-def _block_patterns(depth: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
-    """A block's next line that holds text, and where a line ends.
-
-    ``depth`` counts the backslashes before the n that ends each line in a JSON string, 0 for real
-    line breaks. A + or - in the first column marks a line of a diff.
-    """
-    line_break, line_end = r"(?:\r\n|\n|\r)", r"[\r\n]"
-    if depth:
-        line_break = rf"(?<!\\)\\{{{depth}}}(?:r\\{{{depth}}})?n"
-        line_end = rf"(?<!\\)(?:\\{{{depth}}}[rn]|\\{{0,{depth - 1}}}\")|[\r\n]"
-    return (
-        re.compile(rf"(?:{line_break}[+-]?[ \t]*(?={line_break}))*+{line_break}(?P<lead>[+-]?[ \t]*)(?=\S)"),
-        re.compile(line_end),
-    )
-
-
-_BLOCK_LINES = tuple(_block_patterns(depth) for depth in range(8))
-
-# What may stand before a value is hidden with it, since it may be the value itself: the type in
-# ``name: str = "..."``, and YAML's ``&anchor`` and ``!tag``.
-_TYPE_RE = re.compile(
-    r"(?P<before>&?[A-Za-z_][\w.]*+(?:[ \t]*+[\[\]<>|,?](?:[ \t]*+&?[A-Za-z_][\w.]*+)?)*+)[ \t]*=(?![=>])[ \t]*"
-)
-_YAML_MARKS_RE = re.compile(
-    r"(?<=\s)(?P<before>[&!][^\s,\[\]{}]*+(?:[ \t]++[&!][^\s,\[\]{}]*+)*+)[ \t]++(?=[^\s,;&}\]])"
+from host_access.credential_value_patterns import (
+    ANY_LINE_END_RE,
+    AUTH_ASSIGNMENT_RE,
+    BLOCK_HOLDERS,
+    BLOCK_LEAD_RE,
+    BLOCK_LINES,
+    BLOCK_RE,
+    CODE_RE,
+    COMMENT_RE,
+    COOKIE_ASSIGNMENT_RE,
+    GLUED_RE,
+    HOLDER_RE,
+    JOINED_RE,
+    LINE_END_RE,
+    LIST_LINE_RE,
+    LIST_START_RE,
+    LONG_OPENING_RE,
+    MARK_RE,
+    OPENING_RE,
+    QUOTED_TYPE_END_RE,
+    STRING_RE,
+    TEMPLATE_RE,
+    TYPE_END_RE,
+    TYPE_PART_RE,
+    TYPE_START_RE,
+    UNBROKEN_END_RE,
+    WORD_RE,
+    YAML_MARK_RE,
 )
 
-# ``=>`` leads to a value only when a string follows, and ``==`` only when that string holds a digit, or the
-# marker of a value hidden before: code compares names with each other and with plain words and flags.
-_EQUALS = rf"(?:[:?+]=|={{2,3}}(?=\s*{_OPENING}[^\"'`\r\n]*[0-9\[])|=>(?=\s*{_OPENING})|=)"
 
-
-def _label(name: str, quoted_name: str) -> re.Pattern[str]:
-    return re.compile(
-        rf"(?:(?P<name_quote>{_ESCAPE}[\"'])(?:{quoted_name})(?P=name_quote)|(?<![A-Za-z0-9_-])(?:{name}))"
-        rf"\s*(?:{_EQUALS}|(?P<colon>:))\s*",
-        re.IGNORECASE,
-    )
-
-
-ASSIGNMENT_RE = _label(CREDENTIAL_KEY, rf"{CREDENTIAL_KEY}|(?:set-)?cookie")
-COOKIE_ASSIGNMENT_RE = _label(r"(?:set-)?cookie", r"(?:set-)?cookie")
-AUTH_ASSIGNMENT_RE = _label(r"(?:proxy-)?authorization", r"(?:proxy-)?authorization")
 _LINE_BREAK_RE = re.compile(r"\r\n|\n|\r")
 
 
@@ -139,7 +68,14 @@ class _String:
     start: int
     text_end: int
     end: int
+    quote: str | None = None  # None when its end isn't in the text.
     depth: int = 0
+    long: bool = False
+
+
+def _form(quote: str, depth: int) -> int:
+    """One bit for a quote with ``depth`` backslashes before it."""
+    return 1 << "\"'`".index(quote) * 8 + min(depth, 7)
 
 
 class _Reader:
@@ -150,7 +86,8 @@ class _Reader:
         self._found: dict[re.Pattern[str], tuple[int, int]] = {}
         self._ends: dict[tuple[object, ...], int] = {}
         self._closings: dict[tuple[bool, int, int], tuple[int, bool]] = {}
-        self._backticks: list[int] | None = None
+        self._places: dict[str, list[int]] = {}
+        self._marks: tuple[list[int], list[int]] = ([], [])
 
     def _next(self, pattern: re.Pattern[str], at: int) -> int:
         """Where ``pattern`` is next found, or the end of the text."""
@@ -175,6 +112,32 @@ class _Reader:
         self._ends.update(dict.fromkeys(passed, end))
         return end
 
+    def _all(self, piece: str) -> list[int]:
+        if piece not in self._places:
+            self._places[piece] = [match.start() for match in re.finditer(re.escape(piece), self.text)]
+        return self._places[piece]
+
+    def _open_marks(self, at: int) -> int:
+        """The quotes and backticks left open before ``at``, one bit for each form."""
+        places, states = self._marks
+        if not places:
+            state = 0
+            for mark in MARK_RE.finditer(self.text):
+                if mark.group("mark") and mark.group("mark") not in "nr":
+                    state ^= _form(mark.group("mark"), len(mark.group("escape")))
+                elif mark.group("mark") and mark.group("escape"):  # A line end in a JSON string, which stays open.
+                    state &= sum(_form('"', depth) for depth in range(min(len(mark.group("escape")), 8)))
+                elif mark.group() in ("\r", "\n"):
+                    state = 0
+                else:
+                    continue
+                places.append(mark.end())
+                states.append(state)
+            places.append(len(self.text) + 1)
+            states.append(0)
+        before = bisect_right(places, at)
+        return states[before - 1] if before else 0
+
     def _line_start(self, at: int, line_end: int) -> int:
         key = ("line start", line_end)
         if key not in self._ends:
@@ -191,12 +154,12 @@ class _Reader:
             result = self._closings.get(state)
             if result is None:
                 passed.append(state)
-                token = (_TEMPLATE_RE if template else _CODE_RE).search(self.text, at)
+                token = (TEMPLATE_RE if template else CODE_RE).search(self.text, at)
                 if token is None:
                     result = (len(self.text), False)
                 elif template:
                     at = token.end()
-                    if len(token.group("escape")) % 2 == 0:
+                    if (escape := token.group("escape")) is not None and len(escape) % 2 == 0:
                         if token.group().endswith("`"):
                             result = (at, True)
                         else:
@@ -210,11 +173,11 @@ class _Reader:
                     elif found == "`":
                         opened.append((True, []))
                     elif found in ("#", "//"):
-                        at = self._next(_ANY_LINE_END_RE if depth else _LINE_END_RE, at)
+                        at = self._next(ANY_LINE_END_RE if depth else LINE_END_RE, at)
                     elif found[-1] in "\"'":
                         if found[-1] == '"' and len(found) <= depth:
                             result = (token.start(), False)  # The JSON string that holds the value ends here.
-                        elif string := _STRING_RE.match(self.text, token.start()):
+                        elif string := STRING_RE.match(self.text, token.start()):
                             at = string.end()
             if result is not None:
                 at, closed = result
@@ -226,77 +189,91 @@ class _Reader:
 
     def _string(self, at: int) -> _String | None:
         """One string, or the rest of the line when a long string's end isn't in the text."""
-        if match := _STRING_RE.match(self.text, at):
+        if match := STRING_RE.match(self.text, at):
             quote, escape = ("long", "deep") if match.group("long") else ("quote", "escape")
             start, end = match.end(quote), match.end()
             closed = self.text.endswith(match.group(quote), start, end)
-            return _String(start, end - len(match.group(quote)) if closed else end, end, len(match.group(escape)))
-        opening = _LONG_OPENING_RE.match(self.text, at)
+            return _String(
+                start, end - len(match.group(quote)) if closed else end, end,
+                match.group(quote)[-1], len(match.group(escape)), long=quote == "long",
+            )
+        opening = LONG_OPENING_RE.match(self.text, at)
         if opening is None:
             return None
-        end = self._next(_LINE_END_RE, opening.end())
+        end = self._next(LINE_END_RE, opening.end())
         if opening.group("template"):
             closing, closed = self._closing(opening.end(), template=True)
             if closed:
-                return _String(opening.end(), closing - 1, closing)
+                return _String(opening.end(), closing - 1, closing, "`")
             end = max(end, self.text.find("`", opening.end()) + 1)
         return _String(at, end, end)
 
-    def _joined(self, at: int, depth: int) -> int | None:
-        """After a string: the end of what is glued to it, or of the string that + joins to it."""
-        if glued := _GLUED_RE.match(self.text, at):
+    def _joined(self, at: int, quote: int, depth: int, open_marks: int) -> int | None:
+        """After a string: the end of what is glued to it, or of the string that + or nothing joins to it.
+
+        A quote of the same kind with other backslashes, or one left open before the label, closes a string
+        that the label stands in. Only a double quote is escaped in JSON, so other kinds differ in depth.
+        """
+        if glued := GLUED_RE.match(self.text, at):
             return glued.end()
-        joined = _JOINED_RE.match(self.text, at)
-        string = self._string(joined.end()) if joined else None
-        return string.end if string and string.depth == depth else None
+        joined = JOINED_RE.match(self.text, at)
+        string = self._string(joined.end() if joined else at)
+        if string is None or string.quote is None:
+            return None
+        if string.depth != depth and (ord(string.quote) == quote or (string.depth and depth)):
+            return None
+        if joined is None and (string.long or open_marks & _form(string.quote, string.depth)):
+            return None
+        return string.end
 
     def _list_start(self, at: int) -> int | None:
         """Past the brackets, spaces and comments before a list's first item."""
         start = at
-        if gap := _LIST_START_RE.match(self.text, at):
+        if gap := LIST_START_RE.match(self.text, at):
             start = gap.end()
-        if comment := _COMMENT_RE.match(self.text, start):
-            start = comment.end() if comment.group()[1:2] == "*" else self._next(_ANY_LINE_END_RE, start)
+        if comment := COMMENT_RE.match(self.text, start):
+            start = comment.end() if comment.group()[1:2] == "*" else self._next(ANY_LINE_END_RE, start)
         return start if start > at else None
 
     def _list_line(self, at: int) -> int | None:
-        line = _LIST_LINE_RE.match(self.text, at)
-        return self._next(_LINE_END_RE, line.end()) if line else None
+        line = LIST_LINE_RE.match(self.text, at)
+        return self._next(LINE_END_RE, line.end()) if line else None
 
     def _bracketed(self, at: int) -> int | None:
         """The end of a list, a pair, or one long string written over several lines; its first item is a string."""
         if self.text[at:at + 1] not in ("(", "["):
             return None
-        first = _OPENING_RE.match(self.text, self._follow(self._list_start, at))
+        first = OPENING_RE.match(self.text, self._follow(self._list_start, at))
         if first is None:
             return None
         end, closed = self._closing(at + 1, template=False, depth=first.group().count("\\"))
-        return end if closed else min(end, self._follow(self._list_line, self._next(_LINE_END_RE, at)))
+        return end if closed else min(end, self._follow(self._list_line, self._next(LINE_END_RE, at)))
 
     def _block_line(self, at: int, lead: int, depth: int) -> int | None:
-        next_line, line_end = _BLOCK_LINES[depth]
+        next_line, line_end = BLOCK_LINES[depth]
         line = next_line.match(self.text, at)
         return self._next(line_end, line.end()) if line and len(line.group("lead")) > lead else None
 
     def _block_lead(self, end: int, depth: int) -> int:
         """How far in the name stands on the line that ends at ``end``; its block's lines stand further in."""
-        key = ("block lead", depth, end)
+        start = self._line_start(end, self._next(LINE_END_RE, end))
+        if depth:  # Only the last of the lines held in the JSON string, unless that string starts on it.
+            breaks = self._all("\\" * depth + "n")
+            if before := bisect_left(breaks, end - depth):
+                start = max(start, breaks[before - 1] + depth + 1)
+            if self._next(BLOCK_HOLDERS[depth], start) < end:
+                return 0
+        key = ("block lead", start)
         if key not in self._ends:
-            start = self._line_start(end, self._next(_LINE_END_RE, end))
-            if depth:  # Only the last of the lines held in the JSON string.
-                line_break = "\\" * depth + "n"
-                start = max(start, self.text.rfind(line_break, start, end) + len(line_break))
-            lead = _BLOCK_LEAD_RE.match(self.text, start, end)
-            holder = depth and re.search(rf"(?<!\\)\\{{0,{depth - 1}}}\"", self.text[start:end])
-            self._ends[key] = len(lead.group()) if lead and not holder else 0
+            self._ends[key] = BLOCK_LEAD_RE.match(self.text, start).end() - start
         return self._ends[key]
 
     def _block(self, at: int) -> int | None:
         """The end of a YAML block's last line."""
-        header = _BLOCK_RE.match(self.text, at)
+        header = BLOCK_RE.match(self.text, at)
         if header is None:
             return None
-        first_end = depth_end = self._next(_ANY_LINE_END_RE, header.end())
+        first_end = depth_end = self._next(ANY_LINE_END_RE, header.end())
         while self.text[depth_end:depth_end + 1] == "\\":
             depth_end += 1
         depth = depth_end - first_end
@@ -305,44 +282,68 @@ class _Reader:
 
     def is_written(self, at: int) -> bool:
         """Whether a string, or a bracket whose first item is one, starts at ``at``."""
-        return _OPENING_RE.match(self.text, at) is not None or self._bracketed(at) is not None
+        return OPENING_RE.match(self.text, at) is not None or self._bracketed(at) is not None
+
+    def _type_part(self, at: int) -> int | None:
+        if part := TYPE_PART_RE.match(self.text, at):
+            if part.group("bracket") is None:
+                return part.end()
+            end, closed = self._closing(part.end(), template=False)
+            return end if closed else None
+        string = self._string(at)
+        return string.end if string and QUOTED_TYPE_END_RE.match(self.text, string.end) else None
+
+    def _yaml_mark(self, at: int) -> int | None:
+        mark = YAML_MARK_RE.match(self.text, at)
+        return mark.end() if mark else None
+
+    def _before(self, label: int, at: int) -> tuple[int, int] | None:
+        """The type or YAML marks that start at ``at``: where they end, and where the value after them starts."""
+        if TYPE_START_RE.match(self.text, at):
+            end = self._follow(self._type_part, at)
+            equals = TYPE_END_RE.match(self.text, end) if end > at else None
+            if equals and self.is_written(equals.end()) and not self._ends_holder(label, equals.end()):
+                return end, equals.end()
+        if self.text[at:at + 1] in ("&", "!") and self.text[at - 1].isspace():
+            start = self._follow(self._yaml_mark, at)
+            if start > at and self.text[start] not in "&!":
+                return start, start
+        return None
 
     def _ends_holder(self, label: int, at: int) -> bool:
-        """Whether the quote at ``at``, straight after a =, closes the string that the label opens: "name: abc=" or
+        """Whether the quote at ``at``, after a =, closes the string that the label opens: "name: abc=" or
         "name: a=b", where b is no prefix. Three quotes before the label open a long string, which one doesn't close."""
-        holder = _HOLDER_RE.search(self.text, max(0, label - 9), label)
-        opening = _OPENING_RE.match(self.text, at)
+        holder = HOLDER_RE.search(self.text, max(0, label - 9), label)
+        opening = OPENING_RE.match(self.text, at)
         return bool(
-            holder and opening and self.text[at - 1] == "="
-            and _HOLDER_RE.search(opening.group()).group() == holder.group()
+            holder and opening and HOLDER_RE.search(opening.group()).group() == holder.group()
         )
 
     def value(self, label: int, at: int, *, after_colon: bool) -> LabelledValue | None:
         """The value that starts at ``at``, of the label that starts at ``label``."""
-        before = None
-        if after_colon:
-            before = _TYPE_RE.match(self.text, at)
-            if before is None or not self.is_written(before.end()) or self._ends_holder(label, before.end()):
-                before = _YAML_MARKS_RE.match(self.text, at)
-        place, at = (before.span("before"), before.end()) if before else (None, at)
-        unbroken = self._next(_UNBROKEN_END_RE, at)
+        place = None
+        if after_colon and (before := self._before(label, at)):
+            place, at = (at, before[0]), before[1]
+        unbroken = self._next(UNBROKEN_END_RE, at)
         string = self._string(at)
         if string:
-            end = self._follow(self._joined, string.end, string.depth)
+            end = string.end
+            if string.quote:
+                end = self._follow(self._joined, end, ord(string.quote), string.depth, self._open_marks(label))
             if self.text[at] in "\"'\\":
                 unbroken = end
         else:
-            end = self._bracketed(at) or self._block(at) or at
+            end = self._bracketed(at) or (after_colon and self._block(at)) or at
         if end > at:
             # After a prefix, a backtick or a bracket, words that follow with no space are part of the value.
-            end = unbroken if self._next(_WORD_RE, end) < unbroken else end
+            end = unbroken if self._next(WORD_RE, end) < unbroken else end
             if string and end == string.end and string.start > at:
                 return LabelledValue(string.start, string.text_end, "string", place)
             return LabelledValue(at, end, "parts", place)
         return self.words(at, place)
 
     def words(self, at: int, before: tuple[int, int] | None = None) -> LabelledValue | None:
-        end = self._next(_UNBROKEN_END_RE, at)
+        end = self._next(UNBROKEN_END_RE, at)
         return LabelledValue(at, end, "words", before) if end > at else None
 
     def ends_inline_code(self, label: int, at: int) -> bool:
@@ -353,11 +354,9 @@ class _Reader:
         """
         if self.text[at:at + 1] != "`":
             return False
-        if self._backticks is None:
-            self._backticks = [match.start() for match in re.finditer("`", self.text)]
-        line_end = self._next(_LINE_END_RE, label)
+        line_end = self._next(LINE_END_RE, label)
         start, name, end = (
-            bisect_left(self._backticks, place) for place in (self._line_start(label, line_end), label, line_end)
+            bisect_left(self._all("`"), place) for place in (self._line_start(label, line_end), label, line_end)
         )
         return (name - start) % 2 == 1 and start % 2 == 0 and (end - start) % 2 == 0
 
