@@ -18,7 +18,6 @@ import pytest
 from automation.continuation.sources.harvest import HarvestSource
 from infra import write_admission
 from infra.database import PooledConnection
-from infra.schema import SCHEMA_SQL
 from plans import delegation_harvest, mutations, plan_write, service
 from tests.plan_review_helpers import submit_review_evidence
 
@@ -34,9 +33,11 @@ def _connect(path) -> sqlite3.Connection:
 @pytest.fixture
 def store(tmp_path):
     path = tmp_path / "harvest.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
     db = _connect(path)
     db.execute("PRAGMA journal_mode=WAL")
-    db.executescript(SCHEMA_SQL)
     db.execute(
         "INSERT INTO projects (id,name,created_at,updated_at) "
         "VALUES ('project-1','Project','t','t')"

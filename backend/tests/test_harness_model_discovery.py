@@ -84,10 +84,11 @@ class _ControlProcess:
 @pytest.fixture
 def connections_db(tmp_path, monkeypatch):
     db_path = tmp_path / "connections.db"
+    from tests.schema_template import new_database
+
+    new_database(db_path)
     db = sqlite3.connect(db_path)
     db.row_factory = sqlite3.Row
-    from infra.schema import SCHEMA_SQL
-    db.executescript(SCHEMA_SQL)
     from connections import models
 
     def _get_db():
