@@ -41,6 +41,12 @@ export function saveErrorIsGeneric(error: unknown): boolean {
 	return !publication && refusalDetail(error) === null;
 }
 
+/** The failure as a toast, for a document that isn't on screen: another one may be, so it says which document it is about. */
+export function saveErrorToast(name: string, error: unknown): string {
+	if (saveErrorIsGeneric(error)) return `Couldn’t save ${name || 'a document'}. Your text is kept. Open it to try again.`;
+	return name ? `${name}: ${saveErrorMessage(error)}` : saveErrorMessage(error);
+}
+
 /**
  * The stable reason a save was refused (`detail.code`, or a live refusal's kind), or null when it names none.
  * A caller that must behave differently for one refusal keys on this, never on wording.

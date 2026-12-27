@@ -9,7 +9,7 @@ import {
 import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
 import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
-import { openedByAgent, openedByPerson } from '$lib/artifactVisitTabs';
+import { openedByAgent, openedByPerson, withoutClosing } from '$lib/artifactVisitTabs';
 import { loadPersisted, savePersisted } from '$lib/stores/artifactWorkspaceStorage';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
 import { closeLiveDocument, liveDocumentBindings } from '$lib/stores/liveDocuments';
@@ -28,6 +28,12 @@ const persisted = loadPersisted();
 
 export const threadWorkspaces = writable<Record<string, ThreadArtifactWorkspace>>(persisted.threads);
 export const splitWidth = writable<number | null>(persisted.splitWidth);
+
+/** A chat's workspace as a view draws it. Every view that lists, counts or shows its tabs reads it here. */
+export function shownWorkspace(all: Record<string, ThreadArtifactWorkspace>, threadId: string | null): ThreadArtifactWorkspace {
+	const workspace = threadId ? all[threadId] : undefined;
+	return workspace ? withoutClosing(workspace) : emptyWorkspace();
+}
 
 function persist(): void {
 	savePersisted({ threads: get(threadWorkspaces), splitWidth: get(splitWidth) });

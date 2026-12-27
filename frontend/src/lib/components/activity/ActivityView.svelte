@@ -7,7 +7,7 @@
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { activityOpenRequest } from '$lib/stores/activityOpen';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, mutateWorkspace, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, shownWorkspace, getActiveTab, hasChangedTab, mutateWorkspace, setActiveTab } from '$lib/stores/artifactWorkspace';
 	import { landOnChat } from '$lib/artifactVisitTabs';
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
@@ -110,7 +110,7 @@
 	const openItem = $derived([...tasks, ...notifications].find((item) => item.key === openKey) ?? null);
 	/** The chat the open item came from; its tabs are the ones the pane shows. */
 	const chat = $derived(openItem ? paneThread(openItem) : null);
-	const workspace = $derived((chat ? $threadWorkspaces[chat] : null) ?? emptyWorkspace());
+	const workspace = $derived(shownWorkspace($threadWorkspaces, chat));
 	const activeTab = $derived(getActiveTab(workspace));
 	// The phone's tab sheet only makes sense over open tabs, as in a thread: closing the last one closes it.
 	$effect(() => { if (workspace.tabs.length === 0) phoneTabsOpen = false; });

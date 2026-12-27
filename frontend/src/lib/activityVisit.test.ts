@@ -12,7 +12,7 @@ import { landOnChat } from './artifactVisitTabs';
 import { sendDocFeedback } from '$lib/api/docFeedback';
 import {
 	closeArtifactTab, mutateWorkspace, openAgentDocumentTab, openArtifactTab, openBrowserPane, openLinkLoadingTab,
-	resolveArtifactTab, setActiveSurface, setActiveTab, setLeafVisible, settleLinkLoadingTab, threadWorkspaces,
+	resolveArtifactTab, setActiveSurface, setActiveTab, setLeafVisible, settleLinkLoadingTab, shownWorkspace, threadWorkspaces,
 } from '$lib/stores/artifactWorkspace';
 import { patchDraft } from '$lib/stores/docSaveDrafts';
 import { clearDraft, existingDraft, flushDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
@@ -23,6 +23,8 @@ const LINK = { href: 'notes.md', projectId: 'project-1' };
 const doc = (id: string) => ({ artifactId: `art-${id}`, path: `/docs/${id}.md`, title: `${id}.md` });
 const ws = () => get(threadWorkspaces)[CHAT];
 const paths = () => (ws()?.tabs ?? []).map((tab) => tab.path);
+/** The tabs the chat's and Activity's views draw. */
+const shown = () => shownWorkspace(get(threadWorkspaces), CHAT).tabs.map((tab) => tab.path);
 const front = () => ws()?.tabs.find((tab) => tab.instanceId === ws().activeTabId);
 
 function open(id: string): string {
@@ -56,6 +58,58 @@ describe('a visit from Activity to a chat’s tabs', () => {
 		endActivityVisit();
 		await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md']));
 		expect(vi.mocked(sendDocFeedback).mock.calls).toEqual([['art-item']]);
+	});
+
+	describe('while what was typed is still being saved', () => {
+		let settle: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+		let target: Parameters<typeof seedDraft>[0];
+
+		beforeEach(() => {
+			writeContent.mockReturnValue(new Promise((resolve, reject) => { settle = { resolve, reject }; }));
+			open('mine');
+			startActivityVisit(CHAT);
+			target = { instanceId: open('item'), path: '/docs/item.md', name: 'item.md', artifactId: 'art-item', projectId: null, threadId: CHAT };
+			seedDraft(target, 'server text');
+			setDraftText(target, 'typed text');
+			expect(shown()).toEqual(['/docs/mine.md', '/docs/item.md']);
+		});
+		afterEach(() => clearDraft(target));
+
+		it('the chat never shows the tab, and it closes once the save is in', async () => {
+			endActivityVisit();
+			expect(shown()).toEqual(['/docs/mine.md']);
+			expect(paths()).toEqual(['/docs/mine.md', '/docs/item.md']);
+			settle.resolve({});
+			await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md']));
+		});
+
+		it('the next item in the same chat doesn’t show it either', async () => {
+			startActivityVisit(CHAT);
+			open('next');
+			expect(shown()).toEqual(['/docs/mine.md', '/docs/next.md']);
+			settle.resolve({});
+			await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md', '/docs/next.md']));
+		});
+
+		it('the tab shows, in front, once the save fails', async () => {
+			const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+			endActivityVisit();
+			expect(shown()).toEqual(['/docs/mine.md']);
+			await vi.waitFor(() => expect(writeContent).toHaveBeenCalled());
+			settle.reject(new Error('Failed to fetch'));
+			await vi.waitFor(() => expect(shown()).toEqual(['/docs/mine.md', '/docs/item.md']));
+			expect(front()?.path).toBe('/docs/item.md');
+			logged.mockRestore();
+		});
+
+		it('the tab shows again when the person opens it before the save is in', async () => {
+			endActivityVisit();
+			open('item');
+			expect(shown()).toEqual(['/docs/mine.md', '/docs/item.md']);
+			settle.resolve({});
+			await new Promise((resolve) => setTimeout(resolve));
+			expect(shown()).toEqual(['/docs/mine.md', '/docs/item.md']);
+		});
 	});
 
 	it('keeps typed text whose file is gone, though the person has read that: they moved on, they did not press close', async () => {

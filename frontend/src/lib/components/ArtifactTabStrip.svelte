@@ -74,7 +74,7 @@
 	});
 	let startHidden = $state(false);
 	let endHidden = $state(false);
-	/** The row's width. A cut name holds its tab at the cut's width, so it is told when the row changes and fits again. */
+	/** The row's width. A cut name holds its tab at the cut's width, so it is told when the row changes or a tab comes or goes, and fits again. */
 	let room = $state(0);
 
 	function refreshScrollEdges() {
@@ -192,7 +192,7 @@
 					onkeydown={(e) => onKeydown(e, i)}
 				>
 					{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: imageTabIds.has(key) }), 13, 1.8, 'tab-ico')}
-					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} refit={room} /></span>
+					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} refit={`${room}/${tabs.length}`} /></span>
 					{#if t.status === 'error'}
 						<span class="tab-err" title="Couldn’t load this document">!</span>
 					{:else if t.status === 'unavailable'}

@@ -273,7 +273,7 @@ describe('docSaveQueue', () => {
 			status: 'error',
 			error: moved,
 		});
-		expect(mocks.toastShow).toHaveBeenLastCalledWith(moved, 'error');
+		expect(mocks.toastShow).toHaveBeenLastCalledWith(`${doc.name}: ${moved}`, 'error', 8000);
 		clearDraft(doc);
 	});
 

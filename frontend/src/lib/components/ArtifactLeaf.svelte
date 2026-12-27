@@ -23,7 +23,7 @@
 	import { docSaveDrafts } from '$lib/stores/docSaveQueue';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import {
-		threadWorkspaces, emptyWorkspace, getActiveTab, isTabChanged, type ArtifactTab,
+		threadWorkspaces, shownWorkspace, getActiveTab, isTabChanged, type ArtifactTab,
 		setActiveTab, setActiveSurface, setLeafVisible, applyTabLoadSignal, consumeTabLanding, markTabSaved,
 	} from '$lib/stores/artifactWorkspace';
 	import {
@@ -37,7 +37,7 @@
 		threadId, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
 	}: ArtifactLeafProps = $props();
 
-	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
+	const workspace = $derived(shownWorkspace($threadWorkspaces, threadId));
 	const activeTab = $derived(getActiveTab(workspace));
 
 	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, threadId);

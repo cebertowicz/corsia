@@ -36,7 +36,13 @@ export function withoutVisit(ws: ThreadArtifactWorkspace): ThreadArtifactWorkspa
 	};
 }
 
-/** Ends the visit: the chat's view returns at once. Its marked tabs stay until each one's save is in. */
+/** What the views draw. A tab whose visit has ended only waits for its save, so it isn't shown; if the save fails, it is the chat's and shows. */
+export function withoutClosing(ws: ThreadArtifactWorkspace): ThreadArtifactWorkspace {
+	const tabs = ws.tabs.filter((tab) => !tab.visitId || tab.visitId === ws.visit?.id);
+	return tabs.length === ws.tabs.length ? ws : { ...ws, tabs };
+}
+
+/** Ends the visit: the chat's view returns at once. Its marked tabs stay, unseen (`withoutClosing`), until each one's save is in. */
 export function finishVisit(ws: ThreadArtifactWorkspace, id: string): ThreadArtifactWorkspace | null {
 	return ws.visit?.id === id ? { ...withoutVisit(ws), tabs: ws.tabs } : null;
 }

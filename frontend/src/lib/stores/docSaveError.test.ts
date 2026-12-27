@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GENERIC_SAVE_FAILURE, saveErrorCode, saveErrorIsGeneric, saveErrorMessage } from './docSaveError';
+import { GENERIC_SAVE_FAILURE, saveErrorCode, saveErrorIsGeneric, saveErrorMessage, saveErrorToast } from './docSaveError';
 import { LiveOperationError } from './documentFailures';
 
 const body = (detail: unknown, status = 409) => new Error(`${status} ${JSON.stringify({ detail })}`);
@@ -29,6 +29,17 @@ describe('whether a save failure has anything specific to say', () => {
 	it('agrees with what saveErrorMessage falls back to, for every case above', () => {
 		for (const [, error] of generic) expect(saveErrorMessage(error)).toBe(GENERIC_SAVE_FAILURE);
 		for (const [, error] of specific) expect(saveErrorMessage(error)).not.toBe(GENERIC_SAVE_FAILURE);
+	});
+});
+
+describe('a save failure said away from its document', () => {
+	it.each([
+		['the network', 'plan.md', new TypeError('Failed to fetch'), 'Couldn’t save plan.md. Your text is kept. Open it to try again.'],
+		['the network, for a document with no name', '', new TypeError('Failed to fetch'), 'Couldn’t save a document. Your text is kept. Open it to try again.'],
+		['a refusal with its own reason', 'plan.md', body('Couldn’t save because this document was deleted.', 404), 'plan.md: Couldn’t save because this document was deleted.'],
+		['a refusal with its own reason, for a document with no name', '', body('This document was deleted.', 404), 'This document was deleted.'],
+	])('names the document for %s', (_case, name, error, words) => {
+		expect(saveErrorToast(name, error)).toBe(words);
 	});
 });
 

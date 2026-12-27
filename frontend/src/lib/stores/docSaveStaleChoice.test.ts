@@ -218,10 +218,10 @@ describe('where a save error is said', () => {
 		}
 	});
 
-	it('toasts when the document is closed, so no bar is registered', async () => {
+	it('toasts which document it was, long enough to read over another one, when it is closed, so no bar is registered', async () => {
 		const doc = target();
 		await failOnce(doc, new Error('network failed'));
-		expect(mocks.toastShow).toHaveBeenCalledTimes(1);
+		expect(mocks.toastShow.mock.calls).toEqual([['Couldn’t save note.md. Your text is kept. Open it to try again.', 'error', 8000]]);
 		clearDraft(doc);
 	});
 
@@ -229,7 +229,7 @@ describe('where a save error is said', () => {
 		const doc = target();
 		docSaveBars.shown(draftKey(doc), bar({ width: 0, height: 0, right: 0, bottom: 0 }));
 		await failOnce(doc, staleRefusal());
-		expect(mocks.toastShow).toHaveBeenCalledWith('Couldn’t save note.md because it changed after you started editing. Open it to choose which text to keep.', 'error');
+		expect(mocks.toastShow).toHaveBeenCalledWith('Couldn’t save note.md because it changed after you started editing. Open it to choose which text to keep.', 'error', 8000);
 		expect(staleToast('')).toBe('Couldn’t save a document because it changed after you started editing. Open it to choose which text to keep.');
 		clearDraft(doc);
 	});

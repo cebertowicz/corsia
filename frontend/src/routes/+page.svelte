@@ -42,7 +42,7 @@
 	import { clearDocPickerTarget, docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { showArtifactThreadRequest } from '$lib/openArtifactInThread';
 	import { canvasCompact, artifactTabSheetOpen } from '$lib/stores/artifactCanvas';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveSurface } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, shownWorkspace, getActiveTab, hasChangedTab, setActiveSurface } from '$lib/stores/artifactWorkspace';
 	import { checkThreadRevisions, startDocumentRealtime } from '$lib/documentRealtime';
 	import { returnToPlanNode } from '$lib/planLeafReturn';
 	import { getTurnState, resetTurnState, restoreTurnState } from '$lib/ws/turnState';
@@ -243,9 +243,7 @@
 		activeView = 'activity';
 	}
 
-	const activeWorkspace = $derived(
-		$activeThreadId ? ($threadWorkspaces[$activeThreadId] ?? emptyWorkspace()) : emptyWorkspace()
-	);
+	const activeWorkspace = $derived(shownWorkspace($threadWorkspaces, $activeThreadId));
 
 	$effect(() => {
 		const tab = $canvasCompact ? getActiveTab(activeWorkspace) : null;
