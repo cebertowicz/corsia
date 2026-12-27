@@ -4,6 +4,8 @@ import sqlite3
 import time
 from contextlib import closing
 
+import pytest
+
 from tests.schema_template import new_database
 
 _NOW = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')"
@@ -19,8 +21,17 @@ def _contents(path):
     return schema, rows, pragmas
 
 
-def test_a_copied_database_is_the_one_the_script_builds(tmp_path, monkeypatch):
-    from infra import schema
+@pytest.mark.parametrize("can_clone", [True, False], ids=["clone", "plain-copy"])
+def test_a_copied_database_is_the_one_the_script_builds(tmp_path, monkeypatch, can_clone):
+    from infra import schema, sqlite_clone
+
+    refused = []
+    if not can_clone:
+        def refuse(_source, target):
+            refused.append(target.name)
+            raise sqlite_clone.CloneUnsupported("this volume cannot clone")
+
+        monkeypatch.setattr(sqlite_clone, "_clone_file", refuse)
 
     new_database(tmp_path / "builds-the-template.db")
     time.sleep(0.01)  # so a time carried over from the template would be older than ``before``
@@ -46,3 +57,4 @@ def test_a_copied_database_is_the_one_the_script_builds(tmp_path, monkeypatch):
     monkeypatch.setattr(schema, "SCHEMA_SQL", schema.SCHEMA_SQL + "\nCREATE TABLE added_later (id INTEGER);")
     new_database(tmp_path / "changed.db")
     assert "added_later" in _contents(tmp_path / "changed.db")[1]
+    assert refused == ([] if can_clone else ["builds-the-template.db", "copy.db", "changed.db"])

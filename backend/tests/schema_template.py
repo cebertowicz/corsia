@@ -2,18 +2,19 @@
 
 Running ``SCHEMA_SQL`` per test writes several times the finished database to disk,
 because each of its statements commits on its own. The script therefore runs once
-per process, and each test gets a copy: an APFS clone on macOS, which writes no
-data until a page changes, and an ordinary copy elsewhere. Seeds are not part of
-the template: each fixture still runs its own, so a test's patches reach them.
+per process, and each test gets a copy: a clone where the file system can make
+one, which writes no data until a page changes, and an ordinary copy elsewhere.
+Seeds are not part of the template: each fixture still runs its own, so a test's
+patches reach them. The clone is ``infra.sqlite_clone._clone_file``, so it is
+owner-only (0600), and a test that patches that function changes how every
+database it makes afterwards is copied.
 """
 
 from __future__ import annotations
 
 import atexit
-import ctypes
 import errno
 import hashlib
-import os
 import shutil
 import sqlite3
 import tempfile
@@ -21,7 +22,6 @@ from contextlib import closing
 from pathlib import Path
 
 _templates: dict[str, Path] = {}  # by script hash, so a changed SCHEMA_SQL is rebuilt
-_clonefile = getattr(ctypes.CDLL(None, use_errno=True), "clonefile", None)  # macOS only
 
 
 def new_database(path: Path) -> None:
@@ -59,12 +59,11 @@ def _template(script: str) -> Path:
 
 
 def _copy(source: Path, target: Path) -> None:
+    from infra.sqlite_clone import CloneUnsupported, _clone_file
+
     if target.exists():
         raise FileExistsError(errno.EEXIST, "the test database already exists", str(target))
-    if _clonefile is not None:
-        if _clonefile(os.fsencode(source), os.fsencode(target), 0) == 0:
-            return
-        error = ctypes.get_errno()
-        if error not in (errno.ENOTSUP, errno.EXDEV):  # a volume that cannot clone
-            raise OSError(error, os.strerror(error), str(target))
-    shutil.copyfile(source, target)
+    try:
+        _clone_file(source, target)
+    except CloneUnsupported:
+        shutil.copyfile(source, target)
