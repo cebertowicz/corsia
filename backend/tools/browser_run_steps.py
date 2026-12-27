@@ -164,11 +164,11 @@ class BrowserRunStepsTool(Tool):
                 message = result.removeprefix("Error: ")
                 if (step["action"] != "wait_for" or "selector" not in step or
                     message.startswith(_GUARD_REFUSALS) or
-                    not (result.startswith("Error:") or result == browser_cli.WAIT_TIMED_OUT) or
+                    not (result.startswith("Error:") or result.startswith(browser_cli.WAIT_TIMED_OUT)) or
                     time.monotonic() >= deadline):
                     break
                 await asyncio.sleep(_RETRY_PAUSE_S)
-            if result == browser_cli.WAIT_TIMED_OUT:
+            if result.startswith(browser_cli.WAIT_TIMED_OUT):  # a note may follow it
                 result = "Error: wait timed out"
             if result.startswith("Error:"):
                 message = result.removeprefix("Error: ")
