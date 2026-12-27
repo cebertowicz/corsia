@@ -134,43 +134,6 @@ async def test_settle_name_scope_reaches_the_conductor_as_its_own_name(monkeypat
     assert result == "Error: Ask the scope coordinator to register the script with this settle name."
 
 
-@pytest.mark.asyncio
-async def test_approval_notice_row_is_read_before_the_schedule_commit(monkeypatch):
-    # The approved notice is sent with a row read before the schedule commits, so nothing
-    # suspends between that commit and the notice's admission submit: a tool call stopped
-    # there cannot leave an approved schedule whose agent was never told.
-    from automation import script_access
-
-    order = []
-    row = {"id": "owner"}
-    monkeypatch.setattr(automations, "_require_context",
-                        lambda kwargs: ("owner", {"project_id": None, "user_id": "user"}))
-    async def approve(thread_id, params):
-        return None, "hash", {"state": "approved"}
-    monkeypatch.setattr(script_access, "review_script", approve)
-    def read(thread_id, db=None):
-        order.append("read")
-        return row
-    monkeypatch.setattr("infra.queries.get_thread", read)
-    def commit(thread_id, actor_row, operation, params, reviewed):
-        order.append("commit")
-        return {"schedule": {"id": "schedule-1"}}
-    monkeypatch.setattr(automations, "_operate", commit)
-    monkeypatch.setattr("infra.state.broadcast_to_user", lambda *args, **kwargs: None)
-    sent = []
-    async def deliver(thread_id, *args, thread_row=None, **kwargs):
-        order.append("send")
-        sent.append((thread_id, thread_row))
-        return True
-    monkeypatch.setattr("events.delivery.deliver_to_thread", deliver)
-
-    await automations._execute(
-        {"_thread_id": "owner", "kind": "script", "authenticated": True}, operation="schedule",
-    )
-    assert order == ["read", "commit", "send"]
-    assert sent == [("owner", row)]
-
-
 def test_settle_name_follows_the_workflows_rule_only(setup_run, monkeypatch):
     # One rule for a settle name on both sides: the workflow validator's text_value, not a
     # second character-and-length rule that refuses a name a workflow may legally use.

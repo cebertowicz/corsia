@@ -89,6 +89,21 @@ def update_head_state(
         return True
 
 
+def claim_fired(external_id: str, head: str, marker: str, thread_id: str) -> tuple[bool, Any]:
+    """Read the owner chat's row, then claim ``marker`` for ``head``, on one pool job.
+
+    The wake hands the row to delivery, which then reads nothing itself, so
+    nothing suspends between this job returning and the wake's admission
+    submit: a cancellation cannot leave the marker recorded with no wake sent.
+    The read comes first so that a read that raises claims nothing. A chat
+    with no row gives ``None``; delivery reads again and refuses the wake.
+    """
+    from infra.queries import get_thread
+
+    thread_row = get_thread(thread_id)
+    return update_head_state(external_id, head, fired=marker), thread_row
+
+
 def record_review_hold(
     external_id: str, head: str, held: bool, now: datetime,
 ) -> dict[str, Any]:
