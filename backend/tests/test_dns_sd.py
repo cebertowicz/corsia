@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import socket
+import sys
 
 import pytest
 
@@ -107,6 +108,25 @@ def test_dns_sd_conflict_stays_unannounced_without_retry(monkeypatch):
     assert announcement.error == f"DNS-SD registration failed ({conflict})"
     assert len(library.register_calls) == 1
     assert loop.added == []
+
+
+def test_dns_sd_stays_unannounced_where_the_system_has_no_dns_sd(monkeypatch):
+    # The process loads, as on Linux, but exports none of the DNS-SD functions.
+    loop = _install_dns_seams(monkeypatch, object())
+    announcement = dns_sd.DNSServiceAnnouncement(47901)
+
+    assert announcement.start() is False
+    assert (announcement.announced_name, announcement.error) == (None, "AttributeError")
+    assert loop.added == []
+    announcement.stop()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the functions a Linux process really has")
+def test_dns_sd_stays_unannounced_in_a_real_linux_process():
+    announcement = dns_sd.DNSServiceAnnouncement(47901)
+
+    assert announcement.start() is False
+    assert announcement.announced_name is None
 
 
 def test_dns_sd_callback_failure_clears_the_announced_name(monkeypatch):

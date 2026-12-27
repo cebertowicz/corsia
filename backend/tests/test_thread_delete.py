@@ -12,17 +12,17 @@ _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from infra.schema import SCHEMA_SQL
+from tests.schema_template import new_database
 
 
 @pytest.fixture
 def delete_db(tmp_path, monkeypatch, use_database):
     from infra import database
 
+    new_database(tmp_path / "delete.db")
     use_database(tmp_path / "delete.db")
     conn = database.get_db()
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA_SQL)
     conn.commit()
 
     import api.thread_deletion as deletion_mod

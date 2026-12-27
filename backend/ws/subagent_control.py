@@ -9,6 +9,7 @@ from loguru import logger as default_logger
 from infra import state
 from infra.send_service import SendRejected
 from llm.resolution import ModelUnavailableError
+from subagents.cc_runtime_errors import CCStoppedBeforeWrite
 from ws.message_dispatch import _send_error, _send_input_accepted
 
 
@@ -68,6 +69,8 @@ async def _deliver_subagent_input(
         return None
     except SendRejected as exc:
         return exc.detail
+    except CCStoppedBeforeWrite:
+        return None  # Stop already settled the input and showed it cancelled.
     except Exception as exc:
         log.error(
             "{} subagent feed failed for {}: {}",

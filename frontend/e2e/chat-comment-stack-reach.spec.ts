@@ -93,7 +93,10 @@ for (const panes of ['open', 'closed', 'landscape'] as const) test(`every commen
 		// Wide with no pane open: the margin column holds a card for each comment.
 		await page.getByRole('button', { name: 'Toggle sidebar', exact: true }).click();
 		await page.getByRole('button', { name: 'Toggle panel', exact: true }).click();
-		await expect(page.locator('.chat-margin .chat-margin-card')).toHaveCount(NOTES.length);
+		const cards = page.locator('.chat-margin .chat-margin-card');
+		await expect(cards).toHaveCount(NOTES.length);
+		// A card is in the page before the column has placed it, and is hidden until then.
+		for (const note of NOTES) await expect(cards.filter({ hasText: note }), `the card for ${note} is drawn`).toBeVisible();
 		const text = await page.locator('.chat-margin').innerText();
 		reached = NOTES.filter((note) => text.includes(note));
 	}

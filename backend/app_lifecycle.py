@@ -113,7 +113,7 @@ async def lifespan(app: FastAPI):
         from llm.lifecycle import autostart_local_providers
         from tools.agent_shell_tools import start_prefetch
         from tools.mcp_runtime import start_connected_app_runtime
-        from host_access import browser_copy_sweep, browser_download, browser_orphan
+        from host_access import browser_copy_sweep, browser_download, browser_file_chooser, browser_orphan
         from host_access.processes import PROCESS_OWNER
 
         try:
@@ -122,8 +122,8 @@ async def lifespan(app: FastAPI):
             logger.warning(f"oMLX startup reconciliation failed: {exc}")
         try:
             await asyncio.to_thread(browser_orphan.close_dead_sessions, PROCESS_OWNER.browser_sessions().socket_dir)
-            await asyncio.to_thread(browser_copy_sweep.sweep)
-            await asyncio.to_thread(browser_download.sweep_abandoned)
+            for sweep in (browser_copy_sweep.sweep, browser_download.sweep_abandoned, browser_file_chooser.sweep_abandoned):
+                await asyncio.to_thread(sweep)
         except Exception:
             logger.warning("browser orphan cleanup failed; startup continues", exc_info=True)
         await remove_startup_leftovers()
