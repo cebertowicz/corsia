@@ -251,11 +251,13 @@ def test_a_waiter_that_times_out_leaves_the_queue_behind_it_intact(pooled, monke
         with ticket._lock:
             return [waiter.scope for waiter in ticket._waiters]
 
+    both_queued = threading.Event()
+
     def bound() -> float:
-        # Asked once a writer is queued: the first one's short wait starts only with the second behind it.
+        # Asked once a writer is queued, so it must not raise: that would strand the writer in the queue.
         if threading.current_thread().name == "patient":
             return 10.0
-        _wait_until(lambda: queued() == ["impatient", "patient"])
+        both_queued.wait(10)
         return 0.01
 
     monkeypatch.setattr(write_admission, "_wait_bound", bound)
@@ -277,12 +279,16 @@ def test_a_waiter_that_times_out_leaves_the_queue_behind_it_intact(pooled, monke
         impatient.start()
         _wait_until(lambda: queued() == ["impatient"])
         patient.start()
+        _wait_until(lambda: queued() == ["impatient", "patient"])
+        both_queued.set()
         impatient.join(timeout=10)
         assert queued() == ["patient"]
     finally:
+        both_queued.set()
         release.set()
-        holding.join(timeout=10)
-    patient.join(timeout=10)
+        for thread in (holding, impatient, patient):
+            if thread.ident is not None:
+                thread.join(timeout=10)
     assert "database is locked" in outcomes["impatient"]
     assert outcomes["patient"] == "written"
     assert _rows(holder) == ["patient"]
