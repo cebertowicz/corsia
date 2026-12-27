@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from core.fork_cc_context import CCForkContext
+from core.fork_tools import over_room_reply
 from core.fork_types import (
     ProviderForkRejected,
     WarmForkUnusable,
@@ -48,7 +50,9 @@ async def _stop_process(process) -> None:
 class _ToolBoundary:
     """One fork's in-flight tool owner; no queue, retry, or foreground Turn."""
 
-    def __init__(self, process, context, cancel_event, *, on_usage=None) -> None:
+    def __init__(
+        self, process, context, cancel_event, *, on_usage=None, shorten=lambda *_: None,
+    ) -> None:
         self.process, self.context, self.cancel_event = process, context, cancel_event
         self.changed = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -56,7 +60,7 @@ class _ToolBoundary:
         self.closed = self.truncated = False
         self.failure: str | None = None
         self.input_note = "input not sent"
-        self.on_usage = on_usage
+        self.on_usage, self.shorten = on_usage, shorten
         self.calls: dict[str, tuple[str | None, dict]] = {}
         self.claimed_tool_calls: set[str] = set()
 
@@ -133,8 +137,7 @@ class _ToolBoundary:
             if not self.context.fits:
                 await self._cutoff()
             try:
-                content = await operation()
-                fits = self.context.accept_tool_result(content)
+                content, fits = self.context.release_tool_result(await operation(), self.shorten)
             except Exception as error:
                 self.failure = f"Claude fork tool failed: {error}"
                 self.closed = True
@@ -219,11 +222,15 @@ async def _exchange(
 
 
 async def communicate_fork(
-    process, request, cancel_event, on_cold_input=None, *, on_tool_executor=None, spawned_at: float,
+    process, request, cancel_event, on_cold_input=None, *, kind, on_tool_executor=None,
+    spawned_at: float,
 ) -> CCForkOutput:
     """Capture buffered narrative on cutoff; explicit Stop still cancels the call."""
     context = CCForkContext(request.target, 0)
-    boundary = _ToolBoundary(process, context, cancel_event, on_usage=request.on_usage)
+    boundary = _ToolBoundary(
+        process, context, cancel_event, on_usage=request.on_usage,
+        shorten=partial(over_room_reply, kind, request),
+    )
     if on_tool_executor is not None:
         try:
             await on_tool_executor(boundary.execute)

@@ -312,7 +312,7 @@ async def test_a_stop_during_the_write_check_sends_no_input_to_the_ending_proces
     process, request, stop = Process(), await _admitted(claude.request), asyncio.Event()
     process.dies_at_once = False
     write.held = 1
-    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, stop, spawned_at=0.0))
+    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, stop, kind=CHECKPOINT_KIND, spawned_at=0.0))
     await write.reached()
     stop.set()
     await asyncio.wait_for(process.dying.wait(), 5)
@@ -387,7 +387,7 @@ async def _exit_during_the_write_check(claude, write, monkeypatch, stop):
     write.held = 1
     limit = fork_cc_io._PROCESS_EXIT_TIMEOUT
     monkeypatch.setattr(fork_cc_io, "_PROCESS_EXIT_TIMEOUT", 0.01)
-    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, stop, spawned_at=0.0))
+    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, stop, kind=CHECKPOINT_KIND, spawned_at=0.0))
     await write.reached()
     process._finish(1)
     await _settle()  # a limit started at the exit has run out by now
@@ -428,7 +428,7 @@ async def test_a_refusal_from_a_check_the_exit_limit_ran_out_on_is_still_raised(
     monkeypatch.setattr("core.fork_cc_cold.prepare_cold_payload", prepare)
     write.held, write.error = 1, AccountAdmissionError("account_login_unverified")
     monkeypatch.setattr(fork_cc_io, "_PROCESS_EXIT_TIMEOUT", 0.5)
-    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, asyncio.Event(), spawned_at=0.0))
+    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=0.0))
     await asyncio.sleep(0)
     process._finish(1)
     for _ in range(10):  # the exit is seen and its limit started, with no check running yet

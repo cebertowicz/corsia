@@ -6,6 +6,8 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+from loguru import logger
+
 from tools.catalog import normalize_tool_name
 
 
@@ -61,6 +63,31 @@ async def execute_fork_tool(kind, request, registry, cancel_event, name, argumen
         state._current_turn_identity.reset(turn_token)
         state._current_thread_id.reset(thread_token)
         log_tool_call(request, kind, name, arguments, outcome, result)
+
+
+def over_room_reply(kind, request, result: str, used: int, tokens: int) -> str | None:
+    """The short reply a Claude Code or Codex fork gets in place of ``result``, or None to send it.
+
+    It keeps free what the Native loop keeps free, the fork's own output allowance, so the
+    fork can still finish. The call's effect stands. A result no longer than the short reply is
+    sent as it is, because holding it back would free nothing.
+    """
+    from core.token_estimation import measure_request
+
+    excess = used + tokens - (request.target.context_window - request.max_output_tokens)
+    if excess <= 0:
+        return None
+    reply = kind.over_room_reply(result, excess)
+    short = measure_request({
+        "messages": [{"role": "tool", "content": [{"type": "text", "text": reply}]}],
+    }, target=request.target).tokens
+    if tokens <= short:
+        return None
+    logger.info(
+        "fork.result_held fork={} kind={} harness={} result_chars={} excess_tokens={}",
+        request.fork_id, kind.name, request.target.harness, len(result), excess,
+    )
+    return reply
 
 
 class ForkToolBoundary:
