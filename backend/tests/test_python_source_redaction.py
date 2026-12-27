@@ -402,7 +402,7 @@ def test_adversarial_sources_meet_the_falsification_property(source, secrets):
     _assert_falsification_property(source, safe)
 
 
-def test_a_marker_over_one_of_a_bracket_pair_still_checks_the_rest():
+def test_a_marker_over_one_of_a_bracket_pair_still_checks_the_rest(monkeypatch):
     # The marker covers the bracket after "headers", so the brackets no longer
     # pair up and Python 3.11 can't tokenize the output past the set.
     source = "\n".join([
@@ -421,9 +421,19 @@ def test_a_marker_over_one_of_a_bracket_pair_still_checks_the_rest():
     assert "answer.headers[" not in safe
     _assert_falsification_property(source, safe)
 
+    # A value the redaction missed: the scan of the source doesn't report it, so
+    # the output keeps it as (b) expects, and only (c)'s re-scan can find it.
     lines = safe.split("\n")
     lines[-2] = source.split("\n")[-2]
-    with pytest.raises(AssertionError):
+    planted = source.index("planted-value")
+    scan = credential_spans
+
+    def misses_the_planted_value(text, **options):
+        spans = scan(text, **options)
+        return [span for span in spans if text != source or not span[0] <= planted < span[1]]
+
+    monkeypatch.setitem(globals(), "credential_spans", misses_the_planted_value)
+    with pytest.raises(AssertionError, match=r"assert \d+ == 0"):
         _assert_falsification_property(source, "\n".join(lines))
 
 
