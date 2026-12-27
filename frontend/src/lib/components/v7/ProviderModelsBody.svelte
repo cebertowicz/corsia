@@ -76,7 +76,8 @@
 	// A registered endpoint, cloud API or CLI runs its own models: nothing loads, a model is on or off.
 	const isExternal = $derived(provider.server?.kind === 'external');
 	const isCorsiaOmlx = $derived(provider.name === 'omlx' && provider.server?.corsia_omlx === true); // CORSIA's managed oMLX only
-	const adminUrl = $derived(provider.name === 'omlx' ? omlxAdminUrl(provider.server?.mgmt_base ?? undefined) : undefined);
+	// CORSIA's own oMLX has no link: its settings page asks for a key the person isn't shown.
+	const adminUrl = $derived(provider.name === 'omlx' && !isCorsiaOmlx ? omlxAdminUrl(provider.server?.mgmt_base ?? undefined) : undefined);
 	const catalogOnly = $derived(provider.type === 'cloud' || isExternal || isHarness);
 	// A harness section names the switch, not picker delivery; the row warning says when the picker can't offer it.
 	const loadedLabel = $derived(isHarness ? 'Shown' : catalogOnly ? 'Active' : 'Loaded');
@@ -258,7 +259,6 @@
 		external={isExternal}
 		labelEditable={isHarness}
 		omlxAdminUrl={adminUrl}
-		corsiaOmlx={isCorsiaOmlx}
 		onChanged={_windowChanged}
 		onClose={() => detailsFor = null}
 	/>

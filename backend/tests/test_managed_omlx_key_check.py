@@ -119,3 +119,24 @@ def test_a_server_found_running_asks_for_its_key_when_it_is_not_replaced(
 
     assert asyncio.run(found_running()) == {"restarted": False, "reason": reason}
     assert _status_without_a_key() == 401
+
+
+def test_a_server_turned_off_but_still_running_asks_for_its_key_and_is_not_replaced(managed, omlx, monkeypatch):  # noqa: F811
+    from llm.managed_omlx_binary import MANAGED_INSTANCE_ID
+    from llm.providers import omlx_startup
+
+    sid = CFG["server_id"]
+    row = {"id": sid, "provider": "omlx", "kind": "managed", "source": "corsia",
+           "instance_id": MANAGED_INSTANCE_ID, "status": "disabled"}
+    omlx.skip = True
+    monkeypatch.setattr("llm.network_discovery.get_servers", lambda: [row])
+    monkeypatch.setattr(omlx_startup, "_reconcile_servers", lambda *_args: {sid: 4321})
+    monkeypatch.setattr(sup, "schedule_startup_upgrade", lambda _sid: pytest.fail("a server turned off was replaced"))
+
+    async def start_corsia() -> None:
+        task = await omlx_startup.adopt_and_upgrade(logging.getLogger("test"))
+        assert task is not None
+        await task
+
+    asyncio.run(start_corsia())
+    assert _status_without_a_key() == 401

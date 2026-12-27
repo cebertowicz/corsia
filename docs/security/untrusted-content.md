@@ -22,7 +22,7 @@ The email screen looks for five signs (`backend/core/injection_rules.py`):
 
 It reads the first 24,000 characters of the body and keeps its verdicts, never the mail, for 90 days (`backend/connections/mail/email_screen.py`). Attachments are not screened; the email tool's description tells the agent their content is untrusted like the body, but no markers are added.
 
-**How good is it?** No false-negative rate is published. The repository includes a synthetic test set (`backend/tests/fixtures/email_screen/v1.jsonl`) and a script that runs it through your own local model (`scripts/email_screen_eval.py`). The result depends on the model.
+**How good is it?** No false-negative rate is published. The repository includes a synthetic test set (`backend/tests/fixtures/email_screen/v1.jsonl`) and a script that runs it through your own local model (`scripts/email_screen_eval.py`). The script sends no key, so it needs an oMLX server that answers model requests without one. The result depends on the model.
 
 ## What isn't screened
 

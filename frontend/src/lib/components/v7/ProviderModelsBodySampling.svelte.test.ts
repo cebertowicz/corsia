@@ -46,9 +46,9 @@ async function openDetails(corsia_omlx: boolean) {
 }
 
 describe('where a local model’s sampling is set', () => {
-	it("says nothing on CORSIA's own server: its settings page asks for a key the person isn't shown", async () => {
+	it("says it without a link on CORSIA's own server: its settings page asks for a key the person isn't shown", async () => {
 		await openDetails(true);
-		expect(document.body.textContent).not.toContain('Sampling is set in oMLX');
+		expect(document.body.textContent).toContain('Sampling is set in oMLX.');
 		expect(document.querySelector('a[href*="/admin"]')).toBeNull();
 	});
 

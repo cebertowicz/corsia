@@ -38,7 +38,8 @@ Inputs (env vars, all optional unless noted):
   CORSIA_SEED_OMLX_ENDPOINT
       Base URL of a real, reachable local oMLX server (e.g.
       http://127.0.0.1:8000) to register as a synthetic, available network
-      server. Requires CORSIA_SEED_OMLX_MODEL_ID.
+      server. Requires CORSIA_SEED_OMLX_MODEL_ID. No key is seeded for it,
+      so the server must answer model requests without one.
 
   CORSIA_SEED_OMLX_MODEL_ID
       The oMLX provider_model_id to seed as available on
