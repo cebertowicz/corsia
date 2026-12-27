@@ -235,10 +235,10 @@ def test_a_download_that_stopped_holds_its_model_until_the_next_start(client, om
 
 def test_a_download_the_server_took_up_again_as_it_started_counts(client, omlx, monkeypatch):  # noqa: F811
     """oMLX rounds its uptime, so such a download can look a moment older than the server."""
-    from llm.providers import omlx_model_guard
+    from llm.providers import omlx_model_names
 
     now = time.time()
-    monkeypatch.setattr(omlx_model_guard, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(omlx_model_names, "time", SimpleNamespace(time=lambda: now))
     omlx.uptime = _UP
     omlx.downloads = [{"repo_id": "acme/text", "status": "failed", "started_at": now - _UP - 0.05}]
 
@@ -482,6 +482,24 @@ async def test_a_deleted_name_is_free_again_once_the_server_has_started(client, 
     assert (await _download("other/text"))[0] == 403
 
     omlx.uptime = -1.5  # less than the time since the delete, with the second that covers oMLX's rounding
+    assert await _download("other/text") is None
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_name_is_free_again_after_a_start_and_a_long_sleep(client, omlx, disk, monkeypatch):  # noqa: F811
+    """A monotonic clock stops while a Mac sleeps; the clock behind oMLX's uptime doesn't."""
+    from llm.providers import omlx_model_names
+
+    clock = SimpleNamespace(wall=1_000_000.0, awake=500.0)
+    monkeypatch.setattr(omlx_model_names, "time", SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.awake))
+    await _delete(omlx, disk)
+    clock.wall, clock.awake = clock.wall + 600, clock.awake + 600
+    omlx.uptime = 660.0  # the server has not started since the delete
+    assert (await _download("other/text"))[0] == 403
+
+    asleep = 8 * 3600
+    clock.wall, clock.awake = clock.wall + 60 + asleep, clock.awake + 60
+    omlx.uptime = 60.0 + asleep  # it started 10 minutes after the delete, then the Mac slept
     assert await _download("other/text") is None
 
 

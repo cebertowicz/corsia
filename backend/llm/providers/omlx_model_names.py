@@ -37,7 +37,7 @@ _SPLIT_PART = re.compile(r"-\d+-of-\d+$")
 # 0.8.9), and unrelated repositories often hold one of the same name.
 _HELPER_FILE = re.compile(r"mmproj|imatrix|^dflash-|^mtp-", re.IGNORECASE)
 
-# When a delete of each name was last sent, by server, on the monotonic clock.
+# When a delete of each name was last sent, by server, on the clock behind oMLX's uptime.
 _DELETED: dict[str, dict[str, float]] = {}
 
 UNREADABLE = "CORSIA couldn't check whether this model's name is already in use, so it wasn't downloaded. Try again."
@@ -147,7 +147,7 @@ async def shared_name(cfg: dict, name: str) -> dict[str, Any] | None:
 
 def note_delete(server_id: str, name: str) -> None:
     """Hold ``name`` back from agents' downloads until the server next starts. Call it before the delete is sent."""
-    _DELETED.setdefault(server_id, {})[name.casefold()] = time.monotonic()
+    _DELETED.setdefault(server_id, {})[name.casefold()] = time.time()
 
 
 async def read_public(client: httpx.AsyncClient, cfg: dict, url: str) -> dict:
@@ -158,12 +158,13 @@ async def read_public(client: httpx.AsyncClient, cfg: dict, url: str) -> dict:
     return payload
 
 
-async def uptime(client: httpx.AsyncClient, cfg: dict, api_base: str) -> float:
-    """Seconds since this server started, or up to a moment more: oMLX rounds it."""
+async def started_at(client: httpx.AsyncClient, cfg: dict, api_base: str) -> float:
+    """When this server started, or up to a moment before: oMLX rounds its uptime."""
+    asked = time.time()
     up = (await read_public(client, cfg, f"{api_base.removesuffix('/v1')}/api/status")).get("uptime_seconds")
     if not isinstance(up, (int, float)):
         raise NamesUnreadable("oMLX gave no uptime")
-    return up + 1.0
+    return asked - up - 1.0
 
 
 async def _deleted_since_start(cfg: dict, names: set[str]) -> str | None:
@@ -175,8 +176,8 @@ async def _deleted_since_start(cfg: dict, names: set[str]) -> str | None:
     if not api_base:
         raise NamesUnreadable("the server has no address")
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        up = await uptime(client, cfg, api_base)
-    return next((name for name, at in deleted.items() if time.monotonic() - at <= up), None)
+        started = await started_at(client, cfg, api_base)
+    return next((name for name, at in deleted.items() if at >= started), None)
 
 
 def under_way(task: dict) -> bool:

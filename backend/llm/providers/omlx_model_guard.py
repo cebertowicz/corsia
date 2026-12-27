@@ -8,14 +8,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from llm.providers.omlx_endpoints import _TIMEOUT, OmlxAdminError, OmlxSignInError, _api_base
-from llm.providers.omlx_model_names import NamesUnreadable, download_tasks, read_public, under_way, uptime
+from llm.providers.omlx_model_names import NamesUnreadable, download_tasks, read_public, started_at, under_way
 from llm.providers.omlx_public_auth import OmlxPublicAuthError
 from llm.providers.omlx_supervisor_config import is_managed_server
 
@@ -74,12 +73,6 @@ async def _downloads(cfg: dict) -> list[list[dict]]:
         return []
 
 
-async def _started_at(client: httpx.AsyncClient, cfg: dict, api_base: str) -> float:
-    """When this server started, or up to a moment before; it lists every model from disk as it starts."""
-    asked = time.time()
-    return asked - await uptime(client, cfg, api_base)
-
-
 def _lands_in(row: dict, repo_id: str) -> bool:
     """Whether ``repo_id`` downloads into this model's folder, wherever the download folder is."""
     home = f"/{repo_id}/".casefold()
@@ -125,7 +118,8 @@ async def person_only_model(cfg: dict, model_id: str) -> dict[str, Any] | None:
         # Before the list: oMLX rebuilds the list in the same step that ends a download.
         downloads = await _downloads(cfg)
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            started = await _started_at(client, cfg, api_base) if any(downloads) else 0.0
+            # oMLX lists every model from disk as it starts.
+            started = await started_at(client, cfg, api_base) if any(downloads) else 0.0
             rows = (await read_public(client, cfg, f"{api_base}/models/status")).get("models")
         if not isinstance(rows, list):
             return unreadable
