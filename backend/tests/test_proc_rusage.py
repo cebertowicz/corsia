@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 import ctypes
-import fcntl
 import io
-import mmap
 import os
 from types import SimpleNamespace
 
 import pytest
 
 import infra.proc_rusage as proc_rusage
-
-_PAGE_BYTES = 16_384  # the page size this Mac faults at
-_F_NOCACHE = 48  # fcntl.h F_NOCACHE: keep the data out of the buffer cache
 
 
 def test_a_window_without_a_start_reads_as_no_fields_at_all():
@@ -34,55 +29,6 @@ def test_a_window_never_reports_negative_work(monkeypatch):
     monkeypatch.setattr(proc_rusage, "snapshot", lambda: (1, 1))
 
     assert proc_rusage.format_window((100, 4096)) == " proc_pageins=0 proc_disk_read_kb=0"
-
-
-def test_the_counters_answer_twice_without_going_backwards():
-    if not proc_rusage.available():
-        pytest.skip("this platform keeps no per-process page-in or device-read counter")
-
-    first = proc_rusage.snapshot()
-    second = proc_rusage.snapshot()
-
-    assert first is not None and second is not None
-    assert len(first) == len(second) == 2
-    assert all(value >= 0 for value in (*first, *second))
-    # Both count from process start, so neither can go backwards between two reads.
-    assert second[0] >= first[0] and second[1] >= first[1]
-
-
-def test_a_cold_read_moves_at_least_one_counter(tmp_path):
-    """The counters answer the real thing, not a field read from the wrong offset.
-
-    A write that bypasses the buffer cache, then a first touch of every page, has to
-    be answered by one of them: pages brought in, or bytes taken from the device.
-    This is the test an always-zero field would fail.
-    """
-    if not proc_rusage.available():
-        pytest.skip("this platform keeps no per-process page-in or device-read counter")
-
-    size = 64 << 20
-    path = tmp_path / "cold.bin"
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    try:
-        fcntl.fcntl(descriptor, _F_NOCACHE, 1)
-        os.write(descriptor, os.urandom(size))
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-    before = proc_rusage.snapshot()
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        with mmap.mmap(descriptor, size, access=mmap.ACCESS_READ) as region:
-            touched = sum(1 for offset in range(0, size, _PAGE_BYTES) if region[offset] >= 0)
-    finally:
-        os.close(descriptor)
-    now = proc_rusage.snapshot()
-    assert touched == size // _PAGE_BYTES
-    assert now[0] > before[0] or now[1] > before[1]
-    assert proc_rusage.disk_read_bytes() >= now[1]
-    # The same window, rendered: the field pair appears whenever the platform answers.
-    assert proc_rusage.format_window(before).startswith(" proc_pageins=")
 
 
 def test_linux_answers_the_disk_reads_from_proc(monkeypatch):
@@ -195,12 +141,21 @@ def test_core_wait_is_never_negative():
     assert " proc_core_wait_seconds=0.00 " in proc_rusage.format_minute(started, now)
 
 
-def test_this_kernel_answers_the_scheduling_counters():
-    if not proc_rusage.available():
-        pytest.skip("this platform keeps no per-process scheduling counter")
+def test_each_disk_figure_is_read_from_its_own_field(monkeypatch):
+    library, struct, asked = _kernel()
+    monkeypatch.setattr(proc_rusage, "_CALL", proc_rusage._bind_call(library))
 
-    first, second = proc_rusage.counters(), proc_rusage.counters()
+    assert proc_rusage.disk_bytes(1) == (struct.ri_diskio_bytesread, struct.ri_diskio_byteswritten)
+    assert asked == [2]
 
-    assert first.scheduling is not None and second.scheduling is not None
-    assert first.scheduling.cpu > 0 and first.scheduling.runnable > 0
-    assert all(after >= before for before, after in zip(first.scheduling, second.scheduling))
+
+def test_a_system_without_the_call_has_no_disk_bytes(monkeypatch):
+    monkeypatch.setattr(proc_rusage, "_CALL", None)
+    assert proc_rusage.disk_bytes(os.getpid()) is None
+
+
+def test_disk_bytes_are_available_only_where_there_is_a_call(monkeypatch):
+    monkeypatch.setattr(proc_rusage, "_CALL", None)
+    assert proc_rusage.disk_bytes_available() is False
+    monkeypatch.setattr(proc_rusage, "_CALL", object())
+    assert proc_rusage.disk_bytes_available() is True

@@ -4,9 +4,9 @@ import { createMentionSelection, withTypedMentions } from './mentionSelection';
 const ids = (tags: ReturnType<typeof createMentionSelection>, text: string) => [...new Set(tags.occurrences(text).map(item => item.agent_id))];
 
 describe('typed names', () => {
-	const roster = [{ id: 'int', name: 'Integration' }, { id: 'sub', name: 'Agent Substrate' }, { id: 'eco', name: 'Ecosystem' }, { id: 'agent', name: 'Agent' }];
+	const roster = [{ id: 'int', name: 'Integration' }, { id: 'sub', name: 'Agent Schedules' }, { id: 'eco', name: 'Ecosystem' }, { id: 'agent', name: 'Agent' }];
 	it('tags every typed @name that names one agent, longest name first', () => {
-		const text = 'Please look. @Integration @Agent Substrate @Ecosystem';
+		const text = 'Please look. @Integration @Agent Schedules @Ecosystem';
 		expect(withTypedMentions(text, roster, [])).toEqual([
 			{ agent_id: 'int', start: 13, end: 25 }, { agent_id: 'sub', start: 26, end: 42 }, { agent_id: 'eco', start: 43, end: 53 },
 		]);
@@ -24,8 +24,8 @@ describe('typed names', () => {
 	});
 	it('keeps picked occurrences and lets a longer visible name replace a picked shorter one', () => {
 		const picked = [{ agent_id: 'sub', start: 0, end: 16 }];
-		expect(withTypedMentions('@Agent Substrate', roster, picked)).toEqual(picked);
-		expect(withTypedMentions('@Agent Substrate', roster, [{ agent_id: 'agent', start: 0, end: 6 }])).toEqual(picked);
+		expect(withTypedMentions('@Agent Schedules', roster, picked)).toEqual(picked);
+		expect(withTypedMentions('@Agent Schedules', roster, [{ agent_id: 'agent', start: 0, end: 6 }])).toEqual(picked);
 		const twins = [{ id: 'a', name: 'Twin' }, { id: 'b', name: 'Twin' }];
 		expect(withTypedMentions('@Twin', twins, [])).toEqual([]);
 		expect(withTypedMentions('@Twin', twins, [{ agent_id: 'b', start: 0, end: 5 }])).toEqual([{ agent_id: 'b', start: 0, end: 5 }]);

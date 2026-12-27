@@ -36,7 +36,7 @@ from journey_fixtures import (  # noqa: F401 — `journeys` is used as a fixture
 )
 from tests.contract.matrix_runner import TurnDriver, assistant_texts, frame_types
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+pytestmark = pytest.mark.asyncio
 
 HELD = {"content": "HELD_UNTIL_RELEASED", "completion_gate": GATE,
         "finish_reason": "stop"}

@@ -80,14 +80,15 @@ def store_on(monkeypatch):
 
 
 @asynccontextmanager
-async def _chrome(tmp_path: Path, profile: Path, start: int):
+async def _chrome(tmp_path: Path, profile: Path, start: int, site_profile: str | None = None):
     installed = os.environ["CORSIA_NATIVE_CHROME_BINARY"] if NATIVE_JOB else browser_executables.SYSTEM_CHROME
     executable = str(Path(installed).resolve(strict=True))
     # As every start on a saved profile does (browser_session_launch.start_chrome). A tab Chrome reopens gives a clear no
     # answer until Chrome loads it, which on a busy machine takes longer than the clear waits.
     browser_launch.forget_open_pages(str(profile))
     chrome = await browser_chrome.ChromeProcess.launch(
-        executable, profile=str(profile), headless=True, ua=None, record=(tmp_path, f"session{start:06d}"))
+        executable, profile=str(profile), headless=True, ua=None, record=(tmp_path, f"session{start:06d}"),
+        site_profile=site_profile)
     try:
         async with browser_cdp.CdpClient(chrome.endpoint, max_size=64 * 2**20) as browser:
             yield chrome, browser

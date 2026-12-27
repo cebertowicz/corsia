@@ -197,7 +197,8 @@ async def test_a_grant_ending_clears_the_fallback_browser_and_leaves_the_saved_p
     records.end(saved, "https://example.com")
     cleared = []
 
-    async def clear(endpoint, site):
+    async def clear(endpoint, site, *, ask_chrome):
+        assert ask_chrome
         with pytest.raises(cleanup.BrowserSessionError):
             cleanup.require_unfenced(runtime)
         cleared.append((endpoint, site))

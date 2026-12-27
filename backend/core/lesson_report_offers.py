@@ -23,7 +23,7 @@ from typing import Any
 
 from core.lesson_report_sql import json_row_chunk_lists, json_row_chunks, json_text_chunks
 
-#: Owners are read in groups of this many, which is also SQLite's bound-parameter limit per statement.
+#: Owners are read in groups of this many, so Python holds only one group's manifest texts at a time.
 OWNER_CHUNK = 499
 CHUNK_ROWS = 100_000
 PAGE_SIZE = 20

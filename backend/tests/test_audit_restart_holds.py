@@ -366,3 +366,16 @@ async def test_tool_execute_returns_per_kind_rows(db):
     assert result["scope"] == "caller_user_and_project"
     assert {row["kind"]: row["checkpoints"] for row in result["rows"]} == {
         "persistent_agent": 1, "temporary_worker": 0, "other_chat": 1}
+
+
+@pytest.mark.parametrize("metric,call_again", [
+    ("restart_holds", True), ("usage_by_kind", True), ("agent_hours", True), ("agent_day_levels", True),
+    ("cache_gaps", False),
+])
+def test_a_timeout_gives_the_same_advice_as_the_tool_text(metric, call_again):
+    """The tool text says which reads can be called again as they are; the refusal must agree."""
+    from infra.audit_reads import _timeout_error
+
+    detail = _timeout_error(metric, "2026-09-20T00:00:00Z").detail
+    assert "narrow the window" in detail
+    assert ("in a few minutes" in detail) is call_again

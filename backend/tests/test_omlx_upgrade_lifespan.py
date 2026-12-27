@@ -46,7 +46,7 @@ async def test_version_read_failure_keeps_all_adopted_watches_and_cloud_startup(
     monkeypatch.setattr(omlx_startup, "run_in_db", AsyncMock(side_effect=lambda fn, *args: fn(*args)))
     monkeypatch.setattr(network_discovery, "get_servers", lambda: [{"id": "seat"}, {"id": "other"}])
     monkeypatch.setattr(omlx_startup, "_reconcile_servers", lambda *_args: {"seat": 123, "other": 124})
-    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers: {"id": "seat"})
+    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers, **_kwargs: {"id": "seat"})
     watched = []
     monkeypatch.setattr(omlx_supervisor, "_life", {})
 

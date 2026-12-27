@@ -224,10 +224,10 @@ describe('Header title on the Measurement page', () => {
 	beforeEach(() => {
 		projects.set([project]);
 		uiScope.set({ id: 'prj-atlas', name: 'Atlas', color: '#d65a87' });
-		threads.set([lane('thread-1', 'Bugs'), lane('thread-2', 'Quality Gate')]);
+		threads.set([lane('thread-1', 'Bugs'), lane('thread-2', 'Quiet Garden')]);
 	});
 
-	it.each([['thread-1', 'Bugs'], ['thread-2', 'Quality Gate']])('names the project, not the %s thread the rail link was clicked from', (threadId, name) => {
+	it.each([['thread-1', 'Bugs'], ['thread-2', 'Quiet Garden']])('names the project, not the %s thread the rail link was clicked from', (threadId, name) => {
 		activeThreadId.set(threadId);
 		measurementScope.set({ project: 'prj-atlas', agent: null });
 		render('measurement');
@@ -255,7 +255,7 @@ describe('Header title on the Measurement page', () => {
 		activeThreadId.set('thread-1');
 		measurementScope.set({ project: 'prj-atlas', agent: 'thread-2' });
 		render('measurement');
-		expect(title()).toBe('Quality Gate');
+		expect(title()).toBe('Quiet Garden');
 		measurementScope.set({ project: 'all', agent: null });
 		flushSync();
 		expect(title()).toBe('All work');

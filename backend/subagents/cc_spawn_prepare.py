@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 from infra.database import write_transaction
 from infra.db_async import run_in_db, run_read
+from infra.local_only import names_ready_models
 from core.installed_context import persist_installed_delivery
 from llm.resolution import ExecutionTarget
 from subagents.cc_accept import _source_artifact
@@ -84,6 +85,7 @@ def _validate_target(request: CCSpawnRequest) -> str:
     return target.transport_model
 
 
+@names_ready_models
 def _register_lineage(
     request: CCSpawnRequest,
     *,

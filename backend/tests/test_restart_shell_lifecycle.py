@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -336,6 +337,64 @@ drain_and_wait restart 9999
     calls = trace.read_text().splitlines()
     assert sum("/api/system/drain/ready?" in call for call in calls) == 1
     assert sum("-X DELETE" in call for call in calls) == 1
+
+
+def test_drain_completes_when_the_path_has_no_working_python3(tmp_path: Path) -> None:
+    """A Mac without the developer tools has only a python3 that fails."""
+    trace = tmp_path / "curl.log"
+    ready_attempts = tmp_path / "ready-attempts"
+    ready_attempts.write_text("0")
+    broken_bin = tmp_path / "bin"
+    broken_bin.mkdir()
+    broken_python = broken_bin / "python3"
+    broken_python.write_text("#!/bin/sh\nexit 72\n")
+    broken_python.chmod(0o755)
+    result = _run_bash(
+        """
+warn() { printf 'warn %s\\n' "$*" >&2; }
+ok() { :; }
+BACKEND_PORT=9999
+CORSIA_TOKEN=unused
+CORSIA_DRAIN_MAX_WAIT=30
+unset CORSIA_RESTART_OPERATION_ID
+source scripts/corsia.d/runtime.sh
+sleep() { :; }
+curl() {
+    printf '%s\\n' "$*" >> "$CURL_TRACE"
+    case " $* " in
+        *" -X POST "*"/api/system/drain/ready?"*)
+            count=$(( $(cat "$READY_ATTEMPTS") + 1 ))
+            printf '%s' "$count" > "$READY_ATTEMPTS"
+            if [ "$count" -eq 1 ]; then
+                printf '%s\n409' '{"detail":"restart operation is not quiescent"}'
+                return 0
+            fi
+            printf '{"ok":true,"operation_id":"%s"}\n200' "$CORSIA_RESTART_OPERATION_ID"
+            ;;
+        *" -X POST "*"/api/system/drain?"*)
+            local request="$*" requested
+            requested="${request##*\\"operation_id\\":\\"}"
+            printf '{"ok":true,"operation_id":"%s"}\n200' "${requested%%\\"*}"
+            ;;
+        *" -X DELETE "*) return 0 ;;
+        *)
+            printf '{"active":true,"activeProcesses":0,"phase":"draining","operation_id":"%s"}' \
+                "$CORSIA_RESTART_OPERATION_ID"
+            ;;
+    esac
+}
+drain_and_wait restart 9999
+""",
+        env={
+            "CURL_TRACE": str(trace),
+            "PATH": f"{broken_bin}{os.pathsep}{os.environ['PATH']}",
+            "READY_ATTEMPTS": str(ready_attempts),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert ready_attempts.read_text() == "2"
+    assert "-X DELETE" not in trace.read_text()
 
 
 def test_drain_poll_accepts_the_real_operation_status_payload(

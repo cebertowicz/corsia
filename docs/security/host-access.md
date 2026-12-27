@@ -65,6 +65,7 @@ The **hard floor** applies under every lease (Operating system for the shell, CO
 
 - CORSIA's state folder, including its database, logs, key store, saved browser profile and vendor sign-ins; agents use scoped tools such as `audit_read` and thread history tools
 - The Safehouse binary and the generated sandbox profile, so a leased command can't rewrite its own confinement
+- The folder the shared browser keeps its connection files in; agents use the browser tools instead
 - The workspace's own Git history; agents use the workspace history and commit tools instead ([Agent sandbox](agent-sandbox.md#whats-refused))
 - Projects set to Local models only that the agent isn't in, for its shell and its file tools, except for the CORSIA agent while its own chat is Local only ([Agent sandbox](agent-sandbox.md#projects)). An ordinary project the agent is fenced from **can** be opened to its leased shell commands and file-tool calls, though not to another AI agent's command-line tool started under the lease
 
