@@ -11,7 +11,7 @@ from doceditor.live_text import clone
 
 async def open_lane(tmp_path, *, validate=None, write=None):
     from doceditor.live_lane import DocumentLane
-    from doceditor.document_save import write_atomic_plain
+    from doceditor.document_file_write import write_atomic_plain
 
     path = tmp_path / "document.md"
     if not path.exists():
