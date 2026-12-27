@@ -7,12 +7,11 @@ vi.mock('$lib/api/docOwnership', async (original) => ({ ...(await original<typeo
 import type { DocOwnership } from '$lib/api/docOwnership';
 
 const agent = (id: string, name: string, status = 'ready', responsibility = '') => ({ id, name, status, responsibility });
-const SHARED = 'Giving it to an agent would hide it from the other people who use CORSIA here.';
 function ownership(patch: Partial<DocOwnership> = {}): DocOwnership {
 	return {
 		owner: { kind: 'agent', id: 'a1', name: 'Release planning', label: 'Release planning' },
 		supervisor: { id: 'a2', name: 'Research coordinator', source: 'picked', status: 'ready' },
-		can_act: true, multi_person: false, multi_person_refusal: null, scope: 'project',
+		can_act: true, scope: 'project',
 		choices: [agent('a1', 'Release planning'), agent('a2', 'Research coordinator')],
 		...patch,
 	};
@@ -38,7 +37,7 @@ describe('DocOwnerControl', () => {
 		expect(items().map((button) => button.getAttribute('aria-label'))).toEqual(['Owner: Release planning', 'Supervisor: Research coordinator']);
 		expect(host!.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe('Owner and supervisor');
 	});
-	it('opens a picker for the owner only, offering You on a one-person CORSIA', async () => {
+	it('opens a picker for the owner only, offering You and the agents', async () => {
 		await render(ownership());
 		item('owner').click(); await settle();
 		expect(picker()!.dataset.role).toBe('owner');
@@ -60,19 +59,11 @@ describe('DocOwnerControl', () => {
 		expect(document.body.querySelectorAll('.role-picker')).toHaveLength(1);
 		expect(picker()!.dataset.role).toBe('supervisor');
 	});
-	it('offers You when more than one person uses this CORSIA', async () => {
-		await render(ownership({ multi_person: true }));
+	it('offers every agent for a document the person owns, with no note', async () => {
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' } }));
 		item('owner').click(); await settle();
-		expect(options()).toContain('You');
-	});
-	it('offers only You for a shared owner while preserving supervisor choices', async () => {
-		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, multi_person: true, multi_person_refusal: SHARED }));
-		item('owner').click(); await settle();
-		expect(options()).toEqual(['You']);
-		expect(picker()!.textContent).toContain(SHARED);
-		item('supervisor').click(); await settle();
-		expect(options()).toEqual(['Release planning', 'Research coordinator']);
-		expect(picker()!.textContent).not.toContain(SHARED);
+		expect(options()).toEqual(['You', 'Release planning', 'Research coordinator']);
+		expect(picker()!.querySelector('.note')).toBeNull();
 	});
 	it('offers only You and the agents who may own a document agents follow as instructions, and every agent as supervisor', async () => {
 		await render(ownership({ owner_choices: ['a2'] }));
@@ -152,12 +143,13 @@ describe('DocOwnerControl', () => {
 		expect(changed).toHaveBeenCalledWith('doc', { supervisor: expect.any(String) });
 	});
 	it('shows the server’s refusal in the picker when it sent one', async () => {
-		changed.mockRejectedValue(new OwnershipChangeError(409, SHARED));
+		const REFUSED = 'Couldn’t find this document. Reload the page to see where it is.';
+		changed.mockRejectedValue(new OwnershipChangeError(404, REFUSED));
 		await render(ownership());
 		item('owner').click(); await settle();
 		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
 		item('owner').click(); await settle();
-		expect(picker()!.textContent).toContain(SHARED);
+		expect(picker()!.textContent).toContain(REFUSED);
 	});
 	it('offers what the refusal says may be picked now, keeping its sentence', async () => {
 		const ONLY_YOU = 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';

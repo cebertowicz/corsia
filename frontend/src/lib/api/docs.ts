@@ -13,9 +13,9 @@ export { COMMENT_POST_TIMEOUT_MS, fetchWithTimeout, PostTimeoutError } from './b
 export type { ArtifactRow, DocContent, DocRevision } from './docTypes';
 export type { Acknowledger, CommentFeedback, CommentList, ImageRegion, ServerComment } from './docCommentTypes';
 
-/** A refused request. Its message stays "<status> <body>"; `kind` is the server's stable reason when it names one. */
+/** A refused request. Its message stays "<status> <body>"; `kind` is the server's stable reason and `reference` its log reference, when it gives them. */
 export class RequestRefused extends Error {
-	constructor(message: string, readonly kind: string | null) {
+	constructor(message: string, readonly kind: string | null, readonly reference?: string) {
 		super(message);
 	}
 }
@@ -23,12 +23,12 @@ export class RequestRefused extends Error {
 export async function ok(res: Response) {
 	if (!res.ok) {
 		const detail = await res.text().catch(() => '');
-		let parsed: unknown, kind: unknown, wellFormed = false;
-		try { ({ detail: parsed, kind } = JSON.parse(detail) ?? {}); wellFormed = true; } catch { /* Non-JSON failures keep the HTTP status below. */ }
+		let parsed: unknown, kind: unknown, reference: unknown, wellFormed = false;
+		try { ({ detail: parsed, kind, reference } = JSON.parse(detail) ?? {}); wellFormed = true; } catch { /* Non-JSON failures keep the HTTP status below. */ }
 		const refusal = docOpenFailure(parsed);
 		if (refusal) throw refusal;
 		// A JSON body stays whole so readers can parse it; only raw text (an HTML error page) is cut.
-		throw new RequestRefused(`${res.status} ${wellFormed ? detail : detail.slice(0, 200)}`, typeof kind === 'string' ? kind : null);
+		throw new RequestRefused(`${res.status} ${wellFormed ? detail : detail.slice(0, 200)}`, typeof kind === 'string' ? kind : null, typeof reference === 'string' ? reference : undefined);
 	}
 	return res.json();
 }

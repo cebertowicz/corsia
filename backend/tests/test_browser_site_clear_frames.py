@@ -1,5 +1,6 @@
 """A site clear closes the pages that hold one of the site's frames, and looks once more after its deletes."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -70,6 +71,7 @@ def chrome(monkeypatch):
     fake = FramedCdp()
     monkeypatch.setattr(browser_site_clear.browser_cdp, "CdpClient", lambda *_a, **_kw: fake)
     monkeypatch.setattr(browser_site_clear.browser_cdp, "BROWSER_CALL_TIMEOUT", 0.2)
+    monkeypatch.setattr(browser_site_clear, "DELETE_WAIT", 0)
     return fake
 
 
@@ -203,6 +205,44 @@ async def test_a_frame_is_read_before_the_page_around_it(chrome):
     no_answer(chrome, "shop")
     await browser_site_clear.clear("ws://test", SITE)
     assert not chrome.saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["", "Target.closeTarget"])
+async def test_the_deletes_start_no_sooner_than_the_wait_after_the_scripts_stopped(chrome, monkeypatch, busy):
+    """Time spent on closing pages counts toward the wait, time spent on stopping scripts and workers doesn't, and
+    Chrome's list is read after it."""
+    chrome.add("f", f"{SITE}/account", KEY)
+    clock, slept, listed, deleted = [100.0], [], [], []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        clock[0] += max(0, seconds)
+        await asyncio.sleep(0)
+    monkeypatch.setattr(browser_site_clear, "DELETE_WAIT", 1.0)
+    # Only this module's clock and sleep: the event loop uses the shared ones.
+    monkeypatch.setattr(browser_site_clear, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(browser_site_clear, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+
+    def spend(_params):
+        clock[0] += 0.75
+    if busy:
+        chrome.before[busy] = spend
+
+    async def read_list(_cdp, _domain):
+        listed.append(clock[0])
+    monkeypatch.setattr(browser_site_clear, "_stored", read_list)
+    stopping = []
+    for name in ("_stop_scripts", "_end_shared_workers"):
+        async def stop(*args, step=getattr(browser_site_clear, name)):
+            await step(*args)
+            stopping.append(step)
+            clock[0] += 2
+        monkeypatch.setattr(browser_site_clear, name, stop)
+    chrome.before["Storage.clearDataForOrigin"] = lambda _params: deleted.append(clock[0])
+    await browser_site_clear.clear("ws://test", SITE, ask_chrome=True)
+    assert len(stopping) == 2  # so the stop ended at 104
+    assert listed == [105.0] and deleted[0] == 105.0 and slept[-1] == (0.25 if busy else 1.0)
 
 
 @pytest.mark.asyncio

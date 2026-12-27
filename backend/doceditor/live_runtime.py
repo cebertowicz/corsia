@@ -18,7 +18,7 @@ from doceditor.live_text_write import write_live_text
 from doceditor import live_events
 from doceditor.live_damage import DamageSave
 from doceditor.live_document import LiveDocument, file_hash
-from doceditor.live_admission import OpenRefused, falls_back_to_plain, open_refusal, store_refusal
+from doceditor.live_admission import OpenRefused, falls_back_to_plain, open_refusal, report_refused, store_refusal
 from doceditor.live_backpressure import PublicationGate
 from doceditor.live_lane import DocumentLane
 from doceditor.live_publisher import DocumentPublisher
@@ -178,14 +178,14 @@ class LiveDocuments:
             try:
                 owed = await asyncio.to_thread(LiveStore.probe_owed, path)
             except StoreRefused as error:
-                await _report_refused("startup", path, error)
+                await report_refused("startup", path, error)
                 continue
             if not owed:
                 continue
             try:
                 store = await asyncio.to_thread(LiveStore, path)
             except StoreRefused as error:
-                await _report_refused("startup", path, error)
+                await report_refused("startup", path, error)
                 continue
             if self._closed:
                 return
@@ -212,23 +212,19 @@ class LiveDocuments:
                 try:
                     existing.publisher.require_running()
                 except StoreRefused as error:
-                    refusal = await _report_refused("open", existing.live.store.path, error)
-                    raise refusal from error
+                    raise await report_refused("open", existing.live.store.path, error) from error
                 return existing
             # Artifact identifiers are opaque, so no caller can select a state path.
-            name = hashlib.sha256(artifact_id.encode("utf-8")).hexdigest() + ".sqlite"
-            state_path = self.root / name
+            state_path = self.root / (hashlib.sha256(artifact_id.encode("utf-8")).hexdigest() + ".sqlite")
             self._opening.add(state_path)
             try:
                 live = await LiveDocument.open(path, state_path)
             except StoreRefused as error:
                 # The store's bytes stay as they are: they may hold acknowledged typing.
-                refusal = await self._refused_open(path, state_path, error)
-                raise refusal from error
+                raise await self._refused_open(path, state_path, error) from error
             except BaseException:
                 self._release_opening(state_path)
                 raise
-            self.refused_stores.pop(path, None)
             try:
                 publisher = self._publisher(live.store)
             except BaseException:
@@ -253,11 +249,18 @@ class LiveDocuments:
                 entry = LiveEntry(live, lane, publisher, artifact_id, policy, owner)
                 from doceditor.live_comments import positions
                 await positions(entry, artifact_id, reload=True)
-            except BaseException:
+            except BaseException as error:
                 owner.closing = asyncio.create_task(self._finish_failed_open(owner, lane, live))
                 await asyncio.shield(owner.closing)
+                if isinstance(error, StoreRefused):
+                    # Loading can write too: a store that may still clear is refused as one that failed to open.
+                    if not falls_back_to_plain(store_refusal(error).kind):
+                        raise await self._record_refusal(path, state_path, error) from error
+                    self.refused_stores.pop(path, None)
                 raise
             self.documents[artifact_id] = entry
+            # Only now: until the document is live, an earlier refusal still keeps plain writes off its file.
+            self.refused_stores.pop(path, None)
             self._release_opening(state_path)
             # Every store object this document's work reads reports damage to one save owner.
             entry.damage = DamageSave(entry)
@@ -275,7 +278,10 @@ class LiveDocuments:
                 await publisher.close()
         finally:
             self._release_opening(state_path)
-        refusal = await _report_refused("open", state_path, error)
+        return await self._record_refusal(path, state_path, error)
+
+    async def _record_refusal(self, path: Path, state_path: Path, error: StoreRefused) -> OpenRefused:
+        refusal = await report_refused("open", state_path, error)
         self.refused_stores[path] = refusal.detail()
         return refusal
 
@@ -363,15 +369,6 @@ class LiveDocuments:
             await publisher.close()
         self.documents.clear()
         self.publishers.clear()
-
-
-async def _report_refused(phase: str, state_path: Path, error: StoreRefused) -> OpenRefused:
-    refusal = store_refusal(error)
-    log.error("Document store refused at %s (%s); bytes kept: %s: %s", phase, refusal.kind, state_path, error)
-    from infra.product_events import emit_product_event
-    await asyncio.to_thread(emit_product_event, "documents", refusal.kind,
-                            properties={"phase": phase, "store": state_path.name, "reason": str(error)})
-    return refusal
 
 
 _manager: LiveDocuments | None = None
