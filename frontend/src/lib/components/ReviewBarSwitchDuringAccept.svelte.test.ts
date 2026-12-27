@@ -25,10 +25,12 @@ const read = (hold: string, name: string, raisedAt = '2026-10-10T10:00:00'): Rev
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
+let logged: ReturnType<typeof vi.spyOn>;
 let accept: { answer: (accepted: number) => void; fail: () => void };
 const button = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === name) as HTMLButtonElement | undefined;
 const busy = () => host.querySelector('.review-bar')?.getAttribute('aria-busy');
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+const status = () => host.querySelector('.rb-status')?.textContent ?? '';
 const sent = () => api.answerReview.mock.calls.map(([id, verdict, , holds]) => `${id} ${verdict} ${holds}`);
 
 beforeEach(() => {
@@ -38,8 +40,9 @@ beforeEach(() => {
 	api.fetchReviewBar.mockReset().mockImplementation(async (id: string) => (id === 'doc-a' ? read('hold-a', 'Agent A') : read('hold-b', 'Agent B')));
 	api.answerReview.mockReset().mockResolvedValue({ verdict: 'approved', note: null, feedback_counts: counts });
 	submittedAnswers.set({});
+	logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
-afterEach(() => { if (component) unmount(component); component = null; host.remove(); });
+afterEach(() => { logged.mockRestore(); if (component) unmount(component); component = null; host.remove(); });
 
 async function approveA(onAnswered = vi.fn()) {
 	const props = $state({
@@ -123,6 +126,48 @@ describe('ReviewBar when another document is shown while Approve accepts', () =>
 		expect(api.fetchReviewBar.mock.calls.length).toBe(reads);
 	});
 
+	it('says on return that the accept failed, once, and logs it', async () => {
+		const { show } = await approveA();
+		await show('doc-b');
+		accept.fail();
+		await settled();
+		expect(logged).toHaveBeenCalledTimes(1);
+		await show('doc-a');
+		expect(status()).toContain('Couldn’t accept the suggestions. Try again.');
+		expect(button('Approve')?.disabled).toBe(false);
+		await show('doc-b');
+		await show('doc-a');
+		expect(status()).toBe('');
+	});
+
+	it.each([
+		['a dropped connection', new Error('network')],
+		['a refusal', new ReviewRefusal('ask_stale', 'replaced')],
+	])('says on return that the approval was not sent after %s, and logs it', async (_, error) => {
+		api.answerReview.mockRejectedValue(error);
+		const { show } = await approveA();
+		await show('doc-b');
+		accept.answer(2);
+		await vi.waitFor(() => expect(logged).toHaveBeenCalledTimes(1));
+		expect(status()).toBe('');
+		await show('doc-a');
+		expect(status()).toContain('Couldn’t send. Try again.');
+		expect(button('Approve')?.disabled).toBe(false);
+	});
+
+	it('says it at once when the person is already back', async () => {
+		let refuse!: (error: Error) => void;
+		api.answerReview.mockImplementation(() => new Promise((_, reject) => { refuse = reject; }));
+		const { show } = await approveA();
+		await show('doc-b');
+		accept.answer(2);
+		await vi.waitFor(() => expect(api.answerReview).toHaveBeenCalled());
+		await show('doc-a');
+		expect(status()).toBe('');
+		refuse(new Error('network'));
+		await vi.waitFor(() => expect(status()).toContain('Couldn’t send. Try again.'));
+	});
+
 	it('still shows the accept as running on return, then the receipt', async () => {
 		const { props, show } = await approveA();
 		await show('doc-b');
@@ -144,6 +189,60 @@ describe('ReviewBar when the same document stays shown while Approve accepts', (
 		accept.answer(2);
 		await vi.waitFor(() => expect(host.querySelector('.review-bar.receipt')).toBeTruthy());
 		expect(sent()).toEqual(['doc-a approved hold-a']);
+	});
+
+	const both = { ...read('hold-a', 'Agent A'), hold_ids: ['hold-old', 'hold-a'] };
+
+	it('approves what is left when an older ask ends while the accept runs', async () => {
+		api.fetchReviewBar.mockResolvedValue(both);
+		await approveA();
+		api.fetchReviewBar.mockResolvedValue(read('hold-a', 'Agent A'));
+		handlers.map.get('artifacts_changed')?.();
+		await vi.waitFor(() => expect(api.fetchReviewBar).toHaveBeenCalledTimes(2));
+		await settled();
+		accept.answer(2);
+		await vi.waitFor(() => expect(host.querySelector('.review-bar.receipt')).toBeTruthy());
+		expect(sent()).toEqual(['doc-a approved hold-a']);
+	});
+
+	it.each([
+		['older', read('hold-a', 'Agent A'), 'hold-a'],
+		['newer', read('hold-old', 'Agent A', '2026-10-10T09:00:00'), 'hold-old'],
+	])('offers Approve again, and says it was not sent, when the server knew first that the %s ask ended', async (_, left, hold) => {
+		api.fetchReviewBar.mockResolvedValue(both);
+		const { props } = await approveA();
+		api.fetchReviewBar.mockResolvedValue(left);
+		api.answerReview.mockRejectedValueOnce(new ReviewRefusal('ask_stale', 'replaced'));
+		props.pendingSuggestions = 0;
+		accept.answer(2);
+		await vi.waitFor(() => expect(status()).toContain('Couldn’t send. Try again.'));
+		expect(host.querySelector('.review-bar.stale')).toBeNull();
+		button('Approve')!.click();
+		await vi.waitFor(() => expect(host.querySelector('.review-bar.receipt')).toBeTruthy());
+		expect(sent()).toEqual(['doc-a approved hold-old,hold-a', `doc-a approved ${hold}`]);
+	});
+
+	it('keeps the ended notice while a reload still lists exactly the asks that were refused', async () => {
+		await approveA();
+		api.answerReview.mockRejectedValueOnce(new ReviewRefusal('ask_stale', 'replaced'));
+		accept.answer(2);
+		await vi.waitFor(() => expect(host.querySelector('.review-bar.stale')).toBeTruthy());
+		await settled();
+		expect(host.querySelector('.review-bar.stale')).toBeTruthy();
+	});
+
+	it('says on return that a send failed after the switch', async () => {
+		let refuse!: (error: Error) => void;
+		api.answerReview.mockImplementation(() => new Promise((_, reject) => { refuse = reject; }));
+		const { show } = await approveA();
+		accept.answer(2);
+		await vi.waitFor(() => expect(api.answerReview).toHaveBeenCalled());
+		await show('doc-b');
+		refuse(new Error('network'));
+		await vi.waitFor(() => expect(logged).toHaveBeenCalledTimes(1));
+		expect(status()).toBe('');
+		await show('doc-a');
+		expect(status()).toContain('Couldn’t send. Try again.');
 	});
 
 	it('names the ask it was pressed on when a newer one arrives, then offers the newer one', async () => {
