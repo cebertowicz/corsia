@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 from infra.cache_write_split import nonnegative_count
 from llm.list_prices import price_buckets
 from llm.own_key_prices import own_key_price
@@ -90,12 +88,7 @@ def calculate_cost(
     buckets = (
         "prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens",
     )
-    if any(
-        isinstance(usage.get(key), bool)
-        or not isinstance(usage.get(key), (int, float))
-        or not math.isfinite(usage[key]) or usage[key] < 0
-        for key in buckets
-    ):
+    if any(nonnegative_count(usage.get(key)) is None for key in buckets):
         return None
 
     price = own_key_price(model)
