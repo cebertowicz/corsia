@@ -95,7 +95,8 @@ def test_settlement_and_event_sets_read_the_partial_indexes(isolated_db, measure
         assert any(name in step for step in steps), steps
     assert not any("idx_plan_node_events_node" in step for step in steps), steps
     # The rework check seeks one task's send-backs, attempts and state; it never walks a whole table.
-    checks = [step for step in steps if step.split()[1] == "w"]
+    # SQLite 3.55 also prints one-word steps (LEFT, RIGHT), so a step may have no second word.
+    checks = [step for step in steps if step.split()[1:2] == ["w"]]
     assert len(checks) == 5 and all(step.startswith("SEARCH ") for step in checks), steps
     assert sum("idx_measurement_rejected_node (node_id=?)" in step for step in checks) == 2, steps
     assert not any(step.startswith(("SCAN plan_nodes", "SCAN plan_node_attempts")) for step in steps), steps
@@ -106,7 +107,7 @@ def test_the_send_back_count_starts_from_the_ranges_send_backs(isolated_db, meas
 
     _seed()
     steps = [str(row[-1]) for row in _scope_rows("EXPLAIN QUERY PLAN ", rejection_ctes, "SELECT * FROM rejection_periods")]
-    read = [step for step in steps if step.split()[1] in ("e", "n", "rp")]
+    read = [step for step in steps if step.split()[1:2] in (["e"], ["n"], ["rp"])]
     assert read[0].startswith("SEARCH e ") and "idx_measurement_rejections_time (created_at>? AND created_at<?)" in read[0], steps
     assert [step.split()[1] for step in read] == ["e", "n", "rp"], steps
 
