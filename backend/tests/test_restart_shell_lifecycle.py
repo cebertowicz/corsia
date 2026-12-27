@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
 
 import pytest
 
 from service_script_fixtures import (  # noqa: F401
+    REPO_ROOT,
     isolated_launch_agents_dir,
     run_bash as _run_bash,
 )
@@ -486,3 +491,245 @@ service_stop
     assert trace.read_text().splitlines() == [
         "bootout gui/501/com.corsia.prod bound=125",
     ]
+
+
+# The real lifecycle owner, drain wait, restart, stop and clean-up. Only the far
+# end of curl, launchd and the plist checks are stand-ins.
+_OWNED_LIFECYCLE = """
+warn() { printf 'warn %s\\n' "$*"; }
+ok() { :; }
+fail() { printf 'fail %s\\n' "$*"; }
+BACKEND_PORT=9999
+CORSIA_TOKEN=dummy
+FORCE=false
+CORSIA_DRAIN_MAX_WAIT=60
+source scripts/corsia.d/runtime.sh
+source scripts/corsia.d/service.sh
+sleep() { command sleep 0.1; }
+curl() {
+    local argument method=GET url="" body="" next=""
+    for argument in "$@"; do
+        case "$next" in method) method="$argument" ;; body) body="$argument" ;; esac
+        next=""
+        case "$argument" in
+            -X) next=method ;;
+            -d) next=body ;;
+            http://*) url="$argument" ;;
+        esac
+    done
+    if [ "$method" = POST ] && [ -n "$body" ] && [ ! -e "$OPERATION" ]; then
+        body="${body##*\\"operation_id\\":\\"}"
+        printf '%s' "${body%%\\"*}" > "$OPERATION"
+    fi
+    local operation_id
+    operation_id="$(cat "$OPERATION" 2>/dev/null)"
+    case "$method $url" in
+        "GET "*/api/health) return 0 ;;
+        "GET "*)
+            printf '{"active":true,"activeProcesses":%s,"status":"in_flight","operation_id":"%s"}' \\
+                "$ACTIVE" "$operation_id"
+            [ "$ACTIVE" = 0 ] || : > "$REACHED"
+            ;;
+        "POST "*)
+            printf '{"ok":true,"operation_id":"%s"}' "$operation_id"
+            case " $* " in *" --write-out "*) printf '\\n200' ;; esac
+            ;;
+        "DELETE "*) printf '%s\\n' "${url##*operation_id=}" >> "$DELETES" ;;
+    esac
+}
+require_owned_service_definition() { return 0; }
+service_installed() { return 0; }
+service_is_loaded() { return 0; }
+service_loaded_pid() { printf '4242\\n'; }
+backend_pids() { printf '4242\\n'; }
+render_service_plist() { printf 'new plist\\n'; }
+plutil() { return 0; }
+"""
+
+
+def _owned_lifecycle(tmp_path: Path, agents_dir: Path, body: str, *, active: int):
+    (agents_dir / "com.corsia.prod.plist").write_text("installed plist\n")
+    script = tmp_path / "owner.sh"
+    script.write_text(_OWNED_LIFECYCLE + body)
+    return subprocess.Popen(
+        ["/bin/bash", str(script)],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "PYTHON": sys.executable,
+            "BACKEND_LOG": str(tmp_path / "backend.log"),
+            "ACTIVE": str(active),
+            "OPERATION": str(tmp_path / "operation"),
+            "REACHED": str(tmp_path / "reached"),
+            "DELETES": str(tmp_path / "deletes"),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def _signal_when_reached(process, reached: Path, signum: int, *, group: bool) -> str:
+    deadline = time.monotonic() + 20
+    while not reached.exists():
+        assert process.poll() is None, process.communicate()[0]
+        assert time.monotonic() < deadline, "the lifecycle never reached the wait"
+        time.sleep(0.02)
+    # A terminal sends Ctrl-C and its own closing to the whole process group.
+    if group:
+        os.killpg(process.pid, signum)
+    else:
+        os.kill(process.pid, signum)
+    try:
+        output = process.communicate(timeout=20)[0]
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode in {-signum, 128 + signum}, output
+    return output
+
+
+def _released(tmp_path: Path) -> list[str]:
+    deletes = tmp_path / "deletes"
+    return deletes.read_text().splitlines() if deletes.exists() else []
+
+
+_SIGNALS = pytest.mark.parametrize(
+    ("signum", "group"),
+    [(signal.SIGINT, True), (signal.SIGTERM, False), (signal.SIGHUP, True)],
+    ids=["ctrl-c", "terminate", "terminal-closed"],
+)
+
+
+@_SIGNALS
+def test_signal_during_the_drain_wait_releases_the_exact_hold_once(
+    tmp_path: Path, isolated_launch_agents_dir: Path, signum: int, group: bool
+) -> None:
+    process = _owned_lifecycle(
+        tmp_path,
+        isolated_launch_agents_dir,
+        """
+bootout_service_and_wait() { printf 'unexpected bootout\\n'; }
+run_owned_restart_lifecycle service_restart
+""",
+        active=1,
+    )
+    output = _signal_when_reached(process, tmp_path / "reached", signum, group=group)
+
+    assert "unexpected bootout" not in output
+    assert _released(tmp_path) == [(tmp_path / "operation").read_text()]
+
+
+@_SIGNALS
+def test_signal_after_teardown_began_keeps_the_hold(
+    tmp_path: Path, isolated_launch_agents_dir: Path, signum: int, group: bool
+) -> None:
+    process = _owned_lifecycle(
+        tmp_path,
+        isolated_launch_agents_dir,
+        """
+launchctl_bootout_wait() { : > "$REACHED"; while :; do sleep 1; done; }
+run_owned_restart_lifecycle service_restart
+""",
+        active=0,
+    )
+    _signal_when_reached(process, tmp_path / "reached", signum, group=group)
+
+    assert (tmp_path / "operation").exists()
+    assert _released(tmp_path) == []
+
+
+def test_unconfirmed_restart_teardown_keeps_the_hold_through_the_clean_up(
+    tmp_path: Path, isolated_launch_agents_dir: Path
+) -> None:
+    process = _owned_lifecycle(
+        tmp_path,
+        isolated_launch_agents_dir,
+        """
+launchctl_bootout_wait() { return 124; }
+run_owned_restart_lifecycle service_restart
+""",
+        active=0,
+    )
+    output = process.communicate(timeout=20)[0]
+
+    assert process.returncode == 1, output
+    assert "ingress remains held" in output
+    assert _released(tmp_path) == []
+
+
+def test_unconfirmed_stop_teardown_releases_its_own_hold_once(
+    tmp_path: Path, isolated_launch_agents_dir: Path
+) -> None:
+    """No restart follows a stop, so nothing else would settle its operation."""
+    process = _owned_lifecycle(
+        tmp_path,
+        isolated_launch_agents_dir,
+        """
+launchctl_bootout_wait() { return 124; }
+service_stop
+""",
+        active=0,
+    )
+    output = process.communicate(timeout=20)[0]
+
+    assert process.returncode == 1, output
+    assert "stop failed (bounded bootout exit 2)" in output
+    assert _released(tmp_path) == [(tmp_path / "operation").read_text()]
+
+
+def test_unconfirmed_prepared_restart_teardown_keeps_the_hold(
+    tmp_path: Path, isolated_launch_agents_dir: Path
+) -> None:
+    process = _owned_lifecycle(
+        tmp_path,
+        isolated_launch_agents_dir,
+        f"""
+SELF_CHECKOUT={tmp_path}
+begin_legacy_settings_drain() {{ return 2; }}
+read_backend_start_iso() {{ echo before; }}
+backend_listener_state() {{ echo healthy; }}
+launchctl_bootout_wait() {{ return 124; }}
+run_owned_restart_lifecycle restart_prepared
+""",
+        active=0,
+    )
+    output = process.communicate(timeout=20)[0]
+
+    assert process.returncode == 1, output
+    assert "bootout did not complete" in output
+    assert (tmp_path / "operation").exists()
+    assert _released(tmp_path) == []
+
+
+def test_app_update_hands_its_begun_teardown_to_the_new_apps_script(tmp_path: Path) -> None:
+    script = tmp_path / "CORSIA.app/Contents/Resources/scripts/corsia"
+    script.parent.mkdir(parents=True)
+    script.write_text('#!/bin/bash\necho "$1 stopping=${_corsia_update_stopping:-}"\n')
+    script.chmod(0o755)
+    result = _run_bash(
+        """
+warn() { :; }
+ok() { :; }
+fail() { printf 'fail %s\\n' "$*"; }
+BACKEND_PORT=9999
+FORCE=false
+source scripts/corsia.d/runtime.sh
+source scripts/corsia.d/service.sh
+source scripts/corsia.d/app_mode.sh
+_corsia_app_bundle="$BUNDLE"
+require_owned_service_definition() { return 0; }
+service_is_loaded() { return 1; }
+require_no_unmanaged_backend() { return 0; }
+is_backend_running() { return 0; }
+app_mode_hold_update_lock() { return 0; }
+app_mode_update_binary() { return 0; }
+drain_and_wait() { return 0; }
+run_owned_restart_lifecycle app_mode_swap_staged_update "$BUNDLE.staged"
+""",
+        env={"BUNDLE": str(tmp_path / "CORSIA.app")},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "restart-prepared stopping=1"

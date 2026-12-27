@@ -328,7 +328,19 @@ cancel_drain_if_confirmed() {
 _corsia_manual_restart_cleanup() {
     local status="$1" operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
     trap - EXIT
-    if [ "$status" -ne 0 ] && [ -n "$operation_id" ]; then
+    if [ -z "$operation_id" ]; then
+        :
+    elif [ -z "${_corsia_update_stopping:-}" ]; then
+        # Teardown has not begun, so the running backend survives and nothing
+        # else will settle its hold. A signal that ends this shell inside the
+        # drain wait reaches here with the wait's DRAIN_FAILURE_ACTION=hold still
+        # set, and with status 0 for TERM and HUP, so neither may decide this.
+        DRAIN_FAILURE_ACTION=release cancel_drain_if_confirmed \
+            "$(current_drain_url)" "$operation_id" || :
+    elif [ "$status" -ne 0 ] && [ "$status" -lt 128 ] \
+        && [ "${_corsia_unconfirmed_bootout:-false}" != true ]; then
+        # A teardown that a signal cut short, or that was never confirmed, keeps
+        # the hold: the old backend may be dying, and startup settles it.
         cancel_drain_if_confirmed \
             "$(current_drain_url)" "$operation_id" || :
     fi
@@ -1419,7 +1431,9 @@ restart_prepared() {
             # No teardown happened, so the old build keeps serving and no
             # bounce is coming to settle the operation at startup. Release the
             # hold here or ingress stays frozen on the instance that survived.
-            [ "$drain_attempted" = false ] || cancel_failed_drain "$(current_drain_url)" || :
+            # An unconfirmed teardown keeps it: that instance may be dying.
+            [ "$drain_attempted" = false ] || [ "${_corsia_unconfirmed_bootout:-false}" = true ] \
+                || cancel_failed_drain "$(current_drain_url)" || :
             fail "Restart failed before confirmed teardown; the prior frontend remains active and the prepared build remains at $stage"
             ;;
     esac

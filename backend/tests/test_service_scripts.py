@@ -961,7 +961,10 @@ SERVICE_PLIST="${LAUNCHCTL_TRACE}.plist"
 printf 'old plist\\n' > "$SERVICE_PLIST"
 service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
-service_install() { printf 'new plist\\n' > "$SERVICE_PLIST"; }
+stage_service_definition() {
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
+}
 service_loaded_definition_matches() { return 1; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
@@ -986,9 +989,10 @@ def test_service_restart_marks_its_definition_refresh_as_internal(
     result = _run_bash(
         _SERVICE_RESTART_PREAMBLE
         + """
-service_install() {
+stage_service_definition() {
     printf 'install-mode=%s\\n' "${1:-direct}" >> "$LAUNCHCTL_TRACE"
-    printf 'new plist\\n' > "$SERVICE_PLIST"
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
 }
 launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
 service_restart
@@ -2208,12 +2212,16 @@ service_restart
     assert "does not own the backend listener" in result.stderr.lower()
 
 
-def test_service_restart_installs_definition_before_drain(tmp_path: Path) -> None:
+def test_service_restart_stages_definition_before_drain(tmp_path: Path) -> None:
     trace = tmp_path / "launchctl.log"
     result = _run_bash(
         _SERVICE_RESTART_PREAMBLE
         + """
-service_install() { printf 'install\\n' >> "$LAUNCHCTL_TRACE"; }
+stage_service_definition() {
+    printf 'stage\\n' >> "$LAUNCHCTL_TRACE"
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
+}
 drain_and_wait() { printf 'drain\\n' >> "$LAUNCHCTL_TRACE"; }
 launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
 service_restart
@@ -2223,7 +2231,7 @@ service_restart
 
     assert result.returncode == 0, result.stderr
     assert trace.read_text().splitlines() == [
-        "install",
+        "stage",
         "drain",
         "bootout gui/501/com.corsia.prod",
         f"bootstrap gui/501 {trace}.plist",
@@ -2991,7 +2999,7 @@ source scripts/corsia.d/service.sh
 launchctl_bootout_wait() { launchctl bootout "$1"; }
 require_owned_service_definition() { return 0; }
 service_installed() { return 0; }
-service_install() { return 0; }
+stage_service_definition() { return 0; }
 service_is_loaded() { return 0; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
@@ -3060,7 +3068,9 @@ service_is_loaded() { return 0; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
 is_backend_running() { return 0; }
-service_install() { return 0; }
+stage_service_definition() { return 0; }
+# The real one runs launchctl from Python, past the shell stand-in below.
+launchctl_bootout_wait() { return 1; }
 drain_and_wait() { printf 'drain\\n' >> "$DRAIN_TRACE"; return 1; }
 launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
 """
