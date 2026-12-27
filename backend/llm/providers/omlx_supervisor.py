@@ -18,6 +18,7 @@ from llm.network_endpoints import lan_base, models_probe_url, upsert_endpoint
 from llm.omlx_release import OMLX_VERSION
 from llm.providers import omlx_process as process
 from llm.providers import omlx_restart as restart
+from llm.providers import omlx_upgrade as upgrade
 from llm.providers.omlx_endpoints import _resolve_endpoint as _resolve_endpoint_via_freshness
 from llm.providers.omlx_endpoints import health_url
 from llm.providers.omlx_settings import require_key
@@ -65,10 +66,14 @@ def _write_pid(server_id: str, pid: int, *, omlx_version: str | None = None) -> 
 
 def schedule_startup_upgrade(server_id: str, recorded: str | None = None) -> asyncio.Task | None:
     """Close admission for an adopted outdated server without yielding."""
-    from llm.providers.omlx_upgrade import schedule_upgrade
+    return upgrade.schedule_upgrade(server_id, _life.get(server_id), recorded, OMLX_VERSION, _stop_server,
+                                    _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
 
-    return schedule_upgrade(server_id, _life.get(server_id), recorded, OMLX_VERSION, _stop_server,
-                            _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
+
+def schedule_cache_restart(server_id: str) -> asyncio.Task | None:
+    """Replace a running server that lost its disk cache, once its calls finish."""
+    return upgrade.schedule_cache_restart(server_id, _life.get(server_id), _stop_server,
+                                          _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
 
 
 def is_restarting(server_id: str) -> bool:
@@ -154,12 +159,7 @@ def _failed_boot_result(
         try:
             os.kill(pid, signal.SIGTERM)
         except (OSError, ProcessLookupError) as exc:
-            log.warning(
-                "SIGTERM after failed boot for %s pid=%s: %s",
-                server_id,
-                pid,
-                exc,
-            )
+            log.warning("SIGTERM after failed boot for %s pid=%s: %s", server_id, pid, exc)
     if _process_exited(pid) and _read_pid(server_id) in (None, pid):  # a later start's record isn't this one's
         _clear_pid(server_id)
     # The log tail is for diagnosis, so it goes to the backend log; the person gets a next step.
