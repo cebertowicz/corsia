@@ -2,7 +2,8 @@
 
 Each check opens its own connection and can wait on SQLite for seconds, so none may run on the thread
 that drives the event loop. Moving one off the loop lets a cancel or a Stop arrive while it runs: these
-cases hold the check, deliver one, release the check, and look at what the fork did next.
+cases hold the check, deliver one, release the check, and look at what the fork did next. The isolated
+structured calls make the same checks before their own model input, and have no Stop event.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from core import checkpoint_runtime as runtime
 from core import fork_account, fork_cc, fork_cc_io, fork_codex
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
 from core.fork_types import ProviderForkResult
+from llm import isolated_admission, isolated_structured
 from native_checkpoint_fixtures import seed_vendor_checkpoint_thread
 from test_checkpoint_external_adapters import WaitingProcess, _request, _target
 from test_checkpoint_runtime import _checkpoint, _clean_runtime, _provider, _seed  # noqa: F401
@@ -365,3 +367,86 @@ async def test_a_stop_during_a_checkpoints_admission_ends_its_row_with_no_provid
 
     assert (await asyncio.wait_for(handle.task, 10)).status == "cancelled"
     assert checkpoint.invoked == 0
+
+
+# --- the isolated structured calls make the same checks ------------------------------------------------------
+
+
+@pytest.fixture
+def structured(monkeypatch):
+    """One structured call per harness; ``spawned``, ``dispatched``, ``sent`` and ``homes`` are what it reached."""
+    seed_vendor_checkpoint_thread([_target("claude-code"), _target("codex")])
+    state = SimpleNamespace(
+        spawned=0, dispatched=0, sent=[], homes=0,
+        admit=Check(isolated_admission.admit_structured), write=Check(isolated_admission.require_structured_write),
+    )
+
+    class CLI:
+        returncode = 0
+
+        async def communicate(self, prompt=None):
+            if prompt is not None:
+                state.sent.append(prompt)
+            return b"", b""
+
+    async def spawn(*_args, **_kwargs):
+        state.spawned += 1
+        return CLI()
+
+    async def dispatched():
+        state.dispatched += 1
+
+    def home(*_args, **_kwargs):
+        state.homes += 1
+        raise RuntimeError("codex home reached")
+
+    monkeypatch.setattr(isolated_admission, "admit_structured", state.admit)
+    monkeypatch.setattr(isolated_admission, "require_structured_write", state.write)
+    monkeypatch.setattr(isolated_structured.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr("connections.account_operation.operation_home", home)
+    request = isolated_structured.IsolatedStructuredRequest(
+        system_prompt="policy", user_prompt="input", output_schema={"type": "object"}, max_output_tokens=100,
+        dispatch_observer=dispatched,
+    )
+    state.claude = lambda: isolated_structured._invoke_claude_code_structured(
+        _target("claude-code"), request, binary="unused")
+    state.codex = lambda: isolated_structured._invoke_codex_structured(_target("codex"), request, binary="unused")
+    return state
+
+
+async def test_a_claude_structured_calls_checks_run_off_the_loop(structured):
+    with pytest.raises(isolated_structured.IsolatedStructuredError):  # the fake CLI answers nothing
+        await asyncio.wait_for(structured.claude(), 10)
+
+    assert (structured.spawned, structured.dispatched, structured.sent) == (1, 1, [b"input"])
+    assert structured.admit.calls == [(False, None)]
+    assert structured.write.calls == [(False, None)] * 2
+
+
+async def test_a_codex_structured_calls_admission_runs_off_the_loop(structured):
+    with pytest.raises(RuntimeError, match="codex home reached"):
+        await asyncio.wait_for(structured.codex(), 10)
+
+    assert structured.admit.calls == [(False, None)]
+
+
+@pytest.mark.parametrize(("check", "held", "spawned"), [("admit", 1, 0), ("write", 1, 0), ("write", 2, 1)])
+async def test_a_cancel_during_a_claude_structured_calls_checks_sends_no_input(structured, check, held, spawned):
+    held_check = getattr(structured, check)
+    held_check.held = held
+    task = asyncio.create_task(structured.claude())
+    await _cancel_during(held_check, task)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert (structured.spawned, structured.sent) == (spawned, [])
+
+
+async def test_a_cancel_during_a_codex_structured_calls_admission_makes_no_home(structured):
+    structured.admit.held = 1
+    task = asyncio.create_task(structured.codex())
+    await _cancel_during(structured.admit, task)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert structured.homes == 0
