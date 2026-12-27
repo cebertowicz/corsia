@@ -1043,6 +1043,20 @@ discard_redeploy_build() {
     rm -f "$prepared"
 }
 
+# The certificate settings for the pull, one NAME=value a line; none off a Mac,
+# or when the person chose their own (infra/https_context.py, git_settings).
+redeploy_git_settings() {
+    [ "$(uname -s)" = "Darwin" ] || return 0
+    "$PYTHON" -I -B -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1] + "/backend")
+from infra.https_context import git_settings
+for setting in git_settings(Path(sys.argv[1])).items():
+    print("=".join(setting))
+' "$1"
+}
+
 # Install the pulled backend/requirements.lock into the serving venv, then
 # validate it. Like the pull before it, this changes what the running process
 # would load next; a failure leaves that process serving and prevents a bounce.
@@ -1073,7 +1087,7 @@ UPDATE_PREPARE_DIVERGED=48
 # Pull, dependency-check, and stage a build from the serving checkout's CURRENT
 # branch. The caller holds the Update mutex for this whole function.
 prepare_redeploy_locked() {
-    local checkout="$1" git_dir="$2" branch fe stage prepared backup absent pull_output ahead behind
+    local checkout="$1" git_dir="$2" branch fe stage prepared backup absent git_settings pull_output ahead behind
 
     recover_stale_git_index_lock "$git_dir" || return "$UPDATE_PREPARE_INDEX_LOCKED"
     branch="$(git -C "$checkout" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
@@ -1095,8 +1109,15 @@ prepare_redeploy_locked() {
         fail "Redeploy refused: a validated frontend update is already awaiting restart at $stage"
         return "$UPDATE_PREPARE_AWAITING_RESTART"
     fi
+    if ! git_settings="$(redeploy_git_settings "$checkout")"; then
+        fail "Redeploy refused: $PYTHON could not read the certificate settings for the pull — checkout left untouched"
+        return "$UPDATE_PREPARE_FETCH_FAILED"
+    fi
     echo "  Pulling --ff-only ($branch) in $checkout ..."
-    if ! pull_output="$(LC_ALL=C git -C "$checkout" pull --ff-only 2>&1)"; then
+    if ! pull_output="$(
+        while IFS= read -r setting; do [ -z "$setting" ] || export "$setting"; done <<< "$git_settings"
+        LC_ALL=C git -C "$checkout" pull --ff-only 2>&1
+    )"; then
         printf '%s\n' "$pull_output" >&2
         if [[ "$pull_output" == *"There is no tracking information for the current branch."* ]]; then
             fail "Redeploy refused: branch $branch has no upstream — checkout left untouched"

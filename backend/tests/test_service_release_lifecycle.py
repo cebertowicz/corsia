@@ -50,6 +50,7 @@ prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
 @pytest.mark.parametrize(
     ("failure", "expected_status"),
     [
+        ("redeploy_git_settings", 41),
         ("git pull", 41),
         ("redeploy_sync_python_dependencies", 42),
         ("redeploy_build", 42),
@@ -82,6 +83,7 @@ git() {
     esac
     return 0
 }
+redeploy_git_settings() { [ "$FAILURE" = "redeploy_git_settings" ] && return 1; return 0; }
 redeploy_sync_python_dependencies() { [ "$FAILURE" = "redeploy_sync_python_dependencies" ] && return 1; return 0; }
 redeploy_build() { [ "$FAILURE" = "redeploy_build" ] && return 1; return 0; }
 prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
