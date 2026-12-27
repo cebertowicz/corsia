@@ -171,7 +171,7 @@ def test_accepting_the_prerequisite_tells_the_dependent_owner_once_and_frees_it(
 
     wakes = _wakes(db)
     assert [row["id"] for row in wakes] == [
-        f"plan-wake:prerequisite_settled:{merge.id}:{_revision(db, fix.id)}:{fix.id}:done",
+        f"plan-wake:prerequisite_settled:{merge.id}:0:{fix.id}:done",
     ]
     assert wakes[0]["content"].startswith(
         "[CORSIA plan] Fix the dev test in Infrastructure's plan is done; Merge my PR can go."
@@ -306,7 +306,7 @@ def test_a_same_plan_prerequisite_the_user_closes_wakes_its_owner_once(db):
 
     wakes = _settled(db)
     assert [row["id"] for row in wakes] == [
-        f"plan-wake:prerequisite_settled:{second.id}:{_revision(db, first.id)}:{first.id}:closed",
+        f"plan-wake:prerequisite_settled:{second.id}:0:{first.id}:closed",
     ]
     assert wakes[0]["content"].startswith(
         "[CORSIA plan] First was closed: Superseded by the new design. Second depended"

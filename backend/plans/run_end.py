@@ -75,30 +75,32 @@ def open_nodes(db, phase_id: str) -> list[str]:
     )
 
 
-def close_run(node_id: str, reason: str, common: dict, *, expected_revision: int | None = None) -> list[str]:
-    """Before a workflow run's phase closes, close the run's open work beneath it with the same reason.
+def close_run(
+    node_id: str, reason: str, common: dict, *, expected_revision: int | None = None,
+) -> tuple[service.PlanNode, list[str]]:
+    """Close a node; a workflow run's phase takes the run's open work beneath it along, with the same reason.
 
     Closing the phase ends the whole run, required steps included, so an abandoned run never leaves
     steps no agent may close. That covers a whole run abandoned and an optional step that runs a nested
     workflow skipped; whether that step may be skipped is ``workflow_fields.refuse_required_skip``'s
     call, made before this. Deepest first, so each inner phase closes after its own steps. A close that
     is refused (a delegated worker still has open work) raises, and the caller's write rolls the whole
-    close back. ``expected_revision`` is the phase's, checked before anything closes. Returns the ids
-    closed, for release.
+    close back. ``expected_revision`` is the node's, checked before anything closes. Returns the closed
+    node and the ids closed beneath it, for release.
     """
     import plans.errors as errors
-    from plans import closure
+    from plans import closure, material_events
 
     db = common["db"]
     node = service._live_node_row(db, node_id)
-    if node["kind"] != "phase" or node["workflow_ref"] is None:
-        return []
     if expected_revision is not None:
         errors.require_node_revision(node, expected_revision)
-    below = _open_below(db, node_id)
-    for open_id in below:
-        closure.close_node(open_id, reason=reason, actor_id=common["actor_id"], provenance=common["provenance"], db=db)
-    return below
+    run = node["kind"] == "phase" and node["workflow_ref"] is not None
+    below = _open_below(db, node_id) if run else []
+    with material_events.telling_run_ends_last(db, actor_id=common["actor_id"], provenance=common["provenance"]):
+        for open_id in below:
+            closure.close_node(open_id, reason=reason, **common)
+        return closure.close_node(node_id, reason=reason, **common), below
 
 
 def _affected_ids(db, node, include_subwork: bool, failed_below: tuple[str, ...] = ()) -> set[str]:
