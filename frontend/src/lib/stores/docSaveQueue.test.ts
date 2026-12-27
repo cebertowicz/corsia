@@ -129,6 +129,22 @@ describe('docSaveQueue', () => {
 		clearDraft(doc);
 	});
 
+	it('says the file has a version once a save recorded one, and keeps saying it after one that recorded none', async () => {
+		const doc = target({ instanceId: 'tab-version', path: '/project/version.md' });
+		seedDraft(doc, 'base', 'r-1');
+		const save = async (text: string, version?: string | null) => {
+			mocks.writeContent.mockResolvedValue({ saved: true, revision: text, version });
+			setDraftText(doc, text);
+			await flushDraft(doc);
+			return existingDraft(doc)?.versioned === true;
+		};
+		expect(await save('one')).toBe(false);
+		expect(await save('two', null)).toBe(false);
+		expect(await save('three', 'a'.repeat(40))).toBe(true);
+		expect(await save('four', null)).toBe(true);
+		clearDraft(doc);
+	});
+
 	it('keeps a save as saved but shows the failed context notice once', async () => {
 		const doc = target({ instanceId: 'tab-notice', path: '/project/context/PROJECT.md' });
 		const notice = 'File saved. The context-change notice could not be recorded; other agents may still use earlier instructions.';

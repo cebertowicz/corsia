@@ -100,7 +100,7 @@
 		editText = state.text.toString();
 		readonly = !state.writable; serverReadOnly = !state.writable;
 		liveConnection = state.connection;
-		liveGeneration = state.textGeneration;
+		liveGeneration = state.textGeneration; if (state.versioned) history.versionRecorded();
 	});
 
 	let presenceRanges = $state<PresenceRange[]>([]);

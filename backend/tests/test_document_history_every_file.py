@@ -579,6 +579,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
     from doceditor import live_runtime
     from doceditor.live_runtime import LiveDocuments
     from tools.filesystem_edit import EditFileTool, MultiEditTool
+    from ws.document_control import _pending_state
     from tools.filesystem_rw import ReadFileTool, WriteFileTool
 
     workspace, thread_id = history_scope
@@ -601,7 +602,9 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
         monkeypatch.setattr(live_runtime, '_manager', manager)
         real = live_runtime.write_live_text
         monkeypatch.setattr(live_runtime, 'write_live_text', lambda *a: lane_writes.append(a[1]) or real(*a))
-        assert await manager.open(artifact_id, path) is not None
+        entry = await manager.open(artifact_id, path)
+        # Nothing written yet: the open's own lookup answers for the versions already there.
+        assert (await _pending_state(entry))['versioned'] is False
     try:
         await ReadFileTool(workspace=workspace).execute(str(path), **context)
         calls = [
@@ -616,6 +619,9 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
             # Each save is its own version, authored by the agent that made it, never "Unknown editor".
             assert _git(['log', '--format=%an <%ae>', f'{before}..HEAD'], cwd=workspace).split('\n')[:-1] == [
                 f'History Tester <{thread_id}@agents.corsia.local>'], tool.__name__
+            if open_live:
+                # Its viewers are told, whoever wrote, so History appears with the first version.
+                assert (await _pending_state(entry))['versioned'] is True
     finally:
         if manager is not None:
             await manager.close()
@@ -626,6 +632,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
 
 @pytest.mark.asyncio
 async def test_live_write_with_a_history_fault_still_lands(history_scope, tmp_path, monkeypatch):
+    from doceditor.live_text_write import write_live_text
     from doceditor.live_operation import Operation
     from doceditor.live_publication_record import WriteActor
     from infra import guidance_git
@@ -640,6 +647,8 @@ async def test_live_write_with_a_history_fault_still_lands(history_scope, tmp_pa
     finally:
         live.close()
     assert path.read_text() == 'Still saved.\n'
+    # It says it recorded no version, so no viewer offers History for it.
+    assert write_live_text(path, 'Saved again.\n', sha('Still saved.\n')) is False
 
 
 @pytest.mark.asyncio

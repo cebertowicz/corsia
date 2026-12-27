@@ -36,6 +36,7 @@ export class LiveDocumentSession {
 	private ledger = new DocumentFailureLedger();
 	held: HeldDocument | null = null;
 	pending = false;
+	versioned = false;
 	textGeneration = 0;
 	private vector: Uint8Array = new Uint8Array([0]);
 	/** Whether this document is on screen; the server watches its file for outside changes only then. */
@@ -188,6 +189,7 @@ export class LiveDocumentSession {
 		}
 		if (['doc_opened', 'doc_saved', 'doc_pending'].includes(frame.type)) {
 			this.pending = frame.pending === true;
+			if (frame.versioned) this.versioned = true;
 			this.held = frame.held ?? null;
 			if (!this.pending && this.storeError === 'Written, not stored; retry to finish saving') this.storeError = '';
 		}

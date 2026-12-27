@@ -41,7 +41,7 @@ export function createViewerSuggestionHistory(source: {
 			}
 			// The server has applied the change. A failure from here on is this side's follow-up, never an error to the person.
 			try {
-				seedDraft(doc, result.text, result.revision);
+				seedDraft(doc, result.text, result.revision, !!result.version);
 				await loadComments(artifact);
 			} catch (followUpError) {
 				console.error('[suggestion history] follow-up after the server applied it failed', followUpError);

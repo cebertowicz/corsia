@@ -71,7 +71,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 					if (decision === 'accept' && result.text !== undefined && result.revision !== undefined && doc) {
 						// The accepted text goes on screen only while that document's tab is still the one shown; closing the surface does not change that.
 						const current = inputs.target(), shown = current?.instanceId === doc.instanceId ? current : null;
-						seedDraft(shown ?? doc, result.text, result.revision);
+						seedDraft(shown ?? doc, result.text, result.revision, !!result.version);
 						if (shown) {
 								const eventId = batch?.decision_event_id ?? result.decision_event_id ?? result.comment?.decision_event_id;
 								const ids = batch?.accepted ?? result.accepted ?? (result.comment ? [result.comment.id] : []);

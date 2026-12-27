@@ -116,6 +116,8 @@ export interface DocWriteResult {
 	size: number;
 	mtime: number;
 	revision: string;
+	/** The version this save recorded, if it recorded one. */
+	version?: string | null;
 	artifact?: ArtifactRow | null;
 	/** Set when the file saved but its context-change notice could not be
 	 * recorded; the save is still complete and the text is shown once. */

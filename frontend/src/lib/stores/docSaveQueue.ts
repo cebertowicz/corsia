@@ -142,6 +142,7 @@ async function runSave(key: string): Promise<boolean> {
 					// The tab that wrote this revision rebaselines on it, so only the
 					// same document open elsewhere shows a changed dot.
 					savedRevision: result && 'revision' in result ? result.revision ?? cur.savedRevision : cur.savedRevision,
+					...(result && 'version' in result && result.version ? { versioned: true } : {}),
 				});
 			}
 			// The save succeeded; only the notice to other agents failed. Say so

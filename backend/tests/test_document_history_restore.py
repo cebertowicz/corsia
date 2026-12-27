@@ -372,3 +372,18 @@ async def test_a_file_put_back_outside_corsia_still_lists_its_earlier_versions(e
     offered, records, versions = await opened(either_kind)
     # The quick look reads the latest state only, so the viewer asks the list, which has them.
     assert (offered, records) == (False, True) and versions >= 1
+
+
+@pytest.mark.asyncio
+async def test_each_write_of_a_persons_accept_says_whether_it_recorded_a_version(either_kind, monkeypatch):
+    from api.doc_comments import _person_writer
+    from infra import guidance_git
+
+    workspace, _thread, path, user_id = either_kind
+    saved: dict = {}
+    write = _person_writer({'id': user_id}, saved)
+    first = await write(str(path), SKILL_BODY + '\nAccepted.\n', None, 'Accepted', None, None, ())
+    assert saved['version'] == first['version'] == _git(['rev-parse', 'HEAD'], cwd=workspace).strip()
+    monkeypatch.setattr(guidance_git, '_commit', lambda *_a, **_k: (_ for _ in ()).throw(guidance_git.GitFault('disk full')))
+    await write(str(path), SKILL_BODY + '\nAgain.\n', None, 'Accepted', None, None, ())
+    assert path.read_text().endswith('Again.\n') and saved['version'] is None

@@ -158,7 +158,7 @@ async def _blocking(entry: LiveEntry) -> list[dict]:
 async def _pending_state(entry: LiveEntry) -> dict:
     async with entry.live.committer_lock:
         pending = await asyncio.to_thread(entry.live.store.pending)
-        return {"pending": pending is not None and pending.state != "held",
+        return {"pending": pending is not None and pending.state != "held", "versioned": entry.live.versioned,
                 "held": await _held(entry, pending)}
 
 

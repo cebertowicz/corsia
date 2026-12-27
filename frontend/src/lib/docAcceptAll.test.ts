@@ -46,15 +46,16 @@ describe('acceptAllOpen', () => {
 		await expect(acceptAllOpen(target, 'art-1', h)).resolves.toBe(1);
 		expect(mocks.flushDraft).toHaveBeenCalledWith(target);
 		expect(mocks.acceptAllSuggestions).toHaveBeenCalledWith('art-1');
-		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new text', 'r2');
+		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new text', 'r2', false);
 		expect(h.onText).toHaveBeenCalledWith('new text');
 		expect(mocks.loadComments).toHaveBeenCalledWith('art-1');
 	});
 
 	it('carries the batch receipt to the editor as one history step', async () => {
-		mocks.acceptAllSuggestions.mockResolvedValue({ accepted: ['c1', 'c2'], decision_event_id: 'event', text: 'new text', revision: 'r2' });
+		mocks.acceptAllSuggestions.mockResolvedValue({ accepted: ['c1', 'c2'], decision_event_id: 'event', text: 'new text', revision: 'r2', version: 'v1' });
 		const h = hooks();
 		await acceptAllOpen(target, 'art-1', h);
+		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new text', 'r2', true);
 		expect(h.onText).toHaveBeenCalledWith('new text', { eventId: 'event', ids: ['c1', 'c2'] });
 	});
 

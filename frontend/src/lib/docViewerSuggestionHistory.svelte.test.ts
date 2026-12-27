@@ -18,7 +18,7 @@ describe('viewer suggestion history', () => {
 	it('holds suggestion controls until the server result and comments have settled', async () => {
 		let finish!: () => void;
 		mocks.flush.mockResolvedValue(true);
-		mocks.transition.mockResolvedValue({ text: 'old', revision: 'revision' });
+		mocks.transition.mockResolvedValue({ text: 'old', revision: 'revision', version: 'v1' });
 		mocks.comments.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
 		const setBusy = vi.fn();
 		const history = createViewerSuggestionHistory({ target: () => target, artifact: () => 'artifact', unavailable: () => false, isLive: () => false, accept: vi.fn(), setText: vi.fn(), setBusy, reload: vi.fn() });
@@ -30,7 +30,7 @@ describe('viewer suggestion history', () => {
 		expect(await result).toBe(true);
 		expect(history.busy).toBe(false);
 		expect(setBusy.mock.calls).toEqual([[true], [false]]);
-		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision');
+		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision', true);
 	});
 
 	const FIXED = 'Couldn’t change the suggestion. Reload and try again.';
@@ -92,7 +92,7 @@ describe('viewer suggestion history', () => {
 		const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 		const { history, reload } = setup();
 		expect(await history.change(entry, 'new', 'old')).toBe(true);
-		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision');
+		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision', false);
 		expect(mocks.toast).not.toHaveBeenCalled();
 		expect(reload).toHaveBeenCalledOnce();
 		expect(error).toHaveBeenCalledOnce();

@@ -46,6 +46,15 @@ describe('a suggestion decision the server applied or refused', () => {
 		} finally { test.stop(); }
 	});
 
+	it.each([['v1', true], [null, false]])('tells the draft whether the accept recorded a version (%s)', async (version, versioned) => {
+		api.decideSuggestion.mockResolvedValue({ text: 'accepted text', revision: 'r2', version });
+		const test = setup({});
+		try {
+			await test.decisions.decideOne('c1', 'accept');
+			expect(queue.seedDraft).toHaveBeenLastCalledWith(expect.anything(), 'accepted text', 'r2', versioned);
+		} finally { test.stop(); }
+	});
+
 	it('passes the author batch receipt and its accepted ids to the editor', async () => {
 		api.decideSuggestion.mockResolvedValue({ text: 'accepted text', revision: 'r2', comment: { accepted: ['c1', 'c2'], decision_event_id: 'batch', skipped: [] } });
 		const onSuggestionAccepted = vi.fn();

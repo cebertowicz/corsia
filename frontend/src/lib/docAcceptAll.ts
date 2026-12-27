@@ -24,7 +24,7 @@ export async function acceptAllOpen(
 		accepted = result.accepted?.length ?? 0;
 		// Nothing to accept comes back with a null text and revision: the screen stays as it is.
 		if (typeof result.text === 'string' && typeof result.revision === 'string') {
-			seedDraft(target, result.text, result.revision);
+			seedDraft(target, result.text, result.revision, !!result.version);
 			if (result.decision_event_id && result.accepted?.length) hooks.onText(result.text, { eventId: result.decision_event_id, ids: result.accepted });
 			else hooks.onText(result.text);
 		}

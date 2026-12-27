@@ -188,8 +188,8 @@ describe('a recorded file whose latest state holds no version', () => {
 	let history: ReturnType<typeof createViewerHistory>;
 	let dispose: () => void;
 	const settled = async () => { await tick(); await Promise.resolve(); await tick(); flushSync(); };
-	const saves = (status: string, of = target) => { docSaveDrafts.set({ [of.instanceId]: { target: of, editText: 'a', savedText: 'a', status, error: '' } as never }); flushSync(); };
-	const save = () => { saves('saving'); saves('saved'); };
+	/** The tab's draft after a write; `versioned` when the write said it recorded a version. */
+	const wrote = (versioned: boolean, of = target) => { docSaveDrafts.set({ [of.instanceId]: { target: of, editText: 'a', savedText: 'a', status: 'saved', error: '', versioned } as never }); flushSync(); };
 
 	beforeEach(() => {
 		shown = target; answers = [];
@@ -211,69 +211,71 @@ describe('a recorded file whose latest state holds no version', () => {
 		expect(answers.map(({ path }) => path)).toEqual(['/file.md']);
 		await answers[0].versions(1);
 		expect(history.available).toBe(true);
-		save();
 		// A reload's quick look still finds nothing in the latest state; the versions found stay offered.
 		history.setAvailable(false, true);
 		expect(history.available).toBe(true);
 		expect(answers).toHaveLength(1);
 	});
 
-	it('asks again after a save while there is still none, and never on its own', async () => {
+	it('offers History after any write that recorded a version, however many before it recorded none, and never asks', async () => {
 		history.setAvailable(false, true);
 		await answers[0].versions(0);
+		wrote(false); wrote(false);
 		expect(history.available).toBe(false);
-		saves('dirty');
+		wrote(true);
+		expect(history.available).toBe(true);
 		expect(answers).toHaveLength(1);
-		save();
-		expect(answers).toHaveLength(2);
-		await answers[1].versions(1);
+	});
+
+	it('offers History once the live document says a write recorded a version', async () => {
+		history.setAvailable(false, true);
+		await answers[0].versions(0);
+		history.versionRecorded();
+		expect(history.available).toBe(true);
+		expect(answers).toHaveLength(1);
+	});
+
+	it('keeps History when the open answers none after the version was recorded', async () => {
+		history.setAvailable(false, true);
+		wrote(true);
+		await answers[0].versions(0);
 		expect(history.available).toBe(true);
 	});
 
-	it('asks at most twice for one opening, however often it is saved or reloaded, and afresh for the next', async () => {
+	it('has one question out at a time, and asks afresh for the next opening', async () => {
 		history.setAvailable(false, true);
+		history.setAvailable(false, true);
+		expect(answers).toHaveLength(1);
 		await answers[0].versions(0);
-		save();
-		await answers[1].versions(0);
-		save(); save();
-		history.setAvailable(false, true);
-		await settled();
-		expect(answers).toHaveLength(2);
-		expect(history.available).toBe(false);
 		shown = null; flushSync();
 		shown = target; flushSync();
 		history.setAvailable(false, true);
-		expect(answers).toHaveLength(3);
+		expect(answers).toHaveLength(2);
 	});
 
-	it('has one question out at a time, and asks once more for the saves that landed meanwhile', async () => {
-		history.setAvailable(false, true);
-		save(); save();
-		expect(answers).toHaveLength(1);
-		await answers[0].versions(0);
-		expect(answers).toHaveLength(2);
-		await answers[1].versions(0);
-		save();
-		expect(answers).toHaveLength(2);
+	it('offers each document its own: one written with a version, then another', () => {
+		docSaveDrafts.set({ tab: { target, versioned: true } as never, 'other-tab': { target: other, versioned: true } as never }); flushSync();
+		expect(history.available).toBe(true);
+		shown = other; flushSync();
+		expect(history.available).toBe(true);
+		docSaveDrafts.set({ tab: { target, versioned: true } as never }); flushSync();
+		shown = null; flushSync();
 		expect(history.available).toBe(false);
 	});
 
 	it('asks nothing for a file never recorded, or one whose open already found a version', () => {
 		history.setAvailable(false, false);
-		save();
 		history.setAvailable(true, true);
-		save();
 		expect(answers).toHaveLength(0);
 	});
 
-	it('leaves History absent when the question fails, and asks again only after a save', async () => {
+	it('leaves History absent when the question fails, until a write records a version', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		history.setAvailable(false, true);
 		await answers[0].fail();
 		expect(history.available).toBe(false);
 		expect(answers).toHaveLength(1);
-		save();
-		await answers[1].versions(1);
+		wrote(true);
 		expect(history.available).toBe(true);
 	});
 

@@ -40,6 +40,16 @@ describe('live browser session', () => {
 		expect(session.text.toString()).toBe('hello');
 	});
 
+	it.each(['doc_opened', 'doc_pending', 'doc_saved'])('knows a write recorded a version from a %s frame, and keeps it', type => {
+		const { session } = pair();
+		const frame = { type, artifact_id: 'artifact', store_id: 'store', pending: false, held: null };
+		session.handle({ ...frame, versioned: false });
+		expect(session.versioned).toBe(false);
+		session.handle({ ...frame, versioned: true });
+		session.handle(frame);
+		expect(session.versioned).toBe(true);
+	});
+
 	it('explicit recovery Retry uses the existing lane retry frame', async () => {
 		const { session, sent } = pair();
 		const retrying = session.retry();
