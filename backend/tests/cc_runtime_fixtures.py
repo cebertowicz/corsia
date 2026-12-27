@@ -243,7 +243,11 @@ def child_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
     from tests.schema_template import new_database
 
     db_path = tmp_path / "test.db"
-    new_database(db_path)
+    if not db_path.exists():
+        # Tests that also request signed_in_defaults share this file with the
+        # isolated_db fixture, which built it with the schema first; the old
+        # connect-and-rerun-the-idempotent-script accepted that. See REPORT.md.
+        new_database(db_path)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     _seed_test_model_catalog(conn)

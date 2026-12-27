@@ -19,7 +19,14 @@ def _connect(path: str = ":memory:") -> sqlite3.Connection:
     return db
 
 
-def _db(path: str) -> sqlite3.Connection:
+def _db(path: str = ":memory:") -> sqlite3.Connection:
+    if path == ":memory:":
+        from infra.schema import SCHEMA_SQL
+
+        db = _connect(path)
+        db.executescript(SCHEMA_SQL)
+        return db
+
     from pathlib import Path
 
     from tests.schema_template import new_database
