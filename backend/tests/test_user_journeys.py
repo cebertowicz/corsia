@@ -72,7 +72,7 @@ from tests.contract.matrix_runner import (
     frame_types,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+pytestmark = pytest.mark.asyncio
 
 HELD = {"content": "HELD_UNTIL_RELEASED", "completion_gate": GATE,
         "finish_reason": "stop"}

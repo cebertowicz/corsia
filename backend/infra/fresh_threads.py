@@ -18,7 +18,7 @@ from infra.config import WORKSPACE
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.execution_class import provider_label
-from infra.local_only import inherited_local_only, require_local_only_model
+from infra.local_only import inherited_cause, names_ready_models, require_local_only_model
 from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows
 
@@ -131,11 +131,11 @@ def create_fresh_thread(
         _ensure_project_exists(_db, project_id)
         _refuse_outside_local_only_project(_db, spawned_by, project_id)
         # Preserve thread restrictions and carry project policy across project boundaries.
-        local_only = inherited_local_only((spawned_by, parent_thread_id, actor_thread_id),
-                                          project_id=project_id, db=_db)
+        cause = inherited_cause((spawned_by, parent_thread_id, actor_thread_id), project_id=project_id, db=_db)
         require_local_only_model(
             model,
-            thread_local_only=local_only,
+            thread_local_only=cause == "thread_local_only",
+            cloud_off=cause == "project_cloud_off",
             db=_db,
             spawn=True,
             thread_id=actor_thread_id or spawned_by or parent_thread_id,
@@ -149,7 +149,7 @@ def create_fresh_thread(
             "project_id": project_id,
             "parent_thread_id": parent_thread_id,
             "spawned_by": spawned_by,
-            "local_only": int(local_only),
+            "local_only": int(cause is not None),
             "reasoning_effort": reasoning_effort,
             "created_at": now,
             "updated_at": now,
@@ -212,6 +212,7 @@ async def create_visible_fresh_thread(
     worker.
     """
 
+    @names_ready_models
     def _create() -> dict:
         with write_transaction(None, scope="create_visible_fresh_thread") as db:
             _check_spawner(db, spawned_by, user_id, actor_thread_id)

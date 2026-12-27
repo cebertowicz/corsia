@@ -10,13 +10,15 @@
  import MeasurementBarChart from './MeasurementBarChart.svelte';
  import Popover from './ui/Popover.svelte';
  import Button from './ui/Button.svelte';
- import { agentName, caughtText, chartPoints, dayName, format, measures, value, versions, workflowName, type Measure, type WorkflowDetail, type WorkflowEntry, type WorkflowRow, type WorkflowTable, type WorkflowRun } from './workflowView';
+ import { agentName, caughtText, chartPoints, dayName, format, measures, ownerName, value, versions, workflowName, type Measure, type WorkflowDetail, type WorkflowEntry, type WorkflowRow, type WorkflowTable, type WorkflowRun } from './workflowView';
  import { apiFetch } from '$lib/api/request';
 
  /** Rows per table request; the table reads every page, so this bounds one response, not the table.
   * Every page re-reads the scope's whole workflow history, so fewer pages cost less in all. Measured at 200
-  * workflows x 8 runs: one 200-row page took 0.46 s and 127 KB, against 0.28 s and 16 KB for 25 rows, in 48
-  * statements either way; so a scope of up to 200 workflows loads in one request inside the 5 s target. */
+  * workflows x 8 runs by 17 agents, none with a measures file, fastest of four reads: one 200-row page took
+  * 0.51 s, 577 statements and 125 KB, against 0.35 s, 227 statements and 16 KB for 25 rows. Each row's owner is
+  * looked up, so the cost grows with the rows and with the agents who ran them: with 200 agents the 200-row page
+  * took 0.98 s and 1,858 statements. */
  const PAGE = 200;
  let response = $state<WorkflowTable | null>(null);
  let loading = $state(true);
@@ -223,7 +225,7 @@
      <thead><tr><th>Workflow</th><th>Owner</th><th>Runs</th><th>What's happening</th><th>First-try success</th><th>Your corrections per run</th><th>Cost per run</th></tr></thead>
      <tbody>{#each response.workflows as row (row.ref)}<tr class:selected={open === row.ref}>
       <th scope="row"><button class="row-action" aria-expanded={open === row.ref} onclick={() => { open = open === row.ref ? null : row.ref; if (open) emitProductEvent('measurement', 'workflow_opened'); }}>{workflowName(row)}</button></th>
-      <td data-label="Owner">{row.owner?.label ?? '—'}</td><td data-label="Runs">{row.runs}</td><td data-label="What's happening">{status(row)}</td>
+      <td data-label="Owner">{ownerName(row.owner)}</td><td data-label="Runs">{row.runs}</td><td data-label="What's happening">{status(row)}</td>
       <td data-label="First-try success">{format(value(row.measures, 'first_try'), 'first_try')}</td><td data-label="Your corrections per run">{format(value(row.measures, 'corrections'), 'corrections')}</td><td data-label="Cost per run">{format(value(row.measures, 'cost'), 'cost')}{row.cost_partial ? '*' : ''}</td>
      </tr>{/each}</tbody>
     </table></div>
