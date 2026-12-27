@@ -157,6 +157,14 @@ class CCStreamSession:
             raise RuntimeError("CCStreamSession terminated during process spawn")
         self._reader = asyncio.create_task(self._read_loop())
 
+    def _require_running(self) -> None:
+        """Refuse a frame the exited process can no longer read."""
+        assert self._proc is not None
+        if self._proc.returncode is not None:
+            if self._reader_error is not None:
+                raise RuntimeError(str(self._reader_error)) from self._reader_error
+            raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={self._proc.returncode})")
+
     async def feed(
         self,
         text: str,
@@ -167,17 +175,25 @@ class CCStreamSession:
         input_context: tuple[str, int] | None = None,
         input_id: str | None = None,
     ) -> None:
-        """Write one user frame to the kept-open stdin pipe (steer / reply-into)."""
+        """Write one user frame to the kept-open stdin pipe (steer / reply-into).
+
+        The caller holds the thread's transition lock: two feeds of one session could otherwise
+        finish their account checks, and write their frames, in the opposite order.
+        """
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CCStreamSession not started")
-        if self._proc.returncode is not None:
-            if self._reader_error is not None:
-                raise RuntimeError(str(self._reader_error)) from self._reader_error
-            raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={self._proc.returncode})")
+        self._require_running()
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
+        from infra.db_async import run_in_db
         from subagents.vendor_write_admission import require_session_write
 
-        require_session_write(self, "claude-code")
+        await run_in_db(require_session_write, self, "claude-code")
+        # Stop, a close or an exit may have landed during the check, so look again. A closing
+        # session reports no exit, so it must not raise the error whose handler waits for one.
+        if self._closing:
+            raise RuntimeError("CCStreamSession terminated before provider write")
+        self._require_running()
+        # No await from here to on_write_observed: the bookkeeping keeps the frames' order.
         self._proc.stdin.write(frame)
         if input_context is not None:
             self.tool_context.pending_inputs[input_context[0]] = input_context[1]
