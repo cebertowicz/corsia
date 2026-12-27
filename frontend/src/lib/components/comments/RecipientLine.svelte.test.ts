@@ -14,14 +14,14 @@ const button = () => host.querySelector('button') as HTMLButtonElement;
 
 describe('RecipientLine', () => {
 	it('names who gets it as one run of text, with the comma on the name before it', () => {
-		render({ names: ['Docs lane', 'Agent Substrate', 'Release lane'] });
-		expect(host.querySelector('.rl-who')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Goes to Docs lane, Agent Substrate and Release lane');
-		expect(Array.from(host.querySelectorAll('.rl-name'), (name) => name.textContent)).toEqual(['Docs lane', 'Agent Substrate', 'Release lane']);
+		render({ names: ['Docs lane', 'Agent Schedules', 'Release lane'] });
+		expect(host.querySelector('.rl-who')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Goes to Docs lane, Agent Schedules and Release lane');
+		expect(Array.from(host.querySelectorAll('.rl-name'), (name) => name.textContent)).toEqual(['Docs lane', 'Agent Schedules', 'Release lane']);
 	});
 
 	it('makes each name and the comma after it one unit, so the line can only break between names', () => {
-		render({ names: ['Docs lane', 'Agent Substrate', 'Release lane'] });
-		expect(Array.from(host.querySelectorAll('.rl-item'), (item) => item.textContent)).toEqual(['Docs lane,', 'Agent Substrate', 'Release lane']);
+		render({ names: ['Docs lane', 'Agent Schedules', 'Release lane'] });
+		expect(Array.from(host.querySelectorAll('.rl-item'), (item) => item.textContent)).toEqual(['Docs lane,', 'Agent Schedules', 'Release lane']);
 		// The words between the units ("Goes to", "and") are the only places the line may break besides inside a name wider than the line.
 		expect(host.querySelector('.rl-item')?.querySelector('.rl-name')?.textContent).toBe('Docs lane');
 	});
@@ -44,9 +44,9 @@ describe('RecipientLine', () => {
 	});
 
 	it('keeps every name in the text, never only in a hover title', () => {
-		render({ names: ['Docs lane', 'Agent Substrate'] });
+		render({ names: ['Docs lane', 'Agent Schedules'] });
 		expect(host.querySelector('.rl-who')?.hasAttribute('title')).toBe(false);
-		expect(host.querySelector('.rl-who')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Goes to Docs lane and Agent Substrate');
+		expect(host.querySelector('.rl-who')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Goes to Docs lane and Agent Schedules');
 	});
 
 	it('says it is checking, then offers Retry when the check failed', () => {

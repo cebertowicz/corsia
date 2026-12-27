@@ -185,3 +185,32 @@ def test_a_chat_in_an_open_project_costs_two_reads_beside_a_local_only_one(db): 
     finally:
         db.set_trace_callback(None)
     assert len(reads) == 2, reads
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["open-chat", "archived-chat"])
+@pytest.mark.parametrize("local_only", [True, False], ids=["local-only", "open-project"])
+def test_wakes_and_notices_find_the_chat_behind_a_plan(db, local_only, archived):  # noqa: F811
+    from plans.withheld_projection import for_plan, notice, wake_content
+
+    _threads(db, owner_project="project-b")
+    if local_only:
+        _cloud_reader(db)
+    mine, theirs = (service.ensure_plan("thread", chat, db=db) for chat in ("reader", "owner"))
+    node = service.add_node(theirs.id, kind="task", title="Private title", acceptance_criteria="Done", db=db)
+    if archived:
+        db.execute("UPDATE threads SET archived_at='t' WHERE id='owner'")
+    db.commit()
+    facts = {"node_id": node.id, "title": "Private title"}
+
+    told = {
+        "wake": wake_content(f"Private line\n{json.dumps(facts)}", recipient="reader", plan_id=theirs.id, db=db),
+        "by plan": for_plan(facts, recipient="reader", plan_id=theirs.id, db=db),
+        "by task": for_plan(facts, recipient="reader", plan_id=None, node_id=node.id, db=db),
+        "notice": notice("Private line", {**facts, "worker_thread_id": "owner"}, parent_plan_id=mine.id, db=db),
+    }
+
+    for name, words in told.items():
+        text = json.dumps(words)
+        assert node.id in text, name
+        assert ("Private" in text) is not local_only, name
+        assert (WITHHELD_LOCAL_ONLY in text) is local_only, name

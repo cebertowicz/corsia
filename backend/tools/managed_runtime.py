@@ -43,8 +43,8 @@ def _pin_record(pin: RuntimePin) -> dict[str, str]:
     return record
 
 
-_NODE_VERSION = "26.12.0"
-_UV_VERSION = "0.13.2"
+_NODE_VERSION = "26.15.1"
+_UV_VERSION = "0.13.17"
 _GH_VERSION = "2.102.0"
 # The agents' Claude Code and Codex: each maker's own per-platform npm package, fetched
 # directly (no npm at run time). Move a version only after the vendor-dependency check.
@@ -65,16 +65,16 @@ def _codex_pin(platform_name: str, triple: str, sha512: str) -> RuntimePin:
 # Update pins only in source review: replace URL and maker-published SHA together.
 RUNTIME_PINS: dict[str, dict[str, RuntimePin]] = {
     "node": {
-        "arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-arm64.tar.gz", "2a154d4a5458930e0a2d6a1ecf64eddf5a2b3e1c13636b609c2ecb042e8c4553", "tar.gz", f"node-v{_NODE_VERSION}-darwin-arm64/bin/node"),
-        "x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-x64.tar.gz", "878ecede191c7abc1bff01d3fb81f7ed81aa1161040dba18776b8ff8593614b1", "tar.gz", f"node-v{_NODE_VERSION}-darwin-x64/bin/node"),
-        "linux-x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-x64.tar.xz", "fd47865ecd6391ebb431fc815e01b9135bf83ded5cf373247e9331e196b7aded", "tar.xz", f"node-v{_NODE_VERSION}-linux-x64/bin/node"),
-        "linux-arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-arm64.tar.xz", "fd6cc729fa4448c2ac27c3fca5606019ced63c65a15c152c8df03e0cbce7f4c5", "tar.xz", f"node-v{_NODE_VERSION}-linux-arm64/bin/node"),
+        "arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-arm64.tar.gz", "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515", "tar.gz", f"node-v{_NODE_VERSION}-darwin-arm64/bin/node"),
+        "x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-x64.tar.gz", "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32", "tar.gz", f"node-v{_NODE_VERSION}-darwin-x64/bin/node"),
+        "linux-x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-x64.tar.xz", "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae", "tar.xz", f"node-v{_NODE_VERSION}-linux-x64/bin/node"),
+        "linux-arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-arm64.tar.xz", "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420", "tar.xz", f"node-v{_NODE_VERSION}-linux-arm64/bin/node"),
     },
     "uv": {
-        "arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-apple-darwin.tar.gz", "4a5d878cd0db3a57d79eec638c275e71c394e10533ae54c77b33d940866f53b7", "tar.gz", "uv-aarch64-apple-darwin/uv"),
-        "x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-apple-darwin.tar.gz", "08f0cb0d63a012ffa07659d1872030c1110fccdd665d49bc3683b0ca262b4a62", "tar.gz", "uv-x86_64-apple-darwin/uv"),
-        "linux-x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz", "e14d48c117ec33601d6f860dda47aa5ea490d77a5a9ef770529c448fa6747d9f", "tar.gz", "uv-x86_64-unknown-linux-gnu/uv"),
-        "linux-arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz", "3143e25fccac6f81b3b400792caa2ec431a5e8824d855cde9550a25f0fac8ea0", "tar.gz", "uv-aarch64-unknown-linux-gnu/uv"),
+        "arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-apple-darwin.tar.gz", "12d7e5283a4107716389940d8b7b9eff3e5e8152edf3cf51b26d3a7b6736b4ab", "tar.gz", "uv-aarch64-apple-darwin/uv"),
+        "x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-apple-darwin.tar.gz", "eb37547e938896bcaa35fb0d7e52b41cb5f62cf4e41f5ea5cc676216e8ef25ff", "tar.gz", "uv-x86_64-apple-darwin/uv"),
+        "linux-x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz", "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c", "tar.gz", "uv-x86_64-unknown-linux-gnu/uv"),
+        "linux-arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz", "2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4", "tar.gz", "uv-aarch64-unknown-linux-gnu/uv"),
     },
     "gh": {
         "arm64": RuntimePin(_GH_VERSION, f"https://github.com/cli/cli/releases/download/v{_GH_VERSION}/gh_{_GH_VERSION}_macOS_arm64.zip", "da922c20d1792e5b2cbf375593d7a658acf034c12c84e007e71c76ef959c337e", "zip", f"gh_{_GH_VERSION}_macOS_arm64/bin/gh"),

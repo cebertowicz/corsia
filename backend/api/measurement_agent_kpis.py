@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from itertools import groupby
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -153,6 +154,14 @@ def _workflow_builtin_reads(db, user_id, scope, workflow_names, windows):
     return reads, prepared
 
 
+def _by_name(events: list[Event]) -> Callable[[set[str]], list[Event]]:
+    """Read the events of a set of names, in the order given, without looking at every event.
+
+    ``facts`` returns them name by name, so a read passes over one run per name (#3210)."""
+    runs = [(name, list(rows)) for name, rows in groupby(events, key=lambda event: event.name)]
+    return lambda wanted: [event for name, rows in runs if name in wanted for event in rows]
+
+
 def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str | None, grain) -> dict[str, Any]:
     agent = scope.agent
     declarations = definitions(db, agent)
@@ -178,7 +187,8 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
             workflow_names.setdefault(item['workflow'], set()).update(needed)
     windows = list(zip(boundaries, boundaries[1:]))
     builtin_reads, prepared = _workflow_builtin_reads(db, user_id, scope, workflow_names, windows)
-    selections = [prepare(item["spec"], events) if problem is None else {}
+    named = _by_name(events)
+    selections = [prepare(item["spec"], named(event_names(item["spec"]))) if problem is None else {}
                   for item, problem in zip(kpis, problems)]
     # Each fitted KPI's buckets are grouped once here; every period and version reads from
     # them, instead of re-scanning the facts per call as evaluate does (#3210).
@@ -187,16 +197,17 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     activity = ActivityIndex(events)
     reads = [KpiRead(item["spec"], windows, day_windows, chosen, activity) if problem is None else None
              for item, problem, chosen in zip(kpis, problems, selections)]
-    # A cost_of operand's threads are priced once for every KPI and period.
-    costs = thread_costs(db, user_id, set().union(*(cost_ids(item["spec"], chosen)
-                                                    for item, chosen in zip(kpis, selections))))
+    # A cost_of operand's threads are priced once for every KPI and period, and only those a
+    # period in this read counts: the ledger is never read for the agent's older threads.
+    costs = thread_costs(db, user_id, set().union(*(cost_ids(read.spec, {"num": read.counted_rows()})
+                                                    for read in reads if read is not None)))
     results = []
     for item, problem, read in zip(kpis, problems, reads):
         spec = item["spec"]
         file_events = {entry["name"] for entry in declarations
                        if entry["kind"] == "event" and entry["file_path"] == item["file_path"]}
         builtin_names = _builtins(spec) if problem is None else set()
-        version_rows = [event for event in events if event.name in file_events or event.name in event_names(spec)]
+        version_rows = named(file_events | event_names(spec))
         if builtin_names:
             version_rows += [Event('', timestamp(row['created_at']), {}, None, row['workflow_version'], 'Observed')
                              for row in prepared[item['workflow']].nodes]

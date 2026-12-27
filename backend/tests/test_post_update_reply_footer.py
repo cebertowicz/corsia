@@ -235,6 +235,16 @@ async def test_reminder_skips_an_error_result_and_waits_for_a_plain_one(deleg_db
 
 
 @pytest.mark.asyncio
+async def test_reminder_waits_past_a_tools_load_reply(deleg_db):
+    """That reply is filled up to the result limit, so text added to it would get a schema cut."""
+    identity = _start_human_turn(deleg_db)
+    _settle(deleg_db, identity.turn_id, 4)
+    registry = registry_of(ProbeTool(), ProbeTool("tools_load"))
+    assert await _call(registry, identity, "tools_load") == "ok"
+    assert "CORSIA reminder" in await _call(registry, identity)
+
+
+@pytest.mark.asyncio
 async def test_replayed_reminder_renders_unchanged(deleg_db):
     """The stored reminded result is what every later render returns, byte for byte."""
     from history.adapters import to_native_history

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 import uuid
 from infra.time import utc_now_iso
 from pathlib import Path
@@ -15,6 +16,7 @@ from infra.config import WORKSPACE
 
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
 KB_ROOT = WORKSPACE / "memory" / "kb"
+_SAVING = threading.Lock()  # one save at a time, so two of one entry can't mix
 FOLDER_CLOSED = (
     "The knowledge folder is behind a link to a place these tools can't use, so no entry was read or saved. "
     "Move the folder itself back into the workspace, at memory/kb, and they will work again."
@@ -173,38 +175,45 @@ def write_entry(
     target = target or entry_target(title, category, None)
 
     tags = [str(tag) for tag in (tags or [])]
-    now = utc_now_iso()
     entry_id = str(uuid.uuid4())[:8]
     slug = _slugify(title)
     file_path = KB_ROOT / category / f"{slug}.md"
 
-    action = "created"
-    created_at = now
     try:
-        existing_content = _read(target)
+        with _SAVING:  # another save of this entry may be halfway through its write
+            replaced = _read(target)
     except FileNotFoundError:
         pass
     else:
-        existing_meta, _ = _parse_frontmatter(existing_content)
-        entry_id = existing_meta.get("id", entry_id)
-        created_at = existing_meta.get("created_at", now)
-        action = "updated"
-
-    tag_str = ", ".join(tags) if tags else ""
-    frontmatter = (
-        f"---\n"
-        f"id: {entry_id}\n"
-        f"category: {category}\n"
-        f"tags: [{tag_str}]\n"
-        f"created_at: {created_at}\n"
-        f"updated_at: {now}\n"
-        f"---\n\n"
-    )
-
-    if action == "updated":
+        # Outside the lock: it can wait for its turn to write to the database, and only this entry needs that.
         from doceditor.comment_snapshots import adopt_before_write
-        adopt_before_write(target, before=existing_content)
-    write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
+        adopt_before_write(target, before=replaced)
+
+    with _SAVING:
+        action = "created"
+        created_at = now = utc_now_iso()  # read here, so times follow the order of the saves
+        try:
+            existing_content = _read(target)
+        except FileNotFoundError:
+            pass
+        else:
+            existing_meta, _ = _parse_frontmatter(existing_content)
+            entry_id = existing_meta.get("id", entry_id)
+            created_at = existing_meta.get("created_at", now)
+            action = "updated"
+
+        tag_str = ", ".join(tags) if tags else ""
+        frontmatter = (
+            f"---\n"
+            f"id: {entry_id}\n"
+            f"category: {category}\n"
+            f"tags: [{tag_str}]\n"
+            f"created_at: {created_at}\n"
+            f"updated_at: {now}\n"
+            f"---\n\n"
+        )
+
+        write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {
@@ -236,14 +245,18 @@ def search_entries(
 def _search_ripgrep(
     query: str, root: tuple[Path, Path], limit: int, thread_id: str | None,
 ) -> list[dict[str, Any]] | None:
-    """Search using ripgrep. Returns None if rg not available."""
+    """Search using ripgrep. Returns None if this install has none."""
+    from tools.ripgrep_program import ripgrep_command, ripgrep_program
+
+    if ripgrep_program() is None:
+        return None
     folder, target = root
-    # Text that begins with a dash, such as a list item, is matched as written, not as a pattern.
-    as_written = ["--fixed-strings"] if query.startswith("-") else []
     try:
         proc = subprocess.run(
-            ["rg", "--ignore-case", "--with-filename", "--line-number", "--null",
-             "--max-count=5", "--glob=*.md", *as_written, "-e", query, "--", str(target)],
+            [*ripgrep_command(), "--ignore-case", "--with-filename", "--line-number", "--null",
+             # As _search_python: the query is text, README.md is no entry, and what Git ignores is still searched.
+             "--max-count=5", "--glob=*.md", "--glob=!README.md", "--no-ignore",
+             "--fixed-strings", "-e", query, "--", str(target)],
             capture_output=True, timeout=10,
         )
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)
@@ -257,7 +270,7 @@ def _search_ripgrep(
                 continue
             for text in numbered.partition(":")[2].splitlines():
                 stripped = text.strip()
-                if stripped in ("---",) or re.match(r"^(id|category|tags|created_at|updated_at):", stripped):
+                if stripped in ("---",) or re.match(r"^(id|category|created_at|updated_at):", stripped):
                     continue
                 file_matches.setdefault(filepath, []).append(stripped)
 
@@ -282,7 +295,7 @@ def _search_ripgrep(
 
         return results
 
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return None
 
 

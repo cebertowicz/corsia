@@ -1,4 +1,4 @@
-# .threads/6f2bb478/skills/llm-pr-review/measures.yaml
+# skills/llm-pr-review/measures.yaml
 schema: corsia.measures/1
 namespace: qa
 workflow: llm-pr-review

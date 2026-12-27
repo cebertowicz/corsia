@@ -156,9 +156,11 @@ def _folder_roots(workspace: Path, db, fences: _Fences, rows, cloud_off) -> list
     projects_root = workspace / "projects"
     roots = []
     for child in sorted(projects_root.iterdir()) if projects_root.is_dir() else ():
+        if not child.is_dir():  # first, because a link with no end has no name to look up
+            continue
         row = by_root.get(canonical(child))
         local_only = row["id"] in cloud_off if row is not None else lost_local_only
-        if child.is_dir() and fences(row["id"] if row else None, local_only):
+        if fences(row["id"] if row else None, local_only):
             roots.append(FencedRoot(
                 child, row["name"] if row else child.name, local_only,
                 row["conductor_thread_id"] if row else None,
@@ -279,6 +281,7 @@ def setup_refusal(thread_id: str | None, *folders: str | Path, project_name: str
 
     A project's agents reach every folder registered to it and other projects' agents don't, so
     giving a project a folder that is, or holds, another project's would take it from that project.
+    A folder no agent may write in, such as the home folder, can't be a project's either.
     ``project_name`` is a new project's name, which picks its folder under ``projects/``.
     """
     from infra.project_folder import project_folder
@@ -291,13 +294,35 @@ def setup_refusal(thread_id: str | None, *folders: str | Path, project_name: str
             pass  # no such folder: creating the project refuses the name
     if not thread_id or not paths:
         return None
+    from tools.host_path_policy import current_protected_host_path_policy  # it imports this module
+
     fence = fence_for_thread(thread_id, db=db)
+    policy = current_protected_host_path_policy(fence=fence)
     for path in paths:
         if refusal := fence.refusal(path, leasable=False):
             return refusal
         if (root := fence.root_inside(path)) is not None:
             return f"`{path}` contains a folder outside your scope. {fence.refusal(root.path, leasable=False)}"
+        if denial := policy.ordinary_denial(path, for_write=True):
+            inside = " Choose a folder inside it." if canonical(path) in {Path("/"), canonical(Path.home())} else ""
+            return f"`{path}` can't be a project's folder. {denial}{inside}"
     return None
+
+
+def folders_for_setup(fence: Fence, folders: list[str]) -> set[str]:
+    """The folders ``setup_refusal`` would let this fence's agent set a project up with.
+
+    It resolves every folder on disk, so it belongs off the DB pool. The agent asked for none of
+    these folders by name, so one left out isn't recorded as a refusal.
+    """
+    from tools.host_path_policy import current_protected_host_path_policy  # it imports this module
+
+    policy = current_protected_host_path_policy(fence=fence)
+    return {
+        folder for folder in folders
+        if fence.matching_root(path := Path(folder)) is None and fence.root_inside(path) is None
+        and policy.ordinary_denial(path, for_write=True) is None
+    }
 
 
 def fence_for_project(workspace: Path, db, project_id: str | None) -> Fence:

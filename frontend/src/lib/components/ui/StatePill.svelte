@@ -32,7 +32,7 @@
 {/if}
 
 <style>
-	/* Approved for setup-only use: dot and word. A shared rollout needs a Product Experience decision. */
+	/* Approved for setup-only use: dot and word. A shared rollout needs a design decision. */
 	.dotmark { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-caption); color: var(--text-secondary); white-space: nowrap; }
 	.dotmark .dot { width: calc(var(--space-1) * 1.5); height: calc(var(--space-1) * 1.5); border-radius: var(--radius-circle); background: var(--text-tertiary); flex: none; }
 	.dotmark.wrap { display: flex; align-items: flex-start; white-space: normal; }

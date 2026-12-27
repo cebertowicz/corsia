@@ -132,7 +132,8 @@ def _fit_now(server_id: str, model_id: str, loaded: set[str]) -> Readiness:
 
 
 # One lock per seat (oMLX server): its loads run one at a time, so each fit check
-# sees the memory the previous load took. A reload after a crash takes the same lock.
+# sees the memory the previous load took. A reload after a crash takes the same lock, and
+# so does an agent's pin or the start of its download (``api.local_model_guard``).
 _SEAT_LOCKS: dict[str, asyncio.Lock] = {}
 # The load in flight for a model, shared by every send waiting on it.
 _LOADS: dict[tuple[str, str], asyncio.Task[None]] = {}
@@ -208,7 +209,8 @@ async def ensure_loaded(target: ExecutionTarget) -> None:
     up loaded. A shutdown drain cancels a load still in flight, and a caller waiting on
     it is cancelled with it. Never unloads, and never relies on oMLX's implicit load on
     a chat request.
-    A target that isn't a local oMLX model returns at once.
+    A target that isn't a local oMLX model returns at once. A send path needs the load route's
+    check too, ``api.local_model_guard.require_person_for_model``, called in ``_load`` under the seat's lock.
     """
     from infra.db_async import run_in_db
     from infra.send_target import omlx_seat_and_model

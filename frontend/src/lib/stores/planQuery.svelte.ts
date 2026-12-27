@@ -13,13 +13,12 @@ import { untrack } from 'svelte';
 import { token } from './auth';
 import { connectionState } from './connection';
 import { on } from '$lib/ws';
-import type { ActivityIndexEnvelope, OperatorEnvelope } from '$lib/api/plans';
+import type { OperatorEnvelope } from '$lib/api/plans';
 import {
-	EMPTY_ENTRY, activityEntryFor, operatorEntryFor, cancelAll, enforceCacheCap, peekEntry, refresh, retire,
+	EMPTY_ENTRY, operatorEntryFor, cancelAll, enforceCacheCap, peekEntry, refresh, retire,
 	type PlanEntry,
 } from './plans.svelte';
-import { cancelDeferred } from './planRefreshSpacing';
-import { keyMatchesChange, parseKeyString, planKeyString, type ActivityKey, type OperatorKey, type OperatorKeyString, type PlanKey, type PlansChangedMessage } from './planKeys';
+import { keyMatchesChange, parseKeyString, planKeyString, type OperatorKey, type OperatorKeyString, type PlansChangedMessage } from './planKeys';
 
 const CACHE_CAP = 12;
 /** Same floor and ceiling as the chat list's own overdue timer (`threadPlanStates`). */
@@ -38,7 +37,7 @@ function nextOverdueMs(payload: unknown): number | null {
 }
 
 interface Observation {
-	key: PlanKey;
+	key: OperatorKey;
 	count: number;
 	/** Key strings of hosts whose payload embeds this key's progress (parent → child). */
 	hosts: Set<string>;
@@ -79,12 +78,6 @@ function startAmbient() {
 				node.artifacts.some((artifact) => artifact.id === artifactId)))) void refresh(rec.key);
 		}
 	});
-	// A held reply is not a plan change, but Activity counts it among what waits on the person.
-	const offHeld = on('held_reply_changed', () => {
-		for (const rec of [...observers.values()]) {
-			if (rec.key.kind === 'activity-workspace' || rec.key.kind === 'activity-project') void refresh(rec.key);
-		}
-	});
 	let wasConnected = get(connectionState) === 'connected';
 	const offConnection = connectionState.subscribe((state) => {
 		const connected = state === 'connected';
@@ -101,7 +94,6 @@ function startAmbient() {
 	ambientStop = () => {
 		offNudge();
 		offComments();
-		offHeld();
 		offConnection();
 		offToken();
 	};
@@ -112,7 +104,7 @@ function stopAmbient() {
 	ambientStop = null;
 }
 
-function observe(key: PlanKey, hostStr: string | null) {
+function observe(key: OperatorKey, hostStr: string | null) {
 	const keyStr = planKeyString(key);
 	const rec = observers.get(keyStr);
 	if (rec) {
@@ -125,15 +117,13 @@ function observe(key: PlanKey, hostStr: string | null) {
 	void refresh(key);
 }
 
-function release(key: PlanKey, retireEmptyPending = false) {
+function release(key: OperatorKey, retireEmptyPending = false) {
 	const keyStr = planKeyString(key);
 	const rec = observers.get(keyStr);
 	if (!rec) return;
 	rec.count -= 1;
 	if (rec.count > 0) return;
 	observers.delete(keyStr);
-	// Nothing renders the key now: a refresh still waiting out its gap has no reader.
-	cancelDeferred(keyStr);
 	// A cold detail collapsed while loading owns no visible result. Retire its
 	// request identity so the eventual response cannot populate the cache.
 	if (retireEmptyPending && peekEntry(keyStr).payload === null) retire(keyStr);
@@ -150,16 +140,17 @@ export interface QueryHandle<P> {
 	readonly payload: P | null;
 	readonly errorMessage: string | null;
 	readonly lastFreshAt: number | null;
+	readonly readStartedAt: number | null;
 	retry(): void;
 }
 
 /**
  * Declares exactly one key for as long as the calling component renders it.
  *
- * Identity is the canonical key *string*: a caller may rebuild its `PlanKey`
+ * Identity is the canonical key *string*: a caller may rebuild its `OperatorKey`
  * object on every recomputation without churning observation or refetching.
  */
-function queryHandle<K extends PlanKey, P>(
+function queryHandle<K extends OperatorKey, P>(
 	getKey: () => K | null,
 	readEntry: (key: K) => PlanEntry<P>,
 	options: { retireEmptyPendingOnRelease?: boolean } = {},
@@ -201,6 +192,7 @@ function queryHandle<K extends PlanKey, P>(
 		get payload() { return entry.payload; },
 		get errorMessage() { return entry.errorMessage; },
 		get lastFreshAt() { return entry.lastFreshAt; },
+		get readStartedAt() { return entry.readStartedAt; },
 		retry() {
 			const key = getKey();
 			if (key) void refresh(key);
@@ -209,7 +201,6 @@ function queryHandle<K extends PlanKey, P>(
 }
 
 export type PlanQueryHandle = QueryHandle<OperatorEnvelope>;
-export type ActivityQueryHandle = QueryHandle<ActivityIndexEnvelope>;
 
 export function planQuery(
 	getKey: () => OperatorKey | null,
@@ -218,20 +209,13 @@ export function planQuery(
 	return queryHandle(getKey, operatorEntryFor, options);
 }
 
-export function activityQuery(
-	getKey: () => ActivityKey | null,
-	options: { retireEmptyPendingOnRelease?: boolean } = {},
-): ActivityQueryHandle {
-	return queryHandle(getKey, activityEntryFor, options);
-}
-
 export interface PlanKeySetHandle {
 	state(key: OperatorKey): PlanEntry<OperatorEnvelope>;
 	retry(key: OperatorKey): void;
 }
 
 /** Declares a changing set of keys, diffing so unchanged keys never churn. */
-export function planKeySet(getKeys: () => OperatorKey[], getHost?: () => PlanKey | null): PlanKeySetHandle {
+export function planKeySet(getKeys: () => OperatorKey[], getHost?: () => OperatorKey | null): PlanKeySetHandle {
 	let current = new Map<OperatorKeyString, OperatorKey>();
 	$effect(() => {
 		const desired = new Map(getKeys().map((key) => [planKeyString(key), key]));

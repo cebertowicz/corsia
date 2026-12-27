@@ -26,7 +26,7 @@ def test_reload_reads_one_snapshot_and_leaves_connection_usable(isolated_db, mon
         return rows
 
     monkeypatch.setattr(live_comments.comments, 'list_for_artifact', rows_with_competing_writer)
-    rows, versions = live_comments._rows_and_versions('a')
+    rows, versions, _ = live_comments._rows_and_versions('a')
     assert rows[0]['snapshot_id'] == 1
     assert versions == {1: 'old text'}
     assert not db.in_transaction

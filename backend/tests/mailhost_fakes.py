@@ -45,12 +45,12 @@ class Authority:
         return context
 
 
-def make_authority(directory: Path) -> Authority:
+def make_authority(directory: Path, name: str = "CORSIA test CA") -> Authority:
     """A CA and one server certificate for 127.0.0.1, written under ``directory``."""
     now = datetime.datetime.now(datetime.timezone.utc)
     span = dict(not_valid_before=now - datetime.timedelta(days=1), not_valid_after=now + datetime.timedelta(days=2))
     ca_key, leaf_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "CORSIA test CA")])
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
 
     def build(subject: x509.Name, key, issuer_key, *, ca: bool, san: bool) -> x509.Certificate:
         builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(ca_name).public_key(key.public_key())
