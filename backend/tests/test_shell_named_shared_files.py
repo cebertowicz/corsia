@@ -95,6 +95,29 @@ def test_a_working_folder_named_like_a_pattern_is_taken_literally(ownership_scop
     assert len(_notices(scope, command, started, folder)) == 1
 
 
+@pytest.mark.parametrize("name, command", [
+    ("lessons [2026]/plan.md", "printf x > 'shared/documents/lessons [2026]/plan.md'"),
+    ("final [v2].md", "printf x > 'shared/documents/final [v2].md'"),
+    ("lessons [2026]/plan.md", "touch 'shared/documents/lessons [2026]/'*.md"),
+    ("a [1]/b [2]/plan.md", "touch 'shared/documents/a [1]/b [2]/'p*.md"),
+])
+def test_a_typed_name_holding_a_bracket_is_taken_literally(ownership_scope, name, command):
+    scope = ownership_scope
+    (scope["category"] / name).parent.mkdir(parents=True, exist_ok=True)
+    _, started = _edited(scope, name)
+    assert len(_notices(scope, command, started)) == 1
+
+
+@pytest.mark.parametrize("command", [
+    "mkdir build && cd build && printf x > ../shared/documents/named.md && cd .. && rm -rf build",
+    "mkdir build && cd build && touch ../shared/documents/*.md && cd .. && rmdir build",
+    "cd $TMP && printf x > ../shared/documents/named.md",
+])
+def test_a_document_named_from_a_folder_that_is_gone_is_reported(ownership_scope, command):
+    _, started = _edited(ownership_scope)
+    assert len(_notices(ownership_scope, command, started)) == 1
+
+
 def test_a_document_named_through_a_link_is_reported(ownership_scope):
     scope = ownership_scope
     _, started = _edited(scope)

@@ -7,6 +7,7 @@ import logging
 import os
 import shlex
 import stat
+from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -207,7 +208,7 @@ def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
     """Return the exact paths and glob patterns a command names.
 
     Relative words resolve against the working directory and every folder the
-    command names after ``cd``.
+    command names after ``cd``, which the command may have removed since.
     """
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -215,8 +216,7 @@ def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
         words = list(lexer)
     except ValueError:
         words = command.split()
-    entered = {cwd / os.path.expanduser(word) for previous, word in zip(["", *words], words) if previous == "cd"}
-    bases = {cwd, *(folder for folder in entered if os.path.isdir(folder))}
+    bases = {cwd, *(cwd / os.path.expanduser(word) for previous, word in zip(["", *words], words) if previous == "cd")}
     exact: set[str] = set()
     patterns: set[str] = set()
     for word in set(words):
@@ -224,20 +224,26 @@ def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
             continue
         word = os.path.expanduser(word.rpartition("=")[2] if word.startswith("-") else word)
         for base in bases:
-            if any(char in word for char in _WILDCARDS):
-                # The folder before the first wildcard is a real one: it may be reached through a
-                # link, and its own name may hold these characters.
-                first = min(word.find(char) for char in _WILDCARDS if char in word)
-                cut = word.rfind("/", 0, first) + 1
-                folder = os.path.realpath(base / word[:cut])
+            # A wildcard may be part of a quoted name, or be stepped back over by "..".
+            exact.add(os.path.normpath(base / word))
+            for cut in _pattern_starts(base, word):
                 rest = os.path.normpath(word[cut:])
                 if any(char in rest for char in _WILDCARDS):
+                    folder = os.path.realpath(base / word[:cut])
                     patterns.add(os.path.normpath(os.path.join(glob.escape(folder), rest)))
-                else:  # A ".." stepped back over every wildcard, so this is a plain path.
-                    exact.add(os.path.normpath(os.path.join(folder, rest)))
-            else:
-                exact.add(os.path.normpath(base / word))
     return exact, sorted(patterns)
+
+
+def _pattern_starts(base: Path, word: str) -> Iterator[int]:
+    """Where the pattern in ``word`` may start: after the folder before its first wildcard, and
+    after each real folder below that whose own name holds one."""
+    wildcards = [word.find(char) for char in _WILDCARDS if char in word]
+    if not wildcards:
+        return
+    cut = word.rfind("/", 0, min(wildcards)) + 1
+    yield cut
+    while (cut := word.find("/", cut) + 1) and os.path.isdir(base / word[:cut]):
+        yield cut
 
 
 def detect_shell_shared_writes(
