@@ -45,7 +45,7 @@ class ManagedRuntimeMixin:
             self, runtime: _RuntimeProcess, kind: Any,
         ) -> asyncio.Task[None] | None: ...
 
-        def _set_state(
+        async def _set_state(
             self, runtime: _RuntimeProcess, terminal_state: Any,
         ) -> ProcessRecord: ...
 
@@ -187,7 +187,7 @@ class ManagedRuntimeMixin:
                 if runtime.record.terminal_state == "running":
                     if runtime.admitting:
                         runtime.pending_reason = "launch_gate_refused"
-                    self._set_state(runtime, "exited")
+                    await self._set_state(runtime, "exited")
         except asyncio.TimeoutError:
             reason = "max_lifetime" if runtime.record.long_running else "timeout"
             try:
@@ -217,7 +217,8 @@ class ManagedRuntimeMixin:
         except Exception as exc:
             if runtime.record.terminal_state == "running":
                 runtime.pending_reason = "watcher_failed"
-                self._set_state(runtime, "death_unverified")
+                # No cleanup_lock: this state deletes nothing, so the await never suspends after the check.
+                await self._set_state(runtime, "death_unverified")
             self._retain_failure(exc)
 
     @staticmethod

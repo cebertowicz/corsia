@@ -37,7 +37,7 @@ const period = {
 
 function agentRow(overrides: Partial<MeasurementAgentRow> = {}): MeasurementAgentRow {
 	return {
-		agent: { id: 'agent-1', name: 'Quality Gate', project: { id: 'p1', name: 'CORSIA' } },
+		agent: { id: 'agent-1', name: 'Quiet Garden', project: { id: 'p1', name: 'CORSIA' } },
 		n: 320,
 		difficulty_mix: { standard: 320 },
 		status: 'eligible',
@@ -141,7 +141,7 @@ describe('MeasurementAgentsTable', () => {
 	it('leaves a too-few agent in the list and named', () => {
 		render(state([agentRow({ rank: null, status: 'too_few', n: 4 })]));
 		expect(host.textContent).toContain('Too few outcomes to rank');
-		expect(host.querySelector('tbody th')?.textContent).toContain('Quality Gate');
+		expect(host.querySelector('tbody th')?.textContent).toContain('Quiet Garden');
 		expect([...host.querySelectorAll('tbody td')][0].textContent).toBe('4');
 	});
 

@@ -270,7 +270,7 @@ describe('DocumentsView context attach mode', () => {
 						id: 'workspace', label: 'Workspace', kind: 'workspace', path: '/workspace', capped: false,
 						nodes: [
 							{ rel: 'shared/overdue.md', name: 'overdue.md', size: 100, mtime: 1782967512, tmp: false, owner_name: 'Structured Plans', freshness: { state: 'overdue' }, artifact: { id: 'overdue', description: null, owner_thread_id: 'plans', owner_thread: 'Plans', updated_at: '2026-09-30T00:00:00Z' } },
-							{ rel: 'shared/current.md', name: 'current.md', size: 100, mtime: 1782967512, tmp: false, owner_name: 'Documents & Artifacts', freshness: { state: 'current' }, artifact: { id: 'current', description: null, owner_thread_id: 'documents', owner_thread: 'Documents', updated_at: '2026-09-30T00:00:00Z' } },
+							{ rel: 'shared/current.md', name: 'current.md', size: 100, mtime: 1782967512, tmp: false, owner_name: 'Drawings & Archivists', freshness: { state: 'current' }, artifact: { id: 'current', description: null, owner_thread_id: 'documents', owner_thread: 'Documents', updated_at: '2026-09-30T00:00:00Z' } },
 						],
 					}],
 				}),
@@ -281,7 +281,7 @@ describe('DocumentsView context attach mode', () => {
 		flushSync();
 		await vi.waitFor(() => expect(host.textContent).toContain('Owner: Structured Plans'));
 		expect(host.textContent).toContain('Overdue');
-		expect(host.textContent).not.toContain('Owner: Documents & ArtifactsOverdue');
+		expect(host.textContent).not.toContain('Owner: Drawings & ArchivistsOverdue');
 
 		const search = host.querySelector<HTMLInputElement>('input[placeholder="Search docs…"]')!;
 		search.value = 'structured plans';

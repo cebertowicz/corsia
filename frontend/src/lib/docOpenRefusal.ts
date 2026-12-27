@@ -34,7 +34,7 @@ export function liveUnavailable(value: { live?: boolean; live_unavailable?: stri
 	return value?.live !== true && value?.live_unavailable === 'store_damaged' ? 'store_damaged' : null;
 }
 
-/** The action-free header row of a new open that answered non-live. Product Experience approved this copy (2026-10-03). */
+/** The action-free header row of a new open that answered non-live. The design owner approved this copy (2026-10-03). */
 export const LIVE_UNAVAILABLE_NOTICE: Record<LiveUnavailable, { title: string; message: string }> = {
 	store_damaged: {
 		title: UNAVAILABLE_TITLE,
@@ -49,9 +49,9 @@ export const LIVE_UNAVAILABLE_NOTICE: Record<LiveUnavailable, { title: string; m
  */
 export function sessionRefusal(reason: LiveUnavailable | null): DocOpenRefusal {
 	return reason === 'store_damaged'
-		// Product Experience approved this copy (08:22 PDT).
+		// The design owner approved this copy (08:22 PDT).
 		? { code: 'store_damaged', title: UNAVAILABLE_TITLE, message: 'Its saved editing history could not be read. Text in this tab is kept. Copy it to keep working.' }
-		// Product Experience approved this copy (12:28 PDT) for the retained current-session editor only.
+		// The design owner approved this copy (12:28 PDT) for the retained current-session editor only.
 		: { code: 'not_live', title: UNAVAILABLE_TITLE, message: 'Text in this tab is kept. Copy it to keep working.', retryable: false };
 }
 

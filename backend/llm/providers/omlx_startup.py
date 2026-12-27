@@ -25,16 +25,24 @@ def _reconcile_servers(servers: list[dict], logger) -> dict[str, int]:
 
 
 async def adopt_and_upgrade(logger) -> asyncio.Task | None:
-    """Adopt and gate an outdated managed server before startup work can run."""
+    """Adopt and gate an outdated managed server before startup work can run.
+
+    One turned off in CORSIA but still running is not replaced; it is only asked to require its key.
+    """
     from llm.local_sources import corsia_omlx_server
     from llm.network_discovery import get_servers
+    from llm.providers.omlx_settings import require_key
     from llm.providers.omlx_supervisor import schedule_startup_upgrade, watch
 
     servers = await run_in_db(get_servers)
     adopted = await run_in_db(_reconcile_servers, servers or [], logger)
-    managed = corsia_omlx_server(servers or [])
+    managed = corsia_omlx_server(servers or [], include_disabled=True)
     server_id = managed["id"] if managed and managed["id"] in adopted else None
     # A queued exit callback cannot run before the managed admission gate closes.
     for adopted_id, pid in adopted.items():
         watch(adopted_id, pid)
-    return schedule_startup_upgrade(server_id) if server_id else None
+    if server_id is None:
+        return None
+    if managed.get("status") == "disabled":
+        return asyncio.create_task(require_key(server_id))
+    return schedule_startup_upgrade(server_id)
