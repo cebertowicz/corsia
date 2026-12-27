@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 
-from doceditor.feedback_batch_core import utc_now
+from doceditor.feedback_batch_core import recount_and_close_if_empty, utc_now
 from doceditor.feedback_state import USER_AUTHOR_ID
 
 
@@ -27,14 +27,5 @@ def discard_new_edit_item(db, artifact_id: str, text: str) -> int:
     for row in rows:
         batch_id = str(row["id"])
         db.execute("DELETE FROM doc_feedback_edit_items WHERE batch_id=?", (batch_id,))
-        remaining = db.execute(
-            "SELECT COUNT(*) FROM doc_feedback_batch_items WHERE batch_id=?", (batch_id,)
-        ).fetchone()[0]
-        if remaining:
-            db.execute(
-                "UPDATE doc_feedback_batches SET item_count=?,updated_at=? WHERE id=?",
-                (remaining, utc_now(), batch_id),
-            )
-        else:
-            db.execute("DELETE FROM doc_feedback_batches WHERE id=?", (batch_id,))
+        recount_and_close_if_empty(db, batch_id, utc_now())
     return len(rows)

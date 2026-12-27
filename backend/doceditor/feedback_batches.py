@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from doceditor import comment_notifications, comment_recipients, feedback_comments
+from doceditor import comment_notifications, comment_recipients, feedback_comments, note_names
 from doceditor.feedback_batch_core import (
     DOCUMENT_HELD,
     HELD_POLICIES,
@@ -82,7 +82,7 @@ def record_comment(
             refusal = comment_recipients.locality_disposition(db, comment, recipient, sender, emit=created)
             if refusal:
                 refused.add(recipient)
-                document = (artifact.get("path") or artifact.get("title") or comment["artifact_id"]) if artifact else comment["artifact_id"]
+                document = note_names.note_document_name(artifact, str(comment["artifact_id"]))
                 tag_refusals.append(f"{document}, comment {comment['id']}: {refusal}")
     if created:
         feedback_comments.emit_comment_created(db, comment)
@@ -160,6 +160,15 @@ def _finish_after_retry(db, batch_id: str) -> tuple[str, ...]:
     return finish_at_turn_end(db, batch["author_id"])
 
 
+def _wake_rows(db, rows, action) -> list[str]:
+    """Run one close or retry action on each row of a query, in order, and return who was woken."""
+    woken: list[str] = []
+    for row in rows:
+        _done, selected = action(db, row["id"])
+        woken.extend(selected)
+    return woken
+
+
 def close_for_document(
     db,
     *,
@@ -179,11 +188,7 @@ def close_for_document(
            AND author_kind=? AND author_id=? AND artifact_id=?""" + policy_sql + " ORDER BY opened_at,id",
         params,
     ).fetchall()
-    woken: list[str] = []
-    for row in rows:
-        _closed, selected = close_batch(db, row["id"], reason)
-        woken.extend(selected)
-    return woken
+    return _wake_rows(db, rows, lambda connection, batch_id: close_batch(connection, batch_id, reason))
 
 
 def touch_for_document(db, *, artifact_id: str, delivery_policy: str) -> int:
@@ -223,11 +228,7 @@ def close_for_thread(db, *, thread_id: str, reason: str) -> list[str]:
              AND delivery_policy=? ORDER BY opened_at,id""",
         (USER_AUTHOR_ID, thread_id, DOCUMENT_HELD),
     ).fetchall()
-    woken: list[str] = []
-    for row in rows:
-        _closed, selected = close_batch(db, row["id"], reason)
-        woken.extend(selected)
-    return woken
+    return _wake_rows(db, rows, lambda connection, batch_id: close_batch(connection, batch_id, reason))
 
 
 def close_for_turn_end(db, thread_id: str) -> list[str]:
@@ -238,10 +239,7 @@ def close_for_turn_end(db, thread_id: str) -> list[str]:
            ORDER BY opened_at,id""",
         (thread_id,),
     ).fetchall()
-    woken: list[str] = []
-    for row in rows:
-        _closed, selected = close_batch(db, row["id"], "turn_end")
-        woken.extend(selected)
+    woken = _wake_rows(db, rows, lambda connection, batch_id: close_batch(connection, batch_id, "turn_end"))
     from doceditor.review_lifecycle import finish_at_turn_end
 
     woken.extend(finish_at_turn_end(db, thread_id))
@@ -285,8 +283,4 @@ def retry_for_document(
             ORDER BY updated_at,id""",
         (author_kind, author_id, artifact_id, *policies),
     ).fetchall()
-    woken: list[str] = []
-    for row in rows:
-        _retried, selected = retry_batch(db, row["id"])
-        woken.extend(selected)
-    return woken
+    return _wake_rows(db, rows, retry_batch)

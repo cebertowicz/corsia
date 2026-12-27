@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from doceditor import comment_recipients, image_regions, page_claims
+from doceditor import comment_recipients, image_regions, note_names, page_claims
 from doceditor.feedback_withheld import LeftOut
 from infra.passive_changes import append_thread_context_note
 from infra.send_types import SendRejected
@@ -90,7 +90,7 @@ def undelivered_note(
     readable = reason.replace("_", " ")
     artifact_id = str(_value(batch, "artifact_id"))
     artifact = registry_models.get_artifact(artifact_id, db=db)
-    document = (artifact.get("path") or artifact.get("title") or artifact_id) if artifact else artifact_id
+    document = note_names.note_document_name(artifact, artifact_id)
     append_thread_context_note(
         db,
         thread_id=str(_value(batch, "author_id")),
@@ -121,7 +121,7 @@ def _live_document(db, batch: Any, artifact: dict | None, items: list[dict[str, 
         return db.execute("SELECT * FROM doc_feedback_batches WHERE id=?", (_value(batch, "id"),)).fetchone(), live_artifact, None
     if _value(batch, "recipient_id") == "ui":
         return batch, artifact, None
-    document = (artifact.get("path") or artifact.get("title") or artifact_id) if artifact else artifact_id
+    document = note_names.note_document_name(artifact, artifact_id)
     comment_ids = ", ".join(str(item["id"]) for item in items if item.get("kind") == "comment")
     undelivered_note(
         db, batch,
@@ -180,7 +180,7 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
                 refused.append(item)
         if refused:
             refused_ids = tuple(str(item["id"]) for item in refused)
-            document = (artifact.get("path") or artifact.get("title") or str(_value(batch, "artifact_id"))) if artifact else str(_value(batch, "artifact_id"))
+            document = note_names.note_document_name(artifact, str(_value(batch, "artifact_id")))
             # A Local only refusal can't clear on retry, so the author hears it once and the refused rows
             # leave the batch; a batch left with nothing settles as empty instead of waiting for a retry.
             undelivered_note(db, batch, f"Comment not delivered: {document}, comment {', '.join(refused_ids)}. {refusal}",

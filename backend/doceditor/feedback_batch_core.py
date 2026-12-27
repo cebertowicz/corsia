@@ -134,6 +134,22 @@ def add_comment_item(
     return True
 
 
+def recount_and_close_if_empty(db, batch_id: str, now: str) -> None:
+    """Recount one batch's comment and edit items after items were removed: stamp the count, or delete the empty batch."""
+    remaining = db.execute(
+        "SELECT COUNT(*) FROM doc_feedback_batch_items WHERE batch_id=?", (batch_id,)
+    ).fetchone()[0] + db.execute(
+        "SELECT COUNT(*) FROM doc_feedback_edit_items WHERE batch_id=?", (batch_id,)
+    ).fetchone()[0]
+    if remaining:
+        db.execute(
+            "UPDATE doc_feedback_batches SET item_count=?,updated_at=? WHERE id=?",
+            (remaining, now, batch_id),
+        )
+    else:
+        db.execute("DELETE FROM doc_feedback_batches WHERE id=?", (batch_id,))
+
+
 def holds_rows(db, artifact_id: str) -> bool:
     """True when this document already has feedback batches (`doceditor.comment_transfer`)."""
     return db.execute(
