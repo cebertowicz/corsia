@@ -244,12 +244,13 @@ async def test_a_stop_after_a_pending_model_switch_still_tells_the_sender(main_d
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driven_by, ending", [
     ("switch", "stopped"), ("limit", "stopped"), ("failed_prefix", "stopped"),
+    ("switch", "failed"), ("limit", "failed"), ("failed_prefix", "failed"),
     ("switch", "taken_back"), ("limit", "taken_back"),
 ])
-async def test_only_a_stopped_turn_turns_a_queued_answer_into_not_delivered(
+async def test_the_senders_own_row_decides_its_answer_whoever_drove_it(
     main_db, monkeypatch, driven_by, ending,
 ):
-    """Whatever drives the message, its own row decides; one the person took back never had a Turn to stop."""
+    """A message that ended undelivered is never answered "queued"; one taken back never had a Turn to stop."""
     from dataclasses import replace
 
     from connections import harness_usage
@@ -258,7 +259,7 @@ async def test_only_a_stopped_turn_turns_a_queued_answer_into_not_delivered(
     from infra.model_switches import request_switch
     from infra.queued_input_settlement import cancel_queued_input
     from infra.send_service import send_thread_input
-    from infra.send_types import InboxQueuedInput, StoppedBeforeWrite
+    from infra.send_types import InboxQueuedInput, SendRejected, StoppedBeforeWrite
     from infra.thread_input_types import FailedInputBatch
 
     async def drive(thread_id):
@@ -268,10 +269,11 @@ async def test_only_a_stopped_turn_turns_a_queued_answer_into_not_delivered(
         else:
             main_db.execute(
                 "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch) "
-                "VALUES ('stopped-turn',?,0,'claude-code/sonnet','cancelled','t2','t3','boot')", (thread_id,))
+                "VALUES ('ended-turn',?,0,'claude-code/sonnet',?,'t2','t3','boot')",
+                (thread_id, "cancelled" if ending == "stopped" else "error"))
             main_db.execute(
-                "UPDATE messages SET delivery_state='cancelled',write_outcome='proved_no_write',"
-                "active_turn_id='stopped-turn' WHERE id='mine'")
+                "UPDATE messages SET delivery_state=?,delivery_error='the reason',write_outcome='proved_no_write',"
+                "active_turn_id='ended-turn' WHERE id='mine'", ("cancelled" if ending == "stopped" else "failed",))
         main_db.commit()
 
     monkeypatch.setattr("thread.model_pending.drive_pending_model_switch", drive)
@@ -297,6 +299,10 @@ async def test_only_a_stopped_turn_turns_a_queued_answer_into_not_delivered(
     if ending == "stopped":
         with pytest.raises(StoppedBeforeWrite):
             await send
+    elif ending == "failed":
+        with pytest.raises(SendRejected, match="the reason") as rejected:
+            await send
+        assert rejected.value.metadata["cause"] == "input_delivery_failed"
     else:
         assert isinstance(await send, InboxQueuedInput)
-    assert input_delivery("mine", db=main_db)[0] == "cancelled"
+    assert input_delivery("mine", db=main_db)[0] == ("failed" if ending == "failed" else "cancelled")

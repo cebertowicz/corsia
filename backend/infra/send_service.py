@@ -14,7 +14,7 @@ from infra.send_post_admission import (
     fail_unrun_claim,
     publish_accepted_admission,
     publish_projection,
-    raise_if_stopped,
+    raise_if_undelivered,
     request_boundary_for_admission,
     resolve_claimed_target,
     target_for as _target_for,
@@ -169,16 +169,11 @@ async def _raise_if_committed_failure(admission: InputAdmission) -> str | None:
                 },
                 input_undeliverable=True,
             )
-        await raise_if_stopped(admission)
-        from infra.input_admission import input_delivery
-
-        state, error = await run_in_db(
-            input_delivery, admission.accepted.message_id,
-        )
-        if state in {"failed", "cancelled"}:
+        state = await raise_if_undelivered(admission)
+        if state == "cancelled":
             raise SendRejected(
                 409,
-                error or "The accepted input did not reach a Turn.",
+                "The accepted input did not reach a Turn.",
                 metadata={
                     "cause": "input_delivery_failed",
                     "message_ids": (admission.accepted.message_id,),
@@ -361,7 +356,7 @@ async def send_thread_input(
         on_admitted=on_admitted, human_origin=human_origin,
     )
     if isinstance(result, InboxQueuedInput):  # a switch or a limit may have run this input's Turn instead
-        await raise_if_stopped(admission)
+        await raise_if_undelivered(admission)
     return result
 
 
