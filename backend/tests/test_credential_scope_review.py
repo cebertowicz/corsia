@@ -51,7 +51,7 @@ def test_stale_login_reference_cannot_fill(login_world, monkeypatch):
     key_store_values._write({})
     typed = AsyncMock()
     monkeypatch.setattr(browser_login_fill.page, 'type_values', typed)
-    status = asyncio.run(browser_login_fill._type(None, None, 'agent', login, 0))
+    status = asyncio.run(browser_login_fill._type(None, None, 'agent', login, 0, None, ''))
     assert status == 'missing'
     assert asyncio.run(browser_login_fill._result(None, 'agent', login, status)) == (
         "The saved login for https://example.com wasn't filled: its saved password is missing. "
@@ -71,7 +71,7 @@ def test_missing_login_with_ended_grant_still_reports_no_grant(login_world, monk
     monkeypatch.setattr(saved_login_scope, 'may_fill', lambda *args, **kwargs: next(grants))
     typed = AsyncMock()
     monkeypatch.setattr(browser_login_fill.page, 'type_values', typed)
-    assert asyncio.run(browser_login_fill._type(None, None, 'agent', login, 0)) == 'no_grant'
+    assert asyncio.run(browser_login_fill._type(None, None, 'agent', login, 0, None, '')) == 'no_grant'
     typed.assert_not_awaited()
 
 
@@ -101,7 +101,7 @@ def test_stale_item_reference_can_be_approved_but_cannot_fill(isolated_db, tmp_p
 
     fill = AsyncMock()
     monkeypatch.setattr(browser_item_fill.page, 'fill_item', fill)
-    status = asyncio.run(browser_item_fill._put(None, None, 'agent', 'membership', 'https://example.com', 0))
+    status = asyncio.run(browser_item_fill._put(None, None, 'agent', 'membership', 'https://example.com', 0, None, ''))
     assert status == 'missing'
     assert browser_item_fill._line(status, saved_items.SavedItem('membership', 'Membership', False), 'https://example.com') == (
         'The saved item "Membership" wasn\'t filled: its saved value is missing. '
@@ -111,6 +111,6 @@ def test_stale_item_reference_can_be_approved_but_cannot_fill(isolated_db, tmp_p
     from infra import saved_item_fills
     grants = iter(['https://example.com', None])
     monkeypatch.setattr(saved_item_fills, 'granted_site', lambda *args, **kwargs: next(grants))
-    assert asyncio.run(browser_item_fill._put(None, None, 'agent', 'membership', 'https://example.com', 0)) == 'no_grant'
+    assert asyncio.run(browser_item_fill._put(None, None, 'agent', 'membership', 'https://example.com', 0, None, '')) == 'no_grant'
     fill.assert_not_awaited()
     db.close()
