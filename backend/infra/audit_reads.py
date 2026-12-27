@@ -94,6 +94,8 @@ def _timeout_error(metric: str, since: str | None) -> AuditReadError:
     elif metric in ("agent_hours", "agent_day_levels", "usage_by_kind"):
         detail = ("Audit read timed out; narrow the window, or retry in a few minutes: "
                   "this read uses the hourly usage summary, which may still be catching up.")
+    elif metric == "restart_holds":
+        detail = "Audit read timed out; narrow the window, or call again in a few minutes."
     else:
         detail = "Audit read timed out; narrow the window."
     return AuditReadError("timeout", detail)

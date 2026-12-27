@@ -27,7 +27,7 @@ from core.fork_types import (
 )
 from core.fork_types import ColdInputCallback
 from core.fork_capture import warm_capture_refused
-from infra.db_async import run_off_db
+from infra.db_async import run_in_db, run_off_db
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,7 +298,7 @@ async def _invoke_fork(
         raise TypeError("Claude adapter requires a Claude Code target")
     from core.fork_account import admit_fork
 
-    request = admit_fork(request)
+    request = await run_in_db(admit_fork, request)
     source = request.warm_source
     if source is not None and not isinstance(source, CCWarmSource):
         raise TypeError(f"Claude {kind.name} received another harness's warm source")
@@ -306,7 +306,7 @@ async def _invoke_fork(
     from connections.account_operation import require_same_operation_home
 
     require_same_operation_home(request, source.claude_dir if source else None)
-    require_fork_write(request)
+    await run_in_db(require_fork_write, request)
     async with AsyncExitStack() as stack:
         if source is None:
             from subagents.managed_launch import workspace_git_snapshot_disabled

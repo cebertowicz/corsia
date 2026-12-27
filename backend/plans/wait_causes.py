@@ -226,6 +226,14 @@ def delegation_causes(node_plans, *, db, memo=None) -> dict[str, list[dict]]:
     return causes
 
 
+def waits_unpaused(row, *, plan, db) -> bool:
+    """Whether a step whose child is paused would wait on that child with nothing paused."""
+    from plans import projections
+
+    child = projections.plan_state(str(row["child_plan_id"]), db=db)
+    return delegation_cause({**row, "child_plan_state": "active"}, plan=plan, child=child) is not None
+
+
 def delegation_cause(row, *, plan, child) -> dict | None:
     """Reduce one delegated-child fact row and canonical child state to a cause."""
     from infra.queries import thread_unavailable_reason
