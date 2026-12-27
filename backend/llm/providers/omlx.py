@@ -4,7 +4,7 @@ This provider module speaks to oMLX directly (no CORSIA-built shell). The endpoi
 split is deliberate:
 
 - Public OpenAI-compat ``/v1/...`` — Bearer key once oMLX has one (none on a
-  fresh server, or once ``skip_api_key_verification`` is set on a loopback bind).
+  fresh server).
   ``GET /v1/models``, ``GET /v1/models/status``, ``POST /v1/models/{id}/unload``,
   ``POST /v1/chat/completions`` (warm pattern lives here).
 

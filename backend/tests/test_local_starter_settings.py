@@ -17,7 +17,7 @@ def test_canonical_setup_settings_use_exact_upstream_payloads_and_no_environment
 
         def json(self):
             return {
-                "runtime_applied": ["max_concurrent_requests", "prefill_priority", "skip_api_key_verification"],
+                "runtime_applied": ["max_concurrent_requests", "prefill_priority"],
                 "models": [{"id": model.model, "thinking_default": False}],
             }
 
@@ -34,7 +34,6 @@ def test_canonical_setup_settings_use_exact_upstream_payloads_and_no_environment
     assert calls == [
         ("POST", "/global-settings", {
             "max_concurrent_requests": 2, "prefill_priority": "context",
-            "skip_api_key_verification": True,
         }),
         ("GET", "/models", None),
         # No sampling and no output cap: the model's own generation config and
@@ -48,8 +47,8 @@ def test_canonical_setup_settings_use_exact_upstream_payloads_and_no_environment
         }),
     ]
     assert "OMLX_SDPA256_TILED" not in str(calls)
-    # The one auth write CORSIA makes: no bind host, port, CORS or key setting.
-    assert not {"host", "port", "cors_origins", "api_key", "server"} & set(calls[0][2])
+    # Setup leaves who may connect alone: no bind host, port, CORS, key or key-check setting.
+    assert not {"host", "port", "cors_origins", "api_key", "server", "skip_api_key_verification"} & set(calls[0][2])
     assert not {"host", "port", "cors_origins", "api_key", "server"} & set(OMLX_GLOBAL_SETTINGS)
 
 
