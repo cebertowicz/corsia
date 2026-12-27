@@ -617,6 +617,7 @@ def test_chained_git_from_inside_a_linked_worktree_gets_no_guidance(
         "cd {repo}/.. && cd app && git fetch origin",
         "cd {repo} && git pull --ff-only",
         "git -C {repo} fetch origin && git status",
+        "cd {repo} && cd /nonexistent; git fetch origin",
     ],
 )
 def test_chained_git_that_reaches_the_base_from_another_folder_gets_guidance(
@@ -642,7 +643,12 @@ def test_chained_git_that_reaches_the_base_from_another_folder_gets_guidance(
         "cd $REPO && git fetch origin",
         "cd - && git fetch origin",
         "cd && git fetch origin",
+        'cd "$(mktemp -d)" && git fetch origin',
+        "cd {elsewhere} 2>/dev/null && git fetch origin",
+        "(cd {elsewhere} && true) && git fetch origin",
+        "pushd {elsewhere} && git fetch origin",
         "cd {repo} && git commit -m x",
+        "git -C {repo} pull --ff-only && git log",
     ],
 )
 @pytest.mark.parametrize("start", ["base", "elsewhere"])
@@ -683,6 +689,30 @@ def test_chained_git_a_live_worktree_already_allows_gets_no_guidance_from_elsewh
             )
             is None
         )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {repo} && git pull --ff-only",
+        "cd {repo} && git worktree add --detach .worktrees/y",
+        "cd {repo} && git fetch origin && git pull --ff-only",
+    ],
+)
+def test_chained_git_a_live_worktree_does_not_open_gets_guidance_from_elsewhere(
+    command, monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path)
+    _linked_worktree(repo)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    assert (
+        shell_worktree_guard.chained_base_git_denial_guidance(
+            command.format(repo=repo), str(elsewhere)
+        )
+        == shell_worktree_guard._CHAINED_BASE_GIT_GUIDANCE
+    )
 
 
 def test_chained_segment_aimed_into_a_linked_worktree_gets_no_guidance(

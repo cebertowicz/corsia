@@ -407,7 +407,9 @@ class BashTool(Tool):
                 # Prefer the repo-policy recovery path over host-scope guidance.
                 linux = sys.platform == 'linux'
                 repo_guidance = check_repo_write_path(canonical_cwd)
-                chained_guidance = chained_base_git_denial_guidance(command, str(canonical_cwd))
+                chained_guidance = await asyncio.to_thread(  # reads the repository policies and runs git
+                    chained_base_git_denial_guidance, command, str(canonical_cwd),
+                )
                 if linux and (repo_guidance or chained_guidance):
                     output_parts.append('\nIf the sandbox restricted the path, this guidance may help:')
                 append_denial_guidance(output_parts, thread_id, repo_guidance, chained_guidance)

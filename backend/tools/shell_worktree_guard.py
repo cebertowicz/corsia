@@ -274,7 +274,8 @@ def _segment_is_base_grantable_git(segment: str, cwd: str) -> bool:
         return False
     if subcommand == "fetch" and _is_allowed_base_fetch(args, repo):
         return True
-    if subcommand == "pull" and args == ["--ff-only"] and target == repo:
+    # Alone, only this exact form run in the base is granted; `git -C <repo> pull` is refused too.
+    if direct_argv(segment) == ["git", "pull", "--ff-only"] and target == repo:
         return True
     return (
         subcommand == "worktree"
@@ -290,21 +291,29 @@ def _segment_is_base_grantable_git(segment: str, cwd: str) -> bool:
 
 
 def _folder_after(segment: str, folder: Path) -> Path | None:
-    """Return the folder the next segment runs in; None after a ``cd`` that can't be read."""
-    argv = direct_argv(segment)
-    if not argv or argv[0] != "cd":
+    """Return the folder the next segment runs in; None after a folder change that can't be read."""
+    if not {"cd", "pushd", "popd"} & set(command_tokens(segment)):
         return folder
-    return _resolve_literal_path(argv[1], folder) if len(argv) == 2 else None
+    argv = direct_argv(segment)
+    if argv is None or len(argv) != 2 or argv[0] != "cd":
+        return None
+    target = _resolve_literal_path(argv[1], folder)
+    # A ``cd`` to a folder that isn't there fails and leaves the shell where it was.
+    return folder if target is not None and not target.is_dir() else target
 
 
 def _git_open_from_elsewhere(segment: str, folder: Path, start: Path) -> bool:
-    """Whether a live worktree already lets this Git run for a shell started outside the base.
+    """Whether a live worktree already lets this fetch run for a shell started outside the base.
 
     What was refused was then another part of the command, so the chained-Git
-    line would name the wrong cause.
+    line would name the wrong cause. A chained ``pull`` or ``worktree add``
+    stays refused with a live worktree, because the base's files, index and
+    branch stay closed.
     """
     direct = _direct_git_command(segment, str(folder))
-    policy = _registered_repo_for_path(direct[0]) if direct is not None else None
+    if direct is None or direct[1] != "fetch":
+        return False
+    policy = _registered_repo_for_path(direct[0])
     if policy is None:
         return False
     repo = policy.path.resolve(strict=False)
@@ -329,9 +338,9 @@ def chained_base_git_denial_guidance(command: str, cwd: str) -> str | None:
         return None
     folder = start = Path(cwd).expanduser().resolve(strict=False)
     for segment in _split_top_level_segments(command):
-        if _segment_is_base_grantable_git(segment, str(folder)):
-            if _git_open_from_elsewhere(segment, folder, start):
-                return None
+        if _segment_is_base_grantable_git(segment, str(folder)) and not _git_open_from_elsewhere(
+            segment, folder, start
+        ):
             return _CHAINED_BASE_GIT_GUIDANCE
         after = _folder_after(segment, folder)
         if after is None:
