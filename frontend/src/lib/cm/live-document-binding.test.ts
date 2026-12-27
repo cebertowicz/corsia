@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { EditorView } from '@codemirror/view';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { yCollab, ySyncFacet, yUndoManagerKeymap } from 'y-codemirror.next';
 import { liveDocumentBinding } from './live-document-binding';
 
@@ -14,12 +14,14 @@ import { liveDocumentBinding } from './live-document-binding';
 describe('what y-codemirror.next hands back for a text with an undo manager', () => {
 	it('gives its sync pair first and the three undo parts after it', () => {
 		const text = new Y.Doc().getText('t');
-		const parts = yCollab(text, null, { undoManager: new Y.UndoManager(text) }) as { facet?: unknown }[];
-		// The sync pair first, then the undo half: a facet provision and two plugins, none of them the sync facet.
+		// The package types its answer as one extension or a list of them; what it hands back is always the list.
+		const parts = yCollab(text, null, { undoManager: new Y.UndoManager(text) }) as readonly Extension[];
+		// The sync pair first, then the undo half: a facet provision and two plugins, and the sync facet only once.
 		expect(parts).toHaveLength(5);
-		expect(parts[0].facet).toBe(ySyncFacet);
-		expect(parts.slice(2).map((part) => part.facet === ySyncFacet)).toEqual([false, false, false]);
-		// The binding installs those two, the sync pair and the undo keymap, and nothing else.
+		const syncFacets = parts.filter((part) => 'facet' in part && part.facet === ySyncFacet);
+		expect(syncFacets).toHaveLength(1);
+		expect(parts.map((part) => ('facet' in part ? 'provision' : 'plugin'))).toEqual(['provision', 'plugin', 'provision', 'plugin', 'plugin']);
+		// The binding installs the undo parts, the sync pair and the undo keymap, and nothing else.
 		expect(liveDocumentBinding(text).extensions).toHaveLength(4);
 	});
 	it('leaves undo working through the parts it takes by position', () => {

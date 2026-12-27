@@ -16,7 +16,7 @@
 	import { get } from 'svelte/store';
 	import { markdownTasks } from '$lib/cm/markdown-tasks';
 	import { CaretRule, releasesPress } from '$lib/cm/caret-rule';
-	import { endingsEffect, parseStored, spanToShown, storedChanges, storedText, storedTextExtension, toShown, toStored } from '$lib/cm/stored-text';
+	import { endingsEffect, parseStored, spanToShown, storedChanges, storedText, storedTextExtension, toShown } from '$lib/cm/stored-text';
 	import { caretAtPress, commentMarks, createSheetCoverage, highlightAtPress, highlightsAtPress, pickHighlight, openCommentIds, paintSignature, setCommentRanges, type CommentRange } from '$lib/cm/comment-marks';
 	import { pendingCommentMark, setPendingComment } from '$lib/cm/pending-comment-mark';
 	import { type CommentSelection } from '$lib/stores/commentSelection';
@@ -26,13 +26,13 @@
 	import { imagePins } from '$lib/cm/image-pins';
 	import { commentNewSigns } from '$lib/cm/comment-new-signs';
 	import { widgetComments } from '$lib/cm/widget-comments';
-	import { footOffer, passageOffer, selectionOffer, type SelectionOffer } from '$lib/cm/selection-offer';
+	import { footOffer, offerInStoredText, passageOffer, selectionOffer, type SelectionOffer } from '$lib/cm/selection-offer';
 	import { cardQuoteLabel } from '$lib/cm/widget-cells';
 	import { suggestionMarks } from '$lib/cm/suggestion-marks';
 	import { suggestionHistory, suggestionHistoryEffect, type SuggestionHistoryEntry } from '$lib/cm/suggestionHistory';
 	import { acceptSuggestion as recordAcceptance, replaceExternalDocument } from '$lib/cm/suggestionAcceptance';
 	import { suggestionHistoryKeys } from '$lib/cm/suggestionHistoryKeys';
-	import { presenceMarks, setPresenceRanges, type PresenceRange } from '$lib/cm/presence-marks';
+	import { presenceMarks, presenceRangesOnShown, setPresenceRanges, type PresenceRange } from '$lib/cm/presence-marks';
 	import { createTypedReveal, revealTypedUnder, settleTypedReveals } from '$lib/cm/typed-reveal';
 	import { jumpToComment, type JumpTarget } from '$lib/cm/comment-jump';
 	import { attachPreviewFeed, type PreviewFrameSource } from '$lib/stores/livePreviewFeed';
@@ -122,14 +122,7 @@
 	/** Clear document input at an explicit mode boundary, preserving independent comment focus. */
 	export function clearInputSelection() { if (view) clearDocumentInput(view); }
 	/** A kept draft's passage offered as a selection of it would be, or the view's foot for one with no place (`to` = `from`); the box marks it, so the input selection goes. */
-	export function offerFor(from: number, to: number): SelectionOffer | null { if (!view) return null; ({ from, to } = spanToShown(view.state, { from, to })); const offer = to > from ? passageOffer(view, from, to, composerAnchor) : footOffer(view); clearDocumentInput(view); return offer && offerOut(view, offer); }
-	/** The editor's offer, in the stored text's positions and characters. */
-	const offerOut = (v: EditorView, offer: SelectionOffer): SelectionOffer => ({
-		...offer,
-		from: toStored(v.state, offer.from),
-		to: toStored(v.state, offer.to),
-		text: offer.text === v.state.sliceDoc(offer.from, offer.to) ? storedText(v.state, offer.from, offer.to) : offer.text,
-	});
+	export function offerFor(from: number, to: number): SelectionOffer | null { if (!view) return null; ({ from, to } = spanToShown(view.state, { from, to })); const offer = to > from ? passageOffer(view, from, to, composerAnchor) : footOffer(view); clearDocumentInput(view); return offer && offerInStoredText(view, offer); }
 
 	let moved = false;
 	/** Tell open cards their text may have moved. The layout is read once CodeMirror has finished updating. */
@@ -208,7 +201,7 @@
 			} else if (!hit) onCaretAway?.();
 		} else {
 			caretRule.range();
-			onSelect?.(offer && offerOut(v, offer));
+			onSelect?.(offer && offerInStoredText(v, offer));
 		}
 	}
 
@@ -239,7 +232,7 @@
 				pendingCommentMark,
 				suggestionMarks(() => ({ focus: (id, click) => onAnchorFocus?.(id, liveAnchor(id), true, click), hover: (id) => onSuggestionHover?.(id) })),
 				commentRail,
-				widgetComments({ onSelect: (sel) => onSelect?.(sel && view ? offerOut(view, sel) : sel), onFocus: focusWidgetComments }),
+				widgetComments({ onSelect: (sel) => onSelect?.(sel && view ? offerInStoredText(view, sel) : sel), onFocus: focusWidgetComments }),
 				imagePins({ onFocus: focusWidgetComments }),
 				commentNewSigns,
 				presenceMarks,
@@ -376,11 +369,7 @@
 
 	let lastPresencePainted = '';
 	$effect(() => {
-		const ranges = presence.map((range) => ({
-			...range,
-			span: view ? { ...spanToShown(view.state, range.span) } : { ...range.span },
-			highlightSpan: range.highlightSpan ? { ...(view ? spanToShown(view.state, range.highlightSpan) : range.highlightSpan) } : null,
-		}));
+		const ranges = view ? presenceRangesOnShown(view.state, presence) : presence.map((range) => ({ ...range }));
 		const sig = ranges.map((range) => [
 			range.threadId, range.name, range.color, range.span.from, range.span.to,
 			range.highlightSpan?.from ?? '', range.highlightSpan?.to ?? '', range.highlightKind ?? '',

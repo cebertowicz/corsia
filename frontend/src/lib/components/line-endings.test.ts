@@ -10,9 +10,10 @@ import { StateEffect } from '@codemirror/state';
 import { emailHeader } from '$lib/cm/email-header';
 import { undo as cmUndo } from '@codemirror/commands';
 import { acceptSuggestion as accept } from '$lib/cm/suggestionAcceptance';
+import { trackOverlaySheet } from '$lib/cm/visible-region';
 
 type Props = Record<string, unknown>;
-type Opened = { view: EditorView; stored: () => string; text: Y.Text | null; props: Props; component: object; swap: (next: Y.Text | null) => void };
+type Opened = { view: EditorView; host: HTMLElement; stored: () => string; text: Y.Text | null; props: Props; component: object; swap: (next: Y.Text | null) => void };
 let close: (() => void)[] = [];
 afterEach(() => { close.forEach((stop) => stop()); close = []; });
 
@@ -31,7 +32,8 @@ function open(raw: string, live: boolean, extra: Props = {}): Opened {
 	flushSync();
 	close.push(() => { unmount(component); host.remove(); });
 	return {
-		view: EditorView.findFromDOM(host.querySelector<HTMLElement>('.cm-editor')!)!, stored: () => text ? text.toString() : current.current,
+		view: EditorView.findFromDOM(host.querySelector<HTMLElement>('.cm-editor')!)!, host,
+		stored: () => text ? text.toString() : current.current,
 		text, props, component: component as unknown as object,
 		// Another live text under the same open editor, as a reset or a replacement gives.
 		swap: (next: Y.Text | null) => { store.set(next); flushSync(); },
@@ -448,10 +450,46 @@ describe('a comment card asking the editor what a table or a quote says', () => 
 });
 
 describe('the sheet that covers the text asking whether a place needs revealing', () => {
+	/** A six-line Windows file, each line drawn 100px down a 700px pane, with a sheet 200px tall over it. */
+	const SHEET_FILE = 'ab\r\ncd\r\nef\r\ngh\r\nij\r\nkl\r\n';
+	const band = (top: number, bottom: number) => ({ top, bottom, height: bottom - top, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+	function drawnDownThePane(opened: Opened) {
+		const { view } = opened;
+		view.scrollDOM.style.overflowY = 'auto';
+		view.scrollDOM.getBoundingClientRect = () => band(0, 700);
+		vi.spyOn(view, 'coordsAtPos').mockImplementation((pos: number) => {
+			const line = view.state.doc.lineAt(Math.min(pos, view.state.doc.length)).number;
+			const top = (line - 1) * 100;
+			return { left: 0, right: 10, top, bottom: top + 20 };
+		});
+	}
+	/** The sheet comes up over the pane, `height` pixels tall, after the reader's band has been read once. */
+	function sheetOver(opened: Opened, height: number) {
+		const backdrop = document.body.appendChild(document.createElement('div'));
+		backdrop.setAttribute('data-adaptive-drawer', '');
+		backdrop.getBoundingClientRect = () => band(0, 700);
+		const panel = backdrop.appendChild(document.createElement('div'));
+		Object.defineProperty(panel, 'offsetHeight', { get: () => height });
+		trackOverlaySheet(opened.host, () => panel);
+		close.push(() => backdrop.remove());
+	}
 	it('answers the same for the held place in a Windows file as for the seen place in its LF twin', () => {
 		const windows = open(WINDOWS, false), twin = open(fileWith('TARGET', '\n'), false);
 		expect(api(windows).coveredBySheet(windows.stored().indexOf('TARGET'), true))
 			.toBe(api(twin).coveredBySheet(twin.stored().indexOf('TARGET'), true));
+	});
+	/** A fresh editor for each answer: one editor's band is the last answer's, which would hide a wrong place. */
+	function coveredWhenTheSheetRises(word: string) {
+		const opened = open(SHEET_FILE, false);
+		drawnDownThePane(opened);
+		expect(api(opened).coveredBySheet(opened.stored().indexOf(word), true)).toBe(true);
+		sheetOver(opened, 200);
+		return api(opened).coveredBySheet(opened.stored().indexOf(word), false);
+	}
+	it('says the sheet covers the last line of a Windows file and not the one above it', () => {
+		// The sheet rests 200px off the bottom of the 700px pane: the sixth line (500 to 520) is under it, the fifth (400 to 420) is not.
+		expect(coveredWhenTheSheetRises('kl')).toBe(true);
+		expect(coveredWhenTheSheetRises('ij')).toBe(false);
 	});
 });
 
@@ -520,6 +558,21 @@ describe('a tap on a cell of a table held in a Windows file', () => {
 	});
 });
 
+describe('an edit on one line of a file', () => {
+	/** The file split into its lines, each with its own ending, so a change to one line shows as a change to one entry. */
+	const linesOf = (text: string) => text.split(/(?<=\n)/);
+	it.each([['every line Windows', 'one\r\ntwo\r\nthree\r\nfour\r\n'], ['some lines Windows', MIXED]])('%s: typing on the third line changes only that line', (_name, raw) => {
+		const opened = open(raw, true);
+		caret(opened.view, 3, 0); type(opened.view, 'X');
+		const before = linesOf(raw), after = linesOf(opened.stored());
+		expect(after).toHaveLength(before.length);
+		const changed = before.map((line, n) => (line === after[n] ? -1 : n)).filter((n) => n >= 0);
+		expect(changed).toEqual([2]);
+		// The line it changed keeps the ending that file gave it.
+		expect(after[2]).toBe(raw.startsWith('one\r\n') ? 'Xthree\r\n' : 'Xthree\n');
+	});
+});
+
 describe('undoing a suggestion through the server in a Windows file', () => {
 	it('carries the text the file holds, and puts the words back as they were', async () => {
 		const history: [string, string][] = [];
@@ -552,7 +605,8 @@ describe('another live text put under an open editor', () => {
 		second.insert(0, fileWith('OTHER', '\r\n'));
 		opened.swap(second);
 		expect(seen(opened.view)).toBe(fileWith('OTHER', '\n'));
-		caret(opened.view, 1, 0); type(opened.view, 'X');
-		expect(second.toString()).toBe('X' + fileWith('OTHER', '\r\n'));
+		// Typed at the start of the third line, where the file holds three more characters than the editor shows above it.
+		caret(opened.view, 3, 0); type(opened.view, 'X');
+		expect(second.toString()).toBe(fileWith('OTHER', '\r\n').replace('OTHER', 'XOTHER'));
 	});
 });
