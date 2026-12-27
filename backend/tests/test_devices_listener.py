@@ -15,7 +15,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from infra import devices_identity, devices_listener, devices_server
+from infra import devices_identity, devices_listener, devices_server, dns_sd
 from infra.devices_identity import ensure_host_key
 from infra.devices_listener import DevicesApp, DevicesListener, DevicesServer, lan_addresses
 
@@ -637,3 +637,21 @@ async def test_listener_stop_is_not_reported_as_a_failure(monkeypatch):
 
     assert listener.listening == {"error": None}
     assert changes == []
+
+
+@pytest.mark.asyncio
+async def test_listener_starts_the_first_time_where_the_system_has_no_dns_sd(monkeypatch):
+    async def serve(server):
+        while not server.should_exit:
+            await asyncio.sleep(0)
+
+    announce = devices_listener.DNSServiceAnnouncement.start
+    _use_fake_server(monkeypatch, serve, _ClosableSocket())
+    monkeypatch.setattr(devices_listener.DNSServiceAnnouncement, "start", announce)
+    monkeypatch.setattr(dns_sd, "_load_dns_sd_library", object)
+    listener = DevicesListener(app=object())
+
+    assert await listener.start() is True
+    assert listener.listening == {"port": 47901}
+    assert listener.announcement.announced_name is None
+    await listener.stop()

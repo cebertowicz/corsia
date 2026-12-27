@@ -6,12 +6,13 @@ import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import type { DocComment } from '$lib/stores/docComments';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
-const mocks = vi.hoisted(() => ({ acceptAllSuggestions: vi.fn(), flushDraft: vi.fn(), seedDraft: vi.fn(), loadComments: vi.fn() }));
+const mocks = vi.hoisted(() => ({ acceptAllSuggestions: vi.fn(), flushDraft: vi.fn(), seedDraft: vi.fn(), loadComments: vi.fn(), versionRecorded: vi.fn() }));
 vi.mock('$lib/api/commentSuggestions', async (importOriginal) => ({ ...(await importOriginal<object>()), acceptAllSuggestions: mocks.acceptAllSuggestions }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ flushDraft: mocks.flushDraft, seedDraft: mocks.seedDraft }));
+vi.mock('$lib/stores/recordedVersions', () => ({ versionRecorded: mocks.versionRecorded }));
 vi.mock('$lib/stores/docComments', async (importOriginal) => ({ ...(await importOriginal<object>()), loadComments: mocks.loadComments }));
 
-const target = { instanceId: 'tab-1' } as DocViewerTarget;
+const target = { instanceId: 'tab-1', path: '/doc.md' } as DocViewerTarget;
 const comment = (patch: Partial<DocComment>) => ({ resolved: false, orphaned: false, replacement: 'x', ...patch }) as DocComment;
 const hooks = () => ({ onText: vi.fn(), onDocumentChanged: vi.fn() });
 
@@ -47,14 +48,17 @@ describe('acceptAllOpen', () => {
 		expect(mocks.flushDraft).toHaveBeenCalledWith(target);
 		expect(mocks.acceptAllSuggestions).toHaveBeenCalledWith('art-1');
 		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new text', 'r2');
+		expect(mocks.versionRecorded).not.toHaveBeenCalled();
 		expect(h.onText).toHaveBeenCalledWith('new text');
 		expect(mocks.loadComments).toHaveBeenCalledWith('art-1');
 	});
 
 	it('carries the batch receipt to the editor as one history step', async () => {
-		mocks.acceptAllSuggestions.mockResolvedValue({ accepted: ['c1', 'c2'], decision_event_id: 'event', text: 'new text', revision: 'r2' });
+		mocks.acceptAllSuggestions.mockResolvedValue({ accepted: ['c1', 'c2'], decision_event_id: 'event', text: 'new text', revision: 'r2', version: 'v1' });
 		const h = hooks();
 		await acceptAllOpen(() => target, 'art-1', h);
+		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new text', 'r2');
+		expect(mocks.versionRecorded).toHaveBeenCalledExactlyOnceWith('/doc.md');
 		expect(h.onText).toHaveBeenCalledWith('new text', { eventId: 'event', ids: ['c1', 'c2'] });
 	});
 
@@ -91,7 +95,7 @@ describe('acceptAllOpen', () => {
 	});
 
 	describe('once another tab is shown', () => {
-		const other = { instanceId: 'tab-2' } as DocViewerTarget;
+		const other = { instanceId: 'tab-2', path: '/other.md' } as DocViewerTarget;
 		function switching() {
 			let now: DocViewerTarget = target;
 			return { shown: () => now, leave: () => { now = other; } };
@@ -99,10 +103,11 @@ describe('acceptAllOpen', () => {
 
 		it('keeps the accepted text for its own tab and leaves the shown one alone', async () => {
 			const tabs = switching();
-			mocks.acceptAllSuggestions.mockImplementation(async () => { tabs.leave(); return { accepted: ['c1'], decision_event_id: 'event', text: 'new text', revision: 'r2' }; });
+			mocks.acceptAllSuggestions.mockImplementation(async () => { tabs.leave(); return { accepted: ['c1'], decision_event_id: 'event', text: 'new text', revision: 'r2', version: 'v1' }; });
 			const h = hooks();
 			await expect(acceptAllOpen(tabs.shown, 'art-1', h)).resolves.toBe(1);
 			expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new text', 'r2');
+			expect(mocks.versionRecorded).toHaveBeenCalledExactlyOnceWith('/doc.md');
 			expect(h.onText).not.toHaveBeenCalled();
 			expect(mocks.loadComments).toHaveBeenCalledWith('art-1');
 		});

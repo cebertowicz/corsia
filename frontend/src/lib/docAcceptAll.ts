@@ -1,5 +1,6 @@
 import { acceptAllSuggestions, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
+import { versionRecorded } from '$lib/stores/recordedVersions';
 import { loadComments, type DocComment } from '$lib/stores/docComments';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { pendingSuggestion } from '$lib/docCanvasComments';
@@ -35,6 +36,7 @@ export async function acceptAllOpen(
 	try {
 		// Nothing to accept comes back with a null text and revision: the screen stays as it is.
 		if (typeof result.text === 'string' && typeof result.revision === 'string') {
+			if (result.version) versionRecorded(target.path);
 			const now = stillShown();
 			seedDraft(now ?? target, result.text, result.revision);
 			if (now) {

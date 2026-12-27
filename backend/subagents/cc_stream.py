@@ -19,12 +19,13 @@ from subagents.cc_git_snapshot import prepare_session_git_snapshot
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation, build_claude_cmd
 from subagents.cc_env import apply_claude_config_dir, clean_claude_env
 from subagents.cc_events import normalize_event
-from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 from subagents.cc_stream_frames import build_user_frame, read_raw_event
 from subagents.cc_stream_control import (
     fail_pending as fail_pending_controls,
     interrupt as interrupt_stream,
     observe_terminal_event as observe_control_terminal_event,
+    require_frame_write,
+    require_running,
     resolve_response as resolve_control_response,
     record_tool_reply as record_stream_tool_reply,
     set_model as set_stream_model,
@@ -167,17 +168,17 @@ class CCStreamSession:
         input_context: tuple[str, int] | None = None,
         input_id: str | None = None,
     ) -> None:
-        """Write one user frame to the kept-open stdin pipe (steer / reply-into)."""
+        """Write one user frame to the kept-open stdin pipe (steer / reply-into).
+
+        The caller holds the thread's transition lock: two feeds of one session could otherwise
+        finish their account checks, and write their frames, in the opposite order.
+        """
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CCStreamSession not started")
-        if self._proc.returncode is not None:
-            if self._reader_error is not None:
-                raise RuntimeError(str(self._reader_error)) from self._reader_error
-            raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={self._proc.returncode})")
+        require_running(self)
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
-        from subagents.vendor_write_admission import require_session_write
-
-        require_session_write(self, "claude-code")
+        await require_frame_write(self)
+        # No await from here to on_write_observed: the bookkeeping keeps the frames' order.
         self._proc.stdin.write(frame)
         if input_context is not None:
             self.tool_context.pending_inputs[input_context[0]] = input_context[1]
