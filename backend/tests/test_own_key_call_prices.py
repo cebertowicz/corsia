@@ -376,12 +376,13 @@ def test_a_reply_without_the_write_count_keeps_its_counts_and_guards_the_price()
     assert usage["cost_usd"] is None
 
     # gpt-5.4 charges its input rate for writes, so the same reply prices
-    # the same either way: 8,000 x $2.50 + 500 x $15, per million = $0.0275.
+    # the same either way: 8,000 x $2.50 + 4,000 x $0.25 + 500 x $15, per
+    # million = $0.0285.
     response = _parse_responses_response(
         _responses_reply(cached=4_000, written=None), "openai/gpt-5.4")
     usage = response.usage
     assert usage["cache_write_unreported"] is True
-    assert usage["cost_usd"] == pytest.approx(0.0275)
+    assert usage["cost_usd"] == pytest.approx(0.0285)
 
 
 def test_an_openai_reply_reporting_writes_never_carries_the_flag():
@@ -504,12 +505,16 @@ _API_BASES = [None, "http://127.0.0.1:8000/v1"]
 
 
 def _litellm_usage():
-    """100 input and 50 output: $0.001 at gpt-5.4's $2.50 and $15 per million."""
+    """100 input and 50 output: $0.001 at gpt-5.4's $2.50 and $15 per million.
+
+    The cached count is reported, as 0: without it the call is unmeasured and
+    gets no price whatever its ``api_base``, which would prove nothing.
+    """
     from types import SimpleNamespace
 
     return SimpleNamespace(
         prompt_tokens=100, completion_tokens=50, total_tokens=150,
-        prompt_tokens_details=None,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=0),
     )
 
 
