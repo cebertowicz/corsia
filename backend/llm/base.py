@@ -221,7 +221,7 @@ def parse_response(
 async def _streaming_completion(
     kwargs: dict[str, Any], model: str,
     on_reasoning_chunk: Any, on_content_chunk: Any,
-    on_tool_call_chunk: Any = None, on_response_started: Any = None,
+    on_tool_call_chunk: Any = None, on_response_started: Any = None, omlx_server_id: str | None = None,
 ) -> "LLMResponse":
     return await _streaming_completion_impl(
         kwargs,
@@ -229,7 +229,7 @@ async def _streaming_completion(
         on_reasoning_chunk,
         on_content_chunk,
         on_tool_call_chunk, on_response_started,
-        acompletion_fn=acompletion,
+        acompletion_fn=acompletion, omlx_server_id=omlx_server_id,
     )
 
 
@@ -370,7 +370,7 @@ async def _completion_with_retries(
                 if use_streaming:
                     return await _streaming_completion(
                         kwargs, model, on_reasoning_chunk, on_content_chunk,
-                        on_tool_call_chunk, on_response_started,
+                        on_tool_call_chunk, on_response_started, omlx_server_id,
                     )
                 response = await acompletion(**kwargs)
                 # Cache counts use the endpoint actually sent.
