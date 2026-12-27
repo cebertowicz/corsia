@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core import stop_causes
 from tests.test_cc_tool_result_echo_binding import _seed_thread
 from tests.test_stop_receipts import _clear_live_turn_state as _clear_live_turn_state
 from tests.test_stop_receipts import _settle_stop_work
@@ -197,14 +198,15 @@ async def test_an_ending_nobody_asked_for_keeps_both_reminders(working, ending):
 
 
 @pytest.mark.asyncio
-async def test_a_stop_of_a_turn_that_finishes_first_changes_nothing(working, monkeypatch):
+@pytest.mark.parametrize("ending", [("completed", None), ("error", "boom")])
+async def test_a_stop_of_a_turn_that_finishes_first_changes_nothing(working, monkeypatch, ending):
     """The agent's own ending wins the race, so its plan still brings it back."""
     import ws
     from core.turn_core import persist_turn_terminal
     from subagents import codex_runtime
 
     async def finishes_first(*_args, **_kwargs):
-        persist_turn_terminal(working.identity.turn_id, "completed", db=working.db)
+        persist_turn_terminal(working.identity.turn_id, *ending, db=working.db)
         working.db.commit()
         return False
 
@@ -214,12 +216,103 @@ async def test_a_stop_of_a_turn_that_finishes_first_changes_nothing(working, mon
     await _settle_stop_work()
 
     assert receipt.outcome == "already_terminal"
-    assert _turn(working.db) == ("completed", None)
+    assert _turn(working.db) == ending
+    assert stop_causes._USER_STOPS == set()
     assert (await _wakes(working.db, minutes=(61,)))[0] == [REMINDER, WATCHDOG]
 
 
 @pytest.mark.asyncio
-async def test_a_stop_whose_save_fails_still_holds_when_the_runtime_ends_the_turn(working, monkeypatch):
+async def test_a_stop_of_a_turn_that_has_already_ended_leaves_no_mark(working):
+    import ws
+    from core.turn_core import persist_turn_terminal
+
+    persist_turn_terminal(working.identity.turn_id, "completed", db=working.db)
+    working.db.commit()
+    receipt = await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+
+    assert receipt.outcome == "already_terminal"
+    assert stop_causes._USER_STOPS == set()
+    assert (await _wakes(working.db, minutes=(61,)))[0] == [REMINDER, WATCHDOG]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_commits_first", [True, False])
+async def test_a_plan_limit_stop_keeps_its_own_reason_and_its_continue_input(
+    working, monkeypatch, runtime_commits_first,
+):
+    from core.stop_causes import PLAN_LIMIT_REASON, PlanLimitStop
+    from core.turn_core import persist_turn_terminal
+    from infra.plan_limit_continue import continue_message_id
+    from subagents import codex_runtime
+    from ws.stop_control import stop_turn_for_cause
+
+    async def stop(*_args, **_kwargs):
+        if runtime_commits_first:
+            persist_turn_terminal(working.identity.turn_id, "cancelled", PlanLimitStop(), db=working.db)
+            working.db.commit()
+        return runtime_commits_first
+
+    monkeypatch.setattr(codex_runtime, "has_pending_or_live", lambda _sid: True)
+    monkeypatch.setattr(codex_runtime, "stop", stop)
+    await stop_turn_for_cause(SID, working.identity.turn_id)
+    await _settle_stop_work()
+
+    assert _turn(working.db) == ("cancelled", PLAN_LIMIT_REASON)
+    [cause] = working.db.execute(
+        "SELECT json_extract(metadata,'$.cause') FROM messages WHERE id=?",
+        (continue_message_id(working.identity.turn_id),),
+    ).fetchone()
+    assert cause == PLAN_LIMIT_REASON
+    assert stop_causes._USER_STOPS == set()
+
+
+@pytest.mark.asyncio
+async def test_a_plan_limit_that_ends_a_stopped_turn_does_not_bring_the_agent_back(working, monkeypatch):
+    """The Stop's own save failed, so the plan limit's Stop is what ends the Turn."""
+    import ws
+    from infra.plan_limit_continue import continue_message_id
+    from infra.thread_driver import admit_input
+    from ws import stop_control
+
+    commit = stop_control._commit_stop_terminal
+
+    def refused(*_args, **_kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(stop_control, "_commit_stop_terminal", refused)
+    with pytest.raises(RuntimeError, match="locked"):
+        await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+    admit_input(
+        SID, role="user", content="unsent", intent="apply_now", message_id="unsent",
+        turn_id="turn-unsent", boot_epoch="test-boot", admitted_at="t", db=working.db,
+    )
+    working.db.execute("UPDATE messages SET active_turn_id=? WHERE id='unsent'", (working.identity.turn_id,))
+    working.db.commit()
+
+    monkeypatch.setattr(stop_control, "_commit_stop_terminal", commit)
+    await stop_control.stop_turn_for_cause(SID, working.identity.turn_id)
+    await _settle_stop_work()
+
+    assert _turn(working.db) == ("cancelled", "stopped")
+    assert tuple(working.db.execute(
+        "SELECT delivery_state,delivery_error FROM messages WHERE id='unsent'",
+    ).fetchone()) == ("cancelled", None)
+    assert working.db.execute(
+        "SELECT 1 FROM messages WHERE id=?", (continue_message_id(working.identity.turn_id),),
+    ).fetchone() is None
+    assert working.db.execute("SELECT COUNT(*) FROM active_turns WHERE status='running'").fetchone()[0] == 0
+    assert await _wakes(working.db) == [[], [], []]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending,stored,wakes", [
+    ("cancelled", "stopped", []),
+    ("completed", None, [REMINDER, WATCHDOG]),
+])
+async def test_a_stop_whose_save_fails_is_remembered_until_the_turn_ends(
+    working, monkeypatch, ending, stored, wakes,
+):
+    """The runtime was asked before the save, so it may still commit the cancel."""
     import ws
     from core.turn_core import persist_turn_terminal
     from ws import stop_control
@@ -232,17 +325,21 @@ async def test_a_stop_whose_save_fails_still_holds_when_the_runtime_ends_the_tur
         await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
     assert _turn(working.db) == ("running", None)
 
-    persist_turn_terminal(working.identity.turn_id, "cancelled", db=working.db)
+    persist_turn_terminal(working.identity.turn_id, ending, db=working.db)
     working.db.commit()
 
-    assert await _wakes(working.db) == [[], [], []]
-    assert _turn(working.db) == ("cancelled", "stopped")
+    assert _turn(working.db) == (ending, stored)
+    assert stop_causes._USER_STOPS == set()
+    assert (await _wakes(working.db, minutes=(61,)))[0] == wakes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_commits_first", [True, False])
 @pytest.mark.parametrize("event", [REMINDER, WATCHDOG])
-async def test_a_wake_queued_before_the_stop_starts_no_turn(working, monkeypatch, event):
-    """The runtime's own terminal claims the next input, so the wake must be gone by then."""
+async def test_a_wake_queued_before_the_stop_starts_no_turn(
+    working, monkeypatch, event, runtime_commits_first,
+):
+    """Whichever terminal is first claims the next input, so the wake must be gone by then."""
     import ws
     from automation.continuation import runner, validity
     from core.turn_core import persist_turn_terminal
@@ -265,13 +362,14 @@ async def test_a_wake_queued_before_the_stop_starts_no_turn(working, monkeypatch
     queued = "SELECT delivery_state FROM messages WHERE id='queued-wake'"
     assert working.db.execute(queued).fetchone()[0] == "queued"
 
-    async def runtime_ends_it(*_args, **_kwargs):
-        persist_turn_terminal(working.identity.turn_id, "cancelled", db=working.db)
-        working.db.commit()
-        return True
+    async def stop(*_args, **_kwargs):
+        if runtime_commits_first:
+            persist_turn_terminal(working.identity.turn_id, "cancelled", db=working.db)
+            working.db.commit()
+        return runtime_commits_first
 
     monkeypatch.setattr(codex_runtime, "has_pending_or_live", lambda _sid: True)
-    monkeypatch.setattr(codex_runtime, "stop", runtime_ends_it)
+    monkeypatch.setattr(codex_runtime, "stop", stop)
     await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
     await _settle_stop_work()
 

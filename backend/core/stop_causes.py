@@ -58,16 +58,15 @@ class CorsiaFaultEnd(Exception):
     cause = CORSIA_FAULT_REASON
 
 
-def ended_by_user_stop(turn_id: str, outcome: str, error: object) -> bool:
-    """Whether this terminal is a user's Stop, whichever runtime path commits it."""
-    return outcome == "cancelled" and turn_id in _USER_STOPS and not isinstance(error, PlanLimitStop)
+def terminal_cause(turn_id: str, outcome: str, error):
+    """Whether a user's Stop ended this Turn, the error left to act on, and the reason to store.
 
-
-def terminal_reason(turn_id: str, outcome: str, error: object) -> str | None:
-    """The reason a Turn's terminal stores."""
-    if ended_by_user_stop(turn_id, outcome, error):
-        return USER_STOP_REASON
-    return str(error) if error is not None else None
+    The Stop wins whichever path commits the cancel: a plan limit that ends a
+    stopped Turn must not queue its input again.
+    """
+    if outcome == "cancelled" and turn_id in _USER_STOPS:
+        return True, None, USER_STOP_REASON
+    return False, error, str(error) if error is not None else None
 
 
 def is_corsia_fault(error: object, saved: tuple[object, ...] = ()) -> bool:

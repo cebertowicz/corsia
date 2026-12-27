@@ -7,7 +7,7 @@ from typing import Literal
 
 from loguru import logger as default_logger
 
-from core.stop_causes import PlanLimitStop, frame_cause, mark_user_stop
+from core.stop_causes import PlanLimitStop, clear_user_stop, frame_cause, mark_user_stop
 from core.turn_core import TerminalSettlement, TurnIdentity
 from core.turn_core import active_turns_for_owner
 from infra.database import get_db, write_transaction
@@ -211,6 +211,7 @@ async def _stop_exact_turn(
         _commit_stop_terminal, user["id"], sid, turn_id, cause=cause,
     )
     if applied is None:  # Ended first, or its runtime owner committed it; nothing more to write.
+        clear_user_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
         return await _stop_receipt(user, sid, turn_id, status, runtime_stopped)
     identity, settlement, inputs = applied
     state.turn_buffers.clear(sid, identity)
