@@ -150,6 +150,11 @@ describe('drawn text: what the renderer and plain formatting use', () => {
 		expect(attributes(raw)).toEqual({ href: 'https://example.com', target: '_blank', rel: 'noopener noreferrer' });
 	});
 
+	it.each(['_blank', '_BLANK', 'other'])('gives a page opened in %s no handle on this one', (target) => {
+		const link = drawn(`<a href="https://example.com" target="${target}" rel="opener">a</a>`).querySelector('a');
+		expect(attributes(link)).toEqual({ href: 'https://example.com', target, rel: 'noopener noreferrer' });
+	});
+
 	it('keeps a picture and its size', () => {
 		expect(attributes(drawn('![Alt: one](/a.png "Title")').querySelector('img'))).toEqual({ src: '/a.png', alt: 'Alt: one', title: 'Title' });
 		expect(attributes(drawn('<img src="/a.png" width="20" height="10">').querySelector('img'))).toEqual({ src: '/a.png', width: '20', height: '10' });
@@ -205,6 +210,14 @@ describe('drawn text: coloured labels', () => {
 	])('drops %s and keeps the good colour beside it', (_case, declaration) => {
 		expect(attributes(label(`${declaration};color:#ffffff`))).toEqual({ style: 'color:#ffffff' });
 		expect(attributes(label(declaration))).toEqual({});
+	});
+
+	it('reads a value of many spaces and a line break at once', () => {
+		const text = `<span style="color:${' '.repeat(80_000)}x&#10;y">Words</span>`;
+		const began = performance.now();
+		const span = drawn(text).querySelector('span');
+		expect(performance.now() - began).toBeLessThan(1000); // a few ms; trying every split takes seconds
+		expect(attributes(span)).toEqual({});
 	});
 
 	it.each([
