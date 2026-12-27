@@ -15,14 +15,19 @@ from tests.plan_execution_helpers import agent_watch
 from tests.test_paused_agent_news import _change, _worker_news
 
 
-def _hand_to(db, plan, thread: str, *, spawned_by: str):
-    """Give a step of ``plan`` to a new helper that has one step of its own; return both and its plan."""
+def _hand_to(db, plan, thread: str, *, spawned_by: str, finished_before: bool = False):
+    """Give a step of ``plan`` to a helper that has one step of its own; return both and its plan.
+
+    The helper's step is open, or was settled before the hand-over (``finished_before``).
+    """
     db.execute(
         "INSERT INTO threads (id,user_id,project_id,spawned_by,model,created_at,updated_at)"
         " VALUES (?,'user-1','project-1',?,'native/model','t','t')", (thread, spawned_by))
     handed = service.add_node(plan.id, kind="task", title=thread, acceptance_criteria="Done", db=db)
     helper_plan = service.ensure_plan("thread", thread, db=db)
     part = service.add_node(helper_plan.id, kind="task", title="Part", acceptance_criteria="Done", db=db)
+    if finished_before:
+        mutations.fail_node(part.id, actor_id=thread, db=db)
     mutations.attach_spawned_thread(handed.id, thread, db=db)
     return handed, helper_plan, part
 
@@ -145,3 +150,35 @@ def test_a_finished_helpers_return_restarts_the_worker_so_the_parent_is_not_told
     assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
     returned = [row for row in wakes(db, "worker") if ":child_returned:" in str(row["id"])]
     assert [row["delivery_state"] for row in returned] == ["queued"]
+
+
+@pytest.mark.parametrize("order", ["stopped_before_the_pause", "stopped_during_it"])
+@pytest.mark.parametrize("handed_is", ["ready", "set_aside"])
+@pytest.mark.parametrize("finished", ["before_it_was_given_the_step", "before_the_step_was_restated"])
+def test_a_helper_that_finished_only_older_work_is_not_waited_on(finished, handed_is, order) -> None:
+    """No return is taken from it after the resume, so the parent hears of the stop (#5323)."""
+    db = seeded_db()
+    _step, plan, node = delegated(db)
+    reused = finished == "before_it_was_given_the_step"
+    handed, _helper_plan, part = _hand_to(db, plan, "helper", spawned_by="worker", finished_before=reused)
+    if not reused:
+        mutations.fail_node(part.id, actor_id="helper", db=db)
+        mutations.edit_node(handed.id, acceptance_criteria="Done, with a chart", actor_id="worker", db=db)
+        # It has read the new criteria and added no step for them.
+        db.execute("UPDATE messages SET delivery_state='delivered' WHERE thread_id='helper'")
+    if handed_is == "set_aside":
+        _set_aside(db, handed, "worker")
+    begin_worker_turn(db)
+    db.commit()
+
+    if order == "stopped_during_it":
+        _change(db, "parent", "pause")
+    _worker_news(db, plan, node, "stopped_with_later")
+    db.commit()
+
+    assert _told(db) == 1
+    if order == "stopped_during_it":
+        _change(db, "parent", "resume")
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
+    assert service.get_node(handed.id, db=db).state == "pending"
+    assert not [row for row in wakes(db, "worker") if ":child_returned:" in str(row["id"])]
