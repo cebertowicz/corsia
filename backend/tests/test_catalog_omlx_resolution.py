@@ -91,7 +91,7 @@ def test_discovery_enriches_context_window_from_generation_config(monkeypatch, f
         } if sid == "srv-test" else None,
     )
 
-    provider_model_id = "synthetic/Local-Model-A3B-8bit"
+    provider_model_id = "synthetic-Local-Model-A3B-8bit"
     router = _Router({
         ("GET", "/v1/models/status"): _resp(200, {"models": [
             {

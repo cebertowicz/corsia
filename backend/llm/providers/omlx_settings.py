@@ -19,6 +19,7 @@ from llm.providers.omlx_endpoints import (
     NO_ENDPOINT,
     OmlxAdminError,
     admin_request,
+    path_name,
 )
 
 
@@ -196,7 +197,8 @@ def person_only_model_setting(value: Any) -> tuple[str, str] | None:
         if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
             return name, (
                 "Only the signed-in person can let a model run its own code. "
-                "CORSIA has no button for it, so use a model that doesn't need it."
+                "CORSIA has no button for it. On an oMLX server they run themselves, they can turn it on in "
+                "oMLX's own settings; otherwise use a model that doesn't need it."
             )
         if (refused := person_only_model_setting(item)) is not None:
             return refused
@@ -239,7 +241,7 @@ async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, An
 async def get_model_config(cfg: dict, model_id: str) -> dict[str, Any]:
     """Read per-model generation config for the model details UI."""
     try:
-        resp = await admin_request(cfg, "GET", f"/models/{model_id}/generation_config")
+        resp = await admin_request(cfg, "GET", f"/models/{path_name(model_id)}/generation_config")
     except OmlxAdminError as e:
         if str(e) in (ADMIN_KEY_NEEDED, NO_ENDPOINT):
             return {"ok": True, "config": {}}
@@ -277,6 +279,18 @@ async def get_model_runtime_info(cfg: dict, model_id: str) -> dict[str, Any]:
             return {"ok": False, "message": f"Model not found: {model_id}"}
     except Exception as e:
         return {"ok": False, "message": str(e)}
+
+
+async def require_key(server_id: str) -> None:
+    """Have CORSIA's managed oMLX ask every request for its key.
+
+    oMLX applies it at once and saves it. Written at every start, so a start that
+    couldn't write it still runs and the next one writes it.
+    """
+    result = await save_global_settings({"server_id": server_id}, {SKIP_AUTH_SETTING: False})
+    if not result.get("ok"):
+        log.warning("oMLX key check not confirmed for %s; the next start writes it again: %s",
+                    server_id, result.get("message"))
 
 
 _OMLX_FIELD_ALIASES = {
@@ -332,7 +346,7 @@ async def update_model_settings(
     """
     wire = {_OMLX_FIELD_ALIASES.get(k, k): v for k, v in settings.items()}
     try:
-        resp = await admin_request(cfg, "PUT", f"/models/{model_id}/settings", json=wire)
+        resp = await admin_request(cfg, "PUT", f"/models/{path_name(model_id)}/settings", json=wire)
         if resp.status_code == 200:
             resp_json = resp.json() or {}
             if "settings" in resp_json and isinstance(resp_json["settings"], dict):

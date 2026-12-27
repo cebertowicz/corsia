@@ -2,11 +2,9 @@
 
 A fresh oMLX has no key: its admin routes answer 401 to everyone and sign-in is
 refused (``POST /admin/api/login`` returns 400). Setup gives it a key CORSIA
-generated and registered first. It then confirms that the managed server remains
-loopback-only before oMLX applies ``skip_api_key_verification``. oMLX
-honors that flag only on a loopback-only bind (``omlx/utils/network.py``,
-``network_auth_error``), so it opens the admin and ``/v1`` routes to this Mac
-alone, and CORSIA keeps calling ``/v1`` with the Bearer it already used.
+generated and registered first, then confirms that the managed server is
+loopback-only. CORSIA signs in to the admin routes with that key and sends it as
+the Bearer on ``/v1``; ``omlx_settings.require_key`` keeps oMLX asking for it.
 
 The person's own oMLX never comes through here: its flights write nothing to it.
 Neither the key nor any cookie is logged, returned, or put in an error message.
@@ -26,8 +24,7 @@ SKIP_AUTH_SETTING = "skip_api_key_verification"
 NOT_LOOPBACK = "oMLX is listening beyond this Mac, so CORSIA will not change its sign-in settings."
 NO_SETTINGS = "oMLX did not report its settings."
 # `network_auth_error` first shipped in oMLX v0.7.0.dev4 (upstream commit
-# 09a7c4376a094ffe9329fb0cf131fea31e32b038). Older releases let a later bind
-# change expose skip_api_key_verification beyond loopback, so setup must not write it.
+# 09a7c4376a094ffe9329fb0cf131fea31e32b038).
 # The starter's `prism_hadamard_qwen35` format first loads in oMLX v0.7.0rc1 (upstream
 # commit d94d4cec, #3782); dev4 downloads it and then cannot run it. The later wins.
 MINIMUM_OMLX = Version("0.7.0rc1")
@@ -90,7 +87,7 @@ async def secure_local_omlx(server_id: str, key: str) -> None:
     The key is already stored on ``server_id``. ``setup-api-key`` succeeds once
     (200); a retry gets 400 and falls through to sign-in, which proves the stored
     key is the one oMLX holds. Nothing is overwritten, and any failure stops setup
-    with a fixed message before the skip flag is written.
+    with a fixed message.
     """
     cfg = {"server_id": server_id}
     await setup_admin_key(cfg, key)

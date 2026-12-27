@@ -1,6 +1,6 @@
 """A refused retained tool result is one unit of named debt, not a wedged Turn.
 
-Contract (Turn & Delivery ruling on bd9826d8): each retained unit in
+Contract (ruling on bd9826d8): each retained unit in
 ``persist_completed_tool_results_in_transaction`` runs inside the existing
 ``settled_or_debt``. A refused unit is rolled back, logged once by name and
 omitted from the return; the terminal still applies and closes the call with

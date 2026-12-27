@@ -20,7 +20,7 @@ import {
  * the line says.
  */
 export type BlockLine =
-	/** B17: `Moved to Claude Code · FOMRRT3 · account limit · FOMRRT2 resets 2:00 AM`. */
+	/** B17: `Moved to Claude Code · GARDEN3 · account limit · GARDEN2 resets 2:00 AM`. */
 	| {
 		type: 'account_move';
 		/** The receipt's own words: `Moved to <provider> · <account>`. */
