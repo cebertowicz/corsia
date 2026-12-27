@@ -4,6 +4,9 @@ import { holdBelowOnLeave } from './holdBelowOnLeave';
 let scroller: HTMLElement;
 let node: HTMLElement;
 let height: number;
+/** What the page holds besides the node: 1,000 px of it, in a window 400 px tall. */
+const REST = 1000, WINDOW = 400;
+const end = () => REST + height - WINDOW;
 let observers: { fire: () => void; live: boolean }[];
 
 beforeEach(() => {
@@ -15,9 +18,14 @@ beforeEach(() => {
 	node.getBoundingClientRect = () => ({ height }) as DOMRect;
 	// WebKit's style object has no overflowAnchor; the test DOM's own does.
 	Object.defineProperty(scroller, 'style', { value: {}, configurable: true });
-	// A scroller that keeps whole pixels and stops at its top, as a real one does.
+	// A scroller that keeps whole pixels and stops at its top and its end, as a real one does: when the page gets shorter
+	// than where it stands, it moves up to the new end by itself.
 	let top = 0;
-	Object.defineProperty(scroller, 'scrollTop', { get: () => top, set: (to: number) => { top = Math.max(0, Math.round(to)); } });
+	Object.defineProperties(scroller, {
+		scrollTop: { get: () => (top = Math.min(top, Math.round(end()))), set: (to: number) => { top = Math.max(0, Math.min(Math.round(to), Math.round(end()))); } },
+		scrollHeight: { get: () => Math.round(REST + height) },
+		clientHeight: { get: () => WINDOW },
+	});
 	vi.stubGlobal('ResizeObserver', class {
 		entry: { fire: () => void; live: boolean };
 		constructor(fire: () => void) { this.entry = { fire, live: false }; observers.push(this.entry); }
@@ -41,6 +49,38 @@ describe('holdBelowOnLeave', () => {
 		action.destroy();
 		expect(scroller.scrollTop).toBe(260);
 		expect(observers.every((o) => !o.live)).toBe(true);
+	});
+
+	it.each([[0, 'at its end'], [15, 'within the lost height of its end'], [60, 'just past that']])('gives back only what the browser has not, %i px from the end (%s)', (short) => {
+		const start = end() - short;
+		scroller.scrollTop = start;
+		const action = holdBelowOnLeave(node)!;
+		leave();
+		for (const to of [33.4, 21.7, 9.3, 0.4]) { shrinkTo(to); expect(Math.abs(start - scroller.scrollTop - (40 - to))).toBeLessThanOrEqual(1); }
+		height = 0;
+		action.destroy();
+		expect(scroller.scrollTop).toBe(start - 40);
+	});
+
+	it.each([0, 15, 60])('does the same in one step when the node only fades, %i px from the end', (short) => {
+		const start = end() - short;
+		scroller.scrollTop = start;
+		const action = holdBelowOnLeave(node)!;
+		leave();
+		height = 0;
+		action.destroy();
+		expect(scroller.scrollTop).toBe(start - 40);
+	});
+
+	it('follows a reader who scrolls while the node leaves', () => {
+		scroller.scrollTop = 300;
+		const action = holdBelowOnLeave(node)!;
+		leave();
+		shrinkTo(20);
+		scroller.scrollTop -= 100;
+		height = 0;
+		action.destroy();
+		expect(scroller.scrollTop).toBe(160);
 	});
 
 	it('gives back everything at once when the node only fades and is then removed', () => {

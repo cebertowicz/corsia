@@ -1,4 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte';
+import { get } from 'svelte/store';
+import * as Y from 'yjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import DocViewerEditorSurface from '$lib/components/DocViewerEditorSurface.svelte';
@@ -33,7 +35,7 @@ const press = (name: string) => { [...host.querySelectorAll<HTMLButtonElement>('
 async function open(state: EmailDraftState) {
 	emailDraftHeaders.set({ a: { id: 'd', state, header }, b: { id: 'e', state: 'sent', header } });
 	const props = $state({
-		docState: 'ready' as const, value: TEXT, typingAllowed: true, highlights: [], presence: [], scrollTo: null, readOnly: false, saveError: '', pendingSel: null, artifactId: 'a',
+		docState: 'ready' as const, value: TEXT, liveText: null as Y.Text | null, typingAllowed: true, highlights: [], presence: [], scrollTo: null, readOnly: false, saveError: '', pendingSel: null, artifactId: 'a',
 		onSave() {}, onSelect() {}, onAnchorFocus() {}, onEdit() {}, onLayout() {}, onStartComment() {}, onUseFile() {},
 	});
 	component = mount(DocViewerEditorSurface, { target: host, props });
@@ -86,6 +88,50 @@ describe('the amber lines above an email draft', () => {
 		props.artifactId = 'b';
 		flushSync();
 		expect(lines()).toEqual([]);
+	});
+
+	it('are the next draft’s own at once when that one is open too', async () => {
+		const props = await open('open');
+		const text = 'To: sam.ortiz\nSubject: Re: Chairs\n\nTwelve.\n';
+		const from = text.indexOf('sam.ortiz');
+		emailDraftHeaders.update((all) => ({ ...all, b: { id: 'e', state: 'open', header: { text: headerLayout(text.split('\n')).text, recipients: [{ field: 'to', text: 'sam.ortiz', from, to: from + 'sam.ortiz'.length, full: false }] } } }));
+		flushSync();
+		apiFetch.mockImplementation(() => new Promise(() => {}));
+		props.artifactId = 'b'; props.value = text;
+		flushSync();
+		expect(lines()).toEqual(['sam.ortiz isn’t a full email address.']);
+	});
+
+	it('are gone at once when the next draft is open too and has none', async () => {
+		const props = await open('open');
+		expect(lines().length).toBeGreaterThan(0);
+		const text = 'To: sam.ortiz@example.com\nSubject: Re: Chairs\n\nTwelve.\n';
+		emailDraftHeaders.update((all) => ({ ...all, b: { id: 'e', state: 'open', header: { text: headerLayout(text.split('\n')).text, recipients: [] } } }));
+		flushSync();
+		apiFetch.mockImplementation(() => new Promise(() => {}));
+		props.artifactId = 'b'; props.value = text;
+		flushSync();
+		expect(lines()).toEqual([]);
+	});
+
+	it('do not carry a refused entry to a draft whose header is not read yet', async () => {
+		const props = await open('open');
+		emailDraftHeaders.update((all) => ({ ...all, b: { id: 'e', state: 'open', header: { text: 'older', recipients: [] } } }));
+		props.liveText = new Y.Doc().getText('t');
+		flushSync();
+		apiFetch.mockImplementation(() => new Promise(() => {}));
+		props.artifactId = 'b';
+		flushSync();
+		expect(lines()).toEqual([]);
+	});
+
+	it('go when the server can’t confirm the send, as they are gone when that draft is opened again', async () => {
+		sendAnswer = 'unconfirmed';
+		await open('open');
+		press('Send now');
+		await vi.waitFor(() => expect(host.querySelector('.email-send-bar.unconfirmed')).not.toBeNull());
+		await vi.waitFor(() => expect(lines()).toEqual([]));
+		expect(get(emailDraftHeaders).a.state).toBe('sending');
 	});
 
 	it('stay when the send fails, because the draft can still be sent', async () => {

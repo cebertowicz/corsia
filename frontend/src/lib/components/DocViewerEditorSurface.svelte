@@ -139,15 +139,17 @@
 		void fetchEmailDraftContext(id).then((read) => { if (current) context = { artifactId: id, read }; });
 		return () => { current = false; };
 	});
-	const email = $derived<EmailDraftContext | null>(context?.read ?? null);
+	// Until the read above restarts for a draft just switched to, `context` is still the last draft's.
+	const email = $derived<EmailDraftContext | null>(!context ? null : context.artifactId === artifactId ? context.read : draft ? LOADING : null);
 	const attachments = $derived(email?.attachments ?? []);
 	// Which entries the send would refuse is the server's reading of the header (refusedEntries says how an edit it
 	// hasn't read is shown).
 	const rereads = $derived(!!liveText);
-	let refused = $state<string[]>([]);
+	let refusedIn = $state<{ artifactId: string | null; entries: string[] }>({ artifactId: null, entries: [] });
+	const refused = $derived(refusedIn.artifactId === artifactId ? refusedIn.entries : []);
 	$effect(() => {
 		const recipients = currentRecipients(draft?.header, headerLayout(value.split('\n')).text);
-		refused = draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [];
+		refusedIn = { artifactId: artifactId ?? null, entries: draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [] };
 	});
 	// Only a draft that can still be sent has anything to act on: a sent reply is itself the conversation's newest email.
 	const loudLines = $derived(email && (draft?.state ?? 'open') === 'open' ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
