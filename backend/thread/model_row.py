@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from infra.database import write_transaction
+from infra.local_only import names_ready_models
 from infra.queries import insert_message
 from thread.model_state import (
     ModelSwitchConflict,
@@ -257,6 +258,7 @@ def _model_switch_transcript_version(
     )
 
 
+@names_ready_models
 def select_first_model(
     thread_id: str,
     destination_model: str,

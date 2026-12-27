@@ -10,6 +10,7 @@ import asyncio
 import json
 import shutil
 from collections import namedtuple
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -220,6 +221,7 @@ def _fake_new_omlx(monkeypatch, download, disk=lambda *_args: None, optimal=None
 
     monkeypatch.setattr(local_setup, "_wait_for_download", download)
     monkeypatch.setattr(flow, "configure_model_settings", model_settings)
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
     monkeypatch.setattr(flow, "apply_optimal_settings", apply_optimal)
     monkeypatch.setattr(flow, "keep_loaded", keep_loaded)
     monkeypatch.setattr(llm.catalog_network_models, "discover_network_models", discover)

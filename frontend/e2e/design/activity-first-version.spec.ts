@@ -44,8 +44,8 @@ async function writeDoc(request: APIRequestContext, root: string, threadId: stri
 }
 
 const LABELS = [
-	'Governance & Scopes', 'CORSIA Conductor', 'Agent Substrate', 'Ecosystem', 'Packaging & Onboarding',
-	'Structured Plans', 'Quality Gate', 'Browser',
+	'Greenhouses & Soils', 'Concert Curators', 'Agent Schedules', 'Ecosystem', 'Pathways & Orientation',
+	'Structured Plans', 'Quiet Garden', 'Browser',
 ];
 
 /** The frames' threads and documents, made for real: a review ask on each review document and an answered comment. */
@@ -55,24 +55,24 @@ async function seedWorld(request: APIRequestContext): Promise<World> {
 	const root = await workspaceRoot(request);
 	const stamp = Date.now().toString(36);
 	const docs: Record<string, string> = {
-		credentials: await writeDoc(request, root, threads['Governance & Scopes'], `credentials-design-${stamp}.md`,
+		credentials: await writeDoc(request, root, threads['Greenhouses & Soils'], `credentials-design-${stamp}.md`,
 			'# Agents sign in with your saved passwords\n\n**Approve the design?** An agent asks before it uses a saved password. You approve once per site for a set time, unless you gave that agent standing access.\n\n## How it works\n\nThe agent names the site, the account and how long your approval lasts. You can take the approval back at any time from Settings.\n'),
-		instructions: await writeDoc(request, root, threads['Agent Substrate'], `instruction-files-${stamp}.md`,
+		instructions: await writeDoc(request, root, threads['Agent Schedules'], `instruction-files-${stamp}.md`,
 			'# Instruction files\n\nThe workspace, project and agent files every agent loads.\n'),
 		readme: await writeDoc(request, root, threads['Ecosystem'], `README-${stamp}.md`, '# CORSIA\n\nDownload first.\n'),
 		later: await writeDoc(request, root, threads['Structured Plans'], `later-look-${stamp}.md`,
 			'# Plan pane: the Later row\n\nItems you set aside sit under a folded **Later** row at the bottom of the plan, with their count.\n'),
-		whenToAsk: await writeDoc(request, root, threads['Agent Substrate'], `when-to-ask-${stamp}.md`,
+		whenToAsk: await writeDoc(request, root, threads['Agent Schedules'], `when-to-ask-${stamp}.md`,
 			'# When agents ask you, and when they decide\n\n**Approve the wording?** Every agent loads it on each turn.\n'),
 	};
-	raiseAsk(threads['Governance & Scopes'], docs.credentials, 'Ready for review');
-	raiseAsk(threads['Agent Substrate'], docs.whenToAsk, 'Ready for review');
+	raiseAsk(threads['Greenhouses & Soils'], docs.credentials, 'Ready for review');
+	raiseAsk(threads['Agent Schedules'], docs.whenToAsk, 'Ready for review');
 	const comment = await answeredComment(request, docs.later, threads['Structured Plans']);
 	const now = Date.now();
 	const ranked = new Date(now);
 	ranked.setHours(20, 10, 0, 0);
 	if (ranked.getTime() > now) ranked.setDate(ranked.getDate() - 1);
-	return { now, rankedAt: ranked.toISOString(), threads, docs, ranker: threads['CORSIA Conductor'], comment };
+	return { now, rankedAt: ranked.toISOString(), threads, docs, ranker: threads['Concert Curators'], comment };
 }
 
 /** The person's comment on "Later" and the agent's answer to it, written as that agent. */
@@ -117,28 +117,28 @@ function item(w: World, key: string, kind: Kind, title: string, label: string, h
 function frameItems(w: World) {
 	const review = (doc: string) => ({ open: { artifact_id: w.docs[doc] }, detail: { artifact_id: w.docs[doc] } });
 	return [
-		item(w, 'review:credentials', 'review', 'Approve or change how agents sign in to sites with your saved passwords.', 'Governance & Scopes', 24 * 5, 1,
+		item(w, 'review:credentials', 'review', 'Approve or change how agents sign in to sites with your saved passwords.', 'Greenhouses & Soils', 24 * 5, 1,
 			'0.5.0 publishes Nov 24, and agents can’t sign in to a site without you there.', review('credentials')),
-		item(w, 'decision:docs-review', 'decision', 'Ship 0.5.0 without each paused agent reviewing its public docs, or wake them to do it?', 'CORSIA Conductor', 1, 2,
+		item(w, 'decision:docs-review', 'decision', 'Ship 0.5.0 without each paused agent reviewing its public docs, or wake them to do it?', 'Concert Curators', 1, 2,
 			'It decides whether 0.5.0 can publish on your date.', { detail: {
 				id: 'decision-docs', plan_id: 'plan-frames', node_id: 'node-decision', source_node_id: 'node-source', thread_id: w.ranker,
 				title: 'Ship 0.5.0 without each paused agent reviewing its public docs, or wake them to do it?',
 				context: 'The release steps say each agent reviews its public docs before a release. Seven of the owners are paused.',
 				tradeoff: '', recommendation: 'ship', rationale: '', other_enabled: false, order_key: 0, revision: 1,
-				raised_at: new Date(w.now - HOUR).toISOString(), source: source(w, 'CORSIA Conductor'),
+				raised_at: new Date(w.now - HOUR).toISOString(), source: source(w, 'Concert Curators'),
 				options: [
 					{ id: 'ship', label: 'Ship without their review', detail: 'The conductor checks the docs against the build itself. Faster; the owners’ detail is missed.' },
 					{ id: 'wake', label: 'Wake the seven to review', detail: 'Each reviews its own docs tonight. Slower; costs their runs.' },
 				],
 			} }),
-		item(w, 'review:instructions', 'review', 'Read the final workspace, project and agent instruction files before they ship.', 'Agent Substrate', 2, 3,
+		item(w, 'review:instructions', 'review', 'Read the final workspace, project and agent instruction files before they ship.', 'Agent Schedules', 2, 3,
 			'Every agent in 0.5.0 loads these.', review('instructions')),
 		item(w, 'review:readme', 'review', 'Approve the README: download first, the licence, and what it costs to run.', 'Ecosystem', 3, 4,
 			'It’s the first page a stranger reads.', review('readme')),
-		item(w, 'task:sign-build', 'task', 'Sign the 0.5.0 build: enter the code Apple sends you when asked.', 'Packaging & Onboarding', 3, 5,
+		item(w, 'task:sign-build', 'task', 'Sign the 0.5.0 build: enter the code Apple sends you when asked.', 'Pathways & Orientation', 3, 5,
 			'An unsigned Mac app won’t open for a stranger.', { detail: {
 				plan_id: 'plan-packaging', node_id: 'node-sign', revision: 4,
-				description: '1. Packaging & Onboarding starts the signing. Your Mac shows an Apple sign-in.\n2. Sign in with your Apple ID and enter the six-digit code Apple sends to your phone.\n3. Press Done. The agent checks the build is signed before it counts.',
+				description: '1. Pathways & Orientation starts the signing. Your Mac shows an Apple sign-in.\n2. Sign in with your Apple ID and enter the six-digit code Apple sends to your phone.\n3. Press Done. The agent checks the build is signed before it counts.',
 			} }),
 		item(w, 'message:intel-mac', 'message', 'Send Ecosystem’s reply on the public issue asking whether CORSIA runs on an Intel Mac?', 'Ecosystem', 4, 6,
 			'It goes to someone outside, so it waits for your yes.', { external_id: 'held-intel', detail: {
@@ -165,15 +165,15 @@ function replyNotification(w: World) {
 
 /** Kind, title, and the asking agent where frame i draws it (the rest rotate through LABELS). */
 const BULK: Array<[Kind, string, string?]> = [
-	['review', 'Approve the copy for the first-run screen that explains who owns which file.', 'Governance & Scopes'],
-	['decision', 'Decide whether a failed sign-in retries once or asks you.', 'CORSIA Conductor'],
-	['task', 'Check the Linux install line in the README on a clean machine.', 'Agent Substrate'],
+	['review', 'Approve the copy for the first-run screen that explains who owns which file.', 'Greenhouses & Soils'],
+	['decision', 'Decide whether a failed sign-in retries once or asks you.', 'Concert Curators'],
+	['task', 'Check the Linux install line in the README on a clean machine.', 'Agent Schedules'],
 	['review', 'Approve the change to how long kept files last.', 'Ecosystem'],
-	['decision', 'Decide which of two update messages a stranger sees.', 'Packaging & Onboarding'],
+	['decision', 'Decide which of two update messages a stranger sees.', 'Pathways & Orientation'],
 	['review', 'Approve the wording of the update notice in Settings.', 'Structured Plans'],
-	['decision', 'Decide whether paused agents show in the left menu.', 'Quality Gate'],
-	['task', 'Connect the CORSIA mailbox so agents can email you.', 'Governance & Scopes'],
-	['review', 'Approve the empty state for a project with no agents.', 'Agent Substrate'],
+	['decision', 'Decide whether paused agents show in the left menu.', 'Quiet Garden'],
+	['task', 'Connect the CORSIA mailbox so agents can email you.', 'Greenhouses & Soils'],
+	['review', 'Approve the empty state for a project with no agents.', 'Agent Schedules'],
 	['decision', 'Decide how long a stopped worker’s files are kept.'],
 	['review', 'Approve the phone layout for the document pane.'],
 	['task', 'Choose the Mac that runs the local model.'],
@@ -187,7 +187,7 @@ function fortyItems(w: World) {
 	const first = frameItems(w).slice(0, 3);
 	const long = item(w, 'review:when-to-ask', 'review',
 		'Approve or change the wording every agent loads on each turn about when to ask you, when to decide and tell you afterwards, and when to leave it to the project’s conductor, including the three cases you corrected last week and the new line on dates.',
-		'Agent Substrate', 6, 4, 'Every agent loads this text.', { open: { artifact_id: w.docs.whenToAsk }, detail: { artifact_id: w.docs.whenToAsk } });
+		'Agent Schedules', 6, 4, 'Every agent loads this text.', { open: { artifact_id: w.docs.whenToAsk }, detail: { artifact_id: w.docs.whenToAsk } });
 	const rest = Array.from({ length: 36 }, (_, k) => {
 		const [kind, title, drawn] = BULK[k % BULK.length];
 		const label = (k < BULK.length && drawn) || LABELS[k % LABELS.length];
@@ -201,7 +201,7 @@ function fortyItems(w: World) {
 async function serveActivity(page: Page, w: World, items: unknown[], notifications: unknown[] = []) {
 	await page.route(/\/api\/attention\/queue\?(.*&)?view=activity/, (route) => route.fulfill({
 		status: 200, contentType: 'application/json',
-		body: JSON.stringify({ count: items.length, items, ranker: { thread_id: w.ranker, label: 'CORSIA Conductor' }, notifications: { count: notifications.length, items: notifications } }),
+		body: JSON.stringify({ count: items.length, items, ranker: { thread_id: w.ranker, label: 'Concert Curators' }, notifications: { count: notifications.length, items: notifications } }),
 	}));
 }
 

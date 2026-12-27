@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from api.local_model_guard import require_local_model_host
+from api.local_model_guard import require_local_model_host, require_one_copy, require_person_for_settings_download
 from infra.auth import require_user_header_only
 from infra.db_async import run_in_db
 from infra.host_resources import pin_room_bytes
@@ -123,6 +123,7 @@ async def download_model(body: dict = Body(...), _user: dict = Depends(require_u
     repository = body.get("repository") if isinstance(body, dict) and set(body) == {"repository"} else None
     if not isinstance(repository, str) or not repository:
         raise HTTPException(400, "A recommended model repository is required.")
+    require_person_for_settings_download(repository, _user)
     _view, sections = await _recommendations()
     model_id = repository.rsplit("/", 1)[-1]
     model = next((item for rows in sections.values() for item in rows if item.repository == repository), None)
@@ -192,10 +193,13 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
             notify_models_changed()
             return {"ok": True}
         raise HTTPException(404, "Couldn't find this local model download. Refresh the list and try again.")
+    await require_one_copy(str(server["id"]), model_id, _user)
     downloaded = local_downloads.get(model_id)
-    from llm.providers.omlx_endpoints import OmlxAdminError, OmlxSignInError, admin_request
+    from llm.providers.omlx_endpoints import OmlxAdminError, OmlxSignInError, admin_request, path_name
+    from llm.providers.omlx_model_names import note_delete
+    note_delete(str(server["id"]), model_id)
     try:
-        response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
+        response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{path_name(model_id)}", timeout=30.0)
         answered = True
     except OmlxAdminError as exc:  # raised before the delete is sent
         log.warning("couldn't ask oMLX to delete %s: %s", model_id, exc)

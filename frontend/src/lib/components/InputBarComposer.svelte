@@ -1,7 +1,7 @@
 <script lang="ts">
 	import InputBarControls from './InputBarControls.svelte';
 	import QueuedInputStack from './QueuedInputStack.svelte';
-	import type { Attachment, SheetView } from './inputBarHelpers';
+	import { type Attachment, type SheetView, markLeftoverBreak } from './inputBarHelpers';
 	import { updateOperation, updateRestarting } from '$lib/update/store';
 	import { holdsNewWork } from '$lib/update/model';
 	import { noteComposerText } from '$lib/stores/replyContextCapture';
@@ -118,6 +118,7 @@
 	<div
 		class="composer"
 		bind:this={inputEl}
+		use:markLeftoverBreak
 		contenteditable={$updateRestarting ? 'false' : 'plaintext-only'}
 		role="textbox"
 		aria-multiline="true"

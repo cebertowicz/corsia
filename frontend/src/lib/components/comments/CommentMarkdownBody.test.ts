@@ -173,16 +173,16 @@ describe('CommentMarkdownBody', () => {
 		document.body.appendChild(host);
 		component = mount(CommentMarkdownBody, {
 			target: host,
-			props: { text: 'Needs your call', taggedAgents: [{ id: 'ag1', name: 'Quality Gate' }], taggedPerson: 'Sam' }
+			props: { text: 'Needs your call', taggedAgents: [{ id: 'ag1', name: 'Quiet Garden' }], taggedPerson: 'Sam' }
 		});
 		flushSync();
-		expect([...host.querySelectorAll<HTMLElement>('.comment-mention')].map(chip => chip.textContent)).toEqual(['@Quality Gate', '@Sam']);
+		expect([...host.querySelectorAll<HTMLElement>('.comment-mention')].map(chip => chip.textContent)).toEqual(['@Quiet Garden', '@Sam']);
 		unmount(component); component = null;
 
 		host = document.createElement('div');
 		document.body.appendChild(host);
-		component = mount(CommentMarkdownBody, { target: host, props: { text: 'Needs your call', taggedAgents: [{ id: 'ag1', name: 'Quality Gate' }] } });
+		component = mount(CommentMarkdownBody, { target: host, props: { text: 'Needs your call', taggedAgents: [{ id: 'ag1', name: 'Quiet Garden' }] } });
 		flushSync();
-		expect([...host.querySelectorAll<HTMLElement>('.comment-mention')].map(chip => chip.textContent)).toEqual(['@Quality Gate']);
+		expect([...host.querySelectorAll<HTMLElement>('.comment-mention')].map(chip => chip.textContent)).toEqual(['@Quiet Garden']);
 	});
 });

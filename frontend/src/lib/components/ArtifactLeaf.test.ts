@@ -1047,7 +1047,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 			text: '# doc', revision: 'r1', writable: true, artifact: { id: 'art-leave' },
 		});
 		mocks.loadComments.mockResolvedValue({
-			open_count: 1, owner_label: 'Documents & Artifacts', undelivered_batches: [],
+			open_count: 1, owner_label: 'Drawings & Archivists', undelivered_batches: [],
 		});
 		openArtifactTab(THREAD, { artifactId: 'art-leave', path: '/leave.md', title: 'leave.md' });
 		openArtifactTab(THREAD, { artifactId: 'art-other', path: '/other.md', title: 'other.md' });

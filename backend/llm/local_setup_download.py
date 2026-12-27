@@ -35,15 +35,17 @@ async def wait_for_download(
     follow_seconds: float = DOWNLOAD_FOLLOW_SECONDS,
 ) -> None:
     """Request one persisted HF task and follow it without duplicating requests."""
+    from llm.local_model_load import seat_lock
     from llm.providers.omlx_endpoints import admin_request
 
     cfg = {"server_id": server_id}
     operation = local_setup_operation.read()
     task_id = operation.task_id if operation and operation.repository == model.repository else None
     if task_id is None:
-        response = await admin_request(
-            cfg, "POST", "/hf/download", json={"repo_id": model.repository, "hf_token": ""}, timeout=15.0,
-        )
+        async with seat_lock(server_id):  # never between an agent's name check and the download it starts
+            response = await admin_request(
+                cfg, "POST", "/hf/download", json={"repo_id": model.repository, "hf_token": ""}, timeout=15.0,
+            )
         if response.status_code not in (200, 201, 202):
             raise RuntimeError(f"oMLX could not start the model download (HTTP {response.status_code}).")
         payload = response.json()
