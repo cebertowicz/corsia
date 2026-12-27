@@ -206,12 +206,17 @@ def test_the_script_reads_what_the_review_ran_on(db, tmp_path, monkeypatch, call
     assert handed == {**STDIN, "reviewer": {"thread_id": "reviewer", "ran_on": expected}}
 
 
-async def drive(case, monkeypatch, *, stdout="", code=0, timed_out=False):
-    """Run the queued script through the real claim and runner; the sandbox alone answers canned."""
+async def drive(case, monkeypatch, *, stdout="", code=0, timed_out=False, during=None):
+    """Run the queued script through the real claim and runner; the sandbox alone answers canned.
+
+    ``during`` runs while the script does: after its claim and before its report.
+    """
     seen = {}
 
     async def sandbox(thread_id, project, path, **kwargs):
         seen.update(kwargs, thread_id=thread_id, project=project, path=path)
+        if during is not None:
+            during()
         return ScriptRun(code, stdout.encode(), b"", timed_out)
 
     monkeypatch.setattr(script_runner, "run_script", sandbox)
@@ -415,6 +420,119 @@ async def test_a_no_result_wakes_the_author_once_with_the_two_ways_on(queued, mo
         ).fetchall()
     ]
     assert [wake_id for wake_id in wake_ids if wake_id.endswith(":a1")] == wake_ids, wake_ids
+
+
+def hold(db, step, kind):
+    """Stop the step as a pause or a question for the person does; the hold's id."""
+    from infra.database import write_transaction
+    from plans import holds
+
+    with write_transaction(db, scope="test_hold") as connection:
+        placed = {
+            "expected_revision": service._node_row(connection, step)["revision"],
+            "actor_id": None, "provenance": "test", "db": connection,
+        }
+        if kind == "paused":
+            holds.pause(step, "Wait for the new figures", **placed)
+        else:
+            holds.block(
+                step, reason_key="question", reason="Which figures?", owner_kind="user", owner_id=None, **placed,
+            )
+        return str(holds.active_holds(step, db=connection)[0]["id"])
+
+
+@pytest.mark.parametrize(("kind", "reason"), [
+    ("paused", "acceptance has an unresolved pause hold"),
+    ("blocked", "acceptance has an unresolved blocker"),
+])
+async def test_a_pass_refused_by_a_hold_tells_the_author_and_the_step_settles_later(
+    queued, monkeypatch, kind, reason,
+):
+    """A hold lands while the script runs, so the plan refuses its pass.
+
+    The held step is the author's only work, so nothing else would tell them. The run ends
+    once with the plan's reason, and handing the step over again after the hold settles it.
+    """
+    from infra.database import write_transaction
+    from plans import holds
+
+    db, step = queued["db"], queued["step"]
+    placed, before = [], []
+
+    def events():
+        rows = db.execute("SELECT event FROM plan_node_events WHERE node_id=? ORDER BY rowid", (step,))
+        return [row["event"] for row in rows]
+
+    def during():
+        placed.append(hold(db, step, kind))
+        before.extend(events())
+
+    await drive(queued, monkeypatch, stdout=line(), during=during)
+
+    assert run_ended(queued)
+    assert service._node_row(db, step)["state"] == "review_requested"
+    assert settled_outcomes(db, step) == []
+    (note,) = author_notes(db, step)
+    assert f"gave a pass, but the plan refused it: {reason}. " in note, note
+    assert "produced no result" not in note, note
+    assert "version=<commit or revision>" in note, note
+    # Nothing of the refused settle is left behind: no "Accepted" on the step's record, no word of a pass.
+    assert events() == [*before, script.NO_RESULT]
+    assert not wakes(db, "review_passed")
+    assert step_script_runs.claim(NOW, 1, set(), db) == []      # nor a run to end as stopped
+    assert author_notes(db, step) == [note]
+
+    with write_transaction(db, scope="test_clear") as connection:
+        holds.clear(
+            step, placed[0], expected_kind=kind, actor_id=None, provenance="test", db=connection,
+            expected_revision=service._node_row(connection, step)["revision"],
+        )
+    thread(db, "reviewer4")
+    again = act(
+        db, service._node_row(db, step)["plan_id"], "replace_spawned_thread", step,
+        spawned_thread_id="reviewer4", version="v1",
+    )
+    assert isinstance(again, dict), again
+    assert isinstance(submit(db, "reviewer4", verdict="pass")[0], dict)
+    assert step in harvest(db)
+    queued["run_id"] = queued_runs(db)[step][0]
+    await drive(queued, monkeypatch, stdout=line())
+
+    assert service._node_row(db, step)["state"] == "accepted"
+    assert settled_outcomes(db, step) == ["accepted"]
+
+
+@pytest.mark.parametrize("kind", ["paused", "blocked"])
+async def test_a_script_that_says_nothing_on_a_held_step_still_tells_the_author(queued, monkeypatch, kind):
+    db, step = queued["db"], queued["step"]
+
+    await drive(queued, monkeypatch, stdout="", during=lambda: hold(db, step, kind))
+
+    assert run_ended(queued)
+    (note,) = author_notes(db, step)
+    assert "produced no result" in note, note
+
+
+async def test_a_refused_send_back_of_changed_work_ends_its_run_and_tells_the_author(queued, monkeypatch):
+    """The send-back is undone whole when the plan refuses it part-way, like a refused pass."""
+    from plans import rejection
+
+    db, step = queued["db"], queued["step"]
+    reject = rejection.reject_submission
+
+    def refuse_after_writing(*args, **kwargs):
+        reject(*args, **kwargs)
+        raise service.PlanError("the plan is being rearranged")
+
+    monkeypatch.setattr(rejection, "reject_submission", refuse_after_writing)
+
+    await drive(queued, monkeypatch, stdout=line(version="v2"))
+
+    assert run_ended(queued)
+    assert service._node_row(db, step)["state"] == "review_requested"
+    assert not wakes(db, "review_moved_on")
+    (note,) = author_notes(db, step)
+    assert "but the plan refused it: the plan is being rearranged. " in note, note
 
 
 async def test_a_run_of_an_attempt_the_step_moved_past_settles_nothing(queued, monkeypatch):

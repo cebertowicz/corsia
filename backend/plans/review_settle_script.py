@@ -42,19 +42,6 @@ NO_VERDICT = (
     "The reviewer returned this step without a verdict, so its settle script had nothing to "
     "start from: have the review returned with verdict 'pass' or 'fail'."
 )
-#: The author's sentence when their own step's run said nothing, with the two ways on.
-#: Named apart from ``NO_RESULT``, which is the stored event name and must stay one.
-NO_RESULT_LINE = (
-    "[CORSIA plan] {title}'s check script {script} produced no result ({cause}), so the step is "
-    "still in review: hand it over again with version=<commit or revision> for a new attempt, or "
-    "ask the person to settle the step themselves."
-)
-#: The same while a package-wide cause holds the step: it names who owns the fix, so the
-#: author knows what they are waiting on.
-NO_RESULT_HELD_LINE = (
-    "[CORSIA plan] {title} is held by its check script {script} ({cause}); that script is {owner}'s "
-    "to fix. Hand the review over again once it is, or ask the person to settle the step themselves."
-)
 #: Refusal when an agent tries to accept a step whose ``settle:`` script settles it.
 SCRIPT_SETTLES = (
     "This step is settled by its check script's report, not by accepting the reviewer's return: "
@@ -325,6 +312,25 @@ def _outcomes(connection, node_id: str, attempt_id: str) -> list[tuple[str, str]
     return found
 
 
+def _apply_verdict(
+    connection, node_id: str, pending: dict, *, attempt_id: str, verdict: str, findings: str,
+    version: str, verified_by: str,
+) -> str:
+    """Settle the step from its script's verdict, or send it back when the work moved since; the outcome."""
+    reviewer = pending.get("reviewer_thread_id")
+    if version == pending.get("version"):
+        return review_settle.settle(
+            connection, node_id, verdict=verdict, findings=findings, verified_by=verified_by, reviewer=reviewer,
+        )[0]
+    revision = review_settle.send_back(
+        connection, node_id, findings=STALE, reason=STALE, verified_by=verified_by, correction=False,
+    )
+    settle_notices.report_moved_on(
+        connection, node_id=node_id, revision_id=revision.id, attempt_id=attempt_id, reviewer=reviewer,
+    )
+    return "stale"
+
+
 def settle_step_from_script(
     connection, *, node_id: str, attempt_id: str, run_id: str, verdict: str | None,
     findings: str | None, version: str, cause: str | None = None, package_wide: bool = False,
@@ -338,9 +344,10 @@ def settle_step_from_script(
     reviewer no longer attached - is recorded as ``superseded`` and otherwise left
     alone: no state moves and nobody is woken, because that author is waiting on the
     newer attempt. Work whose version moved since the pending settle was recorded goes
-    back to its author not started (``stale``), the attempt superseded. No verdict is
-    ``no_result``: its cause is recorded, the pending settle cleared, the step stays in
-    review. ``plans.settle_notices`` tells whoever can act on either.
+    back to its author not started (``stale``), the attempt superseded. No verdict, or one
+    the plan refuses (a hold on the step), is ``no_result``: its cause is recorded, the
+    pending settle cleared, the step stays in review. ``plans.settle_notices`` tells
+    whoever can act on either.
     """
     if verdict is not None and verdict not in review_settle.VERDICTS:
         raise service.PlanInputError("verdict must be 'pass', 'fail' or None")
@@ -363,33 +370,28 @@ def settle_step_from_script(
                 payload={**event, "outcome": SUPERSEDED},
             )
             return SUPERSEDED
+        refused = None
+        if verdict is not None:
+            try:
+                with review_settle.undone_if_refused(connection):
+                    outcome = _apply_verdict(
+                        connection, node_id, pending, attempt_id=attempt_id, verdict=verdict,
+                        findings=findings or "", version=version, verified_by=f"settle-script:{run_id}",
+                    )
+            except service.PlanError as refusal:
+                verdict, refused, cause, package_wide = None, verdict, str(refusal), False
         if verdict is None:
             service._event(
                 connection, node_id, NO_RESULT, actor_id=None, provenance=review_settle.PROVENANCE,
-                payload={**event, "cause": cause, "package_wide": bool(package_wide)},
+                payload={**event, "cause": cause, "refused": refused, "package_wide": bool(package_wide)},
             )
             settle_notices.report_no_result(
                 connection, node_id=node_id, name=name, attempt_id=attempt_id,
-                cause=cause, package_wide=bool(package_wide),
+                cause=cause, refused=refused, package_wide=bool(package_wide),
             )
             return "no_result"
-        verified_by = f"settle-script:{run_id}"
-        if version != pending.get("version"):
-            revision = review_settle.send_back(
-                connection, node_id, findings=STALE, reason=STALE, verified_by=verified_by,
-                correction=False,
-            )
-            settle_notices.report_moved_on(
-                connection, node_id=node_id, revision_id=revision.id, attempt_id=attempt_id,
-                reviewer=pending.get("reviewer_thread_id"),
-            )
-            outcome = "stale"
+        if outcome == "stale":
             event["superseded"] = True
-        else:
-            outcome, _wake = review_settle.settle(
-                connection, node_id, verdict=verdict, findings=findings or "", verified_by=verified_by,
-                reviewer=pending.get("reviewer_thread_id"),
-            )
         service._event(
             connection, node_id, SETTLED, actor_id=None, provenance=review_settle.PROVENANCE,
             payload={**event, "outcome": outcome},

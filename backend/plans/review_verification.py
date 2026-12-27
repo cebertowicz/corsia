@@ -290,7 +290,7 @@ def _require_no_active_causes(connection, node) -> None:
         (node["id"],),
     ).fetchone()
     if hold is not None and hold["kind"] == "blocked":
-        raise service.PlanError("acceptance has unresolved blocking findings")
+        raise service.PlanError("acceptance has an unresolved blocker")
     if hold is not None:
         raise service.PlanError("acceptance has an unresolved pause hold")
     if node_waits.has_armed_watch(connection, node["id"]):

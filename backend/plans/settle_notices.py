@@ -23,18 +23,38 @@ MOVED_ON_LINE = (
     "review with delegate_send(thread_id={reviewer}, plan_node_id={revision_id}, "
     "version=<commit or revision>, message=what changed since the version it read)."
 )
+#: The author's sentence when their own step's run said nothing, with the two ways on.
+#: Named apart from ``review_settle_script.NO_RESULT``, the stored event name, which must stay one.
+NO_RESULT_LINE = (
+    "[CORSIA plan] {title}'s check script {script} produced no result ({cause}), so the step is "
+    "still in review: hand it over again with version=<commit or revision> for a new attempt, or "
+    "ask the person to settle the step themselves."
+)
+#: The author's sentence when the script gave a verdict and the plan refused it, with the plan's reason.
+REFUSED_LINE = (
+    "[CORSIA plan] {title}'s check script {script} gave a {verdict}, but the plan refused it: {cause}. "
+    "The step is still in review. Once that is cleared, hand it over again with "
+    "version=<commit or revision> for a new attempt, or ask the person to settle the step themselves."
+)
+#: The no-result sentence while a package-wide cause holds the step: it names who owns the fix, so the
+#: author knows what they are waiting on.
+NO_RESULT_HELD_LINE = (
+    "[CORSIA plan] {title} is held by its check script {script} ({cause}); that script is {owner}'s "
+    "to fix. Hand the review over again once it is, or ask the person to settle the step themselves."
+)
 
 
 def report_no_result(
     connection, *, node_id: str, name: str | None, attempt_id: str, cause: str | None,
-    package_wide: bool,
+    package_wide: bool, refused: str | None = None,
 ) -> None:
-    """Tell whoever can act on a settle run that brought no verdict.
+    """Tell whoever can act on a settle run that settled nothing: no verdict, or one the plan ``refused``.
 
     The author hears once per attempt - the wake's identity carries the attempt, so a
-    repeat report cannot tell them twice.
+    repeat report cannot tell them twice. The wake names the step as its open task, so a
+    hold on the step does not drop it.
     """
-    from plans import plan_wake, review_settle_script as settle
+    from plans import plan_wake
 
     if name is None or cause is None:
         return
@@ -42,11 +62,13 @@ def report_no_result(
     plan = service._plan_row(connection, node["plan_id"])
     if plan["owner_kind"] != "thread":
         return
-    if not package_wide:
-        line = settle.NO_RESULT_LINE.format(title=str(node["title"]), script=name, cause=cause)
+    if refused is not None:
+        line = REFUSED_LINE.format(title=str(node["title"]), script=name, verdict=refused, cause=cause)
+    elif not package_wide:
+        line = NO_RESULT_LINE.format(title=str(node["title"]), script=name, cause=cause)
     else:
         owner = _script_owner(connection, name=name, project_id=_author_project(connection, node))
-        line = settle.NO_RESULT_HELD_LINE.format(
+        line = NO_RESULT_HELD_LINE.format(
             title=str(node["title"]), script=name, cause=cause, owner=owner or "its scope's coordinator",
         )
     plan_wake.append(
@@ -60,6 +82,7 @@ def report_no_result(
         about=attempt_id,
         delegated_step_id=node_id,
         delegated_worker=_attempt_reviewer(connection, node_id=node_id, attempt_id=attempt_id),
+        open_node_id=node_id,
     )
 
 

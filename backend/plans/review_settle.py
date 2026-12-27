@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import plans.service as service
 
@@ -169,18 +171,31 @@ def settle_at_harvest(db, node, worker: str):
         return None
     # A verdict the plan can't take now (a hold or an unsettled dependency on
     # the step) leaves the return to its author, as before verdicts existed.
-    db.execute("SAVEPOINT review_settle")
     try:
-        _outcome, wake = settle(
-            db, str(node["id"]), verdict=verdict, findings=findings, verified_by=worker, reviewer=worker,
-        )
+        with undone_if_refused(db):
+            _outcome, wake = settle(
+                db, str(node["id"]), verdict=verdict, findings=findings, verified_by=worker, reviewer=worker,
+            )
     except service.PlanError:
         log.warning("review settle of %s refused; its author judges the return", node["id"], exc_info=True)
+        return NOT_SETTLED
+    return wake
+
+
+@contextmanager
+def undone_if_refused(db) -> Iterator[None]:
+    """Undo a settle the plan refuses, whole, and raise its refusal.
+
+    The caller's own write goes on, so it can still record what became of the verdict.
+    """
+    db.execute("SAVEPOINT review_settle")
+    try:
+        yield
+    except service.PlanError:
         db.execute("ROLLBACK TO review_settle")
         db.execute("RELEASE review_settle")
-        return NOT_SETTLED
+        raise
     db.execute("RELEASE review_settle")
-    return wake
 
 
 def into_review(db, node_id: str, evidence: str) -> None:
