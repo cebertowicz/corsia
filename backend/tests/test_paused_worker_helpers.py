@@ -124,7 +124,7 @@ def test_a_helper_left_with_only_the_users_work_is_not_waited_on(left, also, tol
 
 @pytest.mark.parametrize("finished", ["before_the_pause", "during_it"])
 def test_a_finished_helpers_return_restarts_the_worker_so_the_parent_is_not_told(finished) -> None:
-    """The return waits out the pause. The first look after the resume takes it and wakes the worker."""
+    """The return waits out the pause. The resume takes it and wakes the worker, once."""
     db = seeded_db()
     _step, plan, node = delegated(db)
     handed, _helper_plan, part = _hand_to(db, plan, "helper", spawned_by="worker")
@@ -141,6 +141,7 @@ def test_a_finished_helpers_return_restarts_the_worker_so_the_parent_is_not_told
     assert _told(db) == 0
     assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
     _change(db, "parent", "resume")
-    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == [handed.id]
+    assert service.get_node(handed.id, db=db).state == "review_requested"
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
     returned = [row for row in wakes(db, "worker") if ":child_returned:" in str(row["id"])]
     assert [row["delivery_state"] for row in returned] == ["queued"]
