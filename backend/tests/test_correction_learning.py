@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.correction_learning import loaded_targets, record_terminal_outcome, record_triage, serious_proposed
+from tools.continuity_learning import read_first
 
 
 NOW = "2026-10-20T00:00:00+00:00"
@@ -46,6 +47,12 @@ def _db() -> sqlite3.Connection:
         attributes={"label": "correction"},
     )
     return db
+
+
+def _triage(db: sqlite3.Connection, **fields) -> dict:
+    """One triage as the tool makes it: the thread's history is read first, then the fact is written."""
+    call = {"subject_key": SUBJECT, **fields}
+    return record_triage(db, thread_id=THREAD, **call, **read_first(db, THREAD, call))
 
 
 def _record_manifest(db: sqlite3.Connection, source) -> None:
@@ -113,13 +120,13 @@ def test_send_effect_proposes_serious_and_lower_tier_needs_reason(tmp_path: Path
     )
 
     with pytest.raises(ValueError, match="Serious is proposed"):
-        record_triage(
-            db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", cause="process_gap",
+        _triage(
+            db, tier="miss", cause="process_gap",
             went_wrong="It used an old figure.",
             new_work="no", new_work_signal=None, target_file=str(path),
         )
-    result = record_triage(
-        db, thread_id=THREAD, subject_key=SUBJECT, tier="serious", cause="process_gap", went_wrong="It used an old figure.",
+    result = _triage(
+        db, tier="serious", cause="process_gap", went_wrong="It used an old figure.",
         new_work="no", new_work_signal=None, target_file=str(path),
     )
 
@@ -132,8 +139,8 @@ def test_generated_manifest_entry_is_not_a_correction_target() -> None:
 
     assert loaded_targets(db, THREAD) == ()
     with pytest.raises(ValueError, match="no manifest or load-receipt files"):
-        record_triage(
-            db, thread_id=THREAD, subject_key=SUBJECT, tier="note", cause="process_gap", went_wrong="It used an old figure.",
+        _triage(
+            db, tier="note", cause="process_gap", went_wrong="It used an old figure.",
             new_work="no", new_work_signal=None, target_file="corsia://runtime/envelope",
         )
 
@@ -152,8 +159,8 @@ def test_relative_manifest_and_resolved_read_share_one_target_path(tmp_path: Pat
     _record_skill_read(db, monkeypatch, path.resolve())
 
     assert loaded_targets(db, THREAD) == ("skills/example/SKILL.md",)
-    result = record_triage(
-        db, thread_id=THREAD, subject_key=SUBJECT, tier="note", cause="process_gap", went_wrong="It used an old figure.",
+    result = _triage(
+        db, tier="note", cause="process_gap", went_wrong="It used an old figure.",
         new_work="no", new_work_signal=None, target_file="skills/example/SKILL.md",
     )
 
@@ -260,9 +267,9 @@ def test_not_a_correction_records_only_its_tier_even_after_a_serious_effect() ->
         created_at="2026-10-20T00:00:01+00:00",
     )
     with pytest.raises(ValueError, match="records only its tier"):
-        record_triage(db, thread_id=THREAD, subject_key=SUBJECT, tier="not_correction", cause="process_gap")
+        _triage(db, tier="not_correction", cause="process_gap")
 
-    result = record_triage(db, thread_id=THREAD, subject_key=SUBJECT, tier="not_correction")
+    result = _triage(db, tier="not_correction")
 
     attributes = json.loads(db.execute(
         "SELECT attributes FROM outcome_events WHERE event_name='learning_loop.correction_triage'"
@@ -275,10 +282,10 @@ def test_not_a_correction_records_only_its_tier_even_after_a_serious_effect() ->
 def test_a_miss_needs_its_cause_but_not_a_loaded_file() -> None:
     db = _db()
     with pytest.raises(ValueError, match="cause is required"):
-        record_triage(db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", new_work="no")
+        _triage(db, tier="miss", new_work="no")
 
-    result = record_triage(
-        db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", cause="cant_be_done", new_work="no", went_wrong="It used an old figure.",
+    result = _triage(
+        db, tier="miss", cause="cant_be_done", new_work="no", went_wrong="It used an old figure.",
     )
 
     assert result["target_file"] is None
@@ -347,8 +354,8 @@ def test_a_field_the_allowlist_drops_refuses_the_fact_instead_of_storing_it_with
 
     # Each case gets its own database: the tool's write transaction rolls the refused fact back, a bare connection does not.
     with pytest.raises(ValueError, match="serious_lowered_reason was not accepted"):
-        record_triage(
-            _db(), thread_id=THREAD, subject_key=SUBJECT, tier="note", new_work="no", serious_lowered_reason=too_long,
+        _triage(
+            _db(), tier="note", new_work="no", serious_lowered_reason=too_long,
             went_wrong="It used an old figure.",
         )
     with pytest.raises(ValueError, match="reason was not accepted"):
@@ -374,11 +381,15 @@ def test_triage_and_outcome_run_through_the_continuity_tool(tmp_path: Path) -> N
     assert _execution_error("triage", {}) == "Error: triage requires subject_key"
     assert _execution_error("outcome", {"subject_key": " "}) == "Error: outcome requires subject_key"
     with pytest.raises(ContinuityError, match="target_file is not a file loaded"):
-        _live_operation(db, THREAD, "triage", {**triage, "target_file": "elsewhere.md"})
+        _live_operation(
+            db, THREAD, "triage", {**triage, "target_file": "elsewhere.md"}, read_first(db, THREAD, triage),
+        )
     with pytest.raises(ContinuityError, match="not a recorded correction"):
         _live_operation(db, THREAD, "outcome", {"subject_key": "message:other", "outcome": "fixed"})
 
-    recorded = _live_operation(db, THREAD, "triage", {"operation": "triage", **triage})
+    recorded = _live_operation(
+        db, THREAD, "triage", {"operation": "triage", **triage}, read_first(db, THREAD, triage),
+    )
     assert json.loads(_result_text(recorded, staged=False))["operation"] == "triage"
     finished = _live_operation(db, THREAD, "outcome", {"operation": "outcome", "subject_key": SUBJECT, "outcome": "fixed"})
     assert json.loads(_result_text(finished, staged=False))["outcome"] == "fixed"

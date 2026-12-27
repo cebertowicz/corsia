@@ -834,6 +834,9 @@ def test_concurrent_drafts_on_separate_connections_create_distinct_identities(tm
     import plans.decisions as decisions
 
     path = tmp_path / "decisions.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(path, check_same_thread=False, timeout=10)
@@ -842,7 +845,6 @@ def test_concurrent_drafts_on_separate_connections_create_distinct_identities(tm
         return connection
 
     setup = connect()
-    setup.executescript(SCHEMA_SQL)
     _seed(setup)
     plan = service.ensure_plan("thread", "worker", db=setup)
     source = _task(plan.id, "Implement", db=setup)

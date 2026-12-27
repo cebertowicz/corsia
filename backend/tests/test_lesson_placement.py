@@ -1338,7 +1338,7 @@ def test_serious_correction_subject_requires_permanent_placement(env: Env, tiers
         )
         record_triage(
             env.db, thread_id=THREAD, subject_key=subject, tier=tier, cause="process_gap", new_work="no",
-            went_wrong="It used an old figure.",
+            went_wrong="It used an old figure.", proposed_serious=False,
         )
     env.db.commit()
     reply = _place(env, _entry(env))
@@ -1373,7 +1373,7 @@ async def test_serious_triage_added_after_capture_is_not_lost_on_retry(env: Env)
     )
     record_triage(
         env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no",
-        went_wrong="It used an old figure.",
+        went_wrong="It used an old figure.", proposed_serious=False,
     )
     env.db.execute("UPDATE active_turns SET status='completed' WHERE id='turn-capture'")
     env.db.commit()
@@ -1403,7 +1403,7 @@ def test_revision_keeps_the_original_serious_correction(env: Env) -> None:
     )
     record_triage(
         env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no",
-        went_wrong="It used an old figure.",
+        went_wrong="It used an old figure.", proposed_serious=False,
     )
     env.db.commit()
     reply = _place(env, _entry(env))

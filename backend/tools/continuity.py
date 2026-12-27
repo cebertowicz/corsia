@@ -41,7 +41,7 @@ from tools.continuity_schema import (
 def _live_operation(
     db, thread_id: str, operation: str, params: dict[str, Any], checked: dict[str, Any] | None = None,
 ):
-    learning = continuity_learning.live_operation(db, thread_id, operation, params)
+    learning = continuity_learning.live_operation(db, thread_id, operation, params, checked)
     if learning is not None:
         return learning
     epoch = continuity_runtime.epoch(db, thread_id)
@@ -187,9 +187,12 @@ def _run(
         checked = None
         if _asks_git(operation, params):  # before the write transaction opens
             checked = _check_answer(db, thread_id, operation, params, checkpoint_id)
+        elif operation == "triage":  # its walk of the thread's history can take seconds
+            checked = continuity_learning.read_first(db, thread_id, params)
         # An inspect only reads, so it neither waits for the write lock nor holds it.
         inspecting = operation == "inspect"
-        with _read_snapshot(db) if inspecting else write_transaction(db, scope="continuity_edit") as connection:
+        scope = f"continuity_edit_{operation}"  # names the call in the log when it holds the lock for long
+        with _read_snapshot(db) if inspecting else write_transaction(db, scope=scope) as connection:
             if checkpoint_id:
                 result = stage_edit(
                     connection,
