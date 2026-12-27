@@ -14,9 +14,10 @@ from llm.resolution import ExecutionTarget
 from core.fork_codex_result import CodexForkCapture
 
 from core.fork_types import (
-    ColdInputCallback, ProviderForkRejected, ProviderForkRequest, ProviderForkResult, WarmForkUnusable,
+    WARM_PREFIX_CHANGED, ColdInputCallback, ProviderForkRejected, ProviderForkRequest, ProviderForkResult,
+    WarmForkUnusable,
 )
-from core.fork_codex_root import registered_rollout as _registered_rollout
+from core.fork_codex_root import boundary_prefix_bytes, registered_rollout as _registered_rollout
 from core.fork_capture import warm_capture_refused
 
 
@@ -42,30 +43,10 @@ def _sessions_root(path: Path) -> Path | None:
 
 def warm_tool_boundary_prefix_bytes(thread_id: str, boundary: Any) -> int | str:
     """Cut the registered rollout through its CORSIA boundary, or say why not."""
-    from llm.codex_rollout_boundary import codex_rollout_boundary_cut
-    return _cut_registered(thread_id, lambda stream: codex_rollout_boundary_cut(stream, boundary))
+    return boundary_prefix_bytes(_registered_rollout(thread_id), boundary)
 
 
-def opening_send_prefix_bytes(thread_id: str) -> int | str:
-    """Cut the registered rollout after the message that opened its session, or say why not."""
-    from llm.codex_rollout_boundary import codex_rollout_opening_send_cut
-    return _cut_registered(thread_id, codex_rollout_opening_send_cut)
-
-
-def _cut_registered(thread_id: str, cut) -> int | str:
-    registered = _registered_rollout(thread_id)
-    if registered is None:
-        return "rollout_unregistered"
-    if isinstance(registered, str):
-        return registered
-    try:
-        with Path(registered.rollout).open("rb") as stream:
-            return cut(stream)
-    except OSError:
-        return "rollout_unreadable"
-
-
-def _warm_source_proof(thread_id: str, prefix_bytes: int | None):
+def _warm_source_proof(thread_id: str, prefix_bytes: int | None, measured: str | None = None):
     registered = _registered_rollout(thread_id)
     if registered is None:
         return "rollout_unregistered"
@@ -73,6 +54,8 @@ def _warm_source_proof(thread_id: str, prefix_bytes: int | None):
         return registered
     provider_id, rollout, effort = registered.provider_id, registered.rollout, registered.effort
     rollout = Path(rollout)
+    if measured is not None and str(rollout) != measured:
+        raise WarmForkUnusable("Codex rollout replaced since it was measured", reason=WARM_PREFIX_CHANGED)
     sessions_root = _sessions_root(rollout)
     if sessions_root is None:
         return "rollout_outside_sessions"
@@ -104,13 +87,17 @@ async def capture_warm_source(
 
 async def capture_or_refusal(
     thread_id: str, boundary: HistoryBoundary, *, target: ExecutionTarget, prefix_bytes: int | None = None,
+    measured: str | None = None,
 ) -> CodexWarmSource | str:
-    """Like ``capture_warm_source``, returning the refusal's reason instead of logging it."""
+    """Like ``capture_warm_source``, returning the refusal's reason instead of logging it.
+
+    ``measured`` is the file ``prefix_bytes`` was measured in; when the thread's rollout is another file by
+    now, the copy changed (``WarmForkUnusable``)."""
     if target.harness != "codex":
         return "target_not_codex"
     if boundary.thread_id != thread_id:
         return "boundary_thread_mismatch"
-    proof = await asyncio.to_thread(_warm_source_proof, thread_id, prefix_bytes)
+    proof = await asyncio.to_thread(_warm_source_proof, thread_id, prefix_bytes, measured)
     if isinstance(proof, str):
         return proof
     provider_id, rollout, effort, sessions_root, size, digest, cwd, receipt = proof
