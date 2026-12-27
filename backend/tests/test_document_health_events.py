@@ -434,6 +434,23 @@ def test_a_failed_outside_write_judgement_is_one_event_per_occurrence_and_reads_
     assert db.execute("SELECT COUNT(*) FROM doc_comments").fetchone()[0] == before
 
 
+def test_each_apart_writer_returns_none_and_raises_nothing_when_the_connection_cannot_be_opened(monkeypatch):
+    """A failure of ``get_db`` itself is dropped like any recording failure, and no work runs."""
+    def refuse():
+        raise RuntimeError("the connection cannot be opened")
+
+    monkeypatch.setattr("infra.database.get_db", refuse)
+    writers = (
+        lambda: health_records.outside_write_reanchored("artifact-1"),
+        lambda: health_records.file_gone_while_open("artifact-1"),
+        lambda: health_records.save_refused("/no/such/document.md", "project-1", "base_changed"),
+        lambda: health_records.posted_document("artifact-1", "post-1", "ok"),
+        lambda: health_records.posted_chat("thread-1", "post-1", "ok"),
+    )
+    for write in writers:
+        assert write() is None
+
+
 async def _no_actor(_text, _actor):
     return None
 

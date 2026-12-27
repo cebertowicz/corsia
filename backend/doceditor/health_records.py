@@ -181,6 +181,26 @@ def owner_thread(db, artifact):
     return str(recipients[0]) if recipients and recipients[0] else None
 
 
+def _record_apart(event, work):
+    """Run one writer that has no transaction of its own: open a connection, do the work, drop a failure.
+
+    The connection is opened inside the try, because a failure to open one is a failure to record: it
+    is logged and dropped like any other, and ``work`` never runs without a connection. ``work(db)``
+    may return early. Only ``Exception`` is caught; a ``BaseException`` still reaches the caller.
+    """
+    from infra.database import get_db
+
+    db = None
+    try:
+        db = get_db()
+        work(db)
+    except Exception:
+        logger.exception("document health event {} was not recorded", event)
+    finally:
+        if db is not None:
+            db.close()
+
+
 def writer_line_ended(db, row, result, minutes_waited):
     """One saved writer-line row reaching its end, in the transaction that ended it."""
     _record(db, "document.writer_line.ended", str(row["agent_thread_id"]),
@@ -238,20 +258,13 @@ def outside_write_reanchored(artifact_id):
     """
     import uuid
 
-    from infra.database import get_db
-
-    db = None
-    try:
-        db = get_db()
+    def work(db):
         thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
         _record(db, "document.comment.reanchored", thread_id,
                 {f"document.comment.reanchored:{artifact_id}:{uuid.uuid4().hex}":
                  {"result": "fallback", "path": "outside_write"}})
-    except Exception:
-        logger.exception("document health event document.comment.reanchored was not recorded")
-    finally:
-        if db is not None:
-            db.close()
+
+    _record_apart("document.comment.reanchored", work)
 
 
 def file_gone_while_open(artifact_id):
@@ -262,19 +275,12 @@ def file_gone_while_open(artifact_id):
     """
     import uuid
 
-    from infra.database import get_db
-
-    db = None
-    try:
-        db = get_db()
+    def work(db):
         thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
         _record(db, "document.file.gone_while_open", thread_id,
                 {f"document.file.gone_while_open:{artifact_id}:{uuid.uuid4().hex}": {"artifact_id": artifact_id}})
-    except Exception:
-        logger.exception("document health event document.file.gone_while_open was not recorded")
-    finally:
-        if db is not None:
-            db.close()
+
+    _record_apart("document.file.gone_while_open", work)
 
 
 def save_refused(path, project_id, reason):
@@ -290,11 +296,8 @@ def save_refused(path, project_id, reason):
     from pathlib import Path
 
     from doceditor.document_scope import path_write_allowed, scope_bases
-    from infra.database import get_db
 
-    db = None
-    try:
-        db = get_db()
+    def work(db):
         resolved = Path(path).expanduser().resolve(strict=False)
         if not path_write_allowed(resolved, scope_bases(project_id, db)):
             return
@@ -305,11 +308,8 @@ def save_refused(path, project_id, reason):
             attrs["artifact_id"] = str(artifact["id"])
         _record(db, "document.save.refused", thread_id,
                 {f"document.save.refused:{thread_id}:{reason}:{_now()}": attrs})
-    except Exception:
-        logger.exception("document health event document.save.refused was not recorded")
-    finally:
-        if db is not None:
-            db.close()
+
+    _record_apart("document.save.refused", work)
 
 
 #: Answers that are not a post the server refused: no one signed in (401), and a document or chat that
@@ -349,18 +349,12 @@ def posted_document(artifact_id, post_id, result, comment_id=None):
     """
     import uuid
 
-    from infra.database import get_db
-
     key = f"document.comment.posted:{artifact_id}:{post_id or uuid.uuid4().hex}"
-    db = None
-    try:
-        db = get_db()
+
+    def work(db):
         _posted(db, owner_thread(db, registry_models.get_artifact(artifact_id, db=db)), key, result, comment_id)
-    except Exception:
-        logger.exception("document health event document.comment.posted was not recorded")
-    finally:
-        if db is not None:
-            db.close()
+
+    _record_apart("document.comment.posted", work)
 
 
 def posted_chat(thread_id, post_id, result, comment_id=None):
@@ -370,18 +364,12 @@ def posted_chat(thread_id, post_id, result, comment_id=None):
     """
     import uuid
 
-    from infra.database import get_db
-
     key = f"document.comment.posted:{thread_id}:{post_id or uuid.uuid4().hex}"
-    db = None
-    try:
-        db = get_db()
+
+    def work(db):
         _posted(db, thread_id, key, result, comment_id)
-    except Exception:
-        logger.exception("document health event document.comment.posted was not recorded")
-    finally:
-        if db is not None:
-            db.close()
+
+    _record_apart("document.comment.posted", work)
 
 
 def waiting_draft_file_missing(db, draft):
