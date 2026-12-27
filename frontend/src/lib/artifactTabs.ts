@@ -20,6 +20,7 @@ import {
 	openSubagentTab as openAuxiliarySubagentTab,
 } from './artifactAuxiliaryTabs';
 import { relocatedTitle } from './artifactTabTitle';
+export { renameTab } from './artifactTabTitle';
 import { isTabChanged } from './artifactTabStatus';
 import { landingOf, withLanding } from './artifactTabLanding';
 export { isTabChanged } from './artifactTabStatus';
@@ -283,15 +284,6 @@ export function applyOwnSave(ws: ThreadArtifactWorkspace, instanceId: string, re
 	if (prev.loadedRevision === revision && prev.latestRevision === revision) return null;
 	const tabs = ws.tabs.slice();
 	tabs[idx] = { ...prev, loadedRevision: revision, latestRevision: revision };
-	return { ...ws, tabs };
-}
-
-/** Renames a tab once the server reports the document's real title. */
-export function renameTab(ws: ThreadArtifactWorkspace, instanceId: string, title: string): ThreadArtifactWorkspace | null {
-	const idx = ws.tabs.findIndex((t) => t.instanceId === instanceId);
-	if (idx < 0 || !title || ws.tabs[idx].title === title) return null;
-	const tabs = ws.tabs.slice();
-	tabs[idx] = { ...tabs[idx], title };
 	return { ...ws, tabs };
 }
 

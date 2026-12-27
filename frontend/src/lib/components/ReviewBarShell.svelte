@@ -17,6 +17,7 @@
 	import { agentColor } from '$lib/docPresence';
 	import { TypingFold } from './reviewBarTyping';
 	import { isCut, watchSize } from './reviewBarSize';
+	import { swap } from './reviewBarSwap';
 
 	/**
 	 * The ask shell every in-view ask renders through (the review ask and the person step): who asks on line 1,
@@ -92,12 +93,6 @@
 		else if (view === 'receipt' && askedHere) void tick().then(() => receiptEl?.focus());
 	});
 
-	/** A new state replaces the old in place: the old row fades out as the new fades in, stacked in one grid cell, so the slot keeps its height (motion.md, content swaps in place). `content` fades only the ask's in-flow text, never the floating capsule, which has its own slide. */
-	function swap(node: Element, { leaving, content = false }: { leaving: boolean; content?: boolean }) {
-		const duration = ms('--dur-tight') * (leaving ? 0.7 : 1);
-		if (content) return { duration, tick: (t: number) => (node as HTMLElement).style.setProperty('--rb-fade', String(t)) };
-		return { duration, css: (t: number) => `opacity: ${t}` };
-	}
 	/** The capsule leaves by sliding back below the screen edge, opaque all the way; its entrance is the CSS keyframes below. It slides only when an answer ends the ask: a global transition keeps the whole viewer in the DOM until it ends, so a bar torn down with its viewer leaves at once. */
 	function capsuleOut(node: Element) {
 		const capsule = node as HTMLElement;
