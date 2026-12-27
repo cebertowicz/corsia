@@ -88,7 +88,7 @@ OPERATION_FIELDS = {
     },
     "reorder": {"node_id", "order_key", "expected_revision"},
     # Positioning in the dependency graph, not settlement — same shape as
-    # reorder, and allowed beside it in node_settlement.STRUCTURE_OPERATIONS.
+    # reorder, and allowed beside it in node_settlement.PLACEMENT_OPERATIONS.
     "add_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
     "remove_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
     # A non-blocking sidetrack from a live node, and the retirement of one.

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import type { ModelSource } from './conductorSources';
 import type { RunsOn } from './stores/modelTurn';
 
 import {
 	hasReadySetupModel,
+	modelsStillOffered,
 	readySetupEndpoint,
 	setupModelWorks,
 	type SetupModel,
@@ -76,5 +78,21 @@ describe('setup model readiness', () => {
 		expect(hasReadySetupModel([api])).toBe(false);
 		expect(hasReadySetupModel([claude])).toBe(false);
 		expect(hasReadySetupModel([])).toBe(false);
+	});
+});
+
+describe('models still offered when only the sources could be read', () => {
+	const source = (id: string, state: ModelSource['state']) => ({ source: id, name: id, state }) as ModelSource;
+	const claude = model({ id: 'claude', connection: 'claude-code' });
+	const key = model({ id: 'key', connection: 'openai' });
+	const server = model({ id: 'server', connection: 'external', litellm_model: 'external@box/llama' });
+
+	it('drops a model whose own source stopped being ready, and keeps the others', () => {
+		expect(modelsStillOffered([claude, key, server], [source('claude-code', 'needs_auth'), source('external:box', 'ready')])).toEqual([key, server]);
+		expect(modelsStillOffered([claude, key, server], [source('claude-code', 'ready'), source('external:box', 'unverified')])).toEqual([claude, key]);
+	});
+
+	it('does not take another server for a model’s own', () => {
+		expect(modelsStillOffered([server], [source('external:bo', 'unverified')])).toEqual([server]);
 	});
 });

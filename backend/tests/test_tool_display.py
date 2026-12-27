@@ -39,7 +39,7 @@ def test_running_call_claims_no_outcome():
 def test_review_request_names_document_live_and_on_reload(bridged):
     from tools.tool_display import settled_display_call
 
-    arguments = {"doc_path": "shared/x/NOTE.md", "reviewer": "2dddc476", "client_id": "c1"}
+    arguments = {"doc_path": "shared/x/NOTE.md", "reviewer": "4e7a19c3", "client_id": "c1"}
     name = "doc_review_request"
     if bridged:
         name = "mcp__corsia__tool_call"

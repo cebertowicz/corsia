@@ -61,9 +61,9 @@ describe('SystemMessageRow', () => {
 
 	it('offers sign-in in the expired account’s chat line', () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'no sign-in is in progress for this account' }), { status: 409 })));
-		vendorAccounts.set([account('fomrrt1')]);
-		render({ id: 'lost-login', role: 'system', content: 'OAuth session expired', metadata: { type: 'result', cause: 'sign_in_expired', cc: true, account_id: 'fomrrt1' } });
-		expect(host.textContent).toContain('fomrrt1 is signed out of Claude Code.');
+		vendorAccounts.set([account('garden1')]);
+		render({ id: 'lost-login', role: 'system', content: 'OAuth session expired', metadata: { type: 'result', cause: 'sign_in_expired', cc: true, account_id: 'garden1' } });
+		expect(host.textContent).toContain('garden1 is signed out of Claude Code.');
 		expect(host.querySelector('button')?.textContent).toBe('Sign in');
 		expect(host.querySelector('a')).toBeNull();
 	});
@@ -95,8 +95,8 @@ describe('SystemMessageRow', () => {
 
 	it('offers model refresh in the stale-model chat line', () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'no sign-in is in progress for this account' }), { status: 409 })));
-		vendorAccounts.set([account('fomrrt1', { provider: 'codex', state: 'signed_in' })]);
-		render({ id: 'stale-models', role: 'system', content: 'model list out of date', metadata: { type: 'harness_error', cause: 'account_model_cache_changed', account_id: 'fomrrt1' } });
+		vendorAccounts.set([account('garden1', { provider: 'codex', state: 'signed_in' })]);
+		render({ id: 'stale-models', role: 'system', content: 'model list out of date', metadata: { type: 'harness_error', cause: 'account_model_cache_changed', account_id: 'garden1' } });
 		expect(host.textContent).toContain('model list is out of date');
 		expect(host.querySelector('button')?.textContent).toBe('Refresh models');
 		expect(host.querySelector('a')).toBeNull();

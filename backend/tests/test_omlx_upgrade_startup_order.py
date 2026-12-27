@@ -114,7 +114,7 @@ async def test_lifespan_holds_new_and_recovered_calls_until_models_are_restored(
         return recovered, (), None
 
     monkeypatch.setattr(network_discovery, "get_servers", lambda **_kwargs: [{"id": "seat", "provider": "omlx"}])
-    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers: {"id": "seat"})
+    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers, **_kwargs: {"id": "seat"})
     monkeypatch.setattr(omlx_supervisor, "reconcile", lambda _cfg: {"adopted": True, "pid": 123})
     monkeypatch.setattr("llm.providers.omlx_process.watch_exit", lambda *_args: lambda: None)
     monkeypatch.setattr(network_discovery, "_sweep_all_servers", discovery_release.wait)
