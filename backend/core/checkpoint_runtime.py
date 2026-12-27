@@ -32,8 +32,6 @@ from infra.app_loop import shutting_down
 from infra.checkpoints import CheckpointConflict
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
-
-
 from core.fork_runtime import ForkHandle, forget, handles as _tasks
 
 _T = TypeVar("_T")
@@ -154,7 +152,9 @@ async def _execute(
         if provider_request.target.harness in {'claude-code', 'codex'}:
             from core.fork_account import admit_fork
 
-            provider_request = admit_fork(provider_request)
+            provider_request = await run_in_db(admit_fork, provider_request)
+            if cancel_event.is_set():
+                raise asyncio.CancelledError
         result = await invoke_with_cold_correction(
             provider_request, cancel_event, _invoke,
         )

@@ -21,6 +21,7 @@ import {
 	enrichDraftTarget, existingDraft, flushDraft, relocateDraftTarget, seedDraft, setDraftText,
 } from './docSaveQueue';
 import { EDITOR_STALE_STATUS } from './docSaveBase';
+import { recordedVersions } from './recordedVersions';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
 let instanceSeq = 0;
@@ -126,6 +127,22 @@ describe('docSaveQueue', () => {
 		await flushDraft(doc);
 		expect(existingDraft(doc)?.savedRevision).toBe('r-99');
 		expect(mocks.toastShow).not.toHaveBeenCalled();
+		clearDraft(doc);
+	});
+
+	it('says the file has a version once a save recorded one, and keeps saying it after one that recorded none', async () => {
+		const doc = target({ instanceId: 'tab-version', path: '/project/version.md' });
+		seedDraft(doc, 'base', 'r-1');
+		const save = async (text: string, version?: string | null) => {
+			mocks.writeContent.mockResolvedValue({ saved: true, revision: text, version });
+			setDraftText(doc, text);
+			await flushDraft(doc);
+			return get(recordedVersions).has(doc.path);
+		};
+		expect(await save('one')).toBe(false);
+		expect(await save('two', null)).toBe(false);
+		expect(await save('three', 'a'.repeat(40))).toBe(true);
+		expect(await save('four', null)).toBe(true);
 		clearDraft(doc);
 	});
 

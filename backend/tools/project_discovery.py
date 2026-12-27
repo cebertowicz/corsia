@@ -8,6 +8,7 @@ from typing import Any
 
 from infra.db_async import run_in_db, run_off_db
 from tools.base import Tool
+from tools.project_fence import fence_for_thread, folders_for_setup
 
 
 class ProjectDiscoveryListTool(Tool):
@@ -68,9 +69,9 @@ class ProjectDiscoveryListTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         from onboarding import project_discovery
         from onboarding.consent import ConsentRefused
-        from tools.delegation import _require_context
+        from tools.delegation import read_context
 
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         thread_id, thread = context
@@ -123,6 +124,9 @@ class ProjectDiscoveryListTool(Tool):
         folders = await run_off_db(
             project_discovery.discover, roots, excluded=_corsia_roots(),
         )
+        fence = await run_in_db(fence_for_thread, thread_id)
+        allowed = await run_off_db(folders_for_setup, fence, [folder["path"] for folder in folders])
+        folders = [folder for folder in folders if folder["path"] in allowed]
         return json.dumps({"folders": folders, "count": len(folders)}, sort_keys=True)
 
 

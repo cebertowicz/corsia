@@ -76,9 +76,15 @@ type Variant = { widths: number[]; apply: (page: Page) => Promise<void> };
 
 /** No test residue on screen: a seeded id, a test label, or the mock model's name. */
 async function expectNoResidue(page: Page) {
+  const residue = /\be2e\b|\d{13}/i;
   await expect(page.locator('.version-overlay')).toHaveCount(0);
   await expect(page.getByText('Mock Test Model', { exact: true })).toHaveCount(0);
-  await expect(page.locator('body')).not.toContainText(/\be2e\b|\d{13}/i);
+  // Read as shown, with a break between separate labels: a chart's numbers joined end to end look like a seeded id.
+  await expect(page.locator('body')).not.toContainText(residue, { useInnerText: true });
+  // That break also falls inside a long name drawn in two pieces, its start and its kept end: read each of those whole.
+  // MiddleName, a file's row (AttachmentRow), and a saved login's site and user name (SettingsLogins) draw one so.
+  const inTwoPieces = page.locator('.name.cut, .title.split, .site:has(> .end), .user:has(> .uend)');
+  await expect(inTwoPieces.filter({ hasText: residue, visible: true })).toHaveCount(0);
 }
 
 async function capture(page: Page, request: APIRequestContext, name: string, output: string, selectedWidths?: number[]) {
@@ -164,14 +170,16 @@ async function capture(page: Page, request: APIRequestContext, name: string, out
 
 test.use({ seedPerTest: true });
 test.skip(!process.env.CONTACT_SHEET_SCENARIO, 'Run through scripts/contact-sheet');
-test('capture contact sheet', async ({ page, request }) => {
-  test.skip(process.env.CONTACT_SHEET_REGRESSION === '1', 'Regression test only');
+
+// Which tests run is settled as they are declared: a skip inside the body comes after the fixture that restarts the backend.
+const testWhen = (wanted: boolean) => wanted ? test : test.skip;
+
+testWhen(process.env.CONTACT_SHEET_REGRESSION !== '1')('capture contact sheet', async ({ page, request }) => {
   test.setTimeout(1_800_000);
   await capture(page, request, process.env.CONTACT_SHEET_SCENARIO ?? '', process.env.CONTACT_SHEET_OUT ?? '');
 });
 
-test('chat composer initializes at the captured width', async ({ page, request }) => {
-  test.skip(process.env.CONTACT_SHEET_SCENARIO !== 'chat', 'Chat regression only');
+testWhen(process.env.CONTACT_SHEET_SCENARIO === 'chat')('chat composer initializes at the captured width', async ({ page, request }) => {
   test.setTimeout(120_000);
   const output = path.join(process.env.CONTACT_SHEET_OUT ?? '', 'regression');
   const captured = await capture(page, request, 'chat', output, [1440, 1440, 393]);

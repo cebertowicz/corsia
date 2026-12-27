@@ -308,19 +308,12 @@ the defining module's name is private or would clash (`record_tool_dispatch`,
 use. A test that replaces a function an outside caller uses patches it on
 `plans.public`, because that is where the caller looks it up.
 
-Activity scope lists use the versioned compact `activity_scope_index` projection
+The server also serves the versioned compact `activity_scope_index` projection
 through `/api/plans/activity/scopes/...`. It carries canonical display,
 liveness, remaining-work, attention, and ordering facts only. The version-2
 operator thread projection remains the sole node-tree/detail contract; compact
-and full representations have independent keys and ETags. Both frontend readers
-share the authenticated conditional-read boundary in `api/planRead.ts`, with
-each representation retaining its own decoder. The original full workspace and
+and full representations have independent ETags. The original full workspace and
 project v2 routes remain supported for compatibility.
-
-Activity refreshes are spaced on the client. It starts at most one request per
-Activity key every two seconds; a refresh asked for inside the gap joins one
-trailing read, so the latest state wins and the last change is kept
-(`plans.svelte.ts`, `planRefreshSpacing.ts`).
 
 `activity_facts` selects minimal node columns and orchestrates owner-local set
 reads: `node_waits` owns holds, prerequisites and watches; `admission_projection`
@@ -331,8 +324,8 @@ linked decisions, returning only lifecycle facts. Parsing is linear in those
 metadata bodies, which never leave that owner. Shared execution, display,
 deadline and header reducers preserve the distinction between display quietness
 and own-plan liveness quietness. No full node presentation is built for Activity.
-The frontend uses one query lifecycle with separate typed Activity/operator key
-families and checked cache admission; child key sets accept operator detail only.
+The frontend uses one query lifecycle with checked cache admission; child key
+sets accept operator detail only.
 
 `plans.lifecycle` imports `automation.plan_liveness` while it loads, so any
 outside module on that load path imports `plans.public` only under

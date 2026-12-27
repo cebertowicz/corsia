@@ -28,9 +28,9 @@ def initialize_startup(logger) -> None:
         directory.mkdir(parents=True, exist_ok=True)
     phase_started = time.monotonic()
     logger.info("startup phase: database initialization started")
-    init_db()
-    # Temporary diagnosis for #3978; delete with _BACKUP_DELETION_SLOW_SECONDS.
-    logger.info("startup phase: database opened in {:.1f}s", time.monotonic() - phase_started)
+    steps = init_db()
+    # Temporary diagnosis for #3978; delete with _BACKUP_DELETION_SLOW_SECONDS and StepTimes.
+    logger.info("startup phase: database opened in {:.1f}s ({})", time.monotonic() - phase_started, steps)
     heal_moved_state_paths()
     repair_moved_projections()
     repair_worker_start_dirs()

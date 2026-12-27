@@ -1,4 +1,4 @@
-"""GET /api/system's CPU figure: psutil snapshots, in-process, thread-safe.
+"""GET /api/system's readings: the CPU figure from psutil snapshots, in-process and thread-safe, and the memory figures.
 
 Every open page polls this route, and the reading runs on whichever default-executor
 thread asyncio.to_thread picks. psutil.cpu_percent(interval=None) keys its baseline by
@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 # Field set covering both platforms: macOS reports no iowait, Linux reports no guest
 # time on every host, so the helper must read each field by name.
 Scpu = namedtuple("Scpu", "user nice system idle iowait")
+Svmem = namedtuple("Svmem", "total available")
 SNAPSHOT_1 = Scpu(user=100.0, nice=0.0, system=50.0, idle=800.0, iowait=50.0)
 SNAPSHOT_2 = Scpu(user=150.0, nice=0.0, system=100.0, idle=850.0, iowait=50.0)
 # Nothing but idle time elapses after SNAPSHOT_2, so a window that opens on it reads 0.
@@ -68,11 +69,14 @@ def system_client(isolated_db, monkeypatch):
         yield client
 
 
-def _system_cpu(client) -> dict:
-    body = client.get(
+def _system_status(client) -> dict:
+    return client.get(
         "/api/system", headers={"Authorization": f"Bearer {OWNER_TOKEN}"}
     ).json()
-    return body["cpu"]
+
+
+def _system_cpu(client) -> dict:
+    return _system_status(client)["cpu"]
 
 
 def _on_two_live_threads(read, between) -> list[float]:
@@ -237,3 +241,18 @@ def test_cpu_error_branch_survives(system_client, monkeypatch):
     monkeypatch.setattr(psutil, "cpu_times", unreadable)
 
     assert _system_cpu(system_client) == {"error": "cpu unavailable"}
+
+
+def test_every_memory_figure_is_a_reading(system_client, monkeypatch):
+    """Three figures were constants that read as "none in use" on every machine (#5217)."""
+    import psutil
+
+    gib = 1024**3
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: Svmem(total=64 * gib, available=16 * gib))
+
+    assert _system_status(system_client)["memory"] == {
+        "total_gb": 64.0,
+        "free_mb": 16384,
+        "free_gb": 16.0,
+        "pressure": "ok",
+    }

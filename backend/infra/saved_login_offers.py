@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from infra.key_store_values import KeyStoreError
 from infra.own_sites import is_own_site
 from infra.saved_logins import (
-    logins_for_site, normalized_site, password_matches, save_login, validated_password, validated_username,
+    STATUS_OK, logins_for_site, normalized_site, password_matches, save_login, validated_password, validated_username,
 )
 
 _SESSION_REFUSAL = (
@@ -123,7 +123,7 @@ def offer_login(
     session and site is used; with none noted, no offer is made. A confirmed
     sign-in uses up the noted username, so a click before the real submit or a
     failed attempt leaves it for the next submit. No offer is made when this login is already saved
-    with this password; a different saved password makes an update offer.
+    with this password and isn't out of date; otherwise a saved login makes an update offer.
     CORSIA's own address is refused. Reads the database, so call it off the event loop.
     """
     key, claim = _key(session_key), object()
@@ -157,7 +157,7 @@ def _checked_offer(
         username = noted[1]
     clean_username = validated_username(username)
     saved = next((login for login in logins_for_site(clean_site, db=db) if login.username == clean_username), None)
-    if saved is not None and password_matches(saved.id, clean_password, db=db):
+    if saved is not None and saved.status == STATUS_OK and password_matches(saved.id, clean_password, db=db):
         return None
     return _Offer(clean_site, clean_username, clean_password, update=saved is not None, offer_id=secrets.token_hex(16))
 

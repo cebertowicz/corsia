@@ -148,7 +148,7 @@ def _made_room(
     from infra.config import WORKSPACE
 
     path = destination.path
-    if current is None or path is None:
+    if current is None or path is None or not _basis_files_open(place, room):
         return "no-room"
     overflow = placement_room.overflow_file(destination.kind, path, place.reference_dir)
     overflow_raw = read_regular(overflow) if overflow is not None else None
@@ -172,6 +172,24 @@ def _made_room(
         writes[overflow] = overflow_text
         expected[overflow] = digest(overflow_raw)
     return writes, expected, operations
+
+
+def _basis_files_open(place: ThreadPlace, room: Room) -> bool:
+    """Whether the agent's own file tools would open every file ``room`` says handles a line.
+
+    The answer names those paths, so a file closed to the agent makes no room whether or
+    not it holds the quote.
+    """
+    from infra.config import WORKSPACE
+    from tools.filesystem_gate import resolve_path
+
+    try:
+        for operation in room.operations:
+            if operation.basis == "handled-by" and operation.path:
+                resolve_path(operation.path, workspace=Path(WORKSPACE), thread_id=place.thread_id)
+    except (OSError, RuntimeError):  # refused, absent, or a link loop before Python 3.13
+        return False
+    return True
 
 
 def _over_cap(kind: str, current: str | None, decision: Decision) -> str | None:

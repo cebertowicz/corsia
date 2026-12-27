@@ -203,6 +203,15 @@ for (const [surface, position] of [[PHONE, 'top'], [PHONE, 'middle'], [NARROW, '
 		expect(after.anchorTop, 'the commented text left the screen').toBeGreaterThanOrEqual(0);
 		expect(after.anchorBottom, 'the sheet covers the commented text').toBeLessThanOrEqual(after.sheetTop + 1);
 		expect(after.bodyScrolls, 'the earlier replies did not scroll inside the sheet').toBe(true);
+		// The replies that now run past the sheet can be reached and read with only the keyboard, though the sheet never changed size.
+		const body = page.locator('[data-adaptive-drawer] .drawer-body');
+		const focused = () => body.evaluate((node) => node === document.activeElement);
+		for (let presses = 0; presses < 30 && !(await focused()); presses++) await page.keyboard.press('Tab');
+		await expect(body, 'Tab never reached the sheet\'s text').toBeFocused();
+		await page.keyboard.press('Home');
+		await expect.poll(() => body.evaluate((node) => node.scrollTop)).toBe(0);
+		await page.keyboard.press('End');
+		await expect.poll(() => body.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(1);
 	});
 }
 

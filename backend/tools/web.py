@@ -4,11 +4,13 @@ import asyncio
 import html
 import json
 import re
+from functools import partial
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
+from host_access import browser_ports
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
@@ -47,6 +49,25 @@ def _validate_url(url: str) -> tuple[bool, str]:
         return True, ""
     except Exception as e:
         return False, str(e)
+
+
+async def _refuse_reserved_port(asked: str, request: httpx.Request) -> None:
+    """Refuse the ports kept for the shared browser, from the one list ``browser_ports`` holds.
+
+    httpx calls this before each request it sends, redirects included. It goes by port on every host, so no
+    name lookup decides it, and by the 16 bits a socket uses, so a larger number can't stand for a reserved one.
+    ``asked`` is the address the agent gave: after a redirect, the refusal says that it led to the refused one.
+    """
+    port = request.url.port
+    if port is None or port % 65536 not in browser_ports.RESERVED_PORTS:
+        return
+    first, refused = httpx.URL(asked), request.url.netloc.decode("ascii")
+    rule = f"CORSIA keeps port {port} for controlling its shared browser, so agents may not open it."
+    # An asked address on this port is refused on the first request, so another port here means a redirect.
+    if first.port == port:
+        raise ValueError(f"{refused} was not fetched. {rule} Don't try it with another tool.")
+    raise ValueError(f"{first.copy_with(userinfo=b'')} redirects to {refused}, which was not fetched. {rule} "
+                     "Don't try this address with another tool.")
 
 
 class WebSearchTool(Tool):
@@ -133,7 +154,8 @@ class WebFetchTool(Tool):
             async with httpx.AsyncClient(
                 follow_redirects=True,
                 max_redirects=MAX_REDIRECTS,
-                timeout=30.0
+                timeout=30.0,
+                event_hooks={"request": [partial(_refuse_reserved_port, url)]},
             ) as client:
                 r = await client.get(url, headers={"User-Agent": USER_AGENT})
                 r.raise_for_status()

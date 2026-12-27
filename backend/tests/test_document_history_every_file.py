@@ -165,6 +165,104 @@ async def test_a_registered_thread_file_is_kept_only_when_gits_deciding_rule_is_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('ignore_file', 'line'), [
+    ('.gitignore', 'projects/*/.threads/'),
+    ('.gitignore', 'projects/demo/.threads/'),
+    ('.gitignore', '**/.threads/**'),
+    ('projects/demo/.gitignore', '.threads/'),
+    ('projects/demo/.gitignore', '/.threads/*/*'),
+    ('projects/.gitignore', '*/.threads/'),
+    ('.git/info/exclude', '.threads/'),
+])
+async def test_a_registered_thread_file_is_kept_wherever_the_tray_line_is_written(history_scope, ignore_file, line):
+    from infra.document_history import history_offered
+
+    workspace, thread_id = history_scope
+    placed(workspace / ignore_file, f'{line}\n')
+    scratch = workspace / 'projects' / 'demo' / '.threads' / thread_id / 'scratch'
+    kept = placed(scratch / 'notes.md', 'Draft.\n')
+    secret = placed(scratch / '.env', 'KEY=1\n')
+    rel = kept.relative_to(workspace).as_posix()
+    assert _git(['check-ignore', '--', rel], cwd=workspace).strip()
+    for path in (kept, secret):
+        register(thread_id, path)
+    user_id = owner(thread_id)
+    before = head(workspace)
+    for path in (kept, secret):
+        await save_document_text(DocumentSave(path=str(path), text='Changed.\n', thread_id=thread_id), user_id)
+        assert path.read_text() == 'Changed.\n'
+    assert _git(['diff', '--name-only', before, 'HEAD'], cwd=workspace).split() == [rel]
+    assert history_offered(workspace, (kept, history_target(kept, workspace))) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rule_file', ['.gitignore', 'projects/demo/.gitignore', '.git/info/exclude'])
+@pytest.mark.parametrize(('tray_file', 'line'), [
+    ('projects/demo/.gitignore', '.threads/'),
+    ('projects/demo/.gitignore', '/.threads/*/*'),
+    ('.gitignore', '**/.threads/**'),
+    ('.git/info/exclude', '.threads/'),
+])
+async def test_another_rule_a_tray_line_hides_still_keeps_a_registered_file_out(history_scope, tray_file, line, rule_file):
+    """Git names one rule for a path. A name or folder the person ignores stays out of history though Git names the tray line."""
+    from infra.document_history import history_offered
+
+    workspace, thread_id = history_scope
+    lines: dict[str, list[str]] = {}
+    lines.setdefault(rule_file, []).extend(['*.secret.md', 'private/'])
+    lines.setdefault(tray_file, []).append(line)
+    for name, written in lines.items():
+        placed(workspace / name, '\n'.join(written) + '\n')
+    tray = workspace / 'projects' / 'demo' / '.threads' / thread_id
+    kept = placed(tray / 'reports' / 'notes.md', 'Draft.\n')
+    held = [placed(tray / 'plans.secret.md', 'Mine.\n'), placed(tray / 'reports' / 'old.secret.md', 'Old.\n'), placed(tray / 'private' / 'plan.md', 'Private.\n')]
+    named = _git(['check-ignore', '-v', '--', held[1].relative_to(workspace).as_posix()], cwd=workspace)
+    assert f':{line}\t' in named
+    for path in (kept, *held):
+        register(thread_id, path)
+    before = head(workspace)
+    for path in (kept, *held):
+        await save_document_text(DocumentSave(path=str(path), text='Changed.\n', thread_id=thread_id), owner(thread_id))
+        assert path.read_text() == 'Changed.\n'
+    assert _git(['diff', '--name-only', before, 'HEAD'], cwd=workspace).split() == [kept.relative_to(workspace).as_posix()]
+    assert [history_offered(workspace, (path, history_target(path, workspace))) for path in held] == [False, False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_rule_that_takes_the_threads_folder_back_in_by_name_leaves_its_file_out(history_scope):
+    """A known limit, on the safe side: the renamed path misses the re-including rule, so the first rule still counts."""
+    from infra.document_history import history_offered
+
+    workspace, thread_id = history_scope
+    project = workspace / 'projects' / 'demo'
+    placed(project / '.gitignore', '.*\n!.threads/\n**/.threads/*/*\n')
+    path = placed(project / '.threads' / thread_id / 'notes.md', 'Draft.\n')
+    assert ':**/.threads/*/*\t' in _git(['check-ignore', '-v', '--', path.relative_to(workspace).as_posix()], cwd=workspace)
+    register(thread_id, path)
+    before = head(workspace)
+    await save_document_text(DocumentSave(path=str(path), text='Changed.\n', thread_id=thread_id), owner(thread_id))
+    assert path.read_text() == 'Changed.\n'
+    assert head(workspace) == before
+    assert history_offered(workspace, (path, history_target(path, workspace))) is False
+
+
+@pytest.mark.asyncio
+async def test_a_nested_line_naming_one_threads_folder_keeps_its_registered_file_out(history_scope):
+    from infra.document_history import history_offered
+
+    workspace, thread_id = history_scope
+    project = workspace / 'projects' / 'demo'
+    placed(project / '.gitignore', f'/.threads/{thread_id}/\n')
+    path = placed(project / '.threads' / thread_id / 'scratch' / 'notes.md', 'Draft.\n')
+    register(thread_id, path)
+    before = head(workspace)
+    await save_document_text(DocumentSave(path=str(path), text='Changed.\n', thread_id=thread_id), owner(thread_id))
+    assert path.read_text() == 'Changed.\n'
+    assert head(workspace) == before
+    assert history_offered(workspace, (path, history_target(path, workspace))) is False
+
+
+@pytest.mark.asyncio
 async def test_history_is_offered_only_once_a_version_is_recorded(history_scope):
     from infra.document_history import history_offered
     from infra.guidance_targets import history_target as target_of
@@ -180,6 +278,33 @@ async def test_history_is_offered_only_once_a_version_is_recorded(history_scope)
     assert offered() is False
     await save_document_text(DocumentSave(path=str(path), text='Saved.\n', thread_id=thread_id), owner(thread_id))
     assert offered() is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('relative', 'text'), [
+    ('skills/demo-skill/SKILL.md', SKILL_BODY), ('context/NOTES.md', '# Notes\n')])
+async def test_an_instruction_file_offers_history_only_once_a_version_is_recorded(
+        history_scope, monkeypatch, relative, text):
+    from api import files, files_history
+    from infra.guidance_targets import guidance_target
+
+    workspace, thread_id = history_scope
+    user_id = owner(thread_id)
+    async def _auth_stub(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub)
+    path = placed(workspace / relative, text)
+    assert guidance_target(path, workspace) is not None
+
+    async def opened() -> tuple[bool, int]:
+        offered = (await files.content('test', str(path), thread_id=thread_id))['history']
+        return offered, len(files_history.history(str(path), user_id, None, thread_id)['versions'])
+
+    # Written outside CORSIA and not recorded yet: nothing to list, so no History control (VH7).
+    assert await opened() == (False, 0)
+    await save_document_text(DocumentSave(path=str(path), text=text + '\nMore.\n', thread_id=thread_id), user_id)
+    offered, versions = await opened()
+    assert offered is True and versions >= 1
 
 
 @pytest.mark.asyncio
@@ -552,6 +677,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
     from doceditor import live_runtime
     from doceditor.live_runtime import LiveDocuments
     from tools.filesystem_edit import EditFileTool, MultiEditTool
+    from ws.document_control import _pending_state
     from tools.filesystem_rw import ReadFileTool, WriteFileTool
 
     workspace, thread_id = history_scope
@@ -574,7 +700,9 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
         monkeypatch.setattr(live_runtime, '_manager', manager)
         real = live_runtime.write_live_text
         monkeypatch.setattr(live_runtime, 'write_live_text', lambda *a: lane_writes.append(a[1]) or real(*a))
-        assert await manager.open(artifact_id, path) is not None
+        entry = await manager.open(artifact_id, path)
+        # Nothing written yet: the open's own lookup answers for the versions already there.
+        assert (await _pending_state(entry))['version_path'] is None
     try:
         await ReadFileTool(workspace=workspace).execute(str(path), **context)
         calls = [
@@ -589,6 +717,9 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
             # Each save is its own version, authored by the agent that made it, never "Unknown editor".
             assert _git(['log', '--format=%an <%ae>', f'{before}..HEAD'], cwd=workspace).split('\n')[:-1] == [
                 f'History Tester <{thread_id}@agents.corsia.local>'], tool.__name__
+            if open_live:
+                # Its viewers are told, whoever wrote, so History appears with the first version.
+                assert (await _pending_state(entry))['version_path'] == str(path)
     finally:
         if manager is not None:
             await manager.close()
@@ -599,6 +730,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
 
 @pytest.mark.asyncio
 async def test_live_write_with_a_history_fault_still_lands(history_scope, tmp_path, monkeypatch):
+    from doceditor.live_text_write import write_live_text
     from doceditor.live_operation import Operation
     from doceditor.live_publication_record import WriteActor
     from infra import guidance_git
@@ -613,6 +745,8 @@ async def test_live_write_with_a_history_fault_still_lands(history_scope, tmp_pa
     finally:
         live.close()
     assert path.read_text() == 'Still saved.\n'
+    # It says it recorded no version, so no viewer offers History for it.
+    assert write_live_text(path, 'Saved again.\n', sha('Still saved.\n')) is False
 
 
 @pytest.mark.asyncio

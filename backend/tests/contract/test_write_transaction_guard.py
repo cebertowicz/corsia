@@ -38,7 +38,7 @@ def guard_engine(tmp_path, monkeypatch):
     from antipatterns.config import load_config
     from antipatterns.engine import Engine
 
-    return Engine.from_config(load_config(tmp_path), repo_root=tmp_path)
+    return Engine.from_config(load_config(), repo_root=tmp_path)
 
 
 def _scan(engine, source, relative="backend/example.py"):

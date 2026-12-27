@@ -175,7 +175,9 @@ def _start_current_corrections_classifier() -> None:
 
 
 def _schedule_pinned_harness_install() -> None:
-    """Install CORSIA's Claude Code, Codex and gws copies off the startup path; nothing waits on the downloads.
+    """Install CORSIA's Claude Code, Codex and gws copies, and keep its Node and uv at their pinned version.
+
+    All of it runs off the startup path; nothing waits on the downloads.
 
     Disposable test runs fetch nothing.
     """
@@ -184,11 +186,13 @@ def _schedule_pinned_harness_install() -> None:
     import infra.app_loop as app_loop
     from connections.pinned_harness import install_used_harnesses
     from tools.gws_run import install_missing_gws
+    from tools.own_runtime_refresh import refresh_own_runtimes
 
     if os.environ.get("CORSIA_TEST_MODE") == "1":
         return
     app_loop.submit(install_used_harnesses())
     app_loop.submit(asyncio.to_thread(install_missing_gws))
+    app_loop.submit(asyncio.to_thread(refresh_own_runtimes))
 
 
 def _schedule_comment_search_fill() -> None:

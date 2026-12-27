@@ -1073,6 +1073,33 @@ async def test_a_pr_read_that_fails_another_way_is_asked_next_sweep(gh, wakes, p
     assert gh.reads == ["repos/o/r/pulls/34"] * 2
 
 
+@pytest.mark.asyncio
+async def test_a_failed_read_is_logged_with_what_gh_reported(gh, wakes, parked, monkeypatch, caplog):
+    """The log names the cause on one line, the status keeps the short class, and the next PR is still read."""
+    caplog.set_level(logging.WARNING, logger=watch.__name__)
+    _webhook()
+    _owner(53)
+    _owner(52)  # The newest is read first, so the failure comes before the other read.
+    gh.pr(53)
+    gh.runs(H, run("success"))
+    _received(H)
+    broken, pulls = f"repos/{REPO}/pulls/52", []
+
+    def runner(args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess:
+        if "/pulls/" in args[-1]:
+            pulls.append(args[-1])
+        if args[-1] == broken:
+            return subprocess.CompletedProcess(args, 1, "", "error connecting to api.github.com\ncheck your connection\n")
+        return gh(args, timeout)
+
+    await _sweep(runner, T0, monkeypatch)
+    assert [r.getMessage() for r in caplog.records if r.name == watch.__name__] == [
+        "pr-quiet-watch: o/r#52 failed: gh_error: error connecting to api.github.com check your connection",
+    ]
+    assert watch._status["last_error"] == "gh_error"
+    assert pulls == [broken, f"repos/{REPO}/pulls/53"]
+
+
 # -- Test 9: one health report per 6 h, however many PRs --
 
 
@@ -1662,3 +1689,60 @@ def test_signed_out_gh_disables_the_sweep(gh, monkeypatch):
     assert watch.disabled_reason(gh) == "gh_signed_out"
     monkeypatch.setenv(watch.DISABLE_ENV, "1")
     assert watch.disabled_reason(gh) == "config_off"
+
+
+def _wake_for_owner_77():
+    owner = _owner(77)
+    candidate = watch.Candidate(owner, f"{REPO}#77", REPO, 77)
+    view = reasons.PrView(REPO, 77, H, False, "MERGEABLE", "u")
+    ci = reasons.CiState(True, T0, "cancelled", (("Backend", 7),), ((7, T0),), "a1")
+    return owner, watch._wake(candidate, view, ci, reasons.CI_CANCELLED, T0, None)
+
+
+@pytest.mark.asyncio
+async def test_wake_cancelled_during_the_row_read_claims_nothing(isolated_db, monkeypatch):
+    """The owner chat's row is read before the claim, so a cancelled read leaves no marker."""
+    order: list[str] = []
+
+    async def held_read(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        await asyncio.get_running_loop().create_future()  # never resolves
+
+    monkeypatch.setattr(watch, "run_in_db", held_read)
+    _, coro = _wake_for_owner_77()
+    coro.send(None)  # runs to the first pool call and suspends there
+    with pytest.raises(asyncio.CancelledError):
+        coro.throw(asyncio.CancelledError())
+    assert order == ["get_thread"], order
+
+
+@pytest.mark.asyncio
+async def test_wake_reaches_the_send_without_suspending_after_the_claim(isolated_db, monkeypatch):
+    """Nothing suspends between the claim job returning and the send.
+
+    With the pool calls run inline, the wake is driven by hand: it must reach
+    ``send_thread_input`` on that one drive, with the row it read before the
+    claim and no read inside delivery. This does not cover a caller cancelled
+    while the claim job itself is queued or running: that job still commits.
+    """
+    order: list[str] = []
+
+    async def inline(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        return fn(*args, **kwargs)
+
+    async def record_send(thread_id, thread_row, content, **_kwargs):
+        order.append(f"send:{thread_row['id']}")
+        await asyncio.get_running_loop().create_future()  # never resolves
+
+    monkeypatch.setattr(watch, "run_in_db", inline)
+    monkeypatch.setattr(rows, "update_head_state", lambda *args, **kwargs: True)
+    monkeypatch.setattr(delivery, "get_thread", lambda *args, **kwargs: order.append("delivery read"))
+    monkeypatch.setattr(delivery, "send_thread_input", record_send)
+
+    owner, coro = _wake_for_owner_77()
+    try:
+        coro.send(None)  # the synchronous drive: no loop scheduling in between
+        assert order == ["get_thread", "<lambda>", f"send:{owner}"], order
+    finally:
+        coro.close()

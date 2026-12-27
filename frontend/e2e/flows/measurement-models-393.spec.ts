@@ -1,7 +1,7 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext } from '@playwright/test';
 import { loginByUrl } from '../support/corsia';
-import { agentsBody, createAgent, createProject } from '../support/measurement-fixture';
+import { agentsBody, createAgent, createProject, mockAveragePeriods, mockCostBody } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
 
 /**
@@ -93,6 +93,12 @@ function serveModels(mode: ModelsOutcome) {
 			const url = new URL(route.request().url());
 			if (url.pathname.endsWith('/agents')) {
 				await route.fulfill({ json: agentsBody(project, agentId, agentName, url) });
+				return;
+			}
+			if (url.pathname.endsWith('/cost')) {
+				// The Models table shows a cost change only once Cost has answered that its weeks can be compared.
+				const grain = url.searchParams.get('grain');
+				await route.fulfill({ json: { ...mockCostBody(grain), average_periods: mockAveragePeriods(grain), marks: [], not_compared: null } });
 				return;
 			}
 			if (url.pathname.endsWith('/models')) {
@@ -292,6 +298,8 @@ test.describe('@flow:measurement-models-393 @surface:measurement the Models sect
 		await page.setViewportSize({ width: 1280, height: 4000 });
 		const section = await enter(page, request, mode, mode, testInfo);
 		await expect(section.locator('thead tr.sub th')).toHaveCount(columns);
+		// The changes come with Cost's answer; the widths below hold only with them drawn.
+		await expect(section.locator('td.size').first()).toContainText('+12%');
 		const card = page.locator('section[aria-label="Cost"]');
 		for (const width of [...table, ...stacked].sort((a, b) => a - b)) {
 			await page.setViewportSize({ width, height: 4000 });

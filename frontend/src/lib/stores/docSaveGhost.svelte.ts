@@ -1,6 +1,6 @@
 import { fromStore, derived, writable } from 'svelte/store';
 import {
-	confirmReconnectSave, docSaveActivities, docSaveDrafts, idleDocSaveActivity,
+	confirmReconnectSave, docSaveActivities, docSaveDrafts, draftSaved, idleDocSaveActivity,
 	type DocSaveActivity, type DocSaveDraft,
 } from './docSaveQueue';
 
@@ -64,7 +64,7 @@ export function createDocSaveCues(confirm: (key: string) => void) {
 			else show(key, 'idle');
 			return;
 		}
-		const clean = draft.editText === draft.savedText && !activity.writeInFlight && !activity.resaveQueued;
+		const clean = draftSaved(draft, activity);
 		if (episode?.settled) {
 			// A fresh edit dismisses the old badge; its save starts a fresh clock.
 			if (!clean) forget(key, episode);

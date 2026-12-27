@@ -159,7 +159,7 @@ describe('Activity browser steps', () => {
 		expect(bar.getAttribute('aria-label')).toBe('Task for you');
 		expect(bar.textContent).toContain('Done');
 		// Folded, the bar's line is what names the task: the asker, then the task's title.
-		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Packaging & Onboarding');
+		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Pathways & Orientation');
 		expect(bar.querySelector('.rb-dock-q')?.textContent).toBe('Continue in browser');
 		// The steps are collapsed until the question line is pressed; the bar sits in the flow, not over the page.
 		expect(bar.classList.contains('inline')).toBe(true);
@@ -246,7 +246,7 @@ describe('Activity browser steps', () => {
 		const bar = await openBrowserTask(0);
 		expect(bar.querySelector('.rb-details-heading')).toBeNull();
 		expect(bar.querySelector('.rb-dock-asker')?.getAttribute('aria-hidden')).toBe('true');
-		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Packaging');
+		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Pathways');
 	});
 
 	it('folds the steps while the person types into the page on a touch screen, and brings them back as they were', async () => {
@@ -623,11 +623,11 @@ describe('Activity list', () => {
 		expect(tabNamed('tasks').getAttribute('aria-selected')).toBe('true');
 		expect(tabNamed('tasks').getAttribute('aria-label')).toBe('Your tasks, 7');
 		expect(host.querySelector('.count')?.textContent).toBe('7');
-		expect(host.querySelector('.by')?.textContent).toContain('Order set by CORSIA Conductor');
+		expect(host.querySelector('.by')?.textContent).toContain('Order set by Concert Curators');
 		expect(openRow()).toBe(rows()[0]);
 		expect(openRow()?.querySelector('.why')?.textContent).toContain('0.5.0 publishes Nov 24');
 		expect(rows()[1].querySelector('.why')).toBeNull();
-		expect(rows()[4].querySelector('.sub')?.textContent).toContain('Packaging & Onboarding · Task');
+		expect(rows()[4].querySelector('.sub')?.textContent).toContain('Pathways & Orientation · Task');
 	});
 
 	it('keeps a review with unread replies in Your tasks, carrying its reply count', async () => {
@@ -1967,8 +1967,8 @@ describe('product events', () => {
 
 describe('Activity’s bottom band at rest', () => {
 	it.each([
-		[1, 'CORSIA Conductor', 'Waiting for your answer'],
-		[4, 'Packaging & Onboarding', 'A step only you can do'],
+		[1, 'Concert Curators', 'Waiting for your answer'],
+		[4, 'Pathways & Orientation', 'A step only you can do'],
 		[5, 'Ecosystem', 'Waiting for your yes before it’s sent'],
 	])('row %i names %s before its status, without being opened', async (row, agent, status) => {
 		render();
@@ -2029,7 +2029,7 @@ describe('item bodies', () => {
 		await settle();
 		const steps = [...pane().querySelectorAll('ol.steps li')].map((li) => li.textContent);
 		expect(steps).toEqual([
-			'Packaging & Onboarding starts the signing.',
+			'Pathways & Orientation starts the signing.',
 			'Sign in with your Apple ID and enter the code Apple sends.',
 			'Press Done.',
 		]);
@@ -2066,7 +2066,7 @@ describe('a document row in Notifications', () => {
 		notes = [
 			activityDocument('plan-pane', {
 				unread: 3, latest_reply_id: 'plan-pane-reply-3',
-				agents: ['Governance & Scopes', 'Structured Plans', 'Ecosystem'],
+				agents: ['Greenhouses & Soils', 'Structured Plans', 'Ecosystem'],
 			}, 1),
 			activityDocument('tabs', { unread: 1, latest_reply_id: 'tabs-reply-1' }, 30),
 		];
@@ -2158,7 +2158,7 @@ describe('a document row in Notifications', () => {
 		await openNotifications();
 		expect(openRow()).toBe(rows()[0]);
 		expect(activityTab()).toMatchObject({ artifactId: 'art-plan-pane', landOn: 'new-replies', landOnCommentId: 'plan-pane-root' });
-		expect(pane().querySelector('.doc-who')?.textContent).toBe('Governance & Scopes and 2 others');
+		expect(pane().querySelector('.doc-who')?.textContent).toBe('Greenhouses & Soils and 2 others');
 		expect(pane().querySelector('.doc-at')?.textContent).toBe('1 of 3 replies to your comments');
 		expect(pane().querySelector('.doc-line .doc-done button')?.textContent?.trim()).toBe('Done');
 	});

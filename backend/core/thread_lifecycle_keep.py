@@ -10,17 +10,20 @@ a whole batch of paths, and acts on four answers. Only ``NOT_KEPT`` lets it remo
   repository or one of its working copies overlaps it, the person owns something at
   or under it, or it is an uploads folder holding a file the person attached. The
   reader leaves these out of its entries because cleanup cannot reach them, which
-  is not the same as nothing holding them.
-- ``UNKNOWN`` — the reader could not answer. This is a real answer, never read as
-  ``NOT_KEPT``: an entry whose Keep period cannot be checked is left alone.
+  is not the same as nothing holding them. While a registered repository can't list
+  all its working copies, an entry that may be one of them is protected too
+  (``WorkAreas.may_be_unlisted_copy``).
+- ``UNKNOWN`` — the reader could not answer, or no work area it read holds the path.
+  This is a real answer, never read as ``NOT_KEPT``: an entry whose Keep period cannot
+  be checked is left alone.
 
 The periods, the 90 days and the rollout floor belong to the reader
 (``registry.keep_state``); this module adds no number of its own and never raises
 for a read that fails.
 
-The repository inventory is read. When it cannot be, every answer is ``UNKNOWN``
-and nothing is removed until it can: a registration that cannot be read is not an
-empty inventory, and a working copy removed by mistake cannot be put back.
+The registrations and projects are read. When they cannot be, every answer is
+``UNKNOWN`` and nothing is removed until they can: a registration that cannot be read
+is not an empty inventory, and a working copy removed by mistake cannot be put back.
 """
 
 from __future__ import annotations
@@ -92,9 +95,12 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         logger.warning("Keep reader could not answer for {} paths: {!r}", len(paths), exc)
         return _unknown(paths)
 
-    # What is left is the platform's own entry in a thread folder: it goes with it.
+    # What is left is the platform's own entry in a thread folder, which goes with it, or a
+    # path no scope holds: its project's folder changed after the deleter listed it.
     answers: dict[Path, str] = {path: NOT_KEPT for path in paths}
     answers.update((given[key], PROTECTED) for key in protected)
+    answers.update((path, UNKNOWN) for key, path in given.items()
+                   if key not in locations and key not in protected and not areas.covers_place(path, index))
     for key, location in locations.items():
         entry = given[key]
         try:
@@ -108,7 +114,25 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         except _UNREADABLE as exc:
             logger.warning("Keep reader could not answer for {}: {!r}", entry, exc)
             answers[entry] = UNKNOWN
+    if areas.unlisted:
+        _protect_unlisted_copies(answers, areas, facts or {})
     return answers
+
+
+def _protect_unlisted_copies(answers: dict[Path, str], areas: WorkAreas, facts: dict) -> None:
+    """Protect each entry about to go that may be a working copy of a repository that couldn't list its own.
+
+    ``facts`` holds what the caller walked; an entry it leaves out is walked here.
+    """
+    for path, answer in answers.items():
+        if answer != NOT_KEPT:
+            continue
+        try:
+            if areas.may_be_unlisted_copy(path, facts.get(path)):
+                answers[path] = PROTECTED
+        except OSError as exc:
+            logger.warning("Keep reader could not answer for {}: {!r}", path, exc)
+            answers[path] = UNKNOWN
 
 
 def purge_folders(db, workspace: Path, now: datetime,

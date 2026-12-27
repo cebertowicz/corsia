@@ -100,8 +100,9 @@ class LiveStore:
                 probe_read_only(path)
             with closing(self._connect()) as connection:
                 connection.executescript(_SCHEMA)
-            self._transaction(lambda db: db.execute(
-                "INSERT OR IGNORE INTO meta(singleton,store_id) VALUES (1, ?)", (str(uuid4()),)))
+            if not self._read("SELECT 1 FROM meta"):  # Even an ignored insert waits for another connection's commit.
+                self._transaction(lambda db: db.execute(
+                    "INSERT OR IGNORE INTO meta(singleton,store_id) VALUES (1, ?)", (str(uuid4()),)))
             self._store_id = self._read("SELECT store_id FROM meta WHERE singleton=1")[0][0]
             with closing(self._connect()) as connection:
                 enter_wal(connection, self.path)
@@ -160,7 +161,8 @@ class LiveStore:
             if db.execute("SELECT 1 FROM live LIMIT 1").fetchone() is None:
                 db.execute("INSERT INTO live(upd) VALUES (?)", (state,))
                 self._mirror(db, state, file_hash)
-        self._transaction(write)
+        if not self._read("SELECT 1 FROM live LIMIT 1"):  # A filled store opens during another connection's commit.
+            self._transaction(write)
 
     def load_updates(self) -> tuple[bytes, ...]:
         return tuple(row[0] for row in self._read("SELECT upd FROM live ORDER BY seq"))

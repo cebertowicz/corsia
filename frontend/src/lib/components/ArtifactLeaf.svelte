@@ -130,6 +130,10 @@
 		// An already-loaded tab renders from memory: there is nothing to wait for.
 		if (tab.status === 'ready' || tab.status === 'readonly') markArtifactRendered(instanceId);
 	});
+	// Read from the tab, not the load: a revision check also finds a file gone, and a read already on its way can still answer.
+	$effect(() => {
+		if (activeTab?.status === 'unavailable') failArtifactOpen(activeTab.instanceId);
+	});
 
 	// A tab that saved rebaselines on the revision the server returned for its
 	// own write, which is what keeps the dot off the saving tab while the same
@@ -192,7 +196,7 @@
 				// cover never outlives the restore that put it there.
 				documentRestore.restore(place, { mode: 'tab-return', onPlaced: uncover }, uncover);
 			}
-		} else if (signal.status === 'error' || signal.status === 'unavailable') {
+		} else if (signal.status === 'error') {
 			failArtifactOpen(signal.instanceId);
 		}
 	}

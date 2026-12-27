@@ -33,7 +33,7 @@ export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'd
 /** "1 unread reply", "5 unread replies". */
 export const unreadRepliesLabel = (count: number) => `${count} unread repl${count === 1 ? 'y' : 'ies'}`;
 
-/** Who replied, for the opened document's bar: "Governance & Scopes", "A and B", "A and 2 others". */
+/** Who replied, for the opened document's bar: "Greenhouses & Soils", "A and B", "A and 2 others". */
 export function agentsLabel(agents: readonly string[]): string {
 	if (agents.length <= 1) return agents[0] ?? 'An agent';
 	if (agents.length === 2) return `${agents[0]} and ${agents[1]}`;

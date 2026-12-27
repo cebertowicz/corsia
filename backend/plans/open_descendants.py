@@ -26,8 +26,8 @@ def counted(connection: sqlite3.Connection, node_id: str) -> tuple[int, int] | N
     return None if row is None else (int(row[0]), int(row[1]))
 
 
-def named(connection: sqlite3.Connection, node_id: str, limit: int, *, open_below: bool) -> list[str]:
-    """Return up to ``limit`` unsettled descendants of ``node_id`` in sibling order.
+def named(connection: sqlite3.Connection, node_id: str, limit: int | None, *, open_below: bool) -> list[str]:
+    """Return up to ``limit`` (None: all) unsettled descendants of ``node_id`` in sibling order.
 
     Unsettled is not terminal, reached only through nodes still in the work: beneath a
     retired node nothing counts. ``open_below`` is the node's ``sub_open`` being above

@@ -9,6 +9,7 @@ from functools import partial
 from typing import Awaitable, Callable
 
 from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_file_chooser, browser_login_capture, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
+from host_access.browser_cdp_targets import is_settings_page
 from host_access.processes import PROCESS_OWNER
 
 __all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_page_endpoint", "clipboard_undo", "clipboard_paste", "clipboard_selection", "go", "is_open", "key_event", "match_pane", "mouse_event", "open_url", "page_info", "password_probe", "screencast", "session_identity", "watch_file_chooser", "watch_page_metadata"]
@@ -48,7 +49,7 @@ async def watch_targets(thread_id: str, notify: Callable[[], None], known: list[
     each notice restarts the pane's streams. Chrome replays existing targets before it answers
     discovery; those seed the known pages without a notice. `known` outlives one connection, so
     a reconnect whose replay differs from the pages last seen notifies once: a tab opened or
-    closed while the watch was down.
+    closed while the watch was down. The page a site clear reads in Chrome's settings never counts.
     """
     from host_access.browser_session_commands import browser_endpoint
     # A pane that leaves cancels this watch mid-read; cancelling a running command resets the shared session.
@@ -68,8 +69,9 @@ async def watch_targets(thread_id: str, notify: Callable[[], None], known: list[
                 continue
             method = event.get("method")
             params = event.get("params") if isinstance(event.get("params"), dict) else {}
-            info = params.get("targetInfo") if isinstance(params.get("targetInfo"), dict) else {}
-            if method == "Target.targetCreated" and info.get("type") == "page":
+            target = params.get("targetInfo")
+            info = target if isinstance(target, dict) else {}
+            if method == "Target.targetCreated" and info.get("type") == "page" and not is_settings_page(info):
                 pages.add(info.get("targetId"))
             elif method == "Target.targetDestroyed" and params.get("targetId") in pages:
                 pages.discard(params.get("targetId"))

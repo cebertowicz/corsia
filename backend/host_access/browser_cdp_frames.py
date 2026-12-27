@@ -93,6 +93,11 @@ def frame_owner(key: int) -> int:
     return key
 
 
+def world_name(prefix: str, frame: str) -> str:
+    """The name of our isolated world in one frame: a name per frame, so an element there has that frame's own classes."""
+    return f"{prefix}-{frame}"
+
+
 async def search_page(page: Page, find: Callable[[Session], Awaitable[set[int]]],
                       visible: Callable[[Session, int], Awaitable[bool]], *,
                       child_limit: Callable[[], float] | None = None,
