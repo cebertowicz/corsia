@@ -76,10 +76,11 @@ def _claim_operation(kind: str, model: LocalModel | None = None, *, onboarding: 
 
 
 def _record_model(model: LocalModel) -> None:
-    """Persist the pick before any request to download it."""
+    """Persist the pick before any request to download it. A resumed record already has it, with its download's id."""
     operation = local_setup_operation.read()
-    picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
-    local_setup_operation.write(replace(picked, flight_id=operation.flight_id) if operation else picked)
+    if operation is None or operation.repository != model.repository:
+        picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
+        local_setup_operation.write(replace(picked, flight_id=operation.flight_id) if operation else picked)
     _flight.model = model
 
 

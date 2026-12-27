@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -179,3 +180,114 @@ def test_retired_starter_record_is_cleared_without_starting_a_managed_flight(mon
     assert asyncio.run(local_setup_flow.resume_pending_setup()) is False
     assert local_setup_operation.read() is None
     assert not local_setup_operation.record_path().exists()
+
+
+class _Omlx:
+    """oMLX's downloads. It refuses one it is already running, and a restart of it changes a running one's id."""
+
+    def __init__(self, *tasks):
+        self.tasks, self.calls = list(tasks), []
+
+    async def __call__(self, _cfg, method, path, **_kwargs):
+        self.calls.append((method, path))
+        if path == "/hf/download":
+            if any(task["status"] == "downloading" for task in self.tasks):
+                return _answer({"detail": "already in progress"}, 400)
+            self.tasks.append({"task_id": "asked-again", "repo_id": MODEL.repository, "status": "completed"})
+            return _answer({"success": True, "task": self.tasks[-1]})
+        listed = [dict(task) for task in self.tasks]
+        for task in self.tasks:
+            if task["repo_id"].casefold() == MODEL.repository.casefold() and task["status"] == "downloading":
+                task["status"] = "completed"
+        return _answer({"tasks": listed})
+
+
+def _answer(body, status=200):
+    return SimpleNamespace(status_code=status, json=lambda: body)
+
+
+def _task(task_id, status="downloading", repository=MODEL.repository):
+    return {"task_id": task_id, "repo_id": repository, "status": status}
+
+
+@pytest.fixture
+def restart(monkeypatch, tmp_path):
+    """Restart CORSIA over a saved download, up to the first step after the download."""
+
+    def run(kind, omlx):
+        async def server(*_args, **_kwargs):
+            return "server", 1, False
+
+        async def managed(*_args):
+            return "server", 1
+
+        async def model_dir(_server):
+            return tmp_path / "models"
+
+        async def followed_to_the_end(*_args):
+            reached.append(local_setup_operation.read().task_id)
+            raise RuntimeError("stop here")
+
+        reached: list[str | None] = []
+        monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", omlx)
+        monkeypatch.setattr("llm.local_sources.local_server_for_install", server)
+        monkeypatch.setattr("llm.local_settings_download.start_managed_omlx", managed)
+        monkeypatch.setattr("llm.local_setup_download.download_dir", model_dir)
+        monkeypatch.setattr("llm.local_setup_download.DOWNLOAD_POLL_SECONDS", 0)
+        monkeypatch.setattr(local_setup, "require_free_disk", lambda *_args: None)
+        monkeypatch.setattr(local_setup_flow, "local_memory_ok", lambda: True)
+        monkeypatch.setattr(local_setup_flow, "require_own_name", followed_to_the_end)
+        monkeypatch.setattr("llm.local_settings_download.note_reachable", followed_to_the_end)
+        local_setup_operation.write(local_setup_operation.Operation.for_model(MODEL, kind, "saved"))
+
+        async def scenario():
+            assert await local_setup_flow.resume_pending_setup()
+            await asyncio.wait({local_setup.flight_task()})
+
+        asyncio.run(scenario())
+        return reached
+
+    return run
+
+
+@pytest.mark.parametrize("kind", ["setup", "settings"])
+def test_a_restart_goes_on_following_the_download_omlx_still_runs(restart, kind):
+    omlx = _Omlx(_task("saved"))
+
+    assert restart(kind, omlx) == ["saved"]
+    assert {method for method, _path in omlx.calls} == {"GET"}
+
+
+@pytest.mark.parametrize("kind", ["setup", "settings"])
+def test_a_restart_finds_the_download_again_when_omlx_restarted_too(restart, kind):
+    omlx = _Omlx(_task("another-model", repository="Jundot/Other"), _task("earlier-try", "failed"),
+                 _task("new-id", repository=MODEL.repository.lower()))
+
+    assert restart(kind, omlx) == ["new-id"]
+    assert {method for method, _path in omlx.calls} == {"GET"}
+
+
+@pytest.mark.parametrize("kind", ["setup", "settings"])
+def test_a_restart_asks_again_when_omlx_no_longer_lists_the_download(restart, kind):
+    omlx = _Omlx()
+
+    assert restart(kind, omlx) == ["asked-again"]
+    assert omlx.calls.count(("POST", "/hf/download")) == 1
+
+
+@pytest.mark.parametrize("kind", ["setup", "settings"])
+def test_a_restart_reports_a_download_that_failed_or_was_cancelled_meanwhile(restart, kind):
+    omlx = _Omlx(_task("saved", "cancelled"))
+
+    assert restart(kind, omlx) == []
+    assert local_setup._flight.result["ok"] is False
+    assert {method for method, _path in omlx.calls} == {"GET"}
+
+
+def test_a_download_that_omlx_never_lists_is_asked_for_once(restart, monkeypatch):
+    omlx = _Omlx()
+    monkeypatch.setattr(omlx, "tasks", type("Unlisted", (list,), {"__iter__": lambda _self: iter(())})())
+
+    assert restart("setup", omlx) == []
+    assert local_setup._flight.result["ok"] is False
+    assert omlx.calls.count(("POST", "/hf/download")) == 1
