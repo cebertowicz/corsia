@@ -58,8 +58,8 @@ jobs:
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    # 6m45s tests plus 18m03s of cold setup (run 47144874464) and about 5m
-    # headroom. Setup is cold when dev holds no wheels for this key: a changed
+    # 5m16s of tests (run 52173727162), 18m03s of cold setup (run 47144874464)
+    # and about 6m headroom. Setup is cold when dev holds no wheels for this key: a changed
     # pin, an edit to this file, or an evicted cache.
     timeout-minutes: 30
     env:

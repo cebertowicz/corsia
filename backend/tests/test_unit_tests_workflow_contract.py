@@ -161,10 +161,13 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert ".venv/bin/python -X gil=0 -m pytest" in macos_job
     assert MACOS_RUNNER in macos_job
     assert LINUX_RUNNER not in macos_job
-    assert "self-hosted" not in workflow
-    assert "self-hosted" not in macos_workflow
-    assert "hdiutil" not in workflow
-    assert "hdiutil" not in macos_workflow
+    for path in (WORKFLOW, MACOS_WORKFLOW):
+        text = path.read_text()
+        for forbidden in (
+            "self-hosted", "hdiutil", "/private/tmp/corsia-ci-", "CORSIA_WORKSPACE=$RUNNER_TEMP", "pytest-xdist",
+            "run_with_test_capacity.py", "backend-full-suite", "--maxfail", "BACKEND_SHARDS", "RUNNER_TOOL_CACHE",
+        ):
+            assert forbidden not in text, (path.name, forbidden)
     assert "uv venv --python 3.11 --managed-python --seed .venv-onnx" in backend_job
     # Both jobs resolve the same free-threaded interpreter (the one the desktop app bundles).
     free_threaded_venv = "uv venv --python 3.14.11t --managed-python --seed .venv"
@@ -181,14 +184,11 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "Select test root" in backend_job
     assert 'CI_TEST_ROOT=$root' in backend_job
     assert 'root="/dev/shm/corsia-ci-l1"' in backend_job
-    assert "/private/tmp/corsia-ci-" not in workflow
-    assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
     assert "matrix:" not in backend_job
     assert 'WHEEL_CACHE_START' in backend_job
     assert 'backend-test-report-${{ runner.os }}-' in backend_job
     assert "name: Backend unit tests" in backend_job
-    assert "pytest-xdist" not in workflow
     assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
     for letters in ("saweq", "cdguzv", "mlrofkjt"):
@@ -202,9 +202,6 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
-    assert "run_with_test_capacity.py" not in workflow
-    assert "backend-full-suite" not in workflow
-    assert "--maxfail" not in workflow
     assert "--durations=50 --durations-min=0.25" in workflow
     assert '--junitxml="$RUNNER_TEMP/backend-junit-${shard}.xml"' in workflow
     assert "actions/upload-artifact@v4" in workflow
@@ -221,7 +218,6 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "### Backend test shards" in workflow
     assert "Backend aggregate:" in workflow
     assert 'glob("backend-*.log")' in workflow
-    assert "BACKEND_SHARDS" not in workflow
     assert "except (OSError, ET.ParseError)" in workflow
     assert "incomplete_logs = []" in workflow
     assert 'touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"' in workflow
@@ -234,7 +230,6 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'print(f"::warning::Unable to read {log.name}: {error}")' in workflow
     assert "{len(complete_rows)}/{len(shards)} reports" in workflow
     assert "Test the 3.11 classifier child" in backend_job
-    assert "RUNNER_TOOL_CACHE" not in workflow
 
 
 def test_l3_enables_contract_suite_for_integration_tests() -> None:
@@ -247,7 +242,7 @@ def test_l3_enables_contract_suite_for_integration_tests() -> None:
     assert "branches: [main, dev]" in workflow
 
 
-def test_blocking_contexts_are_created_for_every_pull_request() -> None:
+def test_blocking_contexts_have_no_path_filter() -> None:
     workflow_root = REPO_ROOT / ".github/workflows"
 
     for filename, contexts in BLOCKING_CONTEXTS.items():
@@ -764,7 +759,7 @@ def test_mac_workflows_start_pull_request_tests_only_when_marked_ready() -> None
 def test_unit_tests_workflow_has_no_macos_job() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text())
     for job_name, job in workflow["jobs"].items():
-        assert job["runs-on"] != "macos-15", job_name
+        assert job["runs-on"] == "ubuntu-24.04", job_name
 
 
 def test_macos_workflow_shares_the_unit_test_relevance_pattern() -> None:
