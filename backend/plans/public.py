@@ -165,7 +165,7 @@ from plans.intent_creation import MAX_INTENT_CHARS
 
 
 def intent_of(node_id: str, *, db) -> dict:
-    """Read a node's canonical intent for an authorized Agent Substrate fork."""
+    """Read a node's canonical intent for an authorized fork."""
     from plans import intent_creation, service
 
     with service._connection(db) as connection:
@@ -265,7 +265,7 @@ from plans.watch_resolution import resolve_delivered_event
 # Document feedback and shared-document ownership tasks (doceditor/, registry/).
 from plans.person_comment_recovery import run as recover_person_comments
 from plans.artifact_links import link as link_node_artifact
-# The task a PR's review starts from (Agent Substrate's review start, with intent_of).
+# The task a PR's review starts from; read with intent_of.
 from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
 from plans.feedback_items import (
@@ -360,7 +360,7 @@ from plans.run_end import records as run_end_records
 from plans.node_cost_scoped import working_seconds as node_working_seconds
 # Whose a send-back was (the person's, or an agent's own review), and each Request changes the person gave.
 from plans.gate_handoff_record import ChangesRequested, changes_requested, person_sent_back_sql
-# A review step's settle script reports its verdict (Agent Substrate's step-script runner).
+# A review step's settle script reports its verdict (the step-script runner).
 from plans.review_settle_script import (
     bind_settle_run, record_pending_settle, review_version_refusal,
     settle_step_from_script, step_settle_script,

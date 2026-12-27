@@ -213,7 +213,7 @@ async def test_owner_appearing_after_runtime_stop_is_retired_after_commit(
 @pytest.mark.parametrize("ready", [False, True])
 @pytest.mark.asyncio
 async def test_ownerless_stop_unblocks_existing_model_switch(main_db, monkeypatch, ready):
-    """The Quality Gate zero-queue specimen must release the source boundary."""
+    """The zero-queue specimen must release the source boundary."""
     from infra import state
     from infra.database import write_transaction
     from infra.model_switches import activate_ready_switch, read_switch, request_switch

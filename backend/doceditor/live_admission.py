@@ -29,7 +29,7 @@ class OpenRefused(LaneRefused):
 
 _UNAVAILABLE_TITLE = "Live editing is unavailable for this document."
 _STORE_COPY = {
-    # Product Experience approved the damaged copy; it never offers Retry.
+    # The design owner approved the damaged copy; it never offers Retry.
     "store_damaged": "Its saved editing history could not be read. Text in this tab is kept. Copy it to keep working.",
     "store_unavailable": "Its saved editing history can't be opened right now. Text in this tab is kept. "
                          "Retry, or copy it to keep working.",
