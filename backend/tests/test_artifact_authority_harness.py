@@ -24,7 +24,7 @@ PR = {
     "type": "pull-request",
     "external_id": "cebertowicz/corsia#2659",
 }
-FREE_TEXT = "Agent Substrate explicitly accepted review ownership and requested transfer."
+FREE_TEXT = "Agent Schedules explicitly accepted review ownership and requested transfer."
 
 
 def _seed_owned_pr(db) -> None:

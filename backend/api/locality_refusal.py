@@ -1,6 +1,6 @@
 """The 409 for a Local only refusal, rendered from its typed fields per audience.
 
-Governance & Scopes owns the person's wording; the agent text is in ``prompts.cloud_off``.
+The governance owner owns the person's wording; the agent text is in ``prompts.cloud_off``.
 """
 
 from __future__ import annotations

@@ -32,6 +32,11 @@ REMINDER = (
     "If no reply is needed yet, ignore this."
 )
 
+#: Results that never carry the reminder. ``post_update`` is the reply itself, and
+#: ``tools_load`` fills its reply up to the result limit (``tools.whole_schemas``), so
+#: text added here would get a schema cut. The reminder waits for the next result.
+_NEVER_REMINDED = frozenset({"post_update", "tools_load"})
+
 # Turns reminded by this process. The event loop runs the check-and-add below
 # without an await between them, so parallel results of one step add it once;
 # the stored rows cover a restart.
@@ -112,7 +117,7 @@ async def with_reply_reminder(
     if (
         type(result) not in (str, ToolResultText)
         or is_error_result(result)
-        or tool_name == "post_update"
+        or tool_name in _NEVER_REMINDED
         or not turn_id
         or turn_id in _reminded
     ):

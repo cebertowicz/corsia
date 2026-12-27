@@ -28,7 +28,7 @@ def test_managed_launch_preserves_saved_host_and_registers_client(tmp_path, monk
     monkeypatch.setattr(sup.process, "managed_omlx_executable", lambda: "/fake/omlx")
     seen = {}
 
-    def spawn(argv, _path):
+    def spawn(argv, _path, _key):
         seen["argv"] = argv
         return SimpleNamespace(pid=12345)
 
@@ -74,7 +74,7 @@ def test_recovery_and_return_to_private_use_latest_saved_host(tmp_path, monkeypa
     monkeypatch.setattr(sup.process, "managed_omlx_install_error", lambda: None)
     monkeypatch.setattr(sup.process, "managed_omlx_executable", lambda: "/fake/omlx")
     hosts = []
-    monkeypatch.setattr(sup, "_spawn_process", lambda argv, _: hosts.append(argv[argv.index("--host") + 1]) or SimpleNamespace(pid=12345))
+    monkeypatch.setattr(sup, "_spawn_process", lambda argv, *_: hosts.append(argv[argv.index("--host") + 1]) or SimpleNamespace(pid=12345))
 
     async def healthy(*_args, **_kwargs):
         return "healthy"
