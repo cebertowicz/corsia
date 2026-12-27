@@ -309,13 +309,11 @@ RECORDED_SESSION = 'session123456'
 
 def _free_port_pair():
     """Two loopback ports this sandbox will let the test hold, standing in for the inventory."""
-    ports = []
-    for _ in range(2):
-        probe = socket.socket()
-        probe.bind(('127.0.0.1', 0))
-        ports.append(probe.getsockname()[1])
-        probe.close()
-    return tuple(ports)
+    # Both are held at once: a port let go before the second is asked for could be given out again.
+    with socket.socket() as first, socket.socket() as second:
+        for probe in (first, second):
+            probe.bind(('127.0.0.1', 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def _start_chrome_with(tmp_path, monkeypatch, code, listener):
