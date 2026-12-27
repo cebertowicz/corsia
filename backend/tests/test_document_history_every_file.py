@@ -229,6 +229,24 @@ async def test_another_rule_a_tray_line_hides_still_keeps_a_registered_file_out(
 
 
 @pytest.mark.asyncio
+async def test_a_rule_that_takes_the_threads_folder_back_in_by_name_leaves_its_file_out(history_scope):
+    """A known limit, on the safe side: the renamed path misses the re-including rule, so the first rule still counts."""
+    from infra.document_history import history_offered
+
+    workspace, thread_id = history_scope
+    project = workspace / 'projects' / 'demo'
+    placed(project / '.gitignore', '.*\n!.threads/\n**/.threads/*/*\n')
+    path = placed(project / '.threads' / thread_id / 'notes.md', 'Draft.\n')
+    assert ':**/.threads/*/*\t' in _git(['check-ignore', '-v', '--', path.relative_to(workspace).as_posix()], cwd=workspace)
+    register(thread_id, path)
+    before = head(workspace)
+    await save_document_text(DocumentSave(path=str(path), text='Changed.\n', thread_id=thread_id), owner(thread_id))
+    assert path.read_text() == 'Changed.\n'
+    assert head(workspace) == before
+    assert history_offered(workspace, (path, history_target(path, workspace))) is False
+
+
+@pytest.mark.asyncio
 async def test_a_nested_line_naming_one_threads_folder_keeps_its_registered_file_out(history_scope):
     from infra.document_history import history_offered
 
