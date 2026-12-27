@@ -306,13 +306,13 @@ def get_model_status_rows(*, named: str | None = None, own: str | None = None) -
 
 
 def scoped_status_rows(*, thread_id: str | None = None, project_id: str | None = None,
-                       account_id: str | None = None, local_only: bool = False, named: str | None = None,
-                       own: str | None = None) -> list[dict]:
+                       account_id: str | None = None, started_by: tuple[str | None, ...] = (),
+                       named: str | None = None, own: str | None = None) -> list[dict]:
     """The catalog rows, each harness row carrying ``runs_on`` for the accounts this scope permits."""
     from llm.account_catalog import project_accounts
 
     return project_accounts(catalog_base_rows(named=named, own=own), thread_id=thread_id, project_id=project_id,
-                            account_id=account_id, local_only=local_only)
+                            account_id=account_id, started_by=started_by)
 
 
 @fact_memo.memoized_reader

@@ -45,15 +45,18 @@ def account_model_status(account: dict, row: dict, *, project_ids: list, db, mov
     return {"status": status, "status_reason": reason if status != "ready" else None, "usage": usage}
 
 
-def _cloud_refusal(local_only: bool, project: str | None, db) -> str | None:
-    """Why this scope refuses every cloud model: its chat's own Local only setting or its project's policy, else None."""
+def _cloud_refusal(local_only: bool, project: str | None, started_by, db) -> str | None:
+    """Why this scope refuses every cloud model: a chat's Local only setting or a project's policy, else None."""
+    from infra.local_only import inherited_cause
     from llm.locality import locality_cause, project_cloud_models_off
 
-    return locality_cause(thread_local_only=local_only, cloud_off=project_cloud_models_off(project, db=db))
+    inherited = inherited_cause(started_by, project_id=project, db=db)
+    return locality_cause(thread_local_only=local_only or inherited == "thread_local_only",
+                          cloud_off=inherited is not None or project_cloud_models_off(project, db=db))
 
 
 @fact_memo.fact_reads()
-def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, local_only=False, db=None):
+def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, started_by=(), db=None):
     """Add ``runs_on`` to each harness row: whether its model runs on each permitted account.
 
     The row's own ``status`` stays what the model is, never what one account can
@@ -65,14 +68,14 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
     identity; its account-independent capabilities
     stay for display when the selected account does not offer the model. A scope
     whose policy permits no account for the turn reads ``account_project_denied``.
-    ``local_only`` says a thread that does not exist yet will start Local only.
+    ``started_by`` names the threads that a thread which does not exist yet starts from.
     """
     connection = db or get_db()
     try:
         scope = thread_scope(thread_id, db=connection) if thread_id else None
         project = scope["project_id"] if scope else project_id
         requested = get_account(account_id, db=connection) if account_id is not None else None
-        cloud_refusal = _cloud_refusal(local_only or bool(scope and scope["local_only"]), project, connection)
+        cloud_refusal = _cloud_refusal(bool(scope and scope["local_only"]), project, started_by, connection)
         result = []
         # What one account or thread says about every model is read once per scope, never per row.
         bindings: dict[str, Any] = {}

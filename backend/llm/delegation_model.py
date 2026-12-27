@@ -76,7 +76,7 @@ def _ready_alternatives(rows: list[dict]) -> str:
     return "; ".join(ready) if ready else "none"
 
 
-def _scoped_rows(thread_id, project_id, account_id, local_only, **kept) -> tuple[list[dict] | None, str | None]:
+def _scoped_rows(thread_id, project_id, account_id, started_by, **kept) -> tuple[list[dict] | None, str | None]:
     """Rows read on the account a scoped dispatch runs on; no scope keeps the workspace Default.
 
     ``kept`` also reads rows left out of the list: ``named=<id>`` one a newer release replaced,
@@ -84,45 +84,44 @@ def _scoped_rows(thread_id, project_id, account_id, local_only, **kept) -> tuple
     """
     from llm.model_status import get_model_status_rows, scoped_status_rows
 
-    if thread_id is None and project_id is None and account_id is None and not local_only:
+    if thread_id is None and project_id is None and account_id is None and not started_by:
         return get_model_status_rows(**kept), None
     from connections.vendor_accounts import AccountError
 
     try:
         return scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id,
-                                  local_only=local_only, **kept), None
+                                  started_by=started_by, **kept), None
     except AccountError as exc:
         return None, f"account {account_id!r} cannot be used: {exc}"
 
 
-def dispatch_scope(kwargs: dict, project_id: str | None, *, local_only: bool = False) -> dict:
-    """Eligibility scope for a dispatch: the account its child binds to, and whether it starts Local only.
+def dispatch_scope(kwargs: dict, project_id: str | None, *, started_by: tuple[str | None, ...] = ()) -> dict:
+    """Eligibility scope for a dispatch: the account its child binds to, and the threads it starts from.
 
     ``project_accounts`` resolves it as the binding does (``turn_account``): the
     named account, else the actor project's default, else the workspace Default,
-    checked against the project's allowlist. ``local_only`` is the starting chat's
-    own setting, which its child inherits. Only a dispatch with none of the three
-    keeps the unscoped read.
+    checked against the project's allowlist. ``started_by`` names the threads whose
+    Local only setting or project the child inherits (``inherited_cause``). Only a
+    dispatch with none of the three keeps the unscoped read.
     """
     project = kwargs.get("project_id") or project_id
-    if project is None and kwargs.get("account_id") is None and not local_only:
+    if project is None and kwargs.get("account_id") is None and not started_by:
         return {}
-    return {"account_id": kwargs.get("account_id"), "project_id": project, "local_only": local_only}
+    return {"account_id": kwargs.get("account_id"), "project_id": project, "started_by": started_by}
 
 
 def caller_dispatch_scope(thread_id: str) -> dict:
     """The scope a delegated child of ``thread_id`` binds to, never the caller's own binding.
 
-    The one place the caller's project and Local only setting become a dispatch scope, so the
-    ``model_catalog`` read and eligibility admission agree.
+    The one place the caller becomes a dispatch scope, so the ``model_catalog`` read and
+    eligibility admission agree.
     """
     from connections.account_policy import thread_scope
     from infra.database import get_db
 
     db = get_db()
     try:
-        caller = thread_scope(thread_id, db=db)
-        return dispatch_scope({}, caller["project_id"], local_only=bool(caller["local_only"]))
+        return dispatch_scope({}, thread_scope(thread_id, db=db)["project_id"], started_by=(thread_id,))
     finally:
         db.close()
 
@@ -155,7 +154,7 @@ def _row_to_start(original: dict, canonical: dict, rows: list[dict]) -> tuple[st
 
 def eligible_delegation_row(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
-    account_id: str | None = None, local_only: bool = False, own: bool = False,
+    account_id: str | None = None, started_by: tuple[str | None, ...] = (), own: bool = False,
 ) -> tuple[str | None, dict | None, str | None]:
     """Return the ready catalog id a start uses with its status row, or a repairable no-op refusal.
 
@@ -164,7 +163,7 @@ def eligible_delegation_row(
 
     A thread, project or explicit ``account_id`` scopes the read to the account
     the dispatch will run on; without one, harness rows read the workspace Default.
-    ``local_only`` says the dispatch starts a Local only thread, which runs local models only.
+    ``started_by`` names the threads a new one starts from, whose local-models-only settings it inherits.
     ``own`` says ``selector`` is the starting chat's own model, not a choice: a Claude Code or
     Codex model that is switched off still starts, as it does for the chat (``resolution._dispatchable``).
     """
@@ -187,7 +186,7 @@ def eligible_delegation_row(
     own = own and original is not None and original["harness"] in ("claude-code", "codex")
     if own and original is not None:
         kept["own"] = str(original["id"])
-    rows, account_error = _scoped_rows(thread_id, project_id, account_id, local_only, **kept)
+    rows, account_error = _scoped_rows(thread_id, project_id, account_id, started_by, **kept)
     if rows is None:
         return None, None, account_error
     alternatives = _ready_alternatives(rows)
@@ -233,10 +232,10 @@ def eligible_delegation_row(
 
 def eligible_delegation_model(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
-    account_id: str | None = None, local_only: bool = False, own: bool = False,
+    account_id: str | None = None, started_by: tuple[str | None, ...] = (), own: bool = False,
 ) -> tuple[str | None, str | None]:
     """``eligible_delegation_row`` without its status row: the ready catalog id a start uses, or a refusal."""
     start_id, _row, refusal = eligible_delegation_row(
-        selector, thread_id=thread_id, project_id=project_id, account_id=account_id, local_only=local_only, own=own,
+        selector, thread_id=thread_id, project_id=project_id, account_id=account_id, started_by=started_by, own=own,
     )
     return start_id, refusal
