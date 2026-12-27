@@ -1,6 +1,7 @@
 """The bounded workflow verdict batch in the existing nightly scheduler."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -59,6 +60,53 @@ def test_daily_verdict_batch_records_and_wakes_in_one_transaction(monkeypatch) -
     assert report.recorded == report.woken == 1
     write.assert_called_once_with(db, [evaluation])
     wake.assert_called_once_with(db)
+
+
+def test_an_idle_owner_is_started_once_after_the_commit_and_a_refused_one_is_not(db, monkeypatch) -> None:
+    from core.workflow_verdict_rules import Evaluation, decide
+    from events import delivery
+    from infra import app_loop, thread_execution
+    from infra.database import get_db
+    from infra.send_types import SendRejected
+    from jobs import workflow_verdicts
+    from tests.test_workflow_verdicts import history, plan_for, runs
+
+    db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES ('capped','steve','capped','t','t')")
+    db.commit()
+    evaluations = []
+    for owner, version in (("root", "v2"), ("capped", "v3"), ("root", "v4")):
+        source = history(runs("v1", 1, started=40, ended=30), runs(version, 2))
+        plan = plan_for(source, version)
+        evaluations.append(Evaluation(plan.subject, owner, plan, decide(source, plan, NOW), True))
+    enqueue, started = delivery.enqueue_event_wake, []
+
+    def accept(thread_id, *args, **kwargs):
+        if thread_id == "capped":
+            raise SendRejected(409, "model's cap can't fit a checkpoint")
+        return enqueue(thread_id, *args, **kwargs)
+
+    async def drive(thread_id) -> None:
+        """Record who is started and how many verdict messages a separate connection can already read."""
+        reader = get_db()
+        try:
+            (queued,) = reader.execute("SELECT COUNT(*) FROM messages WHERE thread_id=? AND id LIKE 'verdict:wake:%'",
+                                       (thread_id,)).fetchone()
+        finally:
+            reader.close()
+        started.append((thread_id, queued))
+
+    monkeypatch.setattr(delivery, "enqueue_event_wake", accept)
+    monkeypatch.setattr(thread_execution, "drive_idle_thread", drive)
+    monkeypatch.setattr(app_loop, "submit", lambda coroutine: asyncio.run(coroutine))
+    monkeypatch.setattr(workflow_verdicts, "read_open_snapshot", lambda *_args, **_kwargs: _snapshot())
+    monkeypatch.setattr(workflow_verdicts, "price_snapshot", lambda _db, snapshot, **_kwargs: snapshot)
+    monkeypatch.setattr(workflow_verdicts, "compute", lambda _snapshot: evaluations)
+    monkeypatch.setattr(workflow_verdicts, "evaluate_trials", lambda *_args, **_kwargs: [])
+
+    assert workflow_verdicts.run_daily().woken == 2
+    assert started == [("root", 2)]
+    assert workflow_verdicts.run_daily().woken == 0
+    assert started == [("root", 2)]
 
 
 def test_a_workflow_version_with_runs_and_no_events_is_planned_once_and_a_reached_one_drops_out(db, monkeypatch) -> None:
