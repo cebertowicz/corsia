@@ -797,7 +797,10 @@ async def test_actual_boot_claims_ready_account_head_once_after_lost_notificatio
 
         custom = set_account_state(custom['id'], 'signed_in', expected_revision=custom['revision'], db=db)
         fresh = capture_receipt('codex', account_id=custom['id'], db=db)
-        assert cleanup_stale(fresh, quiesced=True, db=db)
+        assert cleanup_stale(fresh, db=db)
+        # The old links are gone, so the message now waits only for the new login's model list.
+        assert _row(db) == {**before, 'delivery_error': 'account_model_not_discovered'}
+        before = _row(db)
     _ready(db, custom)  # Stored readiness: application loop is absent, notification is lost.
     receipt = capture_receipt('codex', account_id=custom['id'], db=db)
     assert _row(db) == before

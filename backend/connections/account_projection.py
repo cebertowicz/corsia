@@ -265,10 +265,12 @@ def complete_retirement(receipt: ReceiptFence, *, home: Path, owner_turn_id: str
         return True
 
 
-def cleanup_stale(receipt: ReceiptFence, *, quiesced: bool, db=None) -> bool:
-    """Explicit fresh-login cleanup only, serialized against every projection writer."""
-    if not quiesced:
-        return False
+def cleanup_stale(receipt: ReceiptFence, *, db=None) -> bool:
+    """Explicit fresh-login cleanup only, serialized against every projection writer.
+
+    A program of the old login may still run: it is sent nothing more, and a run folder's link that
+    already names this account's login file is left where it is.
+    """
     with write_transaction(db, scope='account_projection_login_cleanup') as connection:
         if not receipt_is_current(receipt, db=connection):
             return False
@@ -283,11 +285,15 @@ def cleanup_stale(receipt: ReceiptFence, *, quiesced: bool, db=None) -> bool:
                     destination != Path(item['home']) / 'auth.json' or str(destination) == source
                     or not _safe_parents(destination)):
                 return False
-            try:
-                destination.unlink(missing_ok=True)  # Unlink the owned path; never follow its target.
-            except OSError:
-                return False
+            if item['kind'] != 'live' or _link_state(Path(source), destination) != 'intact':
+                try:
+                    destination.unlink(missing_ok=True)  # Unlink the owned path; never follow its target.
+                except OSError:
+                    return False
             item['phase'] = 'done'
         record['auth_projection']['stale'] = []
         store_record(account['id'], record, db=connection)
+        from connections.account_holds import refresh_account_holds
+
+        refresh_account_holds(account['id'], db=connection)
         return True

@@ -270,3 +270,99 @@ async def test_an_installed_source_with_only_a_signed_out_account_counts_for_no_
     assert await subscription_available() is None
     assert await limited_subscription_message() is None
     db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('link', ['intact', 'replaced'])
+async def test_signing_in_again_after_a_turn_releases_the_waiting_send(isolated_db, notification_owner, link):
+    """A Codex account that has run a turn, was signed out and is signed in again runs its waiting input.
+
+    The run folder's link outlives the login that made it. A link still pointing at the account's own
+    login file serves the new login and stays; a file the vendor left in its place is cleared.
+    """
+    from connections.account_discovery_commit import commit_discovery_bundle
+    from connections.account_evidence import readiness_reason
+    from connections.account_lifecycle import change_state
+    from connections.account_projection import ensure_projection, validate_projection
+    from connections.account_signin_commit import commit_signed_in
+    from connections.vendor_accounts import get_account
+    from infra import unavailable_model_recovery as recovery
+    from infra.database import get_db
+    from infra.input_admission import accept_thread_input
+    from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
+    from infra.thread_execution import drive_thread
+
+    db = get_db()
+    _pre_upgrade_install(db, 'codex', 'available')
+    migrate_166_to_167(db)
+    db.commit()
+    account = get_account('ambient', db=db)
+    source, home = Path(account['source_home']) / 'auth.json', Path(account['runtime_home'])
+
+    def sign_in():
+        source.write_text(json.dumps({'auth_mode': 'chatgpt'}))
+        revision = get_account('ambient', db=db)['revision']
+        return commit_signed_in('ambient', revision, {'account_fp': 'journey'})[1]
+
+    def discover(receipt):
+        return commit_discovery_bundle(
+            'codex', SimpleNamespace(usage_report=None, cache_stage=None),
+            [{'selector_id': 'journey', 'available': True}],
+            context=SimpleNamespace(receipt=receipt, account_id='ambient'), harness_version='1', db=db).status
+
+    first = sign_in()
+    assert discover(first) == 'ready'
+    ensure_projection(first, home=home, kind='live')  # what every Codex turn's launch does
+    projected = home / 'auth.json'
+    if link == 'replaced':
+        projected.unlink()
+        projected.write_text('left by the old login')
+    made = projected.lstat().st_ino
+
+    change_state('ambient', 'signed_out', expected_revision=get_account('ambient', db=db)['revision'], db=db)
+    db.commit()
+    accept_thread_input('journey', role='user', content='please run', intent='apply_now', message_id='sent', db=db)
+    db.commit()
+    await drive_thread('journey')
+    assert notification_owner == []
+
+    previous = recovery._TASK
+    second = sign_in()
+    assert second.login_seq == first.login_seq + 1
+    assert discover(second) == 'ready'
+    await _recovery_settled(previous)
+    assert readiness_reason(get_account('ambient', db=db)) is None
+    assert [[item.message_id for item in batch.items] for batch in notification_owner] == [['sent']]
+
+    # The next launch gets a link to the login just made; one that was already right was never taken away.
+    assert projected.exists() is (link == 'intact')
+    ensure_projection(second, home=home, kind='live')
+    validate_projection(second, home=home)
+    assert projected.is_symlink() and projected.readlink() == source
+    assert (projected.lstat().st_ino == made) is (link == 'intact')
+    db.close()
+
+
+def test_a_cleanup_the_database_refuses_leaves_the_sign_in_standing(isolated_db, monkeypatch, caplog):
+    """The login is already saved when the old links are cleared, so a busy database cannot undo or hide it."""
+    from connections import account_projection
+    from connections.account_receipts import account_receipt
+    from connections.account_signin_commit import commit_signed_in
+    from connections.vendor_accounts import get_account
+    from infra.database import get_db
+    from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
+
+    db = get_db()
+    _pre_upgrade_install(db, 'codex', 'available')
+    migrate_166_to_167(db)
+    db.commit()
+
+    def busy(receipt):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(account_projection, 'cleanup_stale', busy)
+    receipt = commit_signed_in('ambient', get_account('ambient', db=db)['revision'], {'account_fp': 'journey'})[1]
+    account = get_account('ambient', db=db)
+    assert account['state'] == 'signed_in' and account_receipt(account) == receipt
+    assert 'database is locked' in caplog.text
+    db.close()
