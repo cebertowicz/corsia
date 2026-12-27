@@ -13,7 +13,7 @@ import pytest
 from llm import local_setup, local_setup_download, local_setup_flow, local_setup_operation, local_setup_stop
 from llm.local_model import LocalModel
 
-MODEL = LocalModel("Jundot/Qwen3.8-27B-oQ4e-mtp", 16_971_681_558, 262_144)
+MODEL = LocalModel("Jundot/Qwen3.8-27B-oQ4e-mtp", 1_000, 262_144)
 SHARDS = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
 
 
@@ -54,37 +54,48 @@ def _partial(folder: Path) -> Path:
 
 def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=lambda: None,
           downloaded: bool = False) -> list[tuple[str, str]]:
-    """Stop a running setup download; ``on_start`` and ``on_cancel`` are what oMLX then does in the folder."""
+    """Stop a real setup download of which only oMLX's answers are faked.
+
+    ``on_start`` and ``on_cancel`` are what oMLX does in the folder once asked to download and to cancel.
+    """
     calls: list[tuple[str, str]] = []
 
     class Response:
         status_code = 200
 
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
     async def admin_request(_cfg, method, path, **_kwargs):
         calls.append((method, path))
+        if path == "/hf/download":
+            on_start()
+            return Response({"success": True, "task": {"task_id": "task-1"}})
+        if path == "/hf/tasks":
+            asked.set()
+            return Response({"tasks": [{"task_id": "task-1", "status": "completed" if downloaded else "downloading"}]})
         on_cancel()
-        return Response()
+        return Response({})
 
-    async def downloading(*_args, **_kwargs):
+    async def setup(report, _events, _model, **_kwargs):
         local_setup._record_model(MODEL)
-        local_setup._flight.server_id = "server"
-        await local_setup_stop.note_own_download(await local_setup_download.download_dir("server"), MODEL.repository)
-        local_setup._record_download_task(MODEL, "task-1")
-        on_start()
-        if downloaded:
-            local_setup.record_downloaded()
-        started.set()
+        await local_setup._download("server", report, MODEL)
+        local_setup.record_downloaded()
         await asyncio.Event().wait()
 
     async def scenario():
         assert local_setup._claim_operation("setup")
         local_setup.start_flight(local_setup_flow._run_flight(), "Installing")
-        await started.wait()
+        await asyncio.wait_for(asked.wait(), 5)
+        await asyncio.sleep(0.01)
         assert await local_setup.cancel_local_setup(delete_files=delete_files) == {"ok": True, "cancelled": True}
 
-    started = asyncio.Event()
+    asked = asyncio.Event()
     monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
-    monkeypatch.setattr(local_setup_flow, "_setup_new_omlx", downloading)
+    monkeypatch.setattr(local_setup_flow, "_setup_new_omlx", setup)
     asyncio.run(scenario())
     assert local_setup._flight.operation_lock is None
     return calls
@@ -99,7 +110,7 @@ def test_the_finished_and_the_partial_file_are_both_gone(monkeypatch, models, in
 
     calls = _stop(monkeypatch, delete_files=True, on_cancel=lambda: (staging / "part.incomplete").unlink())
 
-    assert calls == [("POST", "/hf/cancel/task-1")]
+    assert calls == [("POST", "/hf/download"), ("GET", "/hf/tasks"), ("POST", "/hf/cancel/task-1")]
     assert not folder.exists() and not folder.parent.exists()
     assert {path.name for path in other.iterdir()} == {*SHARDS, "config.json", "model.safetensors.index.json"}
 
