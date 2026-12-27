@@ -412,15 +412,14 @@ def _redact_shell_tokens(
 
         if token.casefold().strip() in {"authorization:", "authorization="}:
             redacted.append(token)
-            if index + 1 < len(tokens):
-                scheme = str(tokens[index + 1])
-                if scheme.casefold() in {"basic", "bearer"}:
-                    redacted.append(scheme)
-                    index += 1
-            if index + 1 < len(tokens):
-                append_sensitive(str(tokens[index + 1]))
-                index += 2
-                continue
+            index += 1
+            if index < len(tokens) and str(tokens[index]).casefold() in {"basic", "bearer"}:
+                redacted.append(str(tokens[index]))
+                index += 1
+            if index < len(tokens):
+                append_sensitive(str(tokens[index]))
+                index += 1
+            continue
 
         if token in {"-H", "--header"} and index + 1 < len(tokens):
             candidate = str(tokens[index + 1])
