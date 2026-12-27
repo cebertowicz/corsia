@@ -87,6 +87,24 @@ def _slugify(text: str) -> str:
     return slug[:80] or "entry"
 
 
+class _HeaderDumper(yaml.SafeDumper):
+    """Puts text with U+0085 in double quotes, as an escape: YAML reads the character itself as a line break."""
+
+    def analyze_scalar(self, scalar):
+        analysis = super().analyze_scalar(scalar)
+        analysis.allow_single_quoted = analysis.allow_single_quoted and "\x85" not in scalar
+        return analysis
+
+
+def entry_header(entry_id: str, category: str, tags: list[str], created_at: str, updated_at: str) -> str:
+    """An entry's header, its tags on one line. Every value reads back as the text given here."""
+    lines = yaml.dump(
+        {"id": entry_id, "category": category, "tags": tags, "created_at": created_at, "updated_at": updated_at},
+        Dumper=_HeaderDumper, sort_keys=False, allow_unicode=True, default_flow_style=None, width=float("inf"),
+    )
+    return f"---\n{lines}---\n"
+
+
 def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """An entry's header and body. Every value is text, as written: an id of digits or a tag like yes stays that."""
     text, header = content.strip(), YAMLHandler()
@@ -106,13 +124,17 @@ def entry_target(title: str, category: str, thread_id: str | None) -> Path:
     """The file this entry is saved in, or a ValueError that says how else to save it. Creates nothing."""
     if category not in VALID_CATEGORIES:
         raise ValueError(f"Invalid category '{category}'. Must be one of: {', '.join(sorted(VALID_CATEGORIES))}")
-    folder = KB_ROOT / category
-    file_path = folder / f"{_slugify(title)}.md"
+    return save_target(KB_ROOT / category / f"{_slugify(title)}.md", thread_id)
+
+
+def save_target(file_path: Path, thread_id: str | None) -> Path:
+    """Where a save of the entry at ``file_path`` goes, or a ValueError when a link takes it elsewhere."""
+    folder = file_path.parent
     opened = _opened([KB_ROOT, folder, file_path], thread_id, for_write=True)
     root = _require_folder(opened)
     if folder not in opened or not opened[folder].is_relative_to(root):
         raise ValueError(
-            f"The '{category}' folder is a link that leads out of the knowledge folder, so nothing was saved. "
+            f"The '{folder.name}' folder is a link that leads out of the knowledge folder, so nothing was saved. "
             "Save under another category, or write the file where the link leads with the file tools."
         )
     target = opened.get(file_path)
@@ -170,11 +192,8 @@ def write_entry(
             created_at = existing_meta.get("created_at") or now
             action = "updated"
 
-        header = yaml.safe_dump(
-            {"id": entry_id, "category": category, "tags": tags, "created_at": created_at, "updated_at": now},
-            sort_keys=False, allow_unicode=True, default_flow_style=None, width=float("inf"),  # the tags stay on one line
-        )
-        write_bound_bytes(target, f"---\n{header}---\n\n# {title}\n\n{body}\n".encode("utf-8"))
+        header = entry_header(entry_id, category, tags, created_at, now)
+        write_bound_bytes(target, f"{header}\n# {title}\n\n{body}\n".encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {

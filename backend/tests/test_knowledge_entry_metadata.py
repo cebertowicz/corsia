@@ -11,7 +11,7 @@ from tools.knowledge import ListKnowledgeTool, WriteKnowledgeTool
 TAGS = [
     "#decision", "@home", "*urgent", "!now", "&co", "%", "`code`", "a]b", "[draft", "{x}", "re: launch", "a, b", "- item",
     "ends:", "yes", "null", "~", "007", "1.0", "2026-12-27", "it's \"quoted\"", "back\\slash", "café ☕", " spaced ", "", "---",
-    "two\nlines", "a\n---\nb",
+    "two\nlines", "a\n---\nb", "a\x85b", "it's \x85\"b\"\x85",
 ]
 
 
