@@ -126,6 +126,16 @@ describe('drawn text: what the renderer and plain formatting use', () => {
 		expect(drawn(`\`\`\`${lang}\nx\n\`\`\``).querySelector('code')?.className).toBe(`language-${lang}`);
 	});
 
+	it('keeps a list of terms, a table caption and inserted text', () => {
+		const root = drawn('<dl><dt>Term</dt><dd>Meaning</dd></dl>\n\n<table><caption>Name</caption><tr><td>x</td></tr></table>\n\n<ins>New</ins>');
+		expect(['dl > dt', 'dl > dd', 'table > caption', 'ins'].map((part) => root.querySelector(part)?.textContent)).toEqual(['Term', 'Meaning', 'Name', 'New']);
+	});
+
+	it('has no attribute on a list of terms, a table caption or inserted text', () => {
+		const root = drawn('<dl class="modal"><dt id="app">T</dt><dd style="color:red">M</dd></dl>\n\n<table><caption align="bottom">N</caption></table>\n\n<ins cite="/a">New</ins>');
+		expect([...root.querySelectorAll('dl, dt, dd, caption, ins')].map(attributes)).toEqual([{}, {}, {}, {}, {}]);
+	});
+
 	it('keeps links in and out of the app', () => {
 		const [out, inside, raw] = drawn('[out](https://example.com "Title") [in](#connected-apps/work) <a href="https://example.com" target="_blank" rel="opener">raw</a>').querySelectorAll('a');
 		expect(attributes(out)).toEqual({ href: 'https://example.com', title: 'Title', target: '_blank', rel: 'noopener noreferrer' });
@@ -146,6 +156,62 @@ describe('drawn text: what the renderer and plain formatting use', () => {
 		expect(details?.querySelector('summary')?.textContent).toBe('More');
 		const cell = drawn('<table><tfoot><tr><td colspan="2" rowspan="3">x</td></tr></tfoot></table>').querySelector('tfoot td');
 		expect(attributes(cell)).toEqual({ colspan: '2', rowspan: '3' });
+	});
+});
+
+describe('drawn text: coloured labels', () => {
+	const LABEL = 'background:#c62828;color:#ffffff;padding:1px 8px;border-radius:9px;white-space:nowrap';
+	const label = (style: string) => drawn(`a <span style="${style}">19</span> b`).querySelector('span');
+
+	it('keeps a label as the documents write it, in a table and in a comment', () => {
+		const text = `| Stage | Severity |\n|---|---|\n| Set up | <span style="white-space:nowrap"><span style="${LABEL}">0</span>&nbsp;<span style="${LABEL}">19</span></span> |`;
+		for (const root of [drawn(text), parsed(renderMentions(text, []))]) {
+			expect([...root.querySelectorAll('td span')].map((span) => span.getAttribute('style'))).toEqual(['white-space:nowrap', LABEL, LABEL]);
+		}
+	});
+
+	it.each([
+		'background:rgb(1, 2, 3)', 'color:hsl(1 2% 3% / 4%)', 'color:teal', 'padding:0 0', 'padding:2px 8px', 'border-radius:0', 'border-radius:99px',
+	])('keeps %s', (style) => {
+		expect(attributes(label(style))).toEqual({ style });
+	});
+
+	it.each([
+		['an address', `background:url(${ADDRESS})`],
+		['an escaped address', `background:\\75rl(${ADDRESS})`],
+		['a colour and an address', `background:red url(${ADDRESS})`],
+		['a colour from the app', 'background:var(--accent)'],
+		['a position', 'position:fixed;inset:0'],
+		['a display', 'display:none'],
+		['a colour marked important', 'background:red !important'],
+		['a quoted value', "content:'a;color:red'"],
+		['padding over the limit up and down', 'padding:3px 8px'],
+		['padding over the limit sideways', 'padding:1px 9px'],
+		['padding of one value', 'padding:2px'],
+		['padding of four values', 'padding:1px 8px 1px 8px'],
+		['padding in another unit', 'padding:1em 8px'],
+		['padding below nothing', 'padding:-1px 8px'],
+		['part of a pixel', 'padding:1.5px 8px'],
+		['rounding over the limit', 'border-radius:100px'],
+		['rounding of two values', 'border-radius:9px 9px'],
+		['another way to wrap', 'white-space:pre'],
+	])('drops %s and keeps the good colour beside it', (_case, declaration) => {
+		expect(attributes(label(`${declaration};color:#ffffff`))).toEqual({ style: 'color:#ffffff' });
+		expect(attributes(label(declaration))).toEqual({});
+	});
+
+	it.each([
+		['inside a link', `<a href="https://example.com"><span style="${LABEL}">Words</span></a>`],
+		['inside a link written in markdown', `[<b><span style="${LABEL}">Words</span></b>](https://example.com)`],
+		['that holds a link', `<span style="${LABEL}"><b><a href="https://example.com">Words</a></b></span>`],
+		['around a label that holds a link', `<span style="white-space:nowrap"><span style="${LABEL}">[Words](https://example.com)</span></span>`],
+	])('has no style on a label %s, and keeps the text and the link', (_case, text) => {
+		for (const root of [drawn(text), parsed(renderMentions(text, []))]) {
+			expect(root.querySelector('span')).not.toBeNull();
+			expect(root.querySelector('[style]')).toBeNull();
+			expect(root.querySelector('a')?.getAttribute('href')).toBe('https://example.com');
+			expect(root.textContent?.trim()).toBe('Words');
+		}
 	});
 });
 
@@ -175,6 +241,23 @@ describe('drawn text: drawings', () => {
 	it('has no tag that loads, reuses, animates or styles', () => {
 		const root = drawn(`<svg width="10" height="10"><style>rect{fill:red}</style><defs><filter id="f"><feImage href="${ADDRESS}"/></filter></defs><image href="${ADDRESS}"/><use href="${ADDRESS}#a"/><rect width="10" height="10"><animate attributeName="x" to="5"/><set attributeName="x" to="5"/></rect><foreignObject><div>x</div></foreignObject></svg>`);
 		expect([...root.querySelectorAll('svg *')].map((element) => element.localName)).toEqual(['defs', 'rect']);
+	});
+
+	it.each(['mask', 'pattern', 'symbol'])('has no %s, nor the shapes in it', (tag) => {
+		const root = drawn(`<svg width="10" height="10"><defs><${tag} id="p"><g><circle r="3"/><text>Hidden</text></g></${tag}></defs><rect width="10" height="10"/></svg>`);
+		expect([...root.querySelectorAll('svg *')].map((element) => element.localName)).toEqual(['defs', 'rect']);
+		expect(root.textContent?.trim()).toBe('');
+	});
+
+	it.each(['mask', 'pattern', 'symbol'])('shows the words of a %s outside a drawing', (tag) => {
+		const root = drawn(`Ticker <${tag}>AAPL</${tag}> rose`);
+		expect(root.querySelector(tag)).toBeNull();
+		expect(root.textContent?.trim()).toBe('Ticker AAPL rose');
+	});
+
+	it('keeps any words in the label read aloud for it', () => {
+		const label = 'Sales: up (5%) \\ "Q3"';
+		expect(drawn(`<svg width="10" height="10" aria-label='${label}'><rect width="10" height="10"/></svg>`).querySelector('svg')?.getAttribute('aria-label')).toBe(label);
 	});
 
 	it('has no link inside it, and keeps the shapes the link held', () => {
