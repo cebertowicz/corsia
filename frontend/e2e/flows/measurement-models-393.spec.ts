@@ -1,7 +1,7 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext } from '@playwright/test';
 import { loginByUrl } from '../support/corsia';
-import { agentsBody, createAgent, createProject } from '../support/measurement-fixture';
+import { agentsBody, createAgent, createProject, mockAveragePeriods, mockCostBody } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
 
 /**
@@ -76,13 +76,6 @@ async function expectCosts(item: import('@playwright/test').Locator, pair: (type
 }
 const FIRST_SHARE = `${(TOKEN_SHARES[0].share_of_tokens * 100).toFixed(1)}%`;
 
-/** Cost with nothing recorded and its weeks comparable. The Models table shows a cost change only once Cost has answered that they are. */
-const COST = {
-	definition_version: 1, series: [], latest: null, previous: null, marks: [], not_compared: null,
-	coverage: { priced_records: 0, usage_records: 0 }, not_api_priced_records: 0, excluded: [],
-	actual: { subscription_records: 0, unknown_charge_records: 0, external_unset_records: 0, direct_api_dollars: 0, complete: true, workspace_subscription: null },
-};
-
 type ModelsOutcome = 'rows' | 'none' | 'fail-once' | keyof typeof SIZED;
 /** Every priced model with tasks in the first `count` size classes; with `atLeast`, the first one's figures all carry that prefix. */
 function sized(count: number, atLeast = false) {
@@ -103,7 +96,9 @@ function serveModels(mode: ModelsOutcome) {
 				return;
 			}
 			if (url.pathname.endsWith('/cost')) {
-				await route.fulfill({ json: COST });
+				// The Models table shows a cost change only once Cost has answered that its weeks can be compared.
+				const grain = url.searchParams.get('grain');
+				await route.fulfill({ json: { ...mockCostBody(grain), average_periods: mockAveragePeriods(grain), marks: [], not_compared: null } });
 				return;
 			}
 			if (url.pathname.endsWith('/models')) {
@@ -303,6 +298,8 @@ test.describe('@flow:measurement-models-393 @surface:measurement the Models sect
 		await page.setViewportSize({ width: 1280, height: 4000 });
 		const section = await enter(page, request, mode, mode, testInfo);
 		await expect(section.locator('thead tr.sub th')).toHaveCount(columns);
+		// The changes come with Cost's answer; the widths below hold only with them drawn.
+		await expect(section.locator('td.size').first()).toContainText('+12%');
 		const card = page.locator('section[aria-label="Cost"]');
 		for (const width of [...table, ...stacked].sort((a, b) => a - b)) {
 			await page.setViewportSize({ width, height: 4000 });
