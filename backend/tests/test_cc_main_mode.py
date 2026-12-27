@@ -1136,13 +1136,19 @@ class TestLoudFailure:
 
         launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
         fake_claude = Path(fake_claude_reject_resume_once)
+        # An exit any earlier can land in the replacement check, which starts a
+        # second process (#5379), so the crash waits for the feed.
+        feeding = tmp_path / "feeding"
         fake_claude.write_text(
-            f"#!{sys.executable}\nimport sys\nsys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
+            f"#!{sys.executable}\nimport os, sys, time\n"
+            f"while not os.path.exists({str(feeding)!r}):\n    time.sleep(0.01)\n"
+            "sys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
         )
         original = CCStreamSession.feed
 
         async def feed_after_exit(session, *args, **kwargs):
             assert session._proc is not None
+            feeding.touch()
             await session._proc.wait()
             return await original(session, *args, **kwargs)
 
@@ -1741,14 +1747,25 @@ class TestLoudFailure:
         import subagents.cc_accept as cc_accept
         import subagents.cc_runtime as rt
         import subagents.cc_startup_process as startup
+        from subagents.cc_stream import CCStreamSession
 
-        exited = asyncio.Event()
+        exited, bound = asyncio.Event(), asyncio.Event()
         original_exit = startup._handle_process_exit
         original_frame = cc_accept._feed_frame
         original_bind = cc_accept.bind_preadmitted_turn
+        original_read = CCStreamSession._read_loop
+
+        async def read_once_bound(session):
+            # A refusal read any earlier can land in the replacement check, which
+            # starts a second process and leaves the Turn running (#5379).
+            await bound.wait()
+            await original_read(session)
+
+        monkeypatch.setattr(CCStreamSession, "_read_loop", read_once_bound)
 
         async def bind_then_wait_for_exit(*args, **kwargs):
             await original_bind(*args, **kwargs)
+            bound.set()
             # Hang ceiling, as below: the exit follows init within milliseconds.
             await asyncio.wait_for(exited.wait(), 15)
 
@@ -1762,6 +1779,7 @@ class TestLoudFailure:
                 exited.set()
 
         async def frame_after_exit(*args, **kwargs):
+            bound.set()
             # Hang ceiling, not a speed bound: on 3.14t with the GIL off at host
             # load 22-45, this wait took at most 0.15 s (eight runs, Dec 3). 15 s
             # still fails a hang before CI's 60 s faulthandler dump.
