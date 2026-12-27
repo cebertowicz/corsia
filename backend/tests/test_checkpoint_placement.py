@@ -45,6 +45,20 @@ def _place_queued(db, params: dict):
     return _live_operation(db, "thread-1", "place", params, check_queued(db, "thread-1", 0, params))
 
 
+@pytest.mark.parametrize("verdict", ["proposed", "trial", "written"])
+def test_a_queued_place_without_its_check_is_refused_at_once(verdict) -> None:
+    from tools.continuity import _live_operation
+
+    db = _db()
+    _seed_thread(db)
+    entry = _add(db, "decisions", {**_lesson("one"), "rationale": "r"})
+    before = tuple(_mark(db, entry))
+    params = {"operation": "place", "entry_id": entry, "verdict": verdict, "placement": _raw()}
+    with pytest.raises(ValueError, match="run check_queued before the write transaction"):
+        _live_operation(db, "thread-1", "place", params)
+    assert tuple(_mark(db, entry)) == before
+
+
 def _mark(db, entry_id: int, thread_id: str = "thread-1"):
     return db.execute(
         "SELECT state,revision,placement_state,placement_revision,placement_detail "
