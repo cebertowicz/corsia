@@ -43,6 +43,18 @@ def shutdown_before_write(error: BaseException, evidence: ProviderWriteEvidence)
     )
 
 
+def stopped_before_write(error: BaseException, evidence: ProviderWriteEvidence) -> bool:
+    """Whether the Turn's own Stop ended an unwritten dispatch that runs in its sender's task.
+
+    Such a Stop also arrives as ``CancelledError``; only ``Task.cancelling()`` tells it from a
+    cancel of the sender, which stays a cancellation.
+    """
+    if not isinstance(error, asyncio.CancelledError) or shutting_down():
+        return False
+    task = asyncio.current_task()
+    return not (evidence.accepted or evidence.ambiguous) and task is not None and not task.cancelling()
+
+
 def holds_new_turns(*, db=None) -> bool:
     """Whether queued input waits for the next startup: this process is stopping, or a restart holds it."""
     from automation.self_restart import restart_holds_new_work
