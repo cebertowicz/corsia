@@ -84,8 +84,10 @@ def _connect(path) -> sqlite3.Connection:
 
 
 def _seed_delivery_db(path) -> str:
+    from tests.schema_template import new_database
+
+    new_database(path)
     connection = _connect(path)
-    connection.executescript(SCHEMA_SQL)
     connection.execute(
         "INSERT INTO projects (id,name,created_at,updated_at) "
         "VALUES ('project-1','Project','t','t')"

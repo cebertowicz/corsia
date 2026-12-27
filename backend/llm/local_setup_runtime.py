@@ -274,6 +274,15 @@ async def apply_optimal_settings(server_id: str, model: LocalModel) -> OptimalRe
         return OptimalResult("offline", writer_attempted=writer_attempted)
 
 
+async def require_own_name(server_id: str, model: LocalModel) -> None:
+    """Refuse to save settings for, keep loaded or load a name that is another repository's model."""
+    from llm.local_setup_results import NameHeldByAnother
+    from llm.providers.omlx_model_names import held_by_another
+
+    if await held_by_another({"server_id": server_id}, model.model, model.repository):
+        raise NameHeldByAnother(f"oMLX's {model.model} is not {model.repository}")
+
+
 async def configure_model_settings(server_id: str, model: LocalModel) -> None:
     """Set the picked model's oMLX settings.
 

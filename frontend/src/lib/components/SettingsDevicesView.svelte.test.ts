@@ -46,6 +46,21 @@ describe('SettingsDevicesView', () => {
 		expect(text).toContain('This computer isn’t visible on the network. Other computers can still connect by typing studio.local or 192.168.1.20.');
 		expect(text).not.toContain('fd5c');
 	});
+	it('on but not visible, with a code: keeps the address line above the code, once', () => {
+		const text = show({ enabled: true, announced: false, pairing: 'code', code: 'K7QX', endsInSeconds: 540, addresses: ['studio.local:47902', '192.168.1.20:47902'] });
+		const line = 'Other computers can still connect by typing studio.local:47902 or 192.168.1.20:47902.';
+		expect(text.split(line)).toHaveLength(2);
+		expect(text.indexOf(line)).toBeLessThan(text.indexOf('Ends in 9 min'));
+		expect(Array.from(host.querySelectorAll<HTMLInputElement>('input')).map((box) => box.value).join('')).toBe('K7QX');
+	});
+	it.each<[string, Partial<DevicesView>]>([
+		['seen from a connected computer', { readOnly: true }],
+		['starting', { busy: 'starting' }],
+		['pairing paused', { pairing: 'paused' }],
+		['visible, with a code', { announced: true, pairing: 'code', code: 'K7QX', endsInSeconds: 540 }]
+	])('no address line: %s', (_state, view) => {
+		expect(show({ enabled: true, announced: false, ...view })).not.toContain('isn’t visible on the network');
+	});
 	it('paused: says so and keeps New code', () => {
 		const text = show({ enabled: true, announced: true, pairing: 'paused' });
 		expect(text).toContain('Pairing is paused after too many wrong codes.');

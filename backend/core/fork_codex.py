@@ -323,7 +323,8 @@ async def _run_app_server_fork(
         if event.get("kind") != "call_usage" or event.get("turn_id") == session.active_turn_id:
             await capture.on_event(event)
 
-    session = _fork_session(
+    session = await run_in_db(
+        _fork_session,
         request,
         source,
         source_home=source_home,

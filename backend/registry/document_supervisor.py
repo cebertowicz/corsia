@@ -136,12 +136,6 @@ def comment_recipients(db, artifact: dict[str, Any], *, workspace: Path) -> tupl
     return found or ((str(released_owner),) if owner is None and owner_kind(released_owner) == "agent" else ())
 
 
-def is_multi_person(db) -> bool:
-    """More than one person account uses this CORSIA."""
-    return person_accounts(db) > 1
-
-
-SHARED_ACCESS_REFUSAL = "Giving it to an agent would hide it from the other people who use CORSIA here."
 # Who may own an instruction or standards file: registry.instruction_owners.check_owner_change picks one.
 # The owner picker shows the person this one; the others answer an agent's tool call or the rehome API.
 PERSON_OWNER_REFUSAL = (
@@ -179,15 +173,8 @@ AGENT_FILE_REFUSAL = (
 )
 
 
-def change_refusal(current: str | None, new_owner: str | None, multi_person: bool) -> str | None:
-    """Preserve shared access when a multi-person document would move to an agent."""
-    if multi_person and current and is_owner_sentinel(current) and new_owner and not is_owner_sentinel(new_owner):
-        return SHARED_ACCESS_REFUSAL
-    return None
-
-
 def ownership(
-    db, artifact: dict[str, Any], *, user_id: str, workspace: Path, multi_person: bool,
+    db, artifact: dict[str, Any], *, user_id: str, workspace: Path,
     owner_agents: tuple[str, ...] | None,
 ) -> dict[str, Any]:
     """Return the owner, effective supervisor and scoped picker choices for a document.
@@ -222,8 +209,6 @@ def ownership(
                   "recorded_viewer": owner == "ui" and bool(owner_user_id) and owner_user_id == user_id},
         "supervisor": supervisor,
         "can_act": status == "ready",
-        "multi_person": multi_person,
-        "multi_person_refusal": change_refusal(owner, "agent", multi_person),
         # None when the scope couldn't be resolved, so the picker says it couldn't load rather than "no agents".
         "scope": None if scope is None else "project" if scope[0] is not None else "workspace",
         "choices": choices,
@@ -231,7 +216,3 @@ def ownership(
         "owner_choices": None if owner_agents is None else [
             choice["id"] for choice in choices if choice["id"] in owner_agents],
     }
-
-
-def person_accounts(db) -> int:
-    return int(db.execute("SELECT COUNT(*) FROM users").fetchone()[0])

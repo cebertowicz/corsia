@@ -86,6 +86,75 @@ async def test_preparation_order_and_delivery_not_serialized(owned, monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_preparation_reads_the_thread_row_off_loop_and_the_router_passes_it(
+    owned, monkeypatch
+):
+    from infra import queries
+
+    loop_thread = threading.get_ident()
+    read_on: list[int] = []
+    original = queries.get_thread
+
+    def observed(thread_id, db=None):
+        read_on.append(threading.get_ident())
+        return original(thread_id, db=db)
+
+    monkeypatch.setattr(queries, "get_thread", observed)
+    received = []
+
+    async def deliver(thread_id, identity, internal_event, summary, details, **kwargs):
+        received.append(kwargs.get("thread_row"))
+        return True
+
+    monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", deliver)
+    result = await router.route_event("webhook.github.pr_opened", pr_payload("o/r", 1))
+    assert result.outcome is router.RouteOutcome.ACCEPTED
+    assert received and received[0] is not None, "the routed delivery got no thread row"
+    assert received[0]["id"] == owned
+    assert read_on, "preparation read no thread row"
+    assert all(ident != loop_thread for ident in read_on), (
+        "the thread-row read ran on the event-loop thread"
+    )
+
+
+@pytest.mark.asyncio
+async def test_preparation_failed_row_read_does_not_fail_preparation(owned, monkeypatch):
+    from infra import queries
+
+    def broken(thread_id, db=None):
+        raise RuntimeError("thread row read failed")
+
+    monkeypatch.setattr(queries, "get_thread", broken)
+    received = []
+
+    async def deliver(thread_id, identity, internal_event, summary, details, **kwargs):
+        received.append(kwargs.get("thread_row"))
+        return True
+
+    monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", deliver)
+    result = await router.route_event("webhook.github.pr_opened", pr_payload("o/r", 1))
+    assert result.outcome is router.RouteOutcome.ACCEPTED
+    assert received == [None], "a failed row read must leave the row None for delivery"
+
+
+@pytest.mark.asyncio
+async def test_preparation_result_events_read_no_thread_row(owned, monkeypatch):
+    from infra import queries
+
+    calls: list[str] = []
+    original = queries.get_thread
+
+    def observed(thread_id, db=None):
+        calls.append(thread_id)
+        return original(thread_id, db=db)
+
+    monkeypatch.setattr(queries, "get_thread", observed)
+    result = await router.route_event("webhook.github.pr_opened", pr_payload("absent/repo", 5))
+    assert result.outcome is router.RouteOutcome.DEAD_LETTERED
+    assert calls == [], "an event that ends in prepared.result read a thread row"
+
+
+@pytest.mark.asyncio
 async def test_cancel_waiting_for_gate_makes_no_effect(owned):
     gate = prep._preparation_gate()
     async with gate:

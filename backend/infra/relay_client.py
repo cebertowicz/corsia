@@ -38,6 +38,7 @@ from infra import otlp_batch, otlp_decode
 from infra.database import get_db, is_lock_refusal, write_transaction
 from infra.db_async import run_in_db, run_off_db, run_read
 from infra.drain import is_draining
+from infra.https_context import client_context
 from infra.measure_admission import refuse_line
 from infra.measure_registry import REGISTRY
 from infra.product_events import emit_product_event
@@ -310,13 +311,14 @@ class RelayClient:
         key = await run_off_db(relay_key.load)
         quiet = logging.getLogger(f"{__name__}.websockets")
         quiet.setLevel(logging.CRITICAL)  # its own lines can carry frames
+        address = urlsplit(connection.address)
         relay = _connect_here(
             connection.address, proxy=None, max_size=FRAME_LIMIT, max_queue=QUEUE_FRAMES, compression=None,
             open_timeout=REPLY_SECONDS, close_timeout=CLOSE_SECONDS, ping_interval=PING_SECONDS,
-            ping_timeout=PING_SECONDS, logger=quiet,
+            ping_timeout=PING_SECONDS, logger=quiet, ssl=await run_off_db(client_context) if address.scheme == "wss" else None,
         )
         async with relay as ws:
-            await self._sign_in(ws, key, urlsplit(connection.address).hostname or "")
+            await self._sign_in(ws, key, address.hostname or "")
             self._now("connected")
             self.failed_batches = 0  # the relay sends every one of them again now
             logger.info("relay connected over {}", relay.path)
