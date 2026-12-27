@@ -709,11 +709,11 @@ def _startup_recovery_probe(
         return ("wake-thread",)
 
     def recover(**_kwargs):
-        from infra.thread_driver_types import StartupRecovery
+        from infra.thread_driver_types import StartupRecovery, TerminalResult, TerminalSettlement
 
         events.append("recover_turns")
         return StartupRecovery(
-            settlements=(SimpleNamespace(thread_id="settled-thread"),),
+            settlements=(TerminalSettlement(TerminalResult.APPLIED, "settled-thread"),),
             ended_turns=(),
             batches=batches,
         )
