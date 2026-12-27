@@ -163,8 +163,7 @@ def test_a_manual_request_that_loses_a_race_is_refused_with_its_reason(isolated_
     )
 
     assert response.status_code == 409
-    nothing_new = kind is CheckpointConflictKind.BOUNDARY_NOT_ADVANCING
-    assert response.json()["detail"] == {"reason": "no_new_history" if nothing_new else kind.value}
+    assert response.json()["detail"] == {"reason": kind.value}
 
 
 def test_manual_request_returns_the_durable_operation(isolated_db, monkeypatch):
