@@ -106,7 +106,11 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
     from api.files_load import read_document
 
     result = await run_in_db(read_document, path, user["id"], project_id, thread_id)
-    if recorded := result.pop("_history"):
+    recorded = result.pop("_history")
+    # Whether CORSIA keeps this file's versions at all. The lookup below reads the latest one only, so the viewer
+    # asks the version list when this is true and that found nothing.
+    result["records_history"] = recorded is not None
+    if recorded:
         from infra.document_history import history_offered
 
         # The repository is read from Git once per workspace; the open asks whether HEAD holds the file

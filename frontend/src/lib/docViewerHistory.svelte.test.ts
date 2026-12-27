@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, tick } from 'svelte';
 import { createViewerHistory } from './docViewerHistory.svelte';
-import { restoreVersion } from '$lib/docHistory';
+import { fetchHistory, restoreVersion } from '$lib/docHistory';
 import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
 import { emitProductEvent } from '$lib/product_events';
 import { docSaveDrafts, patchDraft } from '$lib/stores/docSaveDrafts';
 
-vi.mock('$lib/docHistory', () => ({ restoreVersion: vi.fn() }));
+vi.mock('$lib/docHistory', () => ({ fetchHistory: vi.fn(), restoreVersion: vi.fn() }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ existingDraft: vi.fn(), flushDraft: vi.fn() }));
 vi.mock('$lib/product_events', () => ({ emitProductEvent: vi.fn() }));
 
@@ -63,7 +63,7 @@ it('offers History only for the tab whose open said it has history, and mirrors 
 	});
 	flushSync();
 	expect(history.available).toBe(false);
-	history.setAvailable(true);
+	history.setAvailable(true, true);
 	history.setRestoring(true);
 	expect(history.available).toBe(true);
 	expect(history.restoring).toBe(true);
@@ -179,4 +179,113 @@ it('does not remember a column from an earlier opening', async () => {
 	await tick();
 	expect(showColumn).not.toHaveBeenCalled();
 	dispose();
+});
+
+describe('a recorded file whose latest state holds no version', () => {
+	const other = { ...target, instanceId: 'other-tab', path: '/other.md', name: 'other.md' };
+	let shown = $state<typeof target | null>(target);
+	let answers: { path: string; versions: (count: number) => Promise<void>; fail: () => Promise<void> }[] = [];
+	let history: ReturnType<typeof createViewerHistory>;
+	let dispose: () => void;
+	const settled = async () => { await tick(); await Promise.resolve(); await tick(); flushSync(); };
+	const saves = (status: string, of = target) => { docSaveDrafts.set({ [of.instanceId]: { target: of, editText: 'a', savedText: 'a', status, error: '' } as never }); flushSync(); };
+	const save = () => { saves('saving'); saves('saved'); };
+
+	beforeEach(() => {
+		shown = target; answers = [];
+		docSaveDrafts.set({});
+		vi.mocked(fetchHistory).mockImplementation((of) => new Promise((resolve, reject) => {
+			answers.push({ path: of.path, versions: (count) => { resolve({ versions: Array(count).fill(version), truncated: false }); return settled(); },
+				fail: () => { reject(new TypeError('offline')); return settled(); } });
+		}));
+		dispose = $effect.root(() => {
+			history = createViewerHistory({ key: () => shown?.path ?? '', target: () => shown, closeComments: vi.fn(), columnShown: () => false, showColumn: vi.fn(), root: () => undefined });
+		});
+		flushSync();
+	});
+	afterEach(() => { dispose(); docSaveDrafts.set({}); vi.restoreAllMocks(); });
+
+	it('asks the version list once and offers History when it holds one, then asks no more', async () => {
+		history.setAvailable(false, true);
+		expect(history.available).toBe(false);
+		expect(answers.map(({ path }) => path)).toEqual(['/file.md']);
+		await answers[0].versions(1);
+		expect(history.available).toBe(true);
+		save();
+		// A reload's quick look still finds nothing in the latest state; the versions found stay offered.
+		history.setAvailable(false, true);
+		expect(history.available).toBe(true);
+		expect(answers).toHaveLength(1);
+	});
+
+	it('asks again after a save while there is still none, and never on its own', async () => {
+		history.setAvailable(false, true);
+		await answers[0].versions(0);
+		expect(history.available).toBe(false);
+		saves('dirty');
+		expect(answers).toHaveLength(1);
+		save();
+		expect(answers).toHaveLength(2);
+		await answers[1].versions(1);
+		expect(history.available).toBe(true);
+	});
+
+	it('asks at most twice for one opening, however often it is saved or reloaded, and afresh for the next', async () => {
+		history.setAvailable(false, true);
+		await answers[0].versions(0);
+		save();
+		await answers[1].versions(0);
+		save(); save();
+		history.setAvailable(false, true);
+		await settled();
+		expect(answers).toHaveLength(2);
+		expect(history.available).toBe(false);
+		shown = null; flushSync();
+		shown = target; flushSync();
+		history.setAvailable(false, true);
+		expect(answers).toHaveLength(3);
+	});
+
+	it('has one question out at a time, and asks once more for the saves that landed meanwhile', async () => {
+		history.setAvailable(false, true);
+		save(); save();
+		expect(answers).toHaveLength(1);
+		await answers[0].versions(0);
+		expect(answers).toHaveLength(2);
+		await answers[1].versions(0);
+		save();
+		expect(answers).toHaveLength(2);
+		expect(history.available).toBe(false);
+	});
+
+	it('asks nothing for a file never recorded, or one whose open already found a version', () => {
+		history.setAvailable(false, false);
+		save();
+		history.setAvailable(true, true);
+		save();
+		expect(answers).toHaveLength(0);
+	});
+
+	it('leaves History absent when the question fails, and asks again only after a save', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		history.setAvailable(false, true);
+		await answers[0].fail();
+		expect(history.available).toBe(false);
+		expect(answers).toHaveLength(1);
+		save();
+		await answers[1].versions(1);
+		expect(history.available).toBe(true);
+	});
+
+	it('changes nothing with an answer that lands after another document opened, or after a close', async () => {
+		history.setAvailable(false, true);
+		shown = other; flushSync();
+		history.setAvailable(false, true);
+		expect(answers.map(({ path }) => path)).toEqual(['/file.md', '/other.md']);
+		await answers[0].versions(1);
+		expect(history.available).toBe(false);
+		shown = null; flushSync();
+		await answers[1].versions(1);
+		expect(history.available).toBe(false);
+	});
 });

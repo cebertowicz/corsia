@@ -326,3 +326,49 @@ async def test_document_open_asks_git_only_off_the_database_pool(skill, monkeypa
     monkeypatch.setattr(files, 'run_off_db', counted)
     assert (await files.content('test', str(path), thread_id=thread_id))['history'] is True
     assert len(asked) == 1 and off_db == [document_history.history_offered]
+
+
+@pytest.fixture(params=['instruction file', 'document'])
+def either_kind(request, skill):
+    """The recorded skill, or an ordinary document of the same workspace."""
+    workspace, thread_id, path, user_id = skill
+    if request.param == 'document':
+        path = workspace / 'notes' / 'plan.md'
+        path.parent.mkdir()
+        path.write_text(SKILL_BODY)
+    return workspace, thread_id, path, user_id
+
+
+async def opened(skill) -> tuple[bool, bool, int]:
+    """What the open says (a version in the latest state, versions kept at all) and how many the list holds."""
+    _workspace, thread_id, path, _user = skill
+    answer = await files.content('test', str(path), thread_id=thread_id)
+    listed = await files.document_history('test', str(path), thread_id=thread_id)
+    return answer['history'], answer['records_history'], len(listed['versions'])
+
+
+@pytest.mark.asyncio
+async def test_an_open_tells_a_recorded_file_with_no_version_yet_from_one_never_recorded(either_kind):
+    workspace, thread_id, path, user_id = either_kind
+    _git(['commit', '--allow-empty', '-qm', 'start'], cwd=workspace)
+    assert await opened(either_kind) == (False, True, 0)
+    await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
+    # The list holds the save as soon as the save is answered.
+    assert (await opened(either_kind))[2] >= 1
+    outside = workspace / '.threads' / thread_id / 'working' / 'draft.md'
+    outside.parent.mkdir(parents=True)
+    outside.write_text('Draft.\n')
+    assert await opened((workspace, None, outside, user_id)) == (False, False, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_file_put_back_outside_corsia_still_lists_its_earlier_versions(either_kind):
+    workspace, _thread, path, _user = either_kind
+    await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
+    _git(['rm', '-q', '--', str(path)], cwd=workspace)
+    _git(['commit', '-qm', 'removed'], cwd=workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(SKILL_BODY)
+    offered, records, versions = await opened(either_kind)
+    # The quick look reads the latest state only, so the viewer asks the list, which has them.
+    assert (offered, records) == (False, True) and versions >= 1
