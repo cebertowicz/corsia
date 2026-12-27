@@ -14,6 +14,7 @@ import shutil
 import sys
 from typing import Iterable
 
+from host_access.browser_ports import socket_roots
 from infra.log_files import logs_dir
 from tools.host_path_resolution import (
     canonical,
@@ -43,6 +44,7 @@ GENERATED_WORKSPACE_PROJECTIONS = (Path(".corsia/context"), Path(".corsia/skills
 _NO_LEASE = " No host-access lease can open it."
 _PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode." + _NO_LEASE
 _CREDENTIAL_DENIAL = "Stored secrets are closed to every agent route." + _NO_LEASE
+_BROWSER_DENIAL = "This folder belongs to CORSIA's shared browser. Use the browser tools instead." + _NO_LEASE
 _NUMBERED_DENIAL = "This path is a number, not a file's name. Give the file's own path." + _NO_LEASE
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +135,7 @@ class ProtectedHostPathPolicy:
         )
 
     def hard_floor_denial(self, path: Path, *, for_write: bool = False) -> str | None:
-        """Return non-leaseable denials for state, credentials, workspace Git and writes to Safehouse.
+        """Return non-leaseable denials for state, credentials, the browser's folder, workspace Git and Safehouse writes.
 
         Symlinks and ``..`` are traced component-wise, so a route into a
         protected root is refused as well as the canonical path.
@@ -151,6 +153,9 @@ class ProtectedHostPathPolicy:
                 return _CREDENTIAL_DENIAL
         if (candidate is not None and contains(self.state_root, candidate)) or resolution_touches(self.state_root, path, loop_touches=False):
             return self._state_denial()
+        for root in socket_roots():
+            if (candidate is not None and contains(root, candidate)) or resolution_touches(root, path, loop_touches=False):
+                return _BROWSER_DENIAL
         if candidate is not None and any(contains(root, candidate) for root in NUMBERED_PLACES):
             return _NUMBERED_DENIAL
         if candidate is not None and is_workspace_git_metadata(self.workspace, candidate):

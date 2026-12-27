@@ -115,7 +115,7 @@ class DelegateTaskTool(Tool):
     async def execute(self, task: str, **kwargs: Any) -> str:
         from plans import public
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         parent_thread_id, parent = context
@@ -168,7 +168,7 @@ async def _spawn(
     if isinstance(confined, str):
         return confined
     confinement, read_paths = confined
-    scope = dispatch_scope(kwargs, parent.get("project_id"))
+    scope = dispatch_scope(kwargs, parent.get("project_id"), started_by=(parent_thread_id,))
     # A rule-started worker's level was checked with its workflow's settings.
     effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else parse_effort(kwargs)
     if effort_error:

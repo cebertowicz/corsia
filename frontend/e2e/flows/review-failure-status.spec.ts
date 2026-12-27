@@ -19,14 +19,14 @@ test('@flow:review-failure-status compact failures on phone', async ({ page, req
 	const artifactId = (await seeded.json()).artifact.id as string;
 	const cases = [
 		['missing_credentials', 'Couldn’t finish. Sign in again in Settings › Providers.', 'Sign in again in Settings › Providers.'],
-		['target_unavailable', 'Couldn’t finish. Choose another model.', 'Choose another model for Quality Gate.'],
+		['target_unavailable', 'Couldn’t finish. Choose another model.', 'Choose another model for Quiet Garden.'],
 		['binary_resolution', 'Couldn’t finish. Ask CORSIA to fix it.', 'Ask CORSIA in chat to fix it.'],
-		['provider_error', 'Unfinished. Quality Gate will finish it.', 'Quality Gate will finish it.'],
+		['provider_error', 'Unfinished. Quiet Garden will finish it.', 'Quiet Garden will finish it.'],
 	];
 	// This fixture isolates status rendering; runtime failure delivery has backend coverage.
 	await page.route(`**/api/artifacts/${artifactId}/reviews*`, (route) => route.fulfill({ json: {
 		reviews: cases.map(([reason], i) => ({ id: `status-${i}`, reviewer_thread_id: `reviewer-${i}`,
-			reviewer_name: 'Quality Gate', requester_name: 'Requester', created_at: new Date().toISOString(),
+			reviewer_name: 'Quiet Garden', requester_name: 'Requester', created_at: new Date().toISOString(),
 			may_cancel: true, state: 'failed', outcome: 'open', reason })), reviewers: [],
 	} }));
 	await page.addInitScript(({ threadId, artifactId, docPath, title }) => {

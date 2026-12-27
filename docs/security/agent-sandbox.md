@@ -62,6 +62,7 @@ If two bodies of work must stay apart, give each its own workspace and CORSIA in
 |---|---|
 | The rest of your home folder: Documents, Desktop, Downloads, Pictures, Music, Movies, shell history and startup files, `~/Library` data (Mail, Messages, cookies, browser data, Keychains), `~/.ssh` private keys, `~/.aws`, `~/.docker`, `~/.kube`, `~/.gnupg`, `~/.netrc`, other AI tools' folders | Operating system |
 | CORSIA's state folder (database, logs, keys, the shared browser profile, Claude Code and Codex sign-ins) and its checkout's private files | Operating system |
+| The folder the shared browser keeps its connection files in; agents use the browser tools instead | Operating system |
 | Other projects' folders and registered repositories, as listed under [Projects](#projects) | Operating system |
 | Writes outside the workspace and registered repositories, including your home folder and `/`, apart from the exceptions under [What's allowed](#whats-allowed) | Operating system |
 | CORSIA's startup items (`LaunchAgents`), its restart control files, the generated `.corsia/context` and `.corsia/skills` folders | Operating system |
