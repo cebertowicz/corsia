@@ -18,17 +18,14 @@ def _place(db, thread_id: str, epoch: int, params: dict[str, Any], checked: dict
     to the worker, which files the proposal on the project's intake route and
     marks the entry ``proposed`` itself. ``trial`` hands it the same way: the
     worker writes the trial skill and opens its review. ``checked`` is what
-    ``check_queued`` returned for a call the worker carries out; such a call
-    without it is a caller's mistake and raises before anything is written.
+    ``check_queued`` returned for a call the worker carries out.
     """
     from core.placement_receipt import verify
     from infra.placement_marks import current_entry, log_outcome, set_mark
 
     entry_id = int(params["entry_id"])
     verdict = str(params["verdict"])
-    if _queued(params):
-        if checked is None:
-            raise ValueError("a queued place needs checked: run check_queued before the write transaction opens")
+    if checked is not None:
         return _queue(db, thread_id, epoch, checked, verdict)
     destination = verify(db, thread_id, params["destination"], params["quote"])
     retire_entry(

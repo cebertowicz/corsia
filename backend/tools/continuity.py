@@ -183,13 +183,9 @@ def _run(
             if gate.refusal is not None:
                 lesson_gate.record_refusal(db, thread_id, str(params["verdict"]), gate)
                 return gate.refusal
-        queued = reviewed = None
+        checked = None
         if _asks_git(operation, params):  # before the write transaction opens
-            if operation == "place":
-                queued = _check_place(db, thread_id, params)
-            else:
-                assert checkpoint_id is not None  # a review outside a checkpoint was refused above
-                reviewed = _check_review(db, thread_id, params, checkpoint_id)
+            checked = _check_answer(db, thread_id, operation, params, checkpoint_id)
         # An inspect only reads, so it neither waits for the write lock nor holds it.
         inspecting = operation == "inspect"
         with _read_snapshot(db) if inspecting else write_transaction(db, scope="continuity_edit") as connection:
@@ -200,10 +196,10 @@ def _run(
                     thread_id=thread_id,
                     operation=operation,
                     params=params,
-                    answer=partial(_checked_answer, connection, thread_id, reviewed),
+                    answer=partial(_checked_answer, connection, thread_id, checked),
                 )
             else:
-                result = _live_operation(connection, thread_id, operation, params, queued)
+                result = _live_operation(connection, thread_id, operation, params, checked)
                 if gate is not None:
                     lesson_gate.record_accepted(connection, thread_id, str(params["verdict"]), gate)
         return _result_text(result, staged=bool(checkpoint_id))
@@ -213,20 +209,16 @@ def _run(
         db.close()
 
 
-def _check_place(db, thread_id: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Check a queued ``place`` before its write opens: links are judged and Git asked here."""
-    from core.placement_keepable import check_keepable
-
-    check_keepable(db, thread_id, params, operation="place")
-    return check_queued(db, thread_id, continuity_runtime.epoch(db, thread_id), params)
-
-
-def _check_review(db, thread_id: str, params: dict[str, Any], checkpoint_id: str) -> dict[str, Any]:
-    """Check a checkpoint's ``select`` answer before its write opens; return the answer to store."""
+def _check_answer(
+    db, thread_id: str, operation: str, params: dict[str, Any], checkpoint_id: str | None,
+) -> dict[str, Any]:
+    """Check the answer this call would store, before its write opens: links are judged and Git asked here."""
     from core.placement_answer import stage
     from core.placement_keepable import check_keepable
 
-    check_keepable(db, thread_id, params, operation="review")
+    check_keepable(db, thread_id, params, operation=operation)
+    if checkpoint_id is None:
+        return check_queued(db, thread_id, continuity_runtime.epoch(db, thread_id), params)
     checked: dict[str, Any] = {}
 
     def answer(entry: dict[str, Any], placement: object, room: object) -> dict[str, Any]:
@@ -234,7 +226,7 @@ def _check_review(db, thread_id: str, params: dict[str, Any], checkpoint_id: str
         return checked
 
     stage_edit(
-        db, checkpoint_id=checkpoint_id, thread_id=thread_id, operation="review",
+        db, checkpoint_id=checkpoint_id, thread_id=thread_id, operation=operation,
         params=params, answer=answer, insert=lambda **_row: None,
     )
     return checked

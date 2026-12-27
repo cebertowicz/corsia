@@ -61,9 +61,10 @@ CONTINUITY_DDL = (
     CREATE INDEX IF NOT EXISTS idx_continuity_entries_active
         ON continuity_entries(thread_id, history_epoch, field, state)
     """,
-    # The lessons waiting to be saved (infra/placement_marks.py, _QUEUED), which writers
-    # count while they hold the write lock. Only those rows are in it, and it holds every
-    # column the count reads, so the count never opens an entry or its text.
+    # For counting the lessons waiting to be saved (infra/placement_marks.py, _QUEUED), which
+    # writers do while they hold the write lock. It holds every active entry marked `selected`,
+    # waiting or not: a mark outlives a rewrite and a new history epoch. Every column the count
+    # reads is in it, so the count never opens an entry or its text.
     """
     CREATE INDEX IF NOT EXISTS idx_continuity_entries_selected
         ON continuity_entries(thread_id, history_epoch, revision, placement_revision)
