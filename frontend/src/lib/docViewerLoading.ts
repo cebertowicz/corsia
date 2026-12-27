@@ -143,7 +143,7 @@ async function load(options: LoadOptions): Promise<void> {
 	}
 	if (!isCurrent()) return;
 	options.onSnapshot(existingDraft(target)?.editText ?? response.text);
-	const live = await openLiveDocument(effective, response.artifact?.id);
+	const live = await openLiveDocument(effective, response.artifact?.id, response.writable !== false);
 	if (!isCurrent()) return;
 	if (live && typeof live !== 'string') {
 		options.onReady({ text: live.text.toString(), artifactId: live.artifactId, writable: live.writable,

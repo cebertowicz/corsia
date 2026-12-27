@@ -4,7 +4,7 @@
 	import { acknowledgeEmailDraft, discardEmailDraft, sendEmailDraft, type DraftActionResult } from '$lib/api/emailDrafts';
 	import { ACTIVITY_EMAIL_REVIEW, type ActivityEmailReview } from '$lib/activityEmailReview';
 	import { EMAIL_DRAFT_SETTLED, type ConversationFailure, type EmailDraftState } from '$lib/emailDraft';
-	import { noteActionState, sendsUnderWay, whileSending } from '$lib/stores/emailDraftHeaders';
+	import { emailDraftHeaders, noteActionState, sendsUnderWay, whileSending } from '$lib/stores/emailDraftHeaders';
 
 	let { artifactId, draftId = null, text, targetVersion = null, readAt = null, initialState = 'open', readOnly = false, connected = true, blocker = null, ended = $bindable(false), flush = async () => true, readState = async () => null, onReread = () => {}, onRefused = () => {} }: {
 		artifactId: string; draftId?: string | null; text: () => string; targetVersion?: string | null; readAt?: string | null; initialState?: EmailDraftState;
@@ -30,7 +30,7 @@
 	}
 	let step = $state<Step>(untrack(() => follow(initialState, $sendsUnderWay.has(artifactId), 'draft')));
 	let message = $state('');
-	let notDeliveredTo = $state<string[]>([]);
+	const notDeliveredTo = $derived($emailDraftHeaders[artifactId]?.notDeliveredTo ?? []);
 	// Don't send is on its way: the question stays on screen with its buttons held, never 'Sending…'.
 	let declining = $state(false);
 	// This bar's own send is running, and its end sets the step.
@@ -64,16 +64,16 @@
 	onDestroy(() => { ended = false; onScreen = false; });
 
 	/** Ends an action: keeps what it learned on its draft, and shows that draft's state, or `whenOpen` while it is open. */
-	function settle(learned: EmailDraftState | null, on: Pressed, whenOpen: Step) {
-		const state = noteActionState(on.artifactId, on.draftId, learned);
+	function settle(learned: EmailDraftState | null, on: Pressed, whenOpen: Step, refused?: string[]) {
+		const state = noteActionState(on.artifactId, on.draftId, learned, refused);
 		step = state === 'open' ? whenOpen : fromState(state);
 	}
 	type Action = 'send' | 'discard';
 	function apply(result: DraftActionResult, action: Action, on: Pressed) {
 		switch (result.state) {
 			case 'sent':
-				notDeliveredTo = result.not_delivered_to ?? []; settle('sent', on, 'sent');
-				if (!notDeliveredTo.length) onSettled?.();
+				settle('sent', on, 'sent', result.not_delivered_to);
+				if (!result.not_delivered_to?.length) onSettled?.();
 				break;
 			case 'discarded': settle('discarded', on, 'declined'); onSettled?.(); break;
 			// The server keeps a send it couldn't confirm as sending.

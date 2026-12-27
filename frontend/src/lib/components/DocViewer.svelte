@@ -250,7 +250,7 @@
 				snapshot: (text) => { editText = text; },
 				failure: (failure) => { openRefusal = failure.refusal; docState = failure.state;
 					if (failure.text !== null) editText = failure.text; readonly = failure.readonly; confirming = false; },
-				reloadAttention: activityEmailState.reloadAttention,
+				reloadAttention: activityEmailState.reloadAttention, reload: () => { reloadNonce += 1; },
 			});
 		});
 	});

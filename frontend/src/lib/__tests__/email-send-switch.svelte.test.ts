@@ -222,6 +222,21 @@ describe('an email draft action when another draft is opened before it finishes'
 		expect(get(sendsUnderWay).size).toBe(0);
 	});
 
+	it('names the addresses that didn\u2019t get it on coming back, during the send and after it', async () => {
+		const { toB, toA } = await openA();
+		press('Send now');
+		await settle();
+		await toB();
+		await toA();
+		answer(reply({ state: 'sent', not_delivered_to: ['lee@example.com'] }));
+		await settle();
+		expect(line()).toBe('Sent. lee@example.com didn\u2019t get it.');
+		await toB();
+		load('a', 'sent');
+		await toA();
+		expect(line()).toBe('Sent. lee@example.com didn\u2019t get it.');
+	});
+
 	it('says Sending while the last edit is still being saved, and that nothing left when that save fails', async () => {
 		let saved!: (ok: boolean) => void;
 		const { toB, toA } = await openA(() => new Promise((done) => { saved = done; }));
@@ -263,6 +278,7 @@ describe('an email draft action when another draft is opened before it finishes'
 		load('a', 'sending');
 		await settle();
 		expect(line()).toBe('Sent');
+		expect(states().a).toBe('sent');
 	});
 
 	it('records Don\u2019t send on its own draft', async () => {

@@ -8,10 +8,17 @@ import type { EmailDraftInfo, EmailDraftState } from '$lib/emailDraft';
  */
 export const emailDraftHeaders = writable<Record<string, EmailDraftInfo>>({});
 
-/** A load says whether the file is an email draft; a load that says it isn't clears what an earlier one said. */
+const isFinal = (state: EmailDraftState | undefined) => state === 'sent' || state === 'discarded';
+
+/**
+ * A load says whether the file is an email draft; a load that says it isn't clears what an earlier one said. How a draft
+ * ended is final on the server, so a load that read it before then doesn't undo it.
+ */
 export function noteDocumentLoad(artifactId: string | null, draft: EmailDraftInfo | null | undefined): void {
 	if (!artifactId) return;
 	emailDraftHeaders.update((all) => {
+		const known = all[artifactId];
+		if (draft && known?.id === draft.id && isFinal(known.state)) return { ...all, [artifactId]: { ...known, ...draft, state: known.state } };
 		if (draft) return { ...all, [artifactId]: draft };
 		if (!(artifactId in all)) return all;
 		const rest = { ...all };
@@ -24,11 +31,12 @@ export function noteDocumentLoad(artifactId: string | null, draft: EmailDraftInf
  * What an action learned about its draft (null: nothing), and the state the draft then has. Sent and not to send are
  * final on the server, so once either is known here, a late answer to an earlier press, or none at all, can't undo it.
  */
-export function noteActionState(artifactId: string, draftId: string | null, learned: EmailDraftState | null): EmailDraftState {
+export function noteActionState(artifactId: string, draftId: string | null, learned: EmailDraftState | null, notDeliveredTo: string[] = []): EmailDraftState {
 	const draft = get(emailDraftHeaders)[artifactId];
 	if (!draft || (draftId && draft.id !== draftId)) return learned ?? 'open';
 	const known = draft.state ?? 'open';
-	if (!learned || known === 'sent' || known === 'discarded') return known;
+	if (notDeliveredTo.length) emailDraftHeaders.update((all) => ({ ...all, [artifactId]: { ...all[artifactId], notDeliveredTo } }));
+	if (!learned || isFinal(known)) return known;
 	emailDraftHeaders.update((all) => ({ ...all, [artifactId]: { ...all[artifactId], state: learned } }));
 	return learned;
 }
@@ -43,6 +51,12 @@ export const sendsUnderWay = writable<ReadonlySet<string>>(new Set());
 export async function whileSending(artifactId: string, send: () => Promise<void>): Promise<void> {
 	sendsUnderWay.update((all) => new Set(all).add(artifactId));
 	try { await send(); } finally { sendsUnderWay.update((all) => new Set([...all].filter((id) => id !== artifactId))); }
+}
+
+/** Runs `then` once, when no send of this draft is under way on this page: at once if none is. */
+export function whenSendEnds(artifactId: string, then: () => void): void {
+	if (!get(sendsUnderWay).has(artifactId)) { then(); return; }
+	const stop = sendsUnderWay.subscribe((all) => { if (!all.has(artifactId)) { stop(); then(); } });
 }
 
 /** A live frame's newer reading of the header, for a document its load found to be an email draft. */
