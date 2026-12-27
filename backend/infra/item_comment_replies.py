@@ -31,6 +31,8 @@ def unread_sql() -> str:
     it steps through every chat that holds any chat comment, anyone's, and looks up the two ranges its
     item keys fall in. So its cost follows the number of commented chats plus the comments on items,
     never all answers or all chats, and those steps are taken even when no comment is on an item.
+    ``CROSS JOIN`` keeps those comments outermost: with no ANALYZE the planner otherwise starts from every
+    chat the person has, once for each comment.
     """
     ranges = ",".join(f"('{prefix}','{prefix[:-1]};')" for prefix in ITEM_PREFIXES)  # ';' follows ':'
     return f"""WITH RECURSIVE commented(thread_id) AS (
@@ -45,8 +47,8 @@ def unread_sql() -> str:
           ON i.thread_id=commented.thread_id AND i.target_message_id>=keys.low AND i.target_message_id<keys.high
     )
     SELECT c.target_message_id,a.thread_id,a.assistant_message_id,a.answered_at
-      {UNREAD_FROM}
-     WHERE (a.thread_id,a.user_message_id,a.cid) IN (SELECT thread_id,user_message_id,cid FROM on_items)
+      FROM on_items here CROSS JOIN {UNREAD_FROM.removeprefix("FROM ")}
+     WHERE a.thread_id=here.thread_id AND a.user_message_id=here.user_message_id AND a.cid=here.cid
        AND {UNREAD_WHERE}
      ORDER BY a.answered_at DESC,a.assistant_message_id DESC"""
 

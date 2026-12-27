@@ -236,6 +236,35 @@ def test_the_unread_read_goes_through_the_index_from_the_comments_on_items(db):
     assert not re.search(r"SCAN (a|c|i|m|chat_\w+|messages)\b", plan), plan
 
 
+def test_the_unread_read_costs_the_same_however_many_chats_the_person_has(db):
+    """Counted in the database's own steps, with no ANALYZE, as production runs it."""
+    from infra.item_comment_replies import unread_replies
+
+    node = add_task(db)
+    post(f"task:{node}")
+    answer(db, f"[{deliver(db)}] {WORDS}")
+
+    def steps():
+        taken, raw = [0], getattr(db, "_conn", db)
+
+        def step():
+            taken[0] += 1
+            return 0
+
+        raw.set_progress_handler(step, 1)
+        try:
+            assert list(unread_replies(db, OWNER_USER)) == [f"task:{node}"]
+        finally:
+            raw.set_progress_handler(None, 0)
+        return taken[0]
+
+    steps()  # the first read also counts preparing the statement
+    before = steps()
+    for index in range(50):
+        own_thread(db, f"quiet-{index}")
+    assert steps() == before
+
+
 def _statements(db, run):
     seen = []
     raw = getattr(db, "_conn", db)
