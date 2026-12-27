@@ -5,7 +5,7 @@
 
 	/**
 	 * One row of the setup rail: icon, label, and an optional second line, with the accent left bar and tint when it
-	 * is current. Any new shared use needs a Product Experience decision.
+	 * is current. Any new shared use needs a design decision.
 	 */
 	interface Props {
 		label: string;
