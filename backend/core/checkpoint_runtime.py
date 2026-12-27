@@ -32,8 +32,6 @@ from infra.app_loop import shutting_down
 from infra.checkpoints import CheckpointConflict
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
-
-
 from core.fork_runtime import ForkHandle, forget, handles as _tasks
 
 _T = TypeVar("_T")
