@@ -115,6 +115,24 @@ def require_local_only_model(
     raise LocalityRefused(cause, selector, spawn=spawn)
 
 
+@names_ready_models
+def require_project_model(model: str, *, project_id: str | None, thread_id: str | None) -> None:
+    """Raise ``LocalityRefused`` when an agent starts a chat on a cloud model in a cloud-off project.
+
+    The agent route's check, as the agent tools' eligibility read makes it. ``create_fresh_thread``
+    doesn't: a person's chat may open on a cloud model there, and its turns are held.
+    """
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        require_local_only_model(
+            model, thread_local_only=False, cloud_off=project_cloud_models_off(project_id, db=db),
+            db=db, spawn=True, thread_id=thread_id)
+    finally:
+        db.close()
+
+
 def inherited_cause(ids: tuple[str | None, ...], *, project_id: str | None, db: sqlite3.Connection) -> str | None:
     """Why a new thread in ``project_id`` started from these threads runs local models only, else None.
 
