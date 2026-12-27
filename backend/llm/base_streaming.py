@@ -160,7 +160,7 @@ async def streaming_completion(
 async def _streaming_attempt(
     kwargs: dict[str, Any], model: str, on_reasoning_chunk: Any, on_content_chunk: Any,
     on_tool_call_chunk: Any, on_response_started: Any, acompletion_fn: Callable[..., Any],
-    tool_calls_by_idx: dict[int, dict], omlx_server_id: str | None,
+    tool_calls_by_idx: dict[int, dict], omlx_server_id: str | None = None,
 ) -> "LLMResponse":
     from llm.router import LLMResponse
 
