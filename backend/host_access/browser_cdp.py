@@ -358,7 +358,8 @@ async def _ask_document(target: str, sent: asyncio.Event, answers: list[tuple[st
     try:
         async with CdpClient(target) as cdp:
             sent.set()  # The call sends before anything waiting on this can run.
-            answers.append((target, (await cdp.call("Runtime.evaluate", expression=WHICH_DOCUMENT)).get("result", {}).get("value")))
+            said = await cdp.call("Runtime.evaluate", expression=WHICH_DOCUMENT)  # What a page throws is no answer.
+            answers.append((target, None if "exceptionDetails" in said else said.get("result", {}).get("value")))
     except (BrowserSessionError, OSError, websockets.WebSocketException):
         return  # It closed or can't be read.
     finally:

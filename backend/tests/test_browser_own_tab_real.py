@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler
 import itertools
+import json
 import os
 import re
 from socketserver import ThreadingTCPServer
@@ -64,8 +65,14 @@ async def _keep_moving(endpoint):
             await cdp.call("Runtime.evaluate", expression=f"history.replaceState(null, '', '/page?{step}')")
 
 
+async def _throw(endpoint, text):
+    thrower = f"Object.defineProperty(window, 'performance', {{get() {{ throw {json.dumps(text)} }}}}); 1"
+    async with browser_cdp.CdpClient(endpoint) as cdp:
+        assert "exceptionDetails" not in await cdp.call("Runtime.evaluate", expression=thrower)
+
+
 @pytest.mark.parametrize("case", ["same address", "address moves", "address with a name", "written popup", "no clock",
-                                  "other tab never answers"])
+                                  "other tab never answers", "other tab throws the answer"])
 async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, case):  # noqa: F811
     thread = "native-own-tab"
     with _site() as site:
@@ -82,8 +89,8 @@ async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, 
         own = re.search(r"load-\d+\.", await run(["get", "text", "#load"]))[0]
         # Put the other tab in front, as a click on a tab does, and wait until Chrome's list shows it there.
         runtime = await native_owner._admit(thread, lease_id=None, show_window=None, session="existing")
-        browser = await browser_cdp.browser_endpoint(
-            partial(browser_session_commands._command, native_owner, runtime, None), "no browser")
+        command = partial(browser_session_commands._command, native_owner, runtime, None)
+        browser = await browser_cdp.browser_endpoint(command, "no browser")
         numbers = {page["webSocketDebuggerUrl"]: await _number(page["webSocketDebuggerUrl"])
                    for page in browser_cdp_targets.page_targets(browser) if page["url"].startswith((site, first, "about:blank"))}
         [other] = [endpoint for endpoint, number in numbers.items() if number != own]
@@ -97,10 +104,17 @@ async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, 
                 await cdp.call("Runtime.evaluate", expression="setTimeout(() => { for (;;); }, 0); 1")
         [mine] = [endpoint for endpoint, number in numbers.items() if number == own]
         moving = asyncio.create_task(_keep_moving(mine)) if case == "address moves" else None
+        if case == "other tab throws the answer":
+            async with browser_cdp.CdpClient(mine) as cdp:
+                said = (await cdp.call("Runtime.evaluate", expression=browser_cdp_targets.WHICH_DOCUMENT))["result"]["value"]
+            await _throw(other, said)
         for _ in range(5):
             assert numbers[await native_owner.page_endpoint(thread)] == own
         # A read goes through the page check, which looks at the page the resolver names.
         assert own in await asyncio.wait_for(run(["get", "text", "#load"]), 30)
+        if case == "other tab throws the answer":  # agent-browser doesn't take what a page throws for its answer either
+            await _throw(mine, said)
+            assert browser_cdp._data_field(await command(("eval", browser_cdp_targets.WHICH_DOCUMENT), 10), "result") is None
         if moving:
             assert not moving.done(), "the address stopped moving"
             moving.cancel()

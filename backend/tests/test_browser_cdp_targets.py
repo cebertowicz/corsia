@@ -111,6 +111,8 @@ def pages(monkeypatch):
                 await asyncio.Event().wait()
             if isinstance(said, Exception):
                 raise said
+            if isinstance(said, dict):
+                return said
             return {"result": {"value": said}}
 
     monkeypatch.setattr(browser_cdp, "CdpClient", Page)
@@ -184,6 +186,16 @@ async def test_two_tabs_that_give_the_same_answer_are_refused(monkeypatch, pages
     # One of the two that can't be read the second time doesn't leave the other as the only match.
     with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
         await _resolve("https://one.test 1.5", before=lambda: pages.update(own=None))
+
+
+@pytest.mark.asyncio
+async def test_what_a_page_throws_is_not_its_answer(monkeypatch, pages):
+    _tabs(monkeypatch, other="https://two.test/", own="https://one.test/")
+    pages.update(other={"result": {"value": "https://one.test 1.5"}, "exceptionDetails": {"text": "Uncaught"}}, own="https://one.test 1.5")
+    assert await _resolve("https://one.test 1.5") == "ws://127.0.0.1/devtools/page/own"
+    pages.update(own="never answers")
+    with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
+        await _resolve("https://one.test 1.5")
 
 
 @pytest.mark.asyncio
