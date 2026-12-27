@@ -4,6 +4,7 @@
     "pins: where the version is set. The pattern's version group (and build group, joined with +) is the version now.",
     "read_at: the pinned version that contains was read from. If the pin has moved on, read contains again from a build.",
     "osv: the queries for osv.dev, with {version} filled in from the pin. A repository is listed under each of its names, mirrors included, that was in osv.dev's published records when they were read on December 27, 2026 and that answers a lookup by version. Forks and other projects that share a name are left out. Ask every one: osv.dev matches a name by exact case. A library with no osv entry had no such name.",
+    "No match is not proof that a version is clean. osv.dev works out a repository's affected versions from its history, and a patch release made on a side branch, such as 1.2.3, can be left out where 1.2.0 is named. For a patch release, ask for the first release of its line too, and read what that returns.",
     "read: the maker's page to check by hand, because osv.dev returned no record for any version tried, or because no file here sets the version.",
     "contains: what a scan of the build found, so a row can be short. A library shows only if it leaves text the scan looks for, a Rust crate only if the program names it in its own code, and a copied-in Python package only if it states a version. Ripgrep's crates come from its lock file.",
     "packages are PyPI names and crates are crates.io names. commits are looked up on osv.dev by commit alone.",
