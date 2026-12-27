@@ -291,6 +291,12 @@ describe('drawn text: drawings', () => {
 		expect(attributes(root.querySelector('svg'))).toEqual({ width: '10', height: '10' });
 	});
 
+	it('lets the svg itself set the text and line ends its shapes take', () => {
+		const look = { 'font-size': '12', 'font-family': 'Arial, sans-serif', 'text-anchor': 'middle', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+		const written = Object.entries(look).map(([name, value]) => `${name}="${value}"`).join(' ');
+		expect(attributes(drawn(`<svg width="10" height="10" ${written}><text x="1" y="5">Words</text></svg>`).querySelector('svg'))).toEqual({ width: '10', height: '10', ...look });
+	});
+
 	it('gives every kept id a name of its own, and whatever points at it the same one', () => {
 		const one = '<svg width="10" height="10"><defs><linearGradient id="app"><stop offset="0" stop-color="red"/></linearGradient></defs><rect width="10" height="10" fill="url(#app)"/></svg>';
 		const root = drawn(`${one}\n\n${one}`);

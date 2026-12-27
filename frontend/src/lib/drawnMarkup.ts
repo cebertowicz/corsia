@@ -66,7 +66,7 @@ const GRADIENT = 'x1 y1 x2 y2 cx cy r fx fy offset stop-color stop-opacity gradi
 
 /** Tags and attributes inside an `svg`. None of them stands outside one, and no tag of `TEXT` stands inside one. */
 const DRAWING = table(
-	['svg', 'width height viewBox preserveAspectRatio fill stroke stroke-width aria-label role'],
+	['svg', 'width height viewBox preserveAspectRatio fill stroke stroke-width stroke-linecap stroke-linejoin font-size font-family text-anchor aria-label role'],
 	['g path rect circle ellipse line polyline polygon text tspan',
 		'x y x1 y1 x2 y2 cx cy r rx ry dx dy width height d points transform'
 		+ ' fill stroke color opacity fill-opacity stroke-opacity fill-rule clip-rule stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit'
