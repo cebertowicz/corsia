@@ -24,6 +24,7 @@ from llm.providers.omlx_supervisor_endpoints import mark_endpoint_alive as _mark
 from llm.providers.omlx_supervisor_config import (
     client_host as _client_host,
     is_managed_server as _is_managed_omlx_server,
+    is_removed_server as _is_removed_server,
     listen_host as _listen_host,
     managed_bind_host as _managed_bind_host,
     managed_launch_settings as _managed_launch_settings,
@@ -271,13 +272,10 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
     host = _client_host(bind_host) if managed else host
     owner = _port_owner_pid(host, port)
     if isinstance(owner, int) and (existing_pid is None or owner != existing_pid):
-        return {
-            "ok": False,
-            "message": (
-                f"Port {port} on {host} is already in use by pid {owner}. "
-                "Free the port or change the server config before starting oMLX."
-            ),
-        }
+        return {"ok": False, "message": (
+            f"Port {port} on {host} is already in use by pid {owner}. "
+            "Free the port or change the server config before starting oMLX."
+        )}
 
     settings = await run_in_db(_resolve_settings, cfg)
     if managed:
@@ -287,6 +285,8 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
         return argv
 
     log_path = process.log_path(RUNTIME_DIR, sid)
+    if await run_in_db(_is_removed_server, sid):  # last, so a removal while this start was getting ready is seen
+        return {"ok": False, "message": "Server not found"}
     spawned = _spawn_process(argv, log_path, settings.get("api_key"))
     if isinstance(spawned, dict):
         return spawned
@@ -323,7 +323,7 @@ async def stop_server(cfg: dict) -> dict[str, Any]:
 
 
 async def stop_confirmed(server_id: str) -> bool:
-    """Stop the server; true only once no process record is left, so nothing CORSIA started for it still runs."""
+    """Stop the server; true once CORSIA holds no process record for it."""
     await stop_server({"server_id": server_id})
     return not _pid_path(server_id).exists()
 
@@ -368,7 +368,8 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
     if not exited:
         return {"ok": False, "message": f"oMLX failed to stop (pid {pid})"}
 
-    _clear_pid(sid)
+    if _read_pid(sid) in (None, pid):  # a start during the wait wrote its own record: keep that one
+        _clear_pid(sid)
     return {"ok": True, "pid": pid, "message": f"oMLX stopped (pid {pid})"}
 
 

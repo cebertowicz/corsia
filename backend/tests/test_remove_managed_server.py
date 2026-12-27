@@ -122,6 +122,73 @@ def test_a_server_that_is_already_stopped_can_be_removed(client, runtime, tmp_pa
     assert _status(server_id) == "removed"
 
 
+def test_a_removed_server_cannot_be_started(client, runtime, tmp_path, monkeypatch):
+    server_id = _own_server(tmp_path)
+    assert _remove(client, server_id).status_code == 200
+    monkeypatch.setattr(runtime, "_spawn_process", lambda *_a: pytest.fail("a removed server must not be launched"))
+
+    response = client.post(f"/api/settings/network-servers/{server_id}/lifecycle/start?token={TOKEN}")
+
+    assert response.status_code == 404
+
+
+def test_a_start_still_getting_ready_when_the_server_is_removed_launches_nothing(runtime, tmp_path, monkeypatch):
+    from llm import network_discovery as nd
+
+    server_id = _own_server(tmp_path)
+
+    def removed_meanwhile(*_a, **_k):
+        nd.remove_server(server_id)
+        return ["omlx"]
+
+    monkeypatch.setattr(runtime, "_port_owner_pid", lambda *_a: None)
+    monkeypatch.setattr(runtime.process, "managed_omlx_argv", removed_meanwhile)
+    monkeypatch.setattr(runtime, "_spawn_process", lambda *_a: pytest.fail("a removed server must not be launched"))
+
+    started = asyncio.run(runtime.start_server({"server_id": server_id}))
+
+    assert started["ok"] is False
+    assert not runtime._pid_path(server_id).exists()
+
+
+def test_a_start_that_launched_just_before_the_server_went_is_stopped(client, runtime, process, tmp_path, monkeypatch):
+    from llm import network_discovery as nd
+
+    server_id = _own_server(tmp_path)
+    remove = nd.remove_server
+
+    def launched_first(sid):
+        runtime._write_pid(sid, process.pid)
+        return remove(sid)
+
+    monkeypatch.setattr(nd, "remove_server", launched_first)
+
+    response = _remove(client, server_id)
+
+    assert response.status_code == 200, response.text
+    assert runtime._process_exited(process.pid)
+    assert not runtime._pid_path(server_id).exists()
+
+
+def test_a_start_during_the_stop_keeps_its_record_and_the_server(client, runtime, process, tmp_path, monkeypatch):
+    server_id = _own_server(tmp_path)
+    runtime._write_pid(server_id, process.pid)
+
+    async def exited_and_replaced(pid, _seconds):
+        process.wait(timeout=5)
+        runtime._write_pid(server_id, os.getpid())
+        return True
+
+    monkeypatch.setattr(runtime, "_await_exit", exited_and_replaced)
+
+    response = _remove(client, server_id)
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == STOP_FAILED
+    assert _status(server_id) != "removed"
+    assert runtime._read_pid(server_id) == os.getpid()
+
+
 def test_a_persons_server_is_removed_and_never_stopped(client, runtime, process):
     from llm import network_discovery as nd
 

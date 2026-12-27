@@ -52,7 +52,7 @@ async def lifecycle_action(server_id: str, action: str):
         raise HTTPException(400, detail=f"Invalid lifecycle action: {action}")
 
     server = await run_in_db(nd.get_server, server_id)
-    if not server:
+    if not server or (server.get("status") == "removed" and action != "stop"):
         raise HTTPException(404, detail="Server not found")
 
     provider = server.get("provider", "")
@@ -111,11 +111,15 @@ async def remove_server(server_id: str):
     from llm.providers.omlx_supervisor import stop_confirmed
 
     server = await run_in_db(nd.get_server, server_id)
-    if server and is_corsia_managed_server(server) and not await stop_confirmed(server_id):
+    own = bool(server) and is_corsia_managed_server(server)
+    if own and not await stop_confirmed(server_id):
         log.warning("Model server %s was not removed: its stop could not be confirmed", server_id)
         raise HTTPException(500, detail="Couldn’t stop the model server. Try again.")
     if not await run_in_db(nd.remove_server, server_id):
         raise HTTPException(404, detail="Server not found")
+    # A start already past its own check when the row went has spawned by now; later ones are refused.
+    if own and not await stop_confirmed(server_id):
+        log.warning("Model server %s was removed, but a start beside it could not be stopped", server_id)
     return {"ok": True, "server_id": server_id}
 
 
