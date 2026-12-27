@@ -197,6 +197,7 @@ async def _confirm_ready(
     managed: bool = False,
 ) -> dict[str, Any] | None:
     """Complete startup or adoption through the same readiness and watch owner."""
+    life = _life.setdefault(sid, restart.Life())  # before the first await, so a stop from here on is seen
     try:
         if managed:
             await run_in_db(upsert_endpoint, sid, host, ok=False)
@@ -209,10 +210,13 @@ async def _confirm_ready(
                 if require_preload and health == "timed_out":
                     await restart.require_stopped(lambda: _stop_server({"server_id": sid, "host": host, "port": port}))
                 return _failed_boot_result(sid, host, port, pid, reason=health, timeout_s=timeout_s)
-        if managed:
-            await require_key(sid)
+        if not life.stop_asked(_life.get(sid)):
+            watch(sid, pid)  # before the key call: a watch set after a stop would undo it
+            if managed:
+                await require_key(sid)
+        if life.stop_asked(_life.get(sid)):
+            return _failed_boot_result(sid, host, port, pid, reason="exited")
         await run_in_db(_mark_endpoint_alive, sid, host, port, managed and timeout_s is not None)
-        watch(sid, pid)
         return None
     except asyncio.CancelledError:
         if require_preload:

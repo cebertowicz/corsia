@@ -21,8 +21,8 @@ stop (the person,   exit watch dropped, never   restart cancelled and awaited;  
 CORSIA, Quit)       restarted                   what it spawned is then stopped
 stop fails          stop flag cleared: a later  -                                -
                     exit is a crash again
-start by the        bound reset                 restart carries on, bound kept   flag cleared,
-person                                                                           bound reset
+start by the        bound reset                 restart carries on, bound kept   the start fails and
+person                                                                           the stop stands
 backend shutdown    watches dropped             restart cancelled                -
 ==================  ==========================  ===============================  =================
 
@@ -98,6 +98,10 @@ class Life:
         if self.restart:
             self.restart.cancel()
         return self.restart
+
+    def stop_asked(self, current: Life | None) -> bool:
+        """Whether a stop was asked for since this was read: one under way marks it, a finished one drops it."""
+        return self.stopping or current is not self
 
 
 class UpgradeAdmissionError(RuntimeError):
