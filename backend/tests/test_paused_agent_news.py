@@ -281,7 +281,7 @@ def _queued(db, thread: str) -> list[str]:
 @ORDERS
 @pytest.mark.parametrize("news", ["return", "pass", "fail"])
 def test_a_workers_return_and_a_reviewers_verdict(news, order) -> None:
-    """Taken before the pause it is kept; handed back inside one it is taken after resume."""
+    """Taken before the pause it is kept; handed back inside one it is taken by the resume, once."""
     db = seeded_db()
     plan, _phase, steps = runs.run(db, runs.TWO)
     step = steps["build" if news == "return" else "review"]
@@ -299,8 +299,7 @@ def test_a_workers_return_and_a_reviewers_verdict(news, order) -> None:
     after = {"return": "review_requested", "pass": "accepted", "fail": "closed"}[news]
     if order == "during_the_pause":
         assert kept == []
-        assert runs.service._node_row(db, step)["state"] == "active"
-        assert runs.harvest(db) == [step]
+        assert runs.harvest(db) == []
         kept = _queued(db, runs.AUTHOR)
     [line] = kept
     assert runs.service._node_row(db, step)["state"] == after
