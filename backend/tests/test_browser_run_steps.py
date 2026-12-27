@@ -137,17 +137,19 @@ async def test_miss_returns_only_safe_shape_without_page_text(tool, monkeypatch)
     (BrowserSessionError("the browser is no longer open"), "Error: the browser is no longer open"),
     (Exception("failure"), f"Error: {browser_runtime.COMMAND_FAILED}"),
 ])
-@pytest.mark.parametrize("before,start_at", [
-    ([], None),
-    (["ok"], None),
-    (["ok", "Console"], None),
-    (["Error: missing"], None),
-    (["Error: missing", "Console"], None),
-    ([], "project-ready"),
-    ([], "project-name"),
-    (["Console"], "project-name"),
+@pytest.mark.parametrize("before,start_at,ran,step,may_have_run", [
+    ([], None, [], "project-page", True),  # the step's own command
+    (["ok"], None, ["project-page"], "project-name", False),  # the look after it: the step has run
+    (["ok", "Console"], None, ["project-page"], "project-name", False),
+    (["Error: missing"], None, [], "project-page", False),  # the look after a step that couldn't be done
+    (["Error: missing", "Console"], None, [], "project-page", False),
+    ([], "project-ready", [], "project-ready", True),
+    ([], "project-name", [], "project-name", False),  # the look before the step
+    (["Console"], "project-name", [], "project-name", False),
+    (["ok"], "project-ready", ["project-ready"], None, False),  # the look after the last step: none is left
 ])
-async def test_owner_error_stops_at_each_command_or_read(tool, monkeypatch, error, message, before, start_at):
+async def test_owner_error_names_the_step_to_go_on_from(tool, monkeypatch, error, message, before, start_at, ran, step,
+                                                         may_have_run):
     responses = list(before)
     calls = []
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
@@ -158,7 +160,10 @@ async def test_owner_error_stops_at_each_command_or_read(tool, monkeypatch, erro
         raise error
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", start_at=start_at, _thread_id="thread"))
-    assert result == {"ok": False, "error": message.removeprefix("Error: ")}
+    assert (result["ok"], result["error"], result["steps"]) == (False, message.removeprefix("Error: "), ran)
+    assert (result.get("step"), result.get("may_have_run", False)) == (step, may_have_run)
+    assert ("says" in result) is (step is not None)
+    assert "start_at" not in result  # a skill reads it as "this page is the person's"
     assert len(calls) == len(before) + 1
 
 
@@ -171,8 +176,33 @@ async def test_wait_does_not_retry_browser_session_error(tool, monkeypatch):
         raise BrowserSessionError("the browser is no longer open")
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
-    assert result == {"ok": False, "error": "the browser is no longer open"}
+    assert result["error"] == "the browser is no longer open" and result["step"] == "project-ready"
     assert len(calls) == 1 and calls[0][0] == "wait"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_at,ran,step,may_have_run", [
+    (["click", 'role=button[name="Create"s]'], ["client-name"], "client-create", True),
+    # The click has returned, so the client exists: naming it again would make a second one.
+    (["get", "title"], ["client-name", "client-create"], "download-json", False),
+])
+async def test_a_click_that_ran_is_never_named_as_the_next_step(tool, monkeypatch, fails_at, ran, step, may_have_run):
+    calls = []
+    clicked = ["click", 'role=button[name="Create"s]']
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+
+    async def run_browser(thread_id, args, **kwargs):
+        calls.append(args)
+        if args == fails_at and (args == clicked or clicked in calls):
+            raise BrowserSessionError("the page took too long")
+        if args[0] == "get":
+            return json.dumps({"title": "Console"} if args[1] == "title" else {"url": "https://console.cloud.google.com/auth/clients"})
+        return "ok"
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
+    assert (result["steps"], result["step"], result.get("may_have_run", False)) == (ran, step, may_have_run)
+    assert calls.count(clicked) == 1
 
 
 SAVED_LOGIN = browser_control.PASSWORD_SAVED_LOGIN.format(site="https://accounts.example.test", username="alex")
@@ -194,7 +224,16 @@ async def test_raised_guard_refusal_keeps_resume_point(tool, monkeypatch, refusa
 async def test_off_domain_stop_returns_safe_miss(tool, monkeypatch):
     result, _calls = await invoke(tool, monkeypatch, ["ok", "Elsewhere", "https://evil.example.test/path"])
 
-    assert result == {"ok": False, "step": "project-page", "says": "Open Google Cloud's project page.",
+    # The step ran, so it is listed and the next one is named with what that one needs.
+    assert result == {"ok": False, "steps": ["project-page"], "step": "project-name", "says": "Name the project CORSIA.",
+                      "saw": {"title": "Elsewhere", "url_path": "/path", "missing": 'role=textbox[name="Project name"]'}}
+
+
+@pytest.mark.asyncio
+async def test_off_domain_stop_after_the_last_step_names_no_step(tool, monkeypatch):
+    result, _calls = await invoke(tool, monkeypatch, ["ok", "Elsewhere", "https://evil.example.test/path"], start_at="project-ready")
+
+    assert result == {"ok": False, "steps": ["project-ready"],
                       "saw": {"title": "Elsewhere", "url_path": "/path", "missing": "action"}}
 
 

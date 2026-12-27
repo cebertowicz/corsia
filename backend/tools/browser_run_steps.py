@@ -121,7 +121,12 @@ class BrowserRunStepsTool(Tool):
     """Run checked foreground setup steps through the guarded browser session."""
 
     name = "browser_run_steps"
-    description = "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard result so you can resume at that step."
+    description = (
+        "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard "
+        "result so you can resume at that step. If the browser fails partway, `steps` lists what ran and `step` is the "
+        "one to go on from; `may_have_run` means that step may already have run, so don't repeat a click that creates "
+        "or sends something until you know it didn't."
+    )
     parameters = {
         "type": "object",
         "properties": {
@@ -132,12 +137,6 @@ class BrowserRunStepsTool(Tool):
     }
 
     async def execute(self, steps: str, start_at: str | None = None, **kwargs: Any) -> str:
-        try:
-            return await self._execute(steps, start_at, **kwargs)
-        except BrowserOwnerError as exc:
-            return _stopped(error=exc.text.removeprefix("Error: "))
-
-    async def _execute(self, steps: str, start_at: str | None = None, **kwargs: Any) -> str:
         thread_id, project_id = _execution_context(kwargs)
         data, error = await asyncio.to_thread(_load, steps, thread_id, project_id) if isinstance(steps, str) else (None, "unknown steps file")
         if error or data is None:
@@ -146,10 +145,16 @@ class BrowserRunStepsTool(Tool):
         identifiers = [step["id"] for step in sequence]
         if start_at is not None and start_at not in identifiers:
             return _stopped(error="start_at must name a step")
-        done, domains = [], set(data["domains"])
         begin = identifiers.index(start_at) if start_at else 0
-        for index in range(begin, len(sequence)):
-            step = sequence[index]
+        return await _run_steps(sequence[begin:], set(data["domains"]), thread_id)
+
+
+async def _run_steps(sequence: list[dict[str, Any]], domains: set[str], thread_id: str) -> str:
+    """Run ``sequence`` in order. A step is done once its command returned, so a stop after that names the next one."""
+    done: list[str] = []
+    sent = False  # a command is out: if the browser fails now, nobody knows whether the step ran
+    try:
+        for step in sequence:
             identifier, says = step["id"], step["says"]
             expected = step.get("selector", "action")
             if step["action"] in {"click", "type"}:
@@ -159,6 +164,7 @@ class BrowserRunStepsTool(Tool):
                 if not allowed:
                     return _stopped(step=identifier, says=says, saw=saw)
             deadline = time.monotonic() + step.get("timeout", 0)
+            sent = True
             while True:
                 result = await _call(_command(step), thread_id=thread_id)
                 message = result.removeprefix("Error: ")
@@ -168,6 +174,7 @@ class BrowserRunStepsTool(Tool):
                     time.monotonic() >= deadline):
                     break
                 await asyncio.sleep(_RETRY_PAUSE_S)
+            sent = False
             if result.startswith(browser_cli.WAIT_TIMED_OUT):  # a note may follow it
                 result = "Error: wait timed out"
             if result.startswith("Error:"):
@@ -175,17 +182,24 @@ class BrowserRunStepsTool(Tool):
                 if message.startswith(_GUARD_REFUSALS):
                     return _guard_result(identifier, says, message)
                 return await _miss(thread_id, identifier, says, expected, domains)
-            saw, allowed, refusal = await _saw(thread_id, expected, domains)
-            if refusal:
-                done.append(identifier)
-                if index + 1 == len(sequence):
-                    return _result(ok=True, steps=done, message=refusal)
-                next_step = sequence[index + 1]
-                return _guard_result(next_step["id"], next_step["says"], refusal)
-            if not allowed:
-                return _stopped(step=identifier, says=says, saw=saw)
             done.append(identifier)
-        return _result(ok=True, steps=done)
+            following = sequence[len(done)] if len(done) < len(sequence) else {}
+            saw, allowed, refusal = await _saw(thread_id, following.get("selector", "action"), domains)
+            if refusal:
+                if not following:
+                    return _result(ok=True, steps=done, message=refusal)
+                return _guard_result(following["id"], following["says"], refusal)
+            if not allowed:
+                return _stopped(steps=done, **_named(sequence, done), saw=saw)
+    except BrowserOwnerError as exc:
+        unsure = {"may_have_run": True} if sent else {}
+        return _stopped(error=exc.text.removeprefix("Error: "), steps=done, **_named(sequence, done), **unsure)
+    return _result(ok=True, steps=done)
+
+
+def _named(sequence: list[dict[str, Any]], done: list[str]) -> dict[str, str]:
+    """The step to go on from, or nothing when every step ran."""
+    return {"step": sequence[len(done)]["id"], "says": sequence[len(done)]["says"]} if len(done) < len(sequence) else {}
 
 
 def _command(step: dict[str, Any]) -> list[str]:

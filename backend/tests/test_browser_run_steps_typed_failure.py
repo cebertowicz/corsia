@@ -4,7 +4,7 @@ Its results are JSON, so the prefix rule read every stop as done (corsia#4149): 
 error, a step it couldn't finish (``step``, ``says``, ``saw``), a sign-in page the agent
 can fill with a saved login and a step the person declined now report failed themselves.
 A run that finished, and a step handed to the person to complete and resume at
-``start_at``, still read done. The JSON is unchanged.
+``start_at``, still read done.
 """
 
 from __future__ import annotations
@@ -131,13 +131,15 @@ async def test_a_step_the_person_declined_is_failed(tool, monkeypatch, responses
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("responses", [
-    ["Error: missing", "Console", "https://console.cloud.google.com/projectcreate"],  # the step itself failed
-    ["ok", "Elsewhere", "https://evil.example.test/path"],  # it ran, then the page was off the allowed site
+@pytest.mark.parametrize("responses, keys", [
+    # the step itself failed
+    (["Error: missing", "Console", "https://console.cloud.google.com/projectcreate"], {"ok", "step", "says", "saw"}),
+    # it ran, then the page was off the allowed site
+    (["ok", "Elsewhere", "https://evil.example.test/path"], {"ok", "steps", "step", "says", "saw"}),
 ])
-async def test_a_step_it_could_not_finish_is_failed(tool, monkeypatch, responses):  # noqa: F811
+async def test_a_step_it_could_not_finish_is_failed(tool, monkeypatch, responses, keys):  # noqa: F811
     result = await _run(tool, monkeypatch, responses)
-    assert set(json.loads(result)) == {"ok", "step", "says", "saw"}
+    assert set(json.loads(result)) == keys
     _failed(result)
 
 
@@ -164,7 +166,8 @@ async def test_errors_are_failed(tool, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", closed)
     owner = await tool.execute("google-setup/console-project", _thread_id="thread")
-    assert json.loads(owner) == {"ok": False, "error": "the browser is no longer open"}
+    assert json.loads(owner) == {"ok": False, "error": "the browser is no longer open", "steps": [], "step": "project-page",
+                                 "says": "Open Google Cloud's project page.", "may_have_run": True}
     _failed(owner)
 
 
