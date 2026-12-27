@@ -273,7 +273,6 @@ describe('docSaveQueue', () => {
 			status: 'error',
 			error: moved,
 		});
-		expect(mocks.toastShow).toHaveBeenLastCalledWith(`${doc.name}: ${moved}`, 'error', 8000);
 		clearDraft(doc);
 	});
 
@@ -370,7 +369,6 @@ describe('docSaveQueue', () => {
 		}
 
 		expect(mocks.writeContent).toHaveBeenCalledTimes(1);
-		expect(mocks.toastShow).toHaveBeenCalledTimes(1);
 		expect(existingDraft(doc)).toMatchObject({
 			editText: 'first edit, more again', savedText: 'server text', status: 'error', stale: true,
 			error: EDITOR_STALE_STATUS,

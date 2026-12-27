@@ -91,14 +91,14 @@ describe('a visit from Activity to a chat’s tabs', () => {
 			await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md', '/docs/next.md']));
 		});
 
-		it('the tab shows, in front, once the save fails', async () => {
+		it('the tab shows once the save fails, and the chat’s own file stays in front', async () => {
 			const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 			endActivityVisit();
 			expect(shown()).toEqual(['/docs/mine.md']);
 			await vi.waitFor(() => expect(writeContent).toHaveBeenCalled());
 			settle.reject(new Error('Failed to fetch'));
 			await vi.waitFor(() => expect(shown()).toEqual(['/docs/mine.md', '/docs/item.md']));
-			expect(front()?.path).toBe('/docs/item.md');
+			expect(front()?.path).toBe('/docs/mine.md');
 			logged.mockRestore();
 		});
 
@@ -124,7 +124,7 @@ describe('a visit from Activity to a chat’s tabs', () => {
 		await flushDraft(target);
 		patchDraft(instanceId, { failure: { ...existingDraft(target)!.failure!, read: true } });
 		endActivityVisit();
-		await vi.waitFor(() => expect(front()?.instanceId).toBe(instanceId));
+		await vi.waitFor(() => expect(shown()).toEqual(['/docs/mine.md', '/docs/item.md']));
 		expect(existingDraft(target)).toMatchObject({ editText: 'typed text', failure: { code: 'no_such_file', read: true } });
 		clearDraft(target);
 		logged.mockRestore();

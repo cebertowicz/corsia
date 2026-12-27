@@ -78,10 +78,21 @@ export function openedByAgent(
 	return { ...kept, visit: { ...kept.visit, activeTabId: instanceId, visible: true, activeSurface } };
 }
 
-/** A visit's tab whose save failed: it stays, in front in its chat, so the unsaved text and its error are found there. */
+/**
+ * A visit's tab whose save failed: it stays in its chat, beside the tab in front. The save can fail long after the person
+ * moved on, so it never takes the view or the cursor from what they are doing; the status strip leads them to it.
+ */
 export function keepUnsavedTab(ws: ThreadArtifactWorkspace, instanceId: string): ThreadArtifactWorkspace {
 	const kept = keptByChat(ws, instanceId);
-	const front = { activeTabId: instanceId, visible: true };
+	return kept.visit
+		? { ...kept, visit: { ...kept.visit, activeTabId: kept.visit.activeTabId ?? instanceId } }
+		: { ...kept, activeTabId: kept.activeTabId ?? instanceId };
+}
+
+/** The person asked to see this tab in its chat: that is the view the chat shows, once the visit under way ends. */
+export function frontInChat(ws: ThreadArtifactWorkspace, instanceId: string): ThreadArtifactWorkspace {
+	const front = { activeTabId: instanceId, visible: true, activeSurface: 'artifact' as const };
+	const kept = keptByChat(ws, instanceId);
 	return kept.visit ? { ...kept, visit: { ...kept.visit, ...front } } : { ...kept, ...front };
 }
 
