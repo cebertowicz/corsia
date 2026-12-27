@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from unittest.mock import AsyncMock
 
 import pytest
@@ -169,6 +170,30 @@ async def test_a_call_that_stops_writing_is_cut_at_the_next_question(call):
     from llm.stream_idle import STALLED_ERROR_KIND
 
     omlx = _Omlx(lambda asked: _writing(0.0 if asked == 1 else IDLE_S))
+    response = await call(omlx)
+    assert response.error_kind == STALLED_ERROR_KIND
+    assert omlx.asked == 2
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_fails_is_no_sign_of_writing(call, said, monkeypatch):
+    """CORSIA's own failure to ask ends the call as a stall, never as that failure."""
+    from llm.providers import omlx_endpoints
+    from llm.stream_idle import STALLED_ERROR_KIND
+
+    monkeypatch.setattr(
+        omlx_endpoints, "_admin_key", AsyncMock(side_effect=sqlite3.OperationalError("database is locked")))
+    omlx = _Omlx(_writing(0.0))
+    response = await call(omlx)
+    assert (response.finish_reason, response.error_kind) == ("error", STALLED_ERROR_KIND)
+    assert any("no answer (OperationalError" in line for line in said)
+
+
+@pytest.mark.asyncio
+async def test_an_age_below_zero_earns_no_more_than_one_bound(call):
+    from llm.stream_idle import STALLED_ERROR_KIND
+
+    omlx = _Omlx(lambda asked: _writing(-SILENT_S * 10 if asked == 1 else IDLE_S))
     response = await call(omlx)
     assert response.error_kind == STALLED_ERROR_KIND
     assert omlx.asked == 2

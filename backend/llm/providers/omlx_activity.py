@@ -10,10 +10,9 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
-import httpx
 from loguru import logger
 
-from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+from llm.providers.omlx_endpoints import admin_request
 
 _REQUEST_ID_HEADER = "x-omlx-request-id"
 
@@ -51,9 +50,10 @@ async def _read_age(server_id: str, request_id: str) -> tuple[float | None, str]
                 age = row.get("last_activity_age_seconds") if state == "generating" else None
                 if age is None:
                     return None, state
-                return float(age), f"last token {age:.0f} s ago, {row.get('generated_tokens')} written"
+                age = max(0.0, float(age))  # below zero would earn the call more than one bound
+                return age, f"last token {age:.0f} s ago, {row.get('generated_tokens')} written"
         return None, "not listed"
-    except (OmlxAdminError, httpx.HTTPError) as error:
-        return None, f"no answer ({type(error).__name__}: {error})"
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         return None, f"an answer CORSIA can't read ({type(error).__name__})"
+    except Exception as error:  # noqa: BLE001 - whatever stopped the question, the call ends as a stall; the caller logs it
+        return None, f"no answer ({type(error).__name__}: {error})"
