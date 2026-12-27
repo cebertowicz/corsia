@@ -1,5 +1,6 @@
 """A place taken before a comment was moved never replaces the move, whichever of the two arrives first."""
 import asyncio
+import threading
 
 import pytest
 
@@ -7,10 +8,12 @@ from doceditor import comment_state_updates, comments, live_comments, live_publi
 from doceditor.live_lane import Operation
 from doceditor.live_publication_record import Publication, WriteActor
 from doceditor.live_runtime import LiveDocuments
-from doceditor.live_store import LiveStore
+from doceditor.live_store import LiveStore, StoreRefused
 from infra import app_loop
 from infra.database import get_db, write_transaction
+from tests.test_document_live_damaged_fallback import _corrupt_page
 from tests.test_document_live_file_tools import opened
+from tests.test_document_live_lane import insert
 from tests.test_document_live_suggestions import typing
 from tests.test_live_comment_anchor_move import commented, listed, move, place
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope
@@ -118,6 +121,45 @@ async def test_a_save_captured_before_the_move_is_followed_leaves_it_and_the_nex
     await page.save()
     await page.tell_comments()
     assert page.stored() == ("eco", 14, 17)
+
+
+class MovedWhileCopied(dict):
+    """Ranges whose first copy lets a waiting move arrive as soon as the loop is free: during a copy on another thread."""
+
+    def __init__(self, ranges, arriving):
+        super().__init__(ranges)
+        self.arriving, self.loop, self.on_loop = arriving, asyncio.get_running_loop(), threading.get_ident()
+
+    def __iter__(self):  # makes dict(self) read each range through __getitem__
+        return iter(list(super().keys()))
+
+    def keys(self):
+        return list(super().keys())
+
+    def __getitem__(self, identifier):
+        span = super().__getitem__(identifier)
+        if self.arriving:
+            followed = asyncio.run_coroutine_threadsafe(self.arriving.pop(), self.loop)
+            if threading.get_ident() != self.on_loop:
+                followed.result(5)
+        return span
+
+
+@pytest.mark.asyncio
+async def test_the_one_save_of_a_damaged_store_does_not_undo_a_move_that_arrives_during_it(page, held_back):
+    live = page.entry.live
+    live.viewer_actor = lambda: WriteActor(page.scope["owner"], "project-alpha")
+    await move(page.scope, "eco", 5, 8)
+    insert(live, "received", "RECEIVED ")
+    _corrupt_page("live")(live.store.path)
+    live.ranges = MovedWhileCopied(live.ranges, held_back)
+    with pytest.raises(StoreRefused):
+        await live.commit_received()
+    await asyncio.sleep(0)
+    await page.entry.lane._worker
+    assert live.path.read_text() == live.text and live.text.startswith("RECEIVED ")
+    assert not held_back and live.moves == {"moved": 1}  # the move did arrive
+    assert page.stored() == ("eco", 5, 8)
 
 
 @pytest.mark.asyncio

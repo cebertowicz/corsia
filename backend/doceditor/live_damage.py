@@ -89,9 +89,12 @@ class DamageSave:
         if actor is None:
             self._refused("no_viewer")
             return
+        # Taken here with the text, before anything yields: a move followed later must not count as shown.
+        ranges, moves = dict(live.ranges), dict(live.moves)
         try:
             await self.entry.lane.validate_actor(text, actor)
-            publication = await asyncio.to_thread(self._publication, actor, text, prior_text, prior_hash)
+            publication = replace(await asyncio.to_thread(self._publication, actor, text, prior_text, prior_hash),
+                                  ranges=ranges, moves=moves)
             await self.entry.lane.write(text, prior_hash, Operation("replace", content=text, actor=actor))
         except FileChangedOutside:
             self._refused("file_changed_outside")
@@ -113,7 +116,7 @@ class DamageSave:
         if publication is None:
             publication = Publication(actor.thread_id, actor.origin, actor.description, prior.state,
                                       Publication.decision_for(path, None))
-        return replace(publication, ranges=dict(self.entry.live.ranges), moves=dict(self.entry.live.moves))
+        return publication
 
     @staticmethod
     def _register(publication: Publication, text: str, result_hash: str) -> None:
