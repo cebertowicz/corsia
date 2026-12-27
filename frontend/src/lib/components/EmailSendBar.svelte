@@ -11,8 +11,8 @@
 		readOnly?: boolean; connected?: boolean; blocker?: string | null; ended?: boolean;
 		/** Saves every pending edit; false when the save failed. Send waits on it, so the text it carries is the saved text. */
 		flush?: () => Promise<boolean>;
-		/** The draft's state as the server holds it, or null when it can't be read. */
-		readState?: () => Promise<EmailDraftState | null>;
+		/** A draft's state as the server holds it, or null when it can't be read. */
+		readState?: (artifactId: string) => Promise<EmailDraftState | null>;
 		onReread?: () => void; onRefused?: (reason: ConversationFailure) => void;
 	} = $props();
 	const onSettled = getContext<(() => void) | undefined>(EMAIL_DRAFT_SETTLED);
@@ -43,35 +43,41 @@
 	const canSend = $derived(connected && !blocker && !readOnly);
 	// From the click on, the text on screen is what is being sent: no edit may follow it.
 	$effect(() => { ended = step === 'sending' || step === 'sent' || step === 'declined' || step === 'unconfirmed'; });
-	onDestroy(() => { ended = false; });
+	// Opening another document replaces this bar, but an action it started runs on, and by then the props hold the next
+	// draft's values. So an action takes what it was pressed on at the click, and reads no prop after a wait.
+	type Pressed = { artifactId: string; draftId: string | null };
+	let onScreen = true;
+	onDestroy(() => { ended = false; onScreen = false; });
 
 	// A reconstructed bar must receive the state the server just confirmed.
-	function rememberState(state: EmailDraftState) {
+	function rememberState(state: EmailDraftState, on: Pressed) {
 		emailDraftHeaders.update((all) => {
-			const draft = all[artifactId];
-			return draft && (!draftId || draft.id === draftId) ? { ...all, [artifactId]: { ...draft, state } } : all;
+			const draft = all[on.artifactId];
+			return draft && (!on.draftId || draft.id === on.draftId) ? { ...all, [on.artifactId]: { ...draft, state } } : all;
 		});
 	}
 	type Action = 'send' | 'discard';
-	function apply(result: DraftActionResult, action: Action) {
+	function apply(result: DraftActionResult, action: Action, on: Pressed) {
 		switch (result.state) {
 			case 'sent':
-				rememberState('sent');
+				rememberState('sent', on);
 				notDeliveredTo = result.not_delivered_to ?? []; step = 'sent';
 				if (!notDeliveredTo.length) onSettled?.();
 				break;
-			case 'discarded': rememberState('discarded'); step = 'declined'; onSettled?.(); break;
-			case 'sending': rememberState('sending'); step = 'unconfirmed'; break;
-			case 'unconfirmed': step = 'unconfirmed'; break;
+			case 'discarded': rememberState('discarded', on); step = 'declined'; onSettled?.(); break;
+			// The server keeps a send it couldn't confirm as sending.
+			case 'sending': case 'unconfirmed': rememberState('sending', on); step = 'unconfirmed'; break;
 			case 'failed': step = 'failed'; break;
 			case 'changed': case 'newer':
 				message = result.message; step = 'draft';
 				// Either refusal re-reads the view: a newer email, or attachments an agent's save changed, show before the next click.
-				onReread();
+				if (onScreen) onReread();
 				break;
 			case 'signin': case 'missing':
-				step = 'draft'; onRefused(result.state); break;
-			case 'unknown': return settleFromServer(action);
+				step = 'draft';
+				if (onScreen) onRefused(result.state);
+				break;
+			case 'unknown': return settleFromServer(action, on);
 		}
 	}
 	/**
@@ -79,9 +85,9 @@
 	 * what happened. After Send now, open means no send holds it, so it didn't leave; sending means it may have.
 	 * After Don't send, an open draft goes back to the draft, never to a send failure whose Retry would send it.
 	 */
-	async function settleFromServer(action: Action) {
-		const state = await readState().catch(() => null);
-		if (state) rememberState(state);
+	async function settleFromServer(action: Action, on: Pressed) {
+		const state = await readState(on.artifactId).catch(() => null);
+		if (state) rememberState(state, on);
 		if (action === 'discard' && (state === null || state === 'open')) {
 			step = 'draft';
 			message = state === null ? 'Couldn’t confirm Don’t send went through. Press it again if you still don’t want to send it.' : 'Don’t send didn’t go through. The draft is still open.';
@@ -91,16 +97,18 @@
 	}
 	async function startSend() {
 		if (!canSend || (step !== 'draft' && step !== 'failed')) return;
+		const on = { artifactId, draftId }, shown = text(), version = targetVersion, read = readAt;
 		step = 'sending'; message = '';
 		if (!await flush().catch(() => false)) {
 			step = 'draft'; message = 'Couldn’t save your last edit, so nothing was sent. Press Send now again.'; return;
 		}
-		try { await apply(await sendEmailDraft(artifactId, text(), targetVersion, readAt), 'send'); } catch { await settleFromServer('send'); }
+		try { await apply(await sendEmailDraft(on.artifactId, shown, version, read), 'send', on); } catch { await settleFromServer('send', on); }
 	}
 	async function decline() {
 		if (step !== 'confirm' || declining || !connected || readOnly) return;
+		const on = { artifactId, draftId };
 		declining = true; message = '';
-		try { await apply(await discardEmailDraft(artifactId), 'discard'); } catch { await settleFromServer('discard'); } finally { declining = false; }
+		try { await apply(await discardEmailDraft(on.artifactId), 'discard', on); } catch { await settleFromServer('discard', on); } finally { declining = false; }
 	}
 </script>
 
