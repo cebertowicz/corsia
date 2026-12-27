@@ -480,7 +480,7 @@ async def test_a_tempfile_error_settles_the_job_failed(monkeypatch):
         raise OSError("no space left")
 
     monkeypatch.setattr(cli_install.urllib.request, "urlopen", lambda *_a, **_k: _Response(b"#!/bin/sh\n"))
-    monkeypatch.setattr(cli_install, "write_private_file", broken)
+    monkeypatch.setattr(cli_install, "private_mkstemp", broken)
     _person_copy_updatable(monkeypatch)
     monkeypatch.setattr(cli_install, "recheck_sources_once", lambda: asyncio.sleep(0))
     monkeypatch.setattr(cli_install, "schedule_models_changed", lambda: None)
@@ -531,8 +531,10 @@ def test_installer_env_passes_only_the_minimal_variables(monkeypatch):
     monkeypatch.setenv("CORSIA_API_TOKEN", "secret-value")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-value")
+    monkeypatch.setattr(cli_install, "curl_settings", lambda: {"SSL_CERT_FILE": "/list.pem"})
     env = cli_install._installer_env()
-    assert set(env) == {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "PATH", "CODEX_NON_INTERACTIVE"}
+    assert set(env) == {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "PATH",
+                        "CODEX_NON_INTERACTIVE", "SSL_CERT_FILE"}
     assert env["PATH"] == cli_install.service_path() and env["CODEX_NON_INTERACTIVE"] == "1"
     assert "secret-value" not in env.values()
 
@@ -542,6 +544,7 @@ def test_installer_env_omits_unset_variables(monkeypatch):
 
     for name in ("USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli_install, "curl_settings", dict)
     assert set(cli_install._installer_env()) <= {"HOME", "SHELL", "PATH", "CODEX_NON_INTERACTIVE"}
 
 

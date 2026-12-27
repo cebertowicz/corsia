@@ -45,30 +45,6 @@ def test_installer_script_is_staged_in_a_private_state_directory(state_root, mon
     assert subprocess.run(["bash", str(path)], check=False).returncode == 0
 
 
-def test_a_private_file_that_cannot_be_written_whole_is_removed(state_root, monkeypatch) -> None:
-    from tools import private_runtime_files as files
-
-    class FullDisk:
-        def __init__(self, descriptor: int, _mode: str) -> None:
-            self.descriptor = descriptor
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc) -> None:
-            os.close(self.descriptor)
-
-        def write(self, _data: bytes) -> None:
-            raise OSError("no space left")
-
-    monkeypatch.setattr(files.os, "fdopen", FullDisk)
-    with pytest.raises(OSError, match="no space left"):
-        files.write_private_file(files.CLI_INSTALLER_DIR, b"data", prefix="corsia-cli-install-", suffix=".pem")
-    monkeypatch.undo()
-
-    assert list((state_root / "runtime" / "cli-installers").iterdir()) == []
-
-
 def test_browser_screenshot_stages_in_a_private_state_directory(state_root, tmp_path) -> None:
     from tools import browser
 
