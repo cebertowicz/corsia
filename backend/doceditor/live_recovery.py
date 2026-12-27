@@ -11,10 +11,10 @@ from doceditor.live_text import apply_text_async, clone
 
 async def recover(lane) -> None:
     live = lane.live
-    from doceditor.document_file_write import stage_path
     from tools.filesystem_effects import unlink_bound_file
 
-    await asyncio.to_thread(unlink_bound_file, stage_path(live.path), missing_ok=True)
+    stage = live.path.with_name(f".corsia-live-{live.path.name}.stage")
+    await asyncio.to_thread(unlink_bound_file, stage, missing_ok=True)
     pending = await asyncio.to_thread(live.store.pending)
     if pending is None:
         return

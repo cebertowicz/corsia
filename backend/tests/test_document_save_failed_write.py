@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import logging
 import os
 from pathlib import Path
 import stat
@@ -13,8 +14,9 @@ import uuid
 import pytest
 
 from auth_fixtures import OWNER_TOKEN
-from doceditor.document_save_errors import CREATE_FAILED_MESSAGE, WRITE_FAILED_MESSAGE
-from registry import service
+from doceditor.document_file_write import write_plain
+from doceditor.document_save_errors import CREATE_FAILED_MESSAGE, WRITE_FAILED_MESSAGE, DocumentSaveError
+from registry import durable_write_preconditions, service
 
 _AUTH = "?" + urlencode({"token": OWNER_TOKEN})
 BASE = "# Plan\n\nThe budget is due Friday.\n"
@@ -189,6 +191,42 @@ def test_a_document_with_the_longest_name_saves(integration_client, documents, e
     assert saved.status_code == 200, saved.text
     assert path.read_text(encoding="utf-8") == "# Short\n"
     assert [entry.name for entry in folder.iterdir()] == [path.name]
+
+
+def test_two_overlapping_saves_both_land_whole(tmp_path, monkeypatch):
+    """Guidance saves can overlap, so one must not remove or publish the other's waiting text."""
+    path = tmp_path / "plan.md"
+    path.write_text(BASE, encoding="utf-8")
+    replace = durable_write_preconditions.replace_if_expected
+    seen = []
+
+    def second_save_first(stage, target, prior_sha256):
+        if not seen:
+            seen.append(stage)
+            write_plain(path, "# Second\n", create=False)
+            seen.append(path.read_text(encoding="utf-8"))
+        replace(stage, target, prior_sha256)
+
+    monkeypatch.setattr(durable_write_preconditions, "replace_if_expected", second_save_first)
+
+    write_plain(path, "# First\n", create=False)
+
+    assert seen[1] == "# Second\n"
+    assert path.read_text(encoding="utf-8") == "# First\n"
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
+
+
+def test_a_refused_write_logs_the_document_and_the_cause(tmp_path, caplog):
+    path = tmp_path / "plan.md"
+    path.write_text(BASE, encoding="utf-8")
+    path.chmod(0o444)
+
+    with pytest.raises(DocumentSaveError), caplog.at_level(logging.WARNING, "doceditor.document_file_write"):
+        write_plain(path, TYPED, create=False)
+
+    [record] = [r for r in caplog.records if r.name == "doceditor.document_file_write"]
+    assert str(path) in record.getMessage()
+    assert record.exc_info
 
 
 def test_a_read_only_file_is_refused_and_not_replaced(integration_client, documents):

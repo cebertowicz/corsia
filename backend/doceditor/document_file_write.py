@@ -4,34 +4,30 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import hashlib
 import logging
 import os
 from pathlib import Path
+from uuid import uuid4
 
 from doceditor.document_save_errors import CREATE_FAILED_MESSAGE, WRITE_FAILED_MESSAGE, DocumentSaveError
 
 _log = logging.getLogger(__name__)
 
 
-def stage_path(path: Path) -> Path:
-    """Where a replacement's bytes wait beside the document; a name too long to extend is hashed."""
-    name = path.name if len(os.fsencode(path.name)) <= 200 else hashlib.sha256(os.fsencode(path.name)).hexdigest()
-    return path.with_name(f".corsia-live-{name}.stage")
-
-
-def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None) -> None:
+def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None, *, leaf: str | None = None) -> None:
     """Replace a document's text whole, with no application-DB transaction: a failure leaves the file as it was.
 
-    Validation and registration stay with the document save owner. The stage
-    name is deterministic so recovery can remove it after a killed process.
+    Validation and registration stay with the document save owner. The live lane's stage
+    name is deterministic so recovery can remove it after a killed process; that is safe because
+    the lane writes one text at a time. A caller whose saves can overlap passes its own ``leaf``.
     With ``prior_sha256``, the file is compared with it immediately before the
     rename, in this same synchronous call. A writer can still race the check and rename.
     Without it, a missing file is created with the umask's default permissions.
     """
     from tools.filesystem_effects import stage_bound_bytes, unlink_bound_file
 
-    stage = stage_path(path)
+    leaf = leaf or f".corsia-live-{path.name}.stage"
+    stage = path.with_name(leaf)
     unlink_bound_file(stage, missing_ok=True)
     try:
         from registry.durable_write_preconditions import checked_file_mode, replace_if_expected
@@ -42,7 +38,7 @@ def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None) -
             if prior_sha256 is not None:
                 raise
             mode = None
-        stage_bound_bytes(path, text.encode("utf-8"), leaf=stage.name, mode=mode)
+        stage_bound_bytes(path, text.encode("utf-8"), leaf=leaf, mode=mode)
         replace_if_expected(stage, path, prior_sha256)
     finally:
         unlink_bound_file(stage, missing_ok=True)
@@ -64,12 +60,12 @@ def write_plain(path: Path, text: str, *, create: bool) -> None:
                 fd = parent.open_file(os.O_WRONLY)
             in_place = fd >= 0 and os.fstat(fd).st_nlink > 1
             if not in_place:
-                write_atomic_plain(path, text)
+                write_atomic_plain(path, text, leaf=f".corsia-write-{uuid4().hex}.stage")
         except OSError as exc:
             # Only the system's own refusal has an errno; an unsafe path's FilesystemBindingError has none.
             in_place = fd >= 0 and exc.errno in (errno.EACCES, errno.EPERM)
             if not in_place:
-                _log.warning("document write failed: %s", exc.strerror or type(exc).__name__)
+                _log.warning("document write failed: %s", path, exc_info=True)
                 message = CREATE_FAILED_MESSAGE if create else WRITE_FAILED_MESSAGE
                 raise DocumentSaveError("save_failed", message) from exc
         if in_place:
