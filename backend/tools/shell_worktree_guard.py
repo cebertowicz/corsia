@@ -10,12 +10,12 @@ from tools.git_branch_options import changes_branch, only_reads_branch
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance
 from tools.shell_argv import command_tokens, direct_argv
 from tools.sandbox_config import (
-    get_allowed_dirs_rw, list_registered_repo_policies, registered_repo_for_path,
-    repo_worktree_root,
+    get_allowed_dirs_rw, list_registered_repo_policies, policy_has_verified_worktree,
+    registered_repo_for_path, repo_worktree_root,
 )
 from tools.git_command_shape import (
     _WORKTREE_DIRECT_ERROR, _WORKTREE_MUTATION_ACTIONS, _WORKTREE_PATH_ACTIONS, _direct_git_command,
-    _is_allowed_base_fetch, _is_within_path, _registered_repo_for_path,
+    _is_allowed_base_fetch, _is_within_path, _registered_repo_for_path, _resolve_literal_path,
     _worktree_add_creates_branch, _worktree_add_creates_tracked_branch, _worktree_path_args,
 )
 
@@ -289,14 +289,37 @@ def _segment_is_base_grantable_git(segment: str, cwd: str) -> bool:
     )
 
 
+def _folder_after(segment: str, folder: Path) -> Path | None:
+    """Return the folder the next segment runs in; None after a ``cd`` that can't be read."""
+    argv = direct_argv(segment)
+    if not argv or argv[0] != "cd":
+        return folder
+    return _resolve_literal_path(argv[1], folder) if len(argv) == 2 else None
+
+
+def _git_open_from_elsewhere(segment: str, folder: Path, start: Path) -> bool:
+    """Whether a live worktree already lets this Git run for a shell started outside the base.
+
+    What was refused was then another part of the command, so the chained-Git
+    line would name the wrong cause.
+    """
+    direct = _direct_git_command(segment, str(folder))
+    policy = _registered_repo_for_path(direct[0]) if direct is not None else None
+    if policy is None:
+        return False
+    repo = policy.path.resolve(strict=False)
+    started_in_base = _is_within_path(start, repo) and repo_worktree_root(start, repo) is None
+    return not started_in_base and policy_has_verified_worktree(policy, repo)
+
+
 def chained_base_git_denial_guidance(command: str, cwd: str) -> str | None:
     """Teach the one-literal-command rule for chained Git on a protected base.
 
     Verified-worktree inventory grants ordinary Git independently of cwd, so
     this residual guidance is scoped to the base checkout: a composed command
-    (never a single literal Git
-    invocation) whose working directory is a protected or branch-pinned base
-    checkout, and that contains at least one Git operation the base checkout
+    (never a single literal Git invocation) with at least one Git operation
+    that runs in a protected or branch-pinned base checkout, reached from the
+    working directory, a ``cd`` or ``git -C``, and that the base checkout
     grants on its own (``fetch`` / ``pull --ff-only`` / ``worktree add``). For
     those, unchaining resolves the denial, so the teaching is accurate. It is
     advisory recovery text appended only after Safehouse has already denied the
@@ -304,17 +327,14 @@ def chained_base_git_denial_guidance(command: str, cwd: str) -> str | None:
     """
     if _direct_git_command(command, cwd) is not None:
         return None
-    location = Path(cwd).expanduser().resolve(strict=False)
-    policy = _registered_repo_for_path(location)
-    if policy is None or not (
-        policy.branch_pinned or policy.protect_base_checkout
-    ):
-        return None
-    if repo_worktree_root(location, policy.path) is not None:
-        return None
-    if any(
-        _segment_is_base_grantable_git(segment, cwd)
-        for segment in _split_top_level_segments(command)
-    ):
-        return _CHAINED_BASE_GIT_GUIDANCE
+    folder = start = Path(cwd).expanduser().resolve(strict=False)
+    for segment in _split_top_level_segments(command):
+        if _segment_is_base_grantable_git(segment, str(folder)):
+            if _git_open_from_elsewhere(segment, folder, start):
+                return None
+            return _CHAINED_BASE_GIT_GUIDANCE
+        after = _folder_after(segment, folder)
+        if after is None:
+            return None
+        folder = after
     return None

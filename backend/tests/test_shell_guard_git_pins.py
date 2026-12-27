@@ -609,6 +609,82 @@ def test_chained_git_from_inside_a_linked_worktree_gets_no_guidance(
     )
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {repo} && git fetch origin",
+        "cd {repo}; git fetch origin",
+        "cd {repo}/.. && cd app && git fetch origin",
+        "cd {repo} && git pull --ff-only",
+        "git -C {repo} fetch origin && git status",
+    ],
+)
+def test_chained_git_that_reaches_the_base_from_another_folder_gets_guidance(
+    command, monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    assert (
+        shell_worktree_guard.chained_base_git_denial_guidance(
+            command.format(repo=repo), str(elsewhere)
+        )
+        == shell_worktree_guard._CHAINED_BASE_GIT_GUIDANCE
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {elsewhere} && git fetch origin",
+        "cd {worktree} && git fetch origin",
+        "cd $REPO && git fetch origin",
+        "cd - && git fetch origin",
+        "cd && git fetch origin",
+        "cd {repo} && git commit -m x",
+    ],
+)
+@pytest.mark.parametrize("start", ["base", "elsewhere"])
+def test_chained_git_that_leaves_the_base_or_is_not_granted_there_gets_no_guidance(
+    command, start, monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path)
+    # A live worktree alone silences the line from elsewhere, so only its own row has one.
+    worktree = _linked_worktree(repo) if "{worktree}" in command else None
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    assert (
+        shell_worktree_guard.chained_base_git_denial_guidance(
+            command.format(repo=repo, worktree=worktree, elsewhere=elsewhere),
+            str({"base": repo, "elsewhere": elsewhere}[start]),
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd {repo} && git fetch origin", "git -C {repo} fetch origin && touch /etc/x"],
+)
+def test_chained_git_a_live_worktree_already_allows_gets_no_guidance_from_elsewhere(
+    command, monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path)
+    worktree = _linked_worktree(repo)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    for start in (elsewhere, worktree):
+        assert (
+            shell_worktree_guard.chained_base_git_denial_guidance(
+                command.format(repo=repo), str(start)
+            )
+            is None
+        )
+
+
 def test_chained_segment_aimed_into_a_linked_worktree_gets_no_guidance(
     monkeypatch, tmp_path
 ):
