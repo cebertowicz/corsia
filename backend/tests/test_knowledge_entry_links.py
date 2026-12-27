@@ -263,8 +263,10 @@ def test_a_link_put_there_after_a_check_is_not_read_through(  # noqa: F811
         assert [hit["title"] for hit in found] == ["Own entry"]
 
 
-@pytest.mark.parametrize("text", ["Nothing here.", f"Our {WORD} is closed."], ids=["no_match", "other_match"])
-def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, text):  # noqa: F811
+@pytest.mark.parametrize(("text", "shown"), [
+    ("Nothing here.", {}), (f"Our {WORD} is closed.", {"Before": f"Our {WORD} is closed."}),
+], ids=["no_match", "other_match"])
+def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, text, shown):  # noqa: F811
     """A link that is there only while ripgrep reads shows nothing of what it led to."""
     away = _away(folders, "other_project")
     entry = kb / "facts" / "linked.md"
@@ -285,7 +287,8 @@ def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, tex
             entry.with_suffix(".kept").rename(entry)
 
     monkeypatch.setattr(knowledge_base.subprocess, "run", linked_meanwhile)
-    assert [hit["title"] for hit in knowledge_base.search_entries(WORD, thread_id=ALPHA_AGENT)] == ["Own entry"]
+    found = knowledge_base.search_entries(WORD, thread_id=ALPHA_AGENT)
+    assert {hit["title"]: hit["snippet"] for hit in found} == {"Own entry": f"Our {WORD} note.", **shown}
 
 
 async def test_an_entry_left_out_does_not_use_up_the_limit(folders, kb, searcher):  # noqa: F811

@@ -6,6 +6,7 @@ from dataclasses import replace
 import logging
 from typing import Any
 
+from doceditor.comment_visibility import COMMENT_READER_TOOLS
 from host_access.credential_sanitizer import sanitize_credential_text
 from tools.result_sanitizer import sanitize_result
 from infra.tool_result_errors import carry_failure, is_error_result
@@ -209,7 +210,7 @@ class ToolRegistry(ToolStore):
         if review_request_id is not None:
             execution_params["_review_request_id"] = review_request_id
         # A comment side run names its model too, with no review request.
-        if name == 'doc_comments_list' and (review_request_id is not None or reader_model is not None):
+        if name in COMMENT_READER_TOOLS and (review_request_id is not None or reader_model is not None):
             execution_params['_reader_model'] = reader_model
         return execution_params
 
