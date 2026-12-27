@@ -168,7 +168,8 @@ class BrowserRunStepsTool(Tool):
                     time.monotonic() >= deadline):
                     break
                 await asyncio.sleep(_RETRY_PAUSE_S)
-            if result.startswith(browser_cli.WAIT_TIMED_OUT):  # a note may follow it
+            # A note may follow the sentence. Another step's answer can start with the page's own title.
+            if step["action"] == "wait_for" and result.startswith(browser_cli.WAIT_TIMED_OUT):
                 result = "Error: wait timed out"
             if result.startswith("Error:"):
                 message = result.removeprefix("Error: ")

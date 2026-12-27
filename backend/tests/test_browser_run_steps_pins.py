@@ -234,3 +234,23 @@ async def test_a_selector_wait_that_times_out_is_tried_again_before_its_deadline
 
 async def _no_sleep(_seconds):
     return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("note", ["", "\n" + browser_control.STEP_NOT_RECORDED], ids=["alone", "with-a-note"])
+async def test_a_wait_in_milliseconds_that_times_out_stops_the_run(monkeypatch, note):
+    page = Page(monkeypatch, _file(WAIT_MS, CLICK), waits=[browser_cli.WAIT_TIMED_OUT + note])
+    result = await _execute()
+    assert result["ok"] is False and result["step"] == "pause"
+    assert page.commands() == [["wait", "500"]]
+
+
+@pytest.mark.asyncio
+async def test_a_page_titled_like_a_timed_out_wait_does_not_stop_the_goto_that_opened_it(monkeypatch):
+    Page(monkeypatch, _file(GOTO), title=browser_cli.WAIT_TIMED_OUT)
+
+    async def opened(args, **_kwargs):
+        return f"{browser_cli.WAIT_TIMED_OUT}\n{HOME}"
+
+    monkeypatch.setattr(browser_run_steps, "_call", opened)
+    assert await _execute() == {"ok": True, "steps": ["go"]}
