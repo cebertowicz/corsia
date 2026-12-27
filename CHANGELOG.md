@@ -17,15 +17,16 @@ Released 2026-12-27.
 ### Highlights
 
 - Security: two faults in the tools agents use to search and save knowledge are fixed. Both are in every earlier release, so update.
-- A chat no longer stays stuck as working when its agent stops during a slow save, or stops getting answers after a slow check of your Claude models.
-- A slow disk freezes the app in fewer places, such as when an agent starts a program.
-- In the shared browser on a Mac, web pages that leave part of their work to background scripts no longer wait forever.
+- A chat no longer stays stuck as working when its agent stops while CORSIA is slow to save.
+- A slow disk freezes the app in fewer places, such as when CORSIA starts an agent or opens a browser.
+- An agent can no longer save over changes you made to a draft email, invite or text.
 - Archived chats now keep their messages, however old they get.
 - A task an agent gives you in Activity can now be closed with Won't do.
 
 ### Upgrading
 
 - The first start after this update takes longer than usual, once, while CORSIA upgrades your data. The more messages you have, the longer it takes.
+- CORSIA no longer upgrades data from before version 0.4.1. It leaves that data unchanged and doesn't start; install 0.5.3, start it once, then update.
 
 ### Security
 
@@ -198,7 +199,6 @@ Released 2026-12-27.
 
 ### Setup and updates
 
-- CORSIA no longer upgrades data from before version 0.4.1. It leaves that data unchanged and doesn't start; install 0.5.3, start it once, then update.
 - An update that brings a newer Claude Code or Codex no longer takes your accounts away when the download is slow or fails. CORSIA keeps using the version you already had until the new one is ready. Before, every account for that tool showed as unavailable until a download succeeded.
 - An update of a large database no longer takes CORSIA for stuck while it deletes an old safety backup. Before, CORSIA reported nothing until the whole backup was gone, which could take over a minute. An update that had worked could then end by saying that the service did not become healthy, and one that deleted a backup to make room could go back to the version you had.
 - An update no longer spends minutes checking disk space on a Mac with a large database when its new backup already fits. Before, CORSIA always asked macOS first how much room deleting each older safety backup would free. That could take several minutes, twice in one update, while the notice said the restart was waiting for running work.
