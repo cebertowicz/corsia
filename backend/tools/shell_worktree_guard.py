@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os.path
 import shlex
 from pathlib import Path
 
@@ -18,6 +20,8 @@ from tools.git_command_shape import (
     _is_allowed_base_fetch, _is_within_path, _registered_repo_for_path, _resolve_literal_path,
     _worktree_add_creates_branch, _worktree_add_creates_tracked_branch, _worktree_path_args,
 )
+
+log = logging.getLogger(__name__)
 
 
 def check_worktree_targets(command: str, cwd: str) -> str | None:
@@ -282,11 +286,8 @@ def _segment_is_base_grantable_git(segment: str, cwd: str) -> bool:
         and bool(args)
         and args[0] == "add"
         and target == repo
-        and not (
-            policy.protect_base_checkout
-            and _worktree_add_creates_branch(args)
-        )
         and not _worktree_add_creates_tracked_branch(args, target)
+        and check_worktree_targets(segment, cwd) is None
     )
 
 
@@ -299,7 +300,8 @@ def _folder_after(segment: str, folder: Path) -> Path | None:
         return None
     target = _resolve_literal_path(argv[1], folder)
     # A ``cd`` to a folder that isn't there fails and leaves the shell where it was.
-    return folder if target is not None and not target.is_dir() else target
+    # Not ``Path.is_dir``: on Python 3.11 it raises for a folder that can't be looked at.
+    return folder if target is not None and not os.path.isdir(target) else target
 
 
 def _git_open_from_elsewhere(segment: str, folder: Path, start: Path) -> bool:
@@ -334,8 +336,17 @@ def chained_base_git_denial_guidance(command: str, cwd: str) -> str | None:
     grants on its own (``fetch`` / ``pull --ff-only`` / ``worktree add``). For
     those, unchaining resolves the denial, so the teaching is accurate. It is
     advisory recovery text appended only after Safehouse has already denied the
-    write; it never grants access.
+    write; it never grants access. The command has run by then, so a path that
+    can't be read gives no line instead of an error that would replace its output.
     """
+    try:
+        return _chained_base_git_line(command, cwd)
+    except (OSError, RuntimeError):
+        log.warning("Chained-Git guidance skipped: a path in the command can't be read", exc_info=True)
+        return None
+
+
+def _chained_base_git_line(command: str, cwd: str) -> str | None:
     if _direct_git_command(command, cwd) is not None:
         return None
     folder = start = Path(cwd).expanduser().resolve(strict=False)

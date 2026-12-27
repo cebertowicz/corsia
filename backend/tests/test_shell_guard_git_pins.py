@@ -715,6 +715,44 @@ def test_chained_git_a_live_worktree_does_not_open_gets_guidance_from_elsewhere(
     )
 
 
+@pytest.mark.parametrize("protect", [True, False])
+@pytest.mark.parametrize("target", ["{outside}/y", "y", "~no-such-user-here/y"])
+@pytest.mark.parametrize("start", ["base", "elsewhere"])
+def test_chained_worktree_add_refused_on_its_own_too_gets_no_guidance(
+    start, target, protect, monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path, protect=protect)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    add = f"git worktree add --detach {target.format(outside=tmp_path)}"
+
+    assert (
+        shell_worktree_guard.chained_base_git_denial_guidance(
+            f"cd {repo} && {add}", str({"base": repo, "elsewhere": elsewhere}[start])
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("folder", ["closed/inner", "x" * 300])
+def test_a_folder_that_cannot_be_looked_at_counts_as_one_the_shell_did_not_enter(
+    folder, monkeypatch, tmp_path
+):
+    """``Path.is_dir`` raises for both on Python 3.11, which a source install runs."""
+    repo, _ = _pinned(monkeypatch, tmp_path)
+    closed = tmp_path / "closed"
+    (closed / "inner").mkdir(parents=True)
+    closed.chmod(0)
+    try:
+        teaching = shell_worktree_guard.chained_base_git_denial_guidance(
+            f"cd {tmp_path / folder}; git fetch origin", str(repo)
+        )
+    finally:
+        closed.chmod(0o700)
+
+    assert teaching == shell_worktree_guard._CHAINED_BASE_GIT_GUIDANCE
+
+
 def test_chained_segment_aimed_into_a_linked_worktree_gets_no_guidance(
     monkeypatch, tmp_path
 ):
