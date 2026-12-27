@@ -517,6 +517,15 @@ def _no_held_usage_between_tests():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_noted_password_pages_between_tests():
+    """The notes are process-wide and many browser tests reuse a thread and visit name; each test starts with none."""
+    shown = sys.modules.get("host_access.browser_shown_password")
+    if shown is not None:
+        shown._visits.clear()
+    yield
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _imported_bindings_bound_before_any_patch():
     """Load modules that bind patched dependencies by name before test fixtures run.

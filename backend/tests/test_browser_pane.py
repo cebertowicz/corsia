@@ -214,10 +214,17 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_mouse_event", recorder("mouse"))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_key_event", recorder("key"))
     monkeypatch.setattr(browser_pane.browser_cdp, "watch_page_metadata", no_metadata)
-    connected, inputs = [], []
+    connected, inputs, pressed, ahead = [], [], [], []
     pane_connected = browser_control.pane_connected
     monkeypatch.setattr(browser_control, "pane_connected", lambda *args, **kwargs: connected.append(args) or pane_connected(*args, **kwargs))
-    monkeypatch.setattr(browser_control, "person_input", inputs.append)
+
+    def person_input(thread_id, *, typed=False):
+        inputs.append(thread_id)
+        if typed:
+            pressed.append(delivered[-1][2:])
+
+    monkeypatch.setattr(browser_control, "person_input", person_input)
+    monkeypatch.setattr(browser_control, "person_typing", lambda _thread: ahead.append(len(delivered)))
     with pytest.raises(WebSocketDisconnect):
         await browser_stream._relay(pane, "thread-1", "user-1")
     # Every person event reached the page target in the order typed, so nothing could overtake
@@ -225,6 +232,9 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
     assert len(screencast.started) == 1
     # Each one is noted for an open password step's re-probe, which uses this pane's own probe.
     assert inputs == ["thread-1"] * len(click + keys)
+    # Each key press asks for a look for a shown password field before the page has the key, and again once it does.
+    assert pressed == [("keyDown", event["key"]) for event in keys if event["eventType"] == "keyDown"]
+    assert ahead == [len(click) + at for at, event in enumerate(keys) if event["eventType"] == "keyDown"]
     [(_thread, token, _report, probe)] = connected
     assert probe.func is browser_pane.password_probe and probe.args == ("thread-1", token)
     assert delivered == [

@@ -8,7 +8,8 @@ from typing import Awaitable, Callable
 
 from websockets.exceptions import ConnectionClosed
 
-from host_access import browser_cdp_frames, browser_own_open, browser_pane_state, browser_saved_fills, browser_step_lifecycle
+from host_access import (browser_cdp_frames, browser_own_open, browser_pane_state, browser_saved_fills, browser_shown_password,
+                         browser_step_lifecycle)
 from host_access.browser_filled_field import _TAB_LISTS, _filled_field_allows
 from host_access.browser_saved_fills import saved_fill_document as _saved_fill_document
 from host_access.browser_cdp import PasswordProbe
@@ -125,7 +126,8 @@ _guarded_visits: dict[str, dict[str, PasswordReadGuard]] = {}
 
 def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict], None] | None = None,
                    probe: browser_pane_state.Probe | None = None, *,
-                   session: Callable[[], str | None] | None = None) -> None:
+                   session: Callable[[], str | None] | None = None,
+                   page: Callable[[], Awaitable[str]] | None = None) -> None:
     """Record a shared pane and notify the step owner when it can probe."""
     async def guarded_probe(_known: browser_pane_state.KnownNodes) -> PasswordProbe:
         assert probe is not None
@@ -134,7 +136,7 @@ def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict
     browser_pane_state.pane_connected(
         thread_id, connection_token, report, guarded_probe if probe is not None else None,
         on_probe=lambda thread: browser_step_lifecycle.pane_event(thread, "pane_probe_available"), session=session,
-        observer=partial(_observe_read_guard, thread_id),
+        observer=partial(_observe_read_guard, thread_id), page=page,
     )
 
 
@@ -174,7 +176,8 @@ async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, arg
 
     A command passes a visible password field only once the person marked it done (R14), or as browser_open's own
     move to another address (R9, browser_own_open, given navigation_url); every other path refuses. Once a password
-    step ended on the visit (finished_visit), only _filled_field_allows commands run until it ends, field or not.
+    step ended on the visit (finished_visit), or any check saw a shown password field there (browser_shown_password),
+    only _filled_field_allows commands run until it ends, field or not.
     """
     result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
                                         lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url,
@@ -184,6 +187,10 @@ async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, arg
         await _refuse_password_read(guarded, args, resolve)
     saved = _saved_fill_document(thread_id, session, result.visit)
     filled = saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
+    if not filled:
+        if args[0] != "close":  # Teardown never waits for a page.
+            await browser_shown_password.answered(thread_id, result.target)
+        filled = browser_shown_password.noted(thread_id, result.visit)
     if filled and not _filled_field_allows(args):
         raise BrowserSessionError(SAVED_FILL_REFUSED if saved else FILLED_FIELD_REFUSED)
     return PageAccess(note, filled, saved)
@@ -322,9 +329,17 @@ def _known_nodes(thread_id: str) -> dict[str, frozenset[int]]:
     return {visit: guarded.seen_nodes for visit, guarded in _guarded_visits.get(thread_id, {}).items()}
 
 
-def person_input(thread_id: str) -> None:
-    """Note input for the lifecycle owner's re-probe cadence."""
+def person_input(thread_id: str, *, typed: bool = False) -> None:
+    """Note input for the lifecycle owner's re-probe cadence. ``typed``: a key press or a paste."""
     browser_step_lifecycle.person_input(thread_id)
+    if typed:
+        person_typing(thread_id)
+
+
+def person_typing(thread_id: str) -> None:
+    """A key press or a paste is about to reach the page, or has. With no step held nothing re-probes, so look here."""
+    if not browser_step_lifecycle.has_step(thread_id):
+        browser_shown_password.person_typed(thread_id, pace=browser_step_lifecycle.REPROBE_AFTER_INPUT)
 
 
 def browser_closed(thread_id: str) -> None:
