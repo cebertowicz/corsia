@@ -115,7 +115,7 @@ export function activityItem(
 		renderer: RENDERER[over.kind],
 		title: 'An item waiting on you',
 		raised_at: ago(1),
-		source: activitySource('Governance & Scopes', 'thread-governance'),
+		source: activitySource('Greenhouses & Soils', 'thread-governance'),
 		open: null,
 		rank: null,
 		detail: { artifact_id: 'art-default' },
@@ -125,7 +125,7 @@ export function activityItem(
 
 /** The seven to-dos the approved frames draw, in their order: every to-do kind at least once, and a review with replies. */
 export function activityFrameItems(): ActivityQueueItem[] {
-	const conductor = activitySource('CORSIA Conductor', 'thread-conductor');
+	const conductor = activitySource('Concert Curators', 'thread-conductor');
 	const ecosystem = activitySource('Ecosystem', 'thread-ecosystem');
 	return [
 		activityItem({
@@ -154,7 +154,7 @@ export function activityFrameItems(): ActivityQueueItem[] {
 		activityItem({
 			key: 'review:instructions', kind: 'review',
 			title: 'Read the final workspace, project and agent instruction files before they ship.',
-			raised_at: ago(2), source: activitySource('Agent Substrate', 'thread-substrate'),
+			raised_at: ago(2), source: activitySource('Agent Schedules', 'thread-substrate'),
 			open: { artifact_id: 'art-instructions' }, rank: rank(3, 'Every agent in 0.5.0 loads these.'),
 			detail: { artifact_id: 'art-instructions' },
 		}),
@@ -168,11 +168,11 @@ export function activityFrameItems(): ActivityQueueItem[] {
 		activityItem({
 			key: 'task:sign-build', kind: 'task',
 			title: 'Sign the 0.5.0 build: enter the code Apple sends you when asked.',
-			raised_at: ago(3), source: activitySource('Packaging & Onboarding', 'thread-packaging'),
+			raised_at: ago(3), source: activitySource('Pathways & Orientation', 'thread-packaging'),
 			rank: rank(5, "An unsigned Mac app won't open for a stranger."),
 			detail: {
 				plan_id: 'plan-packaging', node_id: 'node-sign', revision: 4,
-				description: '1. Packaging & Onboarding starts the signing.\n2. Sign in with your Apple ID and enter the code Apple sends.\n3. Press Done.',
+				description: '1. Pathways & Orientation starts the signing.\n2. Sign in with your Apple ID and enter the code Apple sends.\n3. Press Done.',
 			},
 		}),
 		activityItem({
@@ -218,7 +218,7 @@ export function activityQueueBody(
 	items: ActivityQueueItem[] = activityFrameItems(), notifications: ActivityQueueItem[] = [],
 ): QueueBody {
 	return {
-		count: items.length, items, ranker: { thread_id: 'thread-conductor', label: 'CORSIA Conductor' },
+		count: items.length, items, ranker: { thread_id: 'thread-conductor', label: 'Concert Curators' },
 		notifications: { count: notifications.length, items: notifications },
 	};
 }

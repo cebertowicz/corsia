@@ -4,7 +4,7 @@
 	interface Props {
 		/**
 		 * `pill` and `chip` are approved setup-only variants. Their colours use the semantic accent roles.
-		 * Do not expand their usage beyond setup without a Product Experience decision. Each remains one
+		 * Do not expand their usage beyond setup without a design decision. Each remains one
 		 * rule block below, so a future decision changes this file alone.
 		 */
 		variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'pill' | 'chip';

@@ -45,12 +45,14 @@ export interface PlanEntry<P = OperatorEnvelope> {
 	etag: string | null;
 	errorMessage: string | null;
 	lastFreshAt: number | null;
+	/** When the last good read was asked for (`performance.now()`): what it shows is no older than this. */
+	readStartedAt: number | null;
 	ownerThreadId: string | null;
 }
 
 export const EMPTY_ENTRY: PlanEntry<never> = {
 	status: 'idle', refreshing: false, payload: null, etag: null,
-	errorMessage: null, lastFreshAt: null, ownerThreadId: null,
+	errorMessage: null, lastFreshAt: null, readStartedAt: null, ownerThreadId: null,
 };
 
 let entries = $state.raw<Record<string, PlanEntry>>({});
@@ -79,6 +81,7 @@ export function operatorEntryFor(key: OperatorKey): PlanEntry<OperatorEnvelope> 
 
 interface Runtime {
 	requestId: number | null;
+	startedAt: number | null;
 	inFlight: Promise<void> | null;
 	pending: boolean;
 	/** Insertion order for the unobserved-entry cache cap. */
@@ -97,7 +100,7 @@ function patch(keyStr: string, delta: Partial<PlanEntry>) {
 function runtimeFor(keyStr: string): Runtime {
 	let rt = runtimes.get(keyStr);
 	if (!rt) {
-		rt = { requestId: null, inFlight: null, pending: false, seq: ++runtimeSeq };
+		rt = { requestId: null, startedAt: null, inFlight: null, pending: false, seq: ++runtimeSeq };
 		runtimes.set(keyStr, rt);
 	}
 	return rt;
@@ -119,6 +122,7 @@ function ownerThreadIdFor(
 }
 
 function applyOutcome(key: PlanKey, keyStr: string, outcome: OperatorReadOutcome) {
+	const readStartedAt = runtimeFor(keyStr).startedAt;
 	if (outcome.status === 'fresh') {
 		if (outcome.payload.contract_version !== 2) {
 			applyOutcome(key, keyStr, { status: 'error', message: 'This plan returned the wrong representation.' });
@@ -126,13 +130,13 @@ function applyOutcome(key: PlanKey, keyStr: string, outcome: OperatorReadOutcome
 		}
 		patch(keyStr, {
 			status: 'ready', refreshing: false, payload: outcome.payload, etag: outcome.etag,
-			errorMessage: null, lastFreshAt: Date.now(),
+			errorMessage: null, lastFreshAt: Date.now(), readStartedAt,
 			ownerThreadId: ownerThreadIdFor(key, outcome.payload),
 		});
 		return;
 	}
 	if (outcome.status === 'not-modified') {
-		patch(keyStr, { status: 'ready', refreshing: false, errorMessage: null, lastFreshAt: Date.now() });
+		patch(keyStr, { status: 'ready', refreshing: false, errorMessage: null, lastFreshAt: Date.now(), readStartedAt });
 		return;
 	}
 	if (outcome.status !== 'error') {
@@ -210,6 +214,7 @@ export function refresh(key: PlanKey): Promise<void> {
 	}
 	const myId = ++requestSeq;
 	rt.requestId = myId;
+	rt.startedAt = performance.now();
 	const running = (async () => {
 		try {
 			await issue(key, keyStr, myId);

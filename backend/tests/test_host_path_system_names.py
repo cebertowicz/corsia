@@ -175,6 +175,44 @@ def test_the_api_check_uses_the_files_own_name(tmp_path, form):
     assert forbidden_path({"path": str(_written(settings, form))}, for_write=False)
 
 
+@pytest.mark.parametrize(
+    "name", [".ENV", ".Env.local", "cert.PEM", "id.Key", "store.P12", "cert.\u212aey"]
+)
+def test_the_name_check_ignores_letter_case(tmp_path, name):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert forbidden_path({"path": str(tmp_path / name)}, for_write=False)
+
+
+def test_the_name_check_ignores_letter_case_for_an_existing_file(tmp_path):
+    from tools.conductor_api_paths import forbidden_path
+
+    (tmp_path / ".env").write_text("fixture")
+    assert forbidden_path({"path": str(tmp_path / ".ENV")}, for_write=False)
+
+
+@pytest.mark.parametrize("name", [".env", "cert.pem"])
+def test_the_name_check_refuses_lower_case_names(tmp_path, name):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert forbidden_path({"path": str(tmp_path / name)}, for_write=False)
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "pem", ".pem", "env.txt", "README.KEYS"])
+def test_the_name_check_leaves_ordinary_names_alone(tmp_path, name):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert not forbidden_path({"path": str(tmp_path / name)}, for_write=False)
+
+
+@pytest.mark.parametrize("folder", [".CORSIA/SKILLS", ".Corsia/Context"])
+def test_the_api_check_refuses_writes_to_generated_folders_in_any_case(tmp_path, folder):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert not forbidden_path({"path": str(tmp_path / "notes" / "file.md")}, for_write=True)
+    assert forbidden_path({"path": str(tmp_path / folder / "file.md")}, for_write=True)
+
+
 @pytest.mark.parametrize("kind", ["control-file", "Safehouse", "launch-agent"])
 @pytest.mark.parametrize("form", ["plain", "data volume", "other case"])
 def test_a_managed_file_gets_the_same_answer_in_each_form(tmp_path, monkeypatch, kind, form):
@@ -231,6 +269,60 @@ async def test_no_lease_opens_a_sandbox_profile_in_use(places, reviews, tmp_path
         with pytest.raises(gate.HostAccessBlocked, match="No host-access lease can open it"):
             await _leased(tool, {"path": str(profile), **params})
     assert reviews == [] and profile.read_text() == "fixture words\n"
+
+
+@pytest.fixture
+def browser_folder(places, monkeypatch) -> Path:
+    """A made-up copy of the folder the shared browser keeps its files in, with one file."""
+    from host_access import browser_ports
+
+    folder = places["top"] / "browser-sockets"
+    file = folder / "owner" / "uploads" / "note.txt"
+    file.parent.mkdir(parents=True)
+    file.write_text("fixture words\n")
+    monkeypatch.setattr(browser_ports, "SOCKET_ROOT", folder)
+    return file
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["plain", "link", "data volume", "file number", "other case"])
+async def test_no_lease_opens_the_shared_browsers_folder(places, reviews, browser_folder, tmp_path, form):
+    if form == "link":
+        written = places["top"] / "open" / "linked"
+        written.symlink_to(browser_folder)
+    else:
+        written = _written(browser_folder, form)
+    edit = {"old_string": "fixture", "new_string": "changed"}
+    for tool, params in (
+        (ReadFileTool(workspace=tmp_path), {}), (WriteFileTool(workspace=tmp_path), {"content": "changed"}),
+        (EditFileTool(workspace=tmp_path), edit), (MultiEditTool(workspace=tmp_path), {"edits": [edit]}),
+    ):
+        with pytest.raises(gate.HostAccessBlocked, match="Use the browser tools.*No host-access lease can open it"):
+            await _leased(tool, {"path": str(written), **params})
+    for tool, pattern in ((GrepTool, "fixture"), (GlobTool, "*")):
+        with pytest.raises(gate.HostAccessBlocked, match="No host-access lease can open it"):
+            await _leased(tool(workspace=tmp_path), {"path": str(browser_folder.parent), "pattern": pattern})
+    assert reviews == [] and browser_folder.read_text() == "fixture words\n"
+
+
+@pytest.mark.asyncio
+async def test_a_leased_search_above_the_browsers_folder_leaves_it_out(places, reviews, browser_folder, tmp_path):
+    top = str(places["top"])
+    for tool, pattern in ((GrepTool, "fixture words"), (GlobTool, "**/note.txt")):
+        found = await _leased(tool(workspace=tmp_path), {"path": top, "pattern": pattern})
+        assert "open/note.txt" in found and "browser-sockets" not in found and NOTICE in found
+
+
+def test_the_browsers_folder_is_closed_under_both_of_its_names(tmp_path):
+    """On a Mac /tmp is a link, so the folder has two names; nothing in it is opened here."""
+    from host_access.browser_ports import SOCKET_ROOT
+
+    policy = ProtectedHostPathPolicy(home=tmp_path / "home", state_root=tmp_path / "state")
+    for root in (SOCKET_ROOT, SOCKET_ROOT.resolve()):
+        for path in (root, root / "made-up-owner" / "config.json"):
+            for write in (False, True):
+                assert "No host-access lease can open it." in (policy.hard_floor_denial(path, for_write=write) or "")
+    assert policy.hard_floor_denial(SOCKET_ROOT.with_name(SOCKET_ROOT.name + "-notes") / "note.txt") is None
 
 
 def test_a_second_link_to_a_file_keeps_its_own_name(tmp_path):

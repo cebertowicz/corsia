@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from automation import plan_liveness
 from automation.continuation import recovery, runner, triggers
+from automation.continuation.sources.liveness import LivenessSource
 from automation.continuation.sources.watchdog import WatchdogSource
+from core.thread_lifecycle import set_user_archive_state
+from core.thread_lifecycle_workers import archive_stopped_worker, reactivate_retired_worker
+from infra.database import write_transaction
 from infra.schema import SCHEMA_SQL
 from plans import admission, service
 
@@ -251,3 +257,108 @@ async def test_watchdog_keeps_waking_past_three_cycles_with_one_trigger_each():
     assert db.execute(
         "SELECT COUNT(*) FROM plan_node_events WHERE event='watchdog_wake'"
     ).fetchone()[0] == 4
+
+
+def _stop_worker(db) -> None:
+    """Make the owner a worker, then archive it as ``delegate_stop`` does."""
+    db.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('parent','user','t','t')")
+    db.execute("UPDATE threads SET spawned_by='parent' WHERE id='owner'")
+    assert archive_stopped_worker(db, "owner")
+    db.commit()
+
+
+def _restart_worker(db) -> None:
+    assert reactivate_retired_worker(db, "owner")
+    db.commit()
+
+
+def _archive_by_person(db) -> None:
+    with write_transaction(db, scope="test_archive") as connection:
+        assert set_user_archive_state(connection, "owner", archived=True)
+
+
+def _unarchive_by_person(db) -> None:
+    with write_transaction(db, scope="test_archive") as connection:
+        assert set_user_archive_state(connection, "owner", archived=False)
+
+
+ARCHIVES = [
+    pytest.param(_stop_worker, _restart_worker, id="stopped-by-delegator"),
+    pytest.param(_archive_by_person, _unarchive_by_person, id="archived-by-person"),
+]
+
+
+@pytest.mark.parametrize(("archive", "bring_back"), ARCHIVES)
+def test_an_archived_owner_is_skipped_once_and_owes_no_wakes_when_back(isolated_db, archive, bring_back):
+    """Through the real delivery: no refused wake, no report, and no backlog of missed cycles."""
+    from infra.database import get_db
+    from tests.event_routing_helpers import mk_thread
+
+    mk_thread("owner")
+    db = get_db()
+    _active_node(db)
+    archive(db)
+
+    def sweep(at: str) -> dict:
+        return asyncio.run(runner.sweep(at, db=db, sources=[WatchdogSource()]))
+
+    drive = AsyncMock(return_value=None)
+    with patch("infra.send_service._deliver_admission", drive):
+        first = sweep("2000-01-01T08:00:00+00:00")
+        again = sweep("2000-01-01T08:01:00+00:00")
+        bring_back(db)
+        back = [sweep(f"2000-01-01T08:0{minute}:00+00:00") for minute in range(2, 6)]
+
+    assert first["skipped"] == ["owner"]
+    assert not any(any(result.values()) for result in [again, *back])
+    assert [tuple(row) for row in db.execute(
+        "SELECT state, reason FROM continuation_triggers"
+    )] == [("suppressed", "owner_unavailable")]
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    drive.assert_not_awaited()
+    db.close()
+
+
+@pytest.mark.parametrize(("archive", "bring_back"), ARCHIVES)
+def test_an_archived_chats_reminder_of_open_work_stalls_unsent(isolated_db, archive, bring_back):
+    """The other wake for unfinished work ends as a refused one did, with no try and no report."""
+    from infra.database import get_db
+    from tests.event_routing_helpers import mk_thread
+
+    mk_thread("owner")
+    db = get_db()
+    _active_node(db)
+    assert plan_liveness.on_turn_complete("owner", db=db) is not None
+    db.commit()
+    archive(db)
+    assert plan_liveness.wake_for("owner", db)["status"] == "armed"
+
+    def sweep(at: str) -> dict:
+        return asyncio.run(runner.sweep(at, db=db, sources=[LivenessSource()]))
+
+    drive = AsyncMock(return_value=None)
+    with patch("infra.send_service._deliver_admission", drive):
+        first = sweep("2099-01-01T08:00:00+00:00")
+        again = sweep("2099-01-01T08:01:00+00:00")
+        bring_back(db)
+        back = sweep("2099-01-01T08:02:00+00:00")
+
+    assert [tuple(row) for row in db.execute(
+        "SELECT state, reason FROM continuation_triggers"
+    )] == [("stalled", "owner_unavailable")]
+    assert first["stalled"] == ["owner"]
+    assert not any(any(result.values()) for result in [again, back])
+    assert plan_liveness.wake_for("owner", db)["status"] == "stalled"
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    drive.assert_not_awaited()
+    db.close()
+
+
+def test_an_owner_archived_for_inactivity_is_still_woken():
+    db = _db()
+    _active_node(db)
+    db.execute("UPDATE threads SET lifecycle_state='archived', archived_reason='dormancy' WHERE id='owner'")
+    db.commit()
+
+    (request,) = WatchdogSource().due("2099-01-01T00:00:00+00:00", db=db)
+    assert (request.outcome, request.reason) == (None, "watchdog_due")

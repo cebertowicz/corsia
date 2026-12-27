@@ -4,7 +4,7 @@ This provider module speaks to oMLX directly (no CORSIA-built shell). The endpoi
 split is deliberate:
 
 - Public OpenAI-compat ``/v1/...`` — Bearer key once oMLX has one (none on a
-  fresh server, or once ``skip_api_key_verification`` is set on a loopback bind).
+  fresh server).
   ``GET /v1/models``, ``GET /v1/models/status``, ``POST /v1/models/{id}/unload``,
   ``POST /v1/chat/completions`` (warm pattern lives here).
 
@@ -70,6 +70,8 @@ from llm.providers.omlx_settings import (
     get_model_runtime_info,
     get_model_settings,
     get_settings,
+    person_only_model_setting,
+    person_only_setting,
     refused_setting,
     save_global_settings,
     update_model_settings,
@@ -112,6 +114,8 @@ __all__ = [
     "update_model_settings",
     "start_model_download",
     "read_download_task",
+    "person_only_model_setting",
+    "person_only_setting",
     "refused_setting",
     "save_global_settings",
     "make_inference_extra_body",

@@ -88,10 +88,15 @@
 	user-select: text;
 	padding: 4px 4px 0;
 }
-.input-chip .composer:empty::before {
+.input-chip .composer:is(:empty, [data-leftover-break])::before {
 	content: attr(data-placeholder);
 	color: var(--text-tertiary);
 	pointer-events: none;
+}
+/* Takes no width, so the caret on the leftover line stays at its start. */
+.input-chip .composer[data-leftover-break]::before {
+	float: left;
+	margin-right: -100%;
 }
 .action-row {
 	display: flex; align-items: center; gap: 8px;

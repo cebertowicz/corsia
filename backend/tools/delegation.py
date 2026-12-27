@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.delegation_status import model_switch_status, read_delegate_status, refused_status_text
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.queries import get_thread_for_user
@@ -16,6 +16,7 @@ from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from tools.base import Tool
 from tools.delegation_effort import EFFORT_FIELD, admit_effort, create_thread_effort
 from tools.delegation_completion import completion_refusal as _completion_refusal, resolve_child_turn_for_parent
+from tools.delegation_send_context import _queued_result
 
 
 def _clean(value: Any) -> str | None:
@@ -100,29 +101,18 @@ def _require_context(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]] | str
     return thread_id, ctx
 
 
+async def read_context(
+    kwargs: dict[str, Any], resolve: Callable[[dict[str, Any]], Any] | None = None,
+) -> tuple[str, dict[str, Any]] | str:
+    """``_require_context``'s answer, read off the event loop so a slow read delays only this call.
+
+    ``resolve`` is the caller's own name for that lookup, when it has one.
+    """
+    return await run_read(resolve or _require_context, kwargs)
+
+
 def _json(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True)
-
-
-def _queued_result(thread_id: str, result: InboxQueuedInput) -> dict:
-    """Render one durable message-FIFO receipt and any admission hold."""
-    receipt = result.receipt
-    payload = {
-        "ok": True,
-        "status": "queued",
-        "queue_kind": "messages",
-        "thread_id": thread_id,
-        "duplicate": result.duplicate,
-        "queued": {
-            "message_id": receipt.message_id,
-            "queue_order": receipt.input_order,
-            "created_at": receipt.created_at,
-            "delivery_revision": receipt.delivery_revision,
-        },
-    }
-    if result.held_line is not None:
-        payload["held"] = result.held_line
-    return payload
 
 
 def _tool_schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -244,7 +234,7 @@ class DelegateCreateThreadTool(Tool):
         )
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         current_id, current = context
@@ -348,7 +338,7 @@ class DelegateStatusTool(Tool):
         operation_id: str | None = None,
         **kwargs: Any,
     ) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         _current_id, current = context

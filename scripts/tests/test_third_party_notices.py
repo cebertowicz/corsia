@@ -38,7 +38,15 @@ def _bundle(tmp_path: Path) -> Path:
         tool.mkdir(parents=True)
         (tool / licence_file).write_text(f"The licence text of {name}.\n")
         (tool / "SOURCE").write_text(f"{name} version 2.39.2\n")
+    (resources / "licenses" / "ripgrep" / "Cargo.lock").write_text(_locked("flange") + _locked("sprocket"))
     return contents
+
+
+def _locked(name: str) -> str:
+    """One registry crate's entry in a Cargo.lock."""
+    return (f'[[package]]\nname = "{name}"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{"0" * 64}"\n')
 
 
 def _entry(notices: str, heading: str) -> str:
@@ -47,7 +55,7 @@ def _entry(notices: str, heading: str) -> str:
 
 
 def _repo(tmp_path: Path) -> Path:
-    """A tiny made-up repo: one npm package, one Rust crate in a fake registry."""
+    """A tiny made-up repo: one npm package and one Rust crate, with a fake registry that also holds ripgrep's crate."""
     repo = tmp_path / "repo"
     gadget = repo / "frontend" / "node_modules" / "gadget"
     gadget.mkdir(parents=True)
@@ -57,15 +65,13 @@ def _repo(tmp_path: Path) -> Path:
     (repo / "frontend" / "package-lock.json").write_text(json.dumps(lock))
     tauri = repo / "desktop" / "src-tauri"
     tauri.mkdir(parents=True)
-    (tauri / "Cargo.lock").write_text(
-        '[[package]]\nname = "flange"\nversion = "0.1.0"\n'
-        'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-        'checksum = "0000000000000000000000000000000000000000000000000000000000000000"\n')
-    crate = tmp_path / "home" / ".cargo" / "registry" / "src" / "index.crates.io-x" / "flange-0.1.0"
-    crate.mkdir(parents=True)
-    (crate / "Cargo.toml").write_text(
-        '[package]\nname = "flange"\nversion = "0.1.0"\nlicense = "Apache-2.0"\n')
-    (crate / "LICENSE").write_text("The Apache license text of flange.\n")
+    (tauri / "Cargo.lock").write_text(_locked("flange"))
+    for name in ("flange", "sprocket"):
+        crate = tmp_path / "home" / ".cargo" / "registry" / "src" / "index.crates.io-x" / f"{name}-0.1.0"
+        crate.mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\nlicense = "Apache-2.0"\n')
+        (crate / "LICENSE").write_text(f"The Apache license text of {name}.\n")
     return repo
 
 
@@ -94,6 +100,29 @@ def test_generates_notices_from_tiny_bundle(tmp_path, monkeypatch):
         tool = _entry(notices, f"{name} 2.39.2 (bundled tool)")
         assert f"- Declared licence: {licence}\n" in tool
         assert f"The licence text of {name}." in tool
+
+
+def test_crates_inside_ripgrep_are_listed_once_with_their_text(tmp_path, monkeypatch):
+    _fake_home(monkeypatch, tmp_path)
+    out = tmp_path / "NOTICES.md"
+    assert gen.main(_argv(_bundle(tmp_path), _repo(tmp_path), out)) == 0
+    notices = out.read_text()
+    inside = _entry(notices, "sprocket 0.1.0 (Rust)")
+    assert "The Apache license text of sprocket." in inside
+    assert "Resources/licenses/ripgrep/Cargo.lock" in inside
+    # A crate that both programs use has one entry, which names both locks.
+    assert notices.count("### flange 0.1.0 (Rust)") == 1
+    assert "desktop/src-tauri/Cargo.lock; Resources/licenses/ripgrep/Cargo.lock" in _entry(notices, "flange 0.1.0 (Rust)")
+
+
+def test_missing_ripgrep_lock_fails_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    _fake_home(monkeypatch, tmp_path)
+    contents, repo = _bundle(tmp_path), _repo(tmp_path)
+    (contents / "Resources" / "licenses" / "ripgrep" / "Cargo.lock").unlink()
+    out = tmp_path / "NOTICES.md"
+    assert gen.main(_argv(contents, repo, out)) == 1
+    assert "Resources/licenses/ripgrep/Cargo.lock" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_package_in_unrequired_tree_is_still_listed(tmp_path, monkeypatch):

@@ -3,11 +3,11 @@
 "Publicly-shipped" means every git-tracked file in the repository (this is
 a public repo; `git ls-files` is the actual shipped set), minus a small
 binary-extension blocklist that would never contain a text leak. Two
-sub-checks run over that set: a generic macOS home-directory path
-(``/Users/...``, any name -- not the maintainer's specifically, so this
-script's own source never has to carry the thing it is checking for), and
-the owner's own identity. The owner identity comes from, in priority order,
-``--owner-name``, ``--owner-identity-file`` (an explicit file kept outside
+sub-checks run over that set: a generic home-directory path (``/Users/...``
+on macOS, ``/home/...`` on Linux, any name -- not the maintainer's
+specifically, so this script's own source never has to carry the thing it is
+checking for), and the owner's own identity. The owner identity comes from,
+in priority order, ``--owner-name``, ``--owner-identity-file`` (an explicit file kept outside
 this public repository), ``--owner-profile`` (the workspace's ``USER.md``),
 or the `git config user.name` / ``user.email`` of the checkout. The profile
 contributes its FIRST labeled ``Name:`` phrase, only when that value validates
@@ -51,6 +51,7 @@ plain clone.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -65,8 +66,8 @@ from .owner_identity import OwnerProfileTokens, PhoneToken
 # the largest population of real leaks, because most real leaks in this repo
 # are in test fixtures: a realistic-looking `/Users/...` literal copied from
 # an actual local run into a fixture is exactly as public as anything else
-# `git ls-files` reports. Two things are exempt: a segment made entirely of
-# non-alphanumeric characters (an illustrative ellipsis, or a regex/pattern
+# `git ls-files` reports. Two things are exempt: a segment with no letter or
+# digit in any script (an illustrative ellipsis, or a regex/pattern
 # fragment quoting `HOME_PATH_RE`'s own shape -- neither can be a real
 # username), and a short, deliberate word list of generic placeholders with
 # no connection to any real identity. This list must never include a token
@@ -76,7 +77,7 @@ from .owner_identity import OwnerProfileTokens, PhoneToken
 # one of these words, not invent a new one -- new placeholder vocabulary is a
 # deliberate addition to this list, reviewed here, not an automatic pass.
 _PLACEHOLDER_SEGMENT_RE = re.compile(
-    r"^(?:[^a-zA-Z0-9]+|test|user|username|example|alice|you|me|home|runner"
+    r"^(?:[\W_]+|test|user|username|example|alice|you|me|home|runner"
     r"|x|someone|secret)$",
     re.IGNORECASE,
 )
@@ -146,16 +147,19 @@ def _home_dir_hits(text: str) -> list[str]:
 
 
 def _public_files(repo_root: Path) -> list[Path]:
-    """Every git-tracked text file in the repo (the whole repo is public)."""
+    """Every git-tracked text file in the repo (the whole repo is public).
+
+    ``-z`` keeps each file name as it is on disk; without it Git quotes a name
+    that has non-ASCII letters, and the quoted form is not a path.
+    """
     proc = subprocess.run(
-        ["git", "ls-files"],
+        ["git", "ls-files", "-z"],
         cwd=repo_root,
         capture_output=True,
-        text=True,
         check=True,
     )
     files = []
-    for rel in proc.stdout.splitlines():
+    for rel in os.fsdecode(proc.stdout).split("\0"):
         if not rel:
             continue
         path = repo_root / rel
@@ -233,7 +237,10 @@ def _load_internal_names(path: Path | None, result: PrivateScanResult) -> list[s
             "thread name registry is maintained outside this public repository"
         )
         return []
-    return read_token_file(path)
+    names = read_token_file(path)
+    if not names:
+        result.internal_names_skipped_reason = "the internal names file holds no names"
+    return names
 
 
 def _literal_hits(text: str, tokens: list[str], *, case_insensitive: bool = False) -> list[str]:

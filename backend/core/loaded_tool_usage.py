@@ -44,8 +44,8 @@ def _server_lookup(arguments: dict[str, Any]) -> str | None:
 def _schemas(content: str) -> list[tuple[str, str]]:
     """``(tool name, schema text)`` for each schema a ``names``/``pack`` result carries.
 
-    The result is a header line, one JSON list of schemas, then any
-    unknown-name error; only the list's schemas are tool definitions.
+    The result is a header line, one JSON list of schemas, then any names left
+    out and any unknown-name error; only the list's schemas are tool definitions.
     """
     _header, _, rest = content.partition("\n")
     try:

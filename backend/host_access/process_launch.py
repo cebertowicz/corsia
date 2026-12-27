@@ -103,6 +103,16 @@ def prepare_spawn(
     return SpawnSpec(launch_argv, launch_cwd, options, owned_cleanup_paths)
 
 
+def delete_files(remaining: list[Path]) -> None:
+    """Blocking. Delete each file and drop it from ``remaining``, which keeps what could not be deleted."""
+    for path in tuple(remaining):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            continue
+        remaining.remove(path)
+
+
 def gated_launch_spec(
     argv: Sequence[str], spawn_options: dict[str, Any],
 ) -> tuple[tuple[str, ...], dict[str, Any], int, int]:
