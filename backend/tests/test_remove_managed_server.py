@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -168,6 +169,77 @@ def test_a_start_that_launched_just_before_the_server_went_is_stopped(client, ru
     assert response.status_code == 200, response.text
     assert runtime._process_exited(process.pid)
     assert not runtime._pid_path(server_id).exists()
+
+
+def test_a_start_beside_the_removal_that_will_not_stop_is_reported_and_removing_again_stops_it(
+    client, runtime, process, tmp_path, monkeypatch,
+):
+    from llm import network_discovery as nd
+
+    server_id = _own_server(tmp_path)
+    remove = nd.remove_server
+
+    def launched_first(sid):
+        runtime._write_pid(sid, process.pid)
+        return remove(sid)
+
+    with monkeypatch.context() as unstoppable:
+        unstoppable.setattr(nd, "remove_server", launched_first)
+        unstoppable.setattr(runtime, "SIGTERM_GRACE_S", 0)
+        unstoppable.setattr(runtime, "SIGKILL_WAIT_S", 0)
+        unstoppable.setattr(runtime.os, "kill", lambda _pid, _sig: None)
+        response = _remove(client, server_id)
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == STOP_FAILED
+    assert process.poll() is None
+
+    again = _remove(client, server_id)
+
+    assert again.status_code == 200, again.text
+    assert runtime._process_exited(process.pid)
+    assert _status(server_id) == "removed"
+
+
+def _start_corsia() -> None:
+    from llm.providers import omlx_startup
+
+    async def start() -> None:
+        task = await omlx_startup.adopt_and_upgrade(logging.getLogger("test"))
+        if task is not None:
+            await task
+
+    asyncio.run(start())
+
+
+def test_starting_corsia_stops_a_server_removed_while_it_ran(runtime, process, tmp_path):
+    """Removing used to leave the process running, and an update restarts CORSIA but not oMLX."""
+    from llm import network_discovery as nd
+
+    server_id = _own_server(tmp_path)
+    runtime._write_pid(server_id, process.pid)
+    nd.remove_server(server_id)
+
+    _start_corsia()
+
+    assert runtime._process_exited(process.pid)
+    assert not runtime._pid_path(server_id).exists()
+    assert _status(server_id) == "removed"
+
+
+def test_starting_corsia_leaves_a_persons_removed_server_running(runtime, process):
+    from llm import network_discovery as nd
+
+    server_id = nd.upsert_server(
+        provider="omlx", instance_id="theirs", instance_name="Theirs", host="127.0.0.1", port=PORT + 1,
+        status="online", kind="managed", source="manual",
+    )
+    runtime._write_pid(server_id, process.pid)
+    nd.remove_server(server_id)
+
+    _start_corsia()
+
+    assert process.poll() is None
 
 
 def test_a_start_during_the_stop_keeps_its_record_and_the_server(client, runtime, process, tmp_path, monkeypatch):
