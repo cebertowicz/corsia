@@ -183,7 +183,7 @@ async def _streaming_attempt(
         else None
     )
     usage = drained.usage
-    usage["cost_usd"] = _calculate_cost(model, usage)
+    usage["cost_usd"] = None if kwargs.get("api_base") else _calculate_cost(model, usage)
     usage["model"] = model
 
     ttft_ms = None
