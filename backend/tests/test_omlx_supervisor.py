@@ -94,7 +94,7 @@ def test_build_argv_with_settings():
     assert "--port" in argv and argv[argv.index("--port") + 1] == "8000"
     assert "--model-dir" in argv
     assert argv[argv.index("--model-dir") + 1] == "/Users/alice/models"
-    assert any(arg.startswith("--api-key=") for arg in argv)
+    assert not any(settings["api_" + "key"] in arg for arg in argv)
     assert "--max-concurrent-requests" in argv
     assert argv[argv.index("--max-concurrent-requests") + 1] == "4"
     assert "--no-cache" not in argv
@@ -105,20 +105,6 @@ def test_build_argv_no_cache_flag():
     from llm.providers.omlx_process import build_argv
     argv = build_argv("127.0.0.1", 5200, {"no_cache": True})
     assert "--no-cache" in argv
-
-
-def test_build_argv_binds_a_key_that_starts_with_a_dash():
-    import argparse
-
-    from llm.providers.omlx_process import build_argv
-    dashed = "-" + "x" * 42
-    argv = build_argv("127.0.0.1", 5200, {"api_key": dashed})
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--host")
-    parser.add_argument("--port")
-    parser.add_argument("--api-key")
-    assert parser.parse_args(argv[2:]).api_key == dashed
-
 
 
 def test_pid_roundtrip(isolated_runtime):
@@ -435,7 +421,7 @@ def test_new_omlx_start_uses_the_managed_cap_only_for_the_bundled_row(isolated_r
         waited.update(kwargs)
         return "healthy"
 
-    def spawn(observed_argv, _log_path):
+    def spawn(observed_argv, _log_path, _key):
         argv.extend(observed_argv)
         return Spawned()
 
@@ -456,6 +442,37 @@ def test_new_omlx_start_uses_the_managed_cap_only_for_the_bundled_row(isolated_r
         assert argv[argv.index("--max-concurrent-requests") + 1] == "2"
     else:
         assert "--max-concurrent-requests" not in argv
+
+
+def test_a_started_omlx_gets_its_key_in_the_environment_and_not_in_its_arguments(isolated_runtime, monkeypatch):
+    from llm.providers import omlx_supervisor as sup
+
+    launched: dict = {}
+
+    class Spawned:
+        pid = 1234
+
+    async def healthy(*_args, **_kwargs):
+        return "healthy"
+
+    def popen(argv, **kwargs):
+        launched.update(argv=argv, env=kwargs["env"])
+        return Spawned()
+
+    dashed = "-" + "x" * 42
+    monkeypatch.setattr(sup, "_port_owner_pid", lambda *_args: None)
+    monkeypatch.setattr(sup, "_is_managed_omlx_server", lambda _server_id: True)
+    monkeypatch.setattr(sup, "_resolve_settings", lambda _cfg: {"api_key": dashed})
+    monkeypatch.setattr(sup.process, "managed_omlx_install_error", lambda: None)
+    monkeypatch.setattr(sup.process, "managed_omlx_executable", lambda: "/bundled/omlx")
+    monkeypatch.setattr(sup.process.subprocess, "Popen", popen)
+    monkeypatch.setattr(sup, "_wait_for_healthy", healthy)
+
+    result = asyncio.run(sup.start_server({"server_id": "keyed", "host": "127.0.0.1", "port": 9999}))
+
+    assert result["ok"] is True
+    assert launched["env"]["OMLX_API_KEY"] == dashed
+    assert not any(dashed in arg for arg in launched["argv"])
 
 
 def test_failed_boot_names_the_reason_that_ended_the_health_wait(isolated_runtime, monkeypatch, caplog):

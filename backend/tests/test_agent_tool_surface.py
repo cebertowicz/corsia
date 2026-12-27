@@ -18,12 +18,12 @@ _ADVERTISED_PLAN_TOOLS = {"plan_read", "plan_update"}
 
 
 def _loaded_schemas(registry, pack):
-    """Return the schemas ``tools_load`` hands every harness for one pack."""
+    """Return the schemas ``tools_load`` hands every harness in its first reply for one pack."""
     import asyncio
     import json
 
     result = asyncio.run(registry.get("tools_load").execute(pack=pack))
-    return {item["name"]: item for item in json.loads(result.split("\n", 1)[1])}
+    return {item["name"]: item for item in json.loads(result.split("\n")[1])}
 
 
 def test_external_harness_surface_is_direct_and_cataloged(tmp_path, monkeypatch):
