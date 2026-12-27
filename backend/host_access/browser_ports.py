@@ -66,6 +66,11 @@ def reserve_pair() -> tuple[socket.socket, socket.socket]:
         raise
 
 
+def socket_roots() -> tuple[Path, ...]:
+    """The shared browser's folder as written and as resolved: on a Mac ``/tmp`` is a link."""
+    return tuple(dict.fromkeys((SOCKET_ROOT, SOCKET_ROOT.resolve())))
+
+
 def sandbox_rules() -> str:
     """Keep browser TCP and daemon sockets closed even in leased agent profiles."""
     rules = [";; CORSIA MANAGED BROWSER BOUNDARY"]
@@ -74,7 +79,7 @@ def sandbox_rules() -> str:
             f'(deny network-outbound (remote tcp "*:{port}"))',
             f'(deny network-bind (local tcp "*:{port}"))',
         ))
-    for root in dict.fromkeys((SOCKET_ROOT, SOCKET_ROOT.resolve())):
+    for root in socket_roots():
         rules.extend((
             f'(deny file-read* file-write* (subpath "{root}"))',
             f'(deny network-outbound (remote unix-socket (subpath "{root}")))',

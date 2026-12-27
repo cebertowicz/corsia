@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 import time
 from typing import Any, Callable
 
@@ -12,7 +11,7 @@ import httpx
 
 from llm.local_model import LocalModel
 from llm.local_profiles import MODEL_SETTINGS, thinking_recommendation
-from llm.local_setup_auth import SKIP_AUTH_SETTING, UPDATE_OMLX_MESSAGE, _omlx_supports_loopback_auth, omlx_version, secure_local_omlx
+from llm.local_setup_auth import UPDATE_OMLX_MESSAGE, _omlx_supports_loopback_auth, omlx_version, secure_local_omlx
 from llm.local_setup_executable import ensure_omlx, omlx_log_detail
 from llm.managed_omlx_binary import MANAGED_INSTANCE_ID, reserve_managed_omlx_port
 
@@ -75,7 +74,7 @@ async def register_managed_server(*, port: int, base_path: str, model_dir: str) 
     CORSIA's owned subprocess through its supervisor configuration.
     """
     from infra.db_async import run_in_db
-    from infra.key_store_servers import resolve_server, set_server_key
+    from infra.key_store_servers import ensure_server_key
     from llm import network_discovery as discovery
 
     def persist() -> tuple[str, str]:
@@ -83,8 +82,7 @@ async def register_managed_server(*, port: int, base_path: str, model_dir: str) 
             provider="omlx", instance_id=MANAGED_INSTANCE_ID, instance_name=LOCAL_SERVER_NAME,
             host=LOCAL_HOST, port=port, status="offline", kind="managed", source="corsia",
         )
-        credential = resolve_server(server_id) or secrets.token_urlsafe(32)
-        set_server_key(server_id, credential)
+        credential = ensure_server_key(server_id)
         discovery.set_server_metadata(
             server_id, base_path=base_path, model_dir=model_dir, corsia_managed=True,
         )
@@ -118,13 +116,11 @@ def rename_managed_server() -> bool:
 
 
 async def configure_global(server_id: str) -> None:
-    """Write oMLX's server-wide settings, keeping any it saved, and the loopback-only auth flag."""
+    """Write oMLX's server-wide settings, keeping any it saved."""
     from llm.providers.omlx_settings import save_global_settings
     from llm.providers.omlx_supervisor_config import managed_global_settings
 
-    result = await save_global_settings(
-        {"server_id": server_id}, {**managed_global_settings(), SKIP_AUTH_SETTING: True},
-    )
+    result = await save_global_settings({"server_id": server_id}, managed_global_settings())
     if not result.get("ok"):
         raise RuntimeError(str(result.get("message", "oMLX could not save global settings.")))
 
@@ -195,11 +191,11 @@ async def model_settings_payload(server_id: str, model: LocalModel) -> dict[str,
 
 async def _read_optimal_inputs(server_id: str, model: LocalModel) -> tuple[dict[str, Any], object, object, object] | OptimalResult:
     """Read the candidate, benchmark and current oMLX state without writing."""
-    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request, path_name
 
     try:
         candidate = await admin_request(
-            {"server_id": server_id}, "GET", f"/models/{model.model}/settings/optimal", timeout=15.0,
+            {"server_id": server_id}, "GET", f"/models/{path_name(model.model)}/settings/optimal", timeout=15.0,
         )
         if candidate.status_code == 404:
             return OptimalResult("not_found")
@@ -216,7 +212,7 @@ async def _read_optimal_inputs(server_id: str, model: LocalModel) -> tuple[dict[
         if benchmark.status_code != 200:
             return OptimalResult("offline")
         fields = await admin_request({"server_id": server_id}, "GET", "/profile-fields", timeout=15.0)
-        current = await admin_request({"server_id": server_id}, "GET", f"/models/{model.model}/settings", timeout=15.0)
+        current = await admin_request({"server_id": server_id}, "GET", f"/models/{path_name(model.model)}/settings", timeout=15.0)
         if fields.status_code != 200 or current.status_code != 200:
             return OptimalResult("offline")
         return row, benchmark.json(), fields.json(), current.json()
@@ -232,7 +228,7 @@ async def apply_optimal_settings(server_id: str, model: LocalModel) -> OptimalRe
     try:
         from llm.local_model import omlx_has_recommender
         from llm.local_setup_auth import omlx_version
-        from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+        from llm.providers.omlx_endpoints import OmlxAdminError, admin_request, path_name
 
         if not omlx_has_recommender(await asyncio.to_thread(omlx_version)):
             return OptimalResult("unsupported")
@@ -264,7 +260,7 @@ async def apply_optimal_settings(server_id: str, model: LocalModel) -> OptimalRe
         writer_attempted = True
         try:
             response = await admin_request(
-                {"server_id": server_id}, "PUT", f"/models/{model.model}/settings",
+                {"server_id": server_id}, "PUT", f"/models/{path_name(model.model)}/settings",
                 json={**corsia, **compatible}, timeout=15.0,
             )
         except (httpx.HTTPError, OmlxAdminError):
@@ -278,6 +274,15 @@ async def apply_optimal_settings(server_id: str, model: LocalModel) -> OptimalRe
         return OptimalResult("offline", writer_attempted=writer_attempted)
 
 
+async def require_own_name(server_id: str, model: LocalModel) -> None:
+    """Refuse to save settings for, keep loaded or load a name that is another repository's model."""
+    from llm.local_setup_results import NameHeldByAnother
+    from llm.providers.omlx_model_names import held_by_another
+
+    if await held_by_another({"server_id": server_id}, model.model, model.repository):
+        raise NameHeldByAnother(f"oMLX's {model.model} is not {model.repository}")
+
+
 async def configure_model_settings(server_id: str, model: LocalModel) -> None:
     """Set the picked model's oMLX settings.
 
@@ -285,11 +290,11 @@ async def configure_model_settings(server_id: str, model: LocalModel) -> None:
     ``local_profiles.json``; sampling is left unset so the model's own generation
     config applies.
     """
-    from llm.providers.omlx_endpoints import admin_request
+    from llm.providers.omlx_endpoints import admin_request, path_name
 
     payload = await model_settings_payload(server_id, model)
     response = await admin_request(
-        {"server_id": server_id}, "PUT", f"/models/{model.model}/settings", json=payload, timeout=15.0,
+        {"server_id": server_id}, "PUT", f"/models/{path_name(model.model)}/settings", json=payload, timeout=15.0,
     )
     if response.status_code != 200:
         raise RuntimeError(f"oMLX could not save settings for {model.display_name} (HTTP {response.status_code}).")

@@ -39,6 +39,8 @@ export interface DocumentFrame extends FailureObservation {
 	server_saved?: boolean;
 	held?: HeldDocument | null;
 	pending?: boolean;
+	/** The open live document's file, once a write of it recorded a version. */
+	version_path?: string | null;
 	blocking?: boolean | FailureObservation[];
 	failure_clears?: FailureObservation[];
 	kind?: string;

@@ -281,12 +281,17 @@ def _parse_usage(u: Any) -> dict[str, int | None]:
     return measured.ledger_row() if measured is not None else provider_usage.unmeasured_ledger_row()
 
 
-def _annotate_usage(usage: dict[str, Any], model: str) -> dict[str, Any]:
-    """Attach cost + model fields the rest of CORSIA relies on."""
+def _annotate_usage(
+    usage: dict[str, Any], model: str, api_base: str | None = None,
+) -> dict[str, Any]:
+    """Attach cost + model fields the rest of CORSIA relies on.
+
+    A call given an ``api_base`` never reached the vendor: no own-key price.
+    """
     cost_usd: float | None = None
     try:
         from llm.pricing import calculate_cost
-        cost_usd = calculate_cost(model, usage)
+        cost_usd = None if api_base else calculate_cost(model, usage)
     except Exception as e:
         from loguru import logger
         logger.warning(f"anthropic cost calc failed for {model}: {e}")

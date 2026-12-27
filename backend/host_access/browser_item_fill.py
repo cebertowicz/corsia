@@ -114,10 +114,7 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
                 return _line(field, item, site)
             if browser_cdp.loader_id(await cdp.call("Page.getFrameTree")) != loader:
                 return _line("changed", item, site)
-        # Before anything is filled: this document under the filled-field allowlist (no screenshot of it), and the
-        # session under the saved-fill command limit, exactly as for a login.
-        browser_saved_fills.mark_saved_fill(thread_id, session, loader)
-        status = await _put(found.cdp, field, thread_id, item.name, site, deadline)
+        status = await _put(found.cdp, field, thread_id, item.name, site, deadline, session, loader)
     if status in {"typed", "uncertain"}:
         await _record(thread_id, item.name, site, "filled" if status == "typed" else "unknown")
     return _line(status, item, site)
@@ -137,14 +134,18 @@ def _ask(thread_id: str, item: saved_items.SavedItem, site: str, requested_secon
     return ASKED.format(label=item.label, site=site)
 
 
-async def _put(cdp: Any, field: page.ItemField, thread_id: str, name: str, site: str, deadline: float) -> str:
-    """'no_grant' when nothing was read, so nothing was filled; else fill_item's status, or 'uncertain'."""
+async def _put(cdp: Any, field: page.ItemField, thread_id: str, name: str, site: str, deadline: float,
+               session: str | None, loader: str) -> str:
+    """'no_grant' or 'missing' when nothing was read, so nothing was filled; else fill_item's status, or 'uncertain'."""
     try:
         text = await asyncio.to_thread(_saved_value, thread_id, name, site)
     except browser_login_fill.MissingValue:
         return "missing"
     if text is None:
         return "no_grant"
+    # Before anything is filled: this document under the filled-field allowlist (no screenshot of it), and the
+    # session under the saved-fill command limit, exactly as for a login.
+    browser_saved_fills.mark_saved_fill(thread_id, session, loader)
     try:
         async with asyncio.timeout_at(deadline):
             return await page.fill_item(cdp, field, text)

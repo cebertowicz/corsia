@@ -167,7 +167,9 @@ async def test_person_load_waits_for_same_seat_lock(seat, monkeypatch):
     monkeypatch.setattr(network_servers, "emit_product_event", lambda *_a, **_kw: None)
     monkeypatch.setattr(network_servers.nd, "discover_and_notify", AsyncMock())
     async with seat_lock(SERVER):
-        task = asyncio.create_task(network_servers.load_model(SERVER, network_servers.ModelBody(model="target")))
+        task = asyncio.create_task(network_servers.load_model(
+            SERVER, network_servers.ModelBody(model="target"), {"token_kind": "session"},
+        ))
         await asyncio.sleep(0.05)
         assert not provider.load_model.called
     await task

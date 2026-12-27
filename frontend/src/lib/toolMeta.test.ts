@@ -241,7 +241,7 @@ describe('skill labels', () => {
 	it('recognizes a thread-local skill path', () => {
 		expect(summarizeTools([{
 			name: 'read_file',
-			object: '/w/projects/p/.threads/af204877/skills/server-log-triage/SKILL.md',
+			object: '/w/projects/p/.threads/7c31d0e8/skills/server-log-triage/SKILL.md',
 		}])[0].label).toBe('Read server-log-triage skill');
 	});
 

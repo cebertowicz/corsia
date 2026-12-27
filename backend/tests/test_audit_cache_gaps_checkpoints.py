@@ -1,9 +1,9 @@
-"""cache_gaps: the installed-checkpoint test is exact and runs once per call.
+"""cache_gaps: the installed-checkpoint test is exact, cheap and never guesses.
 
-A checkpoint row keeps ``installed_at`` after four large text columns, so each
-probe walks overflow pages. ``flagged`` is MATERIALIZED so the test runs once per
-call, not once per reference. The test is unchanged: any installed checkpoint on
-the call's thread counts, whenever it started. Checkpoints are seeded through the
+It looks up saved install times (``checkpoint_sizes``) inside the gap, once per
+call, and never opens a checkpoint. Any installed checkpoint on the call's thread
+counts, whenever it started. A window that reaches back before install times were
+saved is refused, never read as holding none. Checkpoints are seeded through the
 ``infra.checkpoints`` writers (``tests.test_audit_cache_gaps``) with real
 ``started_at`` stamps.
 """
@@ -11,6 +11,8 @@ the call's thread counts, whenever it started. Checkpoints are seeded through th
 from __future__ import annotations
 
 import json
+
+import pytest
 
 from tests.test_audit_cache_gaps import (  # noqa: F401  (fixtures and helpers)
     MODEL, _call, _connect, _install, _row, cache_audit,
@@ -82,14 +84,13 @@ def test_a_checkpoint_outside_every_gap_changes_nothing(cache_audit):
     assert _split(read) == {"inside": 0, "outside": 1}
 
 
-def test_the_checkpoint_test_is_planned_once(cache_audit):
-    """The statement plans one checkpoint probe, inside a materialized ``flagged``.
+def test_the_checkpoint_test_looks_up_saved_install_times(cache_audit):
+    """The window's installs are listed once, by time, and ``checkpoints`` is never read.
 
-    As a plain block ``flagged`` is merged into every block that names
-    ``cp_inside``: the EXISTS was planned once per reference (14 copies on SQLite
-    3.53.1), each a ``checkpoints_listing`` search that walked every checkpoint of
-    the thread. This fails on that shape: more than one such search, or no
-    MATERIALIZE of ``flagged``.
+    A checkpoint row keeps ``installed_at`` after its large text, so a probe there
+    walks the text of every checkpoint of the thread. As a plain block ``flagged``
+    is merged into every block that names ``cp_inside`` and the probe is planned
+    once per reference.
     """
     from api.audit_cache_gaps import _CANDIDATE_SOURCES, _MAIN_SQL
 
@@ -103,4 +104,110 @@ def test_the_checkpoint_test_is_planned_once(cache_audit):
         plan = [str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + _MAIN_SQL, params)]
     joined = "\n".join(plan)
     assert "MATERIALIZE flagged" in joined, joined
-    assert joined.count("checkpoints_listing") == 1, joined
+    assert plan.count("MATERIALIZE installs") == 1, joined
+    reads = [line for line in plan if "checkpoint" in line]
+    assert reads == ["SEARCH checkpoint_sizes USING INDEX checkpoint_sizes_installed "
+                     "(installed_at>? AND installed_at<?)"], joined
+    assert sum(line.startswith("SEARCH cp USING AUTOMATIC") for line in plan) == 1, joined
+
+
+def _installed_before_times_were_saved(db, checkpoint_id, thread, at):
+    """An upgraded install's older checkpoint: installed, with no saved row."""
+    _install(db, checkpoint_id, thread, at, started_at=at)
+    db.execute("DELETE FROM checkpoint_sizes WHERE generation_order="
+               "(SELECT generation_order FROM checkpoints WHERE id=?)", (checkpoint_id,))
+
+
+@pytest.mark.parametrize("since,answers", [
+    ("2026-09-20T00:45:00Z", True),   # the first gap can start at 23:45, the first saved install
+    ("2026-09-20T00:44:59Z", False),
+])
+def test_a_window_reaching_back_before_saved_install_times_is_refused(cache_audit, since, answers):
+    from infra.audit_reads import AuditReadError
+
+    path, read = cache_audit
+    with _connect(path) as db:
+        _installed_before_times_were_saved(db, "cp-unsaved", "caller", "2026-09-19T20:00:00")
+        _install(db, "cp-first", "pz", "2026-09-19T23:45:00", started_at="2026-09-19T23:40:00")
+        _call(db, "u-1", "caller", "2026-09-20T01:00:00", prompt=100, write=0, read=0)
+    if answers:
+        assert _row(read(since=since)["rows"], "top_level_agent")["calls"]["over_60_min"] == 1
+        return
+    with pytest.raises(AuditReadError) as refused:
+        read(since=since)
+    assert refused.value.category == "invalid_window"
+    assert "start at 2026-09-20T00:45:00Z or later" in refused.value.detail
+
+
+def test_no_install_since_times_were_saved_is_refused(cache_audit):
+    from infra.audit_reads import AuditReadError
+
+    path, read = cache_audit
+    with _connect(path) as db:
+        _installed_before_times_were_saved(db, "cp-unsaved", "caller", "2026-09-10T00:00:00")
+    with pytest.raises(AuditReadError) as refused:
+        read()
+    assert refused.value.category == "invalid_window"
+    assert "cannot answer yet" in refused.value.detail
+
+
+def test_an_unsaved_install_that_started_after_a_saved_one_is_refused(cache_audit):
+    """Start order says nothing about which installs have a row.
+
+    ``cp-slow`` started first, was still unfinished when the install was updated and
+    installed afterwards, so it has a row. ``cp-unsaved`` started later and installed
+    before the update, inside the caller's gap. With the older chat deleted, nothing
+    unsaved is left below ``cp-slow``.
+    """
+    from infra.audit_reads import AuditReadError
+    from infra.checkpoint_entry_index import delete_thread_checkpoints
+
+    path, read = cache_audit
+
+    def checkpoints():
+        _installed_before_times_were_saved(db, "cp-oldest", "pz", "2026-09-10T00:00:00")
+        _install(db, "cp-slow", "wt", "2026-09-20T12:00:00", started_at="2026-09-19T23:00:00")
+        _installed_before_times_were_saved(db, "cp-unsaved", "caller", "2026-09-19T23:45:00")
+
+    with _connect(path) as db:
+        _caller_gap(db, checkpoints)
+        delete_thread_checkpoints(db, "pz")
+    with pytest.raises(AuditReadError) as refused:
+        read()
+    assert refused.value.category == "invalid_window"
+    assert "start at 2026-09-20T13:00:00Z or later" in refused.value.detail
+
+
+def test_the_unsaved_install_walk_stops_at_the_first_saved_install(cache_audit):
+    """The walk goes in start order and never reaches checkpoints started after that install.
+
+    ``cp-late`` has no row, which cannot happen to an install that late: it is here
+    only to show the walk ended before it.
+    """
+    from api.audit_cache_gaps import _UNSAVED_INSTALL_SQL
+
+    path, read = cache_audit
+
+    def checkpoints():
+        _install(db, "cp-first", "pz", "2026-09-20T10:00:00", started_at="2026-09-20T09:55:00")
+        _install(db, "cp-next", "wt", "2026-09-20T11:00:00", started_at="2026-09-20T10:55:00")
+        _installed_before_times_were_saved(db, "cp-late", "caller", "2026-09-20T12:00:00")
+
+    with _connect(path) as db:
+        _caller_gap(db, checkpoints)
+        plan = [str(row[-1]) for row in db.execute(
+            "EXPLAIN QUERY PLAN " + _UNSAVED_INSTALL_SQL, {"first": "2026-09-20T10:00:00"})]
+    assert _split(read) == {"inside": 0, "outside": 1}
+    assert not any("TEMP B-TREE" in line for line in plan), plan
+
+
+def test_every_install_saved_answers_windows_before_the_first(cache_audit):
+    """A new install has a row for each checkpoint: before the first there were none."""
+    path, read = cache_audit
+
+    def checkpoints():
+        _install(db, "cp-later", "caller", "2026-09-20T10:00:00", started_at="2026-09-20T09:55:00")
+
+    with _connect(path) as db:
+        _caller_gap(db, checkpoints)
+    assert _split(read) == {"inside": 0, "outside": 1}

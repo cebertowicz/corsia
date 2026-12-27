@@ -7,7 +7,7 @@ from typing import Any
 
 from doceditor import image_regions
 from doceditor.comment_anchoring import anchored_threads
-from doceditor.comment_recipients import visible_comment_threads
+from doceditor.comment_visibility import run_reader, visible_comment_threads
 from doceditor import agent_comment_writes
 from doceditor.comment_create_db import CommentInput
 from doceditor.document_save import DocumentSaveError
@@ -24,7 +24,7 @@ from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.document_comment_listing import select_comment_threads
 from tools.document_comment_leave import leave_comment_thread
 from tools.document_comment_target import (
@@ -65,7 +65,7 @@ class DocCommentsListTool(Tool):
         if status not in ("open", "all"):
             return "Error: status must be 'open' or 'all'"
         comment_id = kwargs.get("comment_id")
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -91,9 +91,7 @@ class DocCommentsListTool(Tool):
                 if aid is None:
                     return {"found": False, "comments": [], "closed_count": 0}
                 comments, anchors_checked = anchored_threads(aid, path, db)
-                reader = ({'model': kwargs['_reader_model'], 'pending_model': None}
-                          if '_reader_model' in kwargs else None)
-                comments = visible_comment_threads(db, comments, actor_thread_id, reader=reader)
+                comments = visible_comment_threads(db, comments, actor_thread_id, reader=run_reader(kwargs))
                 return {"found": True, "artifact_id": aid, "anchors_checked": anchors_checked,
                         **select_comment_threads(comments, status, comment_id)}
             finally:
@@ -153,7 +151,7 @@ class DocCommentCreateTool(Tool):
         })
 
     async def execute(self, body: str | None = None, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -198,7 +196,7 @@ class DocCommentCreateTool(Tool):
                 registration=target[2], submit=bool(kwargs.get("submit")), region=region,
                 review_request_id=kwargs.get("_review_request_id"),
                 tagged_agent_ids=kwargs.get("tagged_agent_ids") or [],
-                tag_person=bool(kwargs.get("tag_person")),
+                tag_person=bool(kwargs.get("tag_person")), reader=run_reader(kwargs),
             )
             created = await agent_comment_writes.reply(request, client_id)
         except QuoteResolveError as exc:
@@ -257,10 +255,11 @@ class DocCommentUpdateTool(Tool):
         }, ["comment_id"])
 
     async def execute(self, comment_id: str, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
+        reader = run_reader(kwargs)
         if kwargs.get("leave"):
             others = [name for name in ("resolved", "acked", "body", "from_off", "to_off", "anchor_text", "region",
                                         "decision", "reason") if kwargs.get(name) is not None]
@@ -268,7 +267,7 @@ class DocCommentUpdateTool(Tool):
                 others.append("all_from_author")
             if others:
                 return f"Error: leave can't be combined with {', '.join(others)}. Leave in its own call."
-            return await leave_comment_thread(comment_id, actor_thread_id, actor["user_id"])
+            return await leave_comment_thread(comment_id, actor_thread_id, actor["user_id"], reader=reader)
         if kwargs.get("post_as_is"):
             others = [name for name in ("resolved", "acked", "body", "from_off", "to_off", "anchor_text", "region",
                                         "decision", "reason") if kwargs.get(name) is not None]
@@ -277,7 +276,7 @@ class DocCommentUpdateTool(Tool):
                         "To change your saved write, make the call again without post_as_is.")
             try:
                 posted = await agent_comment_writes.post_as_is(
-                    comment_id, thread_id=actor_thread_id, user_id=actor["user_id"])
+                    comment_id, thread_id=actor_thread_id, user_id=actor["user_id"], reader=reader)
             except CommentActionError as exc:
                 return f"Error: {exc.message}"
             return posted.text if isinstance(posted, agent_comment_writes.Queued) else _json(posted)
@@ -290,7 +289,7 @@ class DocCommentUpdateTool(Tool):
                 decide = agent_comment_writes.decide_all if kwargs.get("all_from_author") else agent_comment_writes.decide
                 row = await decide(
                     comment_id, kwargs["decision"], thread_id=actor_thread_id, user_id=actor["user_id"],
-                    decided_by=actor.get("title") or actor_thread_id, reason=kwargs.get("reason"))
+                    decided_by=actor.get("title") or actor_thread_id, reason=kwargs.get("reason"), reader=reader)
             except CommentActionError as exc:
                 return f"Error: {exc.message}"
             except DocumentSaveError as exc:
@@ -313,7 +312,7 @@ class DocCommentUpdateTool(Tool):
 
         try:
             updated = await agent_comment_writes.update(
-                comment_id, fields, thread_id=actor_thread_id, user_id=actor["user_id"])
+                comment_id, fields, thread_id=actor_thread_id, user_id=actor["user_id"], reader=reader)
         except CommentActionError as exc:
             return f"Error: {exc.message}"
         if isinstance(updated, agent_comment_writes.Queued):

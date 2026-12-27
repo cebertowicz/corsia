@@ -122,12 +122,12 @@ def test_a_bot_author_login_is_kept_on_both_declaration_events(db, event_name, l
     attribution read goes looking for.
     """
     kept = _write(db, "k1", event_name=event_name, attributes={
-        "author_login": login, "declared_owner_id": "45c7d71c", "declaration_count": 1,
+        "author_login": login, "declared_owner_id": "68e2a94f", "declaration_count": 1,
     })
     assert kept.dropped_keys == ()
     assert _attributes(db) == {
         "k1": (
-            f'{{"author_login":"{login}","declared_owner_id":"45c7d71c",'
+            f'{{"author_login":"{login}","declared_owner_id":"68e2a94f",'
             '"declaration_count":1}'
         ),
     }

@@ -393,7 +393,7 @@ def test_due_user_feedback_for_thread_document_broadcasts_to_owner(isolated_db, 
 def test_user_feedback_projection_has_no_open_comment_after_immediate_delivery(isolated_db):
     db = get_db()
     try:
-        seed_thread(db, "owner", title="Documents & Artifacts")
+        seed_thread(db, "owner", title="Drawings & Archivists")
         artifact_id = seed_document(db, "owner")
         add_person_comment(db, artifact_id)
         add_person_comment(db, artifact_id)
@@ -402,7 +402,7 @@ def test_user_feedback_projection_has_no_open_comment_after_immediate_delivery(i
             "open_count": 0,
             "document_held_count": 0,
             "image_held_count": 0,
-            "owner_label": "Documents & Artifacts",
+            "owner_label": "Drawings & Archivists",
             "undelivered_batches": [],
         }
         assert [row["state"] for row in batches(db)] == ["delivered", "delivered"]

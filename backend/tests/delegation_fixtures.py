@@ -13,8 +13,8 @@ from auth_fixtures import seed_account
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from infra.schema import SCHEMA_SQL
 from tests.conftest import _reset_db_pool
+from tests.schema_template import new_database
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _BACKEND_DIR not in sys.path:
@@ -66,9 +66,9 @@ def deleg_db(tmp_path, monkeypatch):
     # seed this fixture has not committed is still visible to the code under
     # test, and savepoint nesting behaves as it does in production. That shared
     # identity is what ``write_transaction``'s declared ownership uses.
+    new_database(db_path)
     conn = database.get_db()
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA_SQL)
     conn.executemany(
         "INSERT INTO model_profiles (model_id, context_window) VALUES (?, ?)",
         [

@@ -265,9 +265,10 @@ def test_journey4_f3_purge_wakes_once_and_releases_the_attachment_to_redelegate(
 @pytest.fixture
 def restart_db(tmp_path) -> Iterator[dict]:
     """Provide a file-backed lineage whose reopened connection proves persistence."""
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
     path = tmp_path / "restart.db"
+    new_database(path)
 
     def _open() -> sqlite3.Connection:
         connection = sqlite3.connect(str(path))
@@ -276,7 +277,6 @@ def restart_db(tmp_path) -> Iterator[dict]:
         return connection
 
     connection = _open()
-    connection.executescript(SCHEMA_SQL)
     connection.execute(
         "INSERT INTO projects (id,name,created_at,updated_at) "
         "VALUES ('project-1','Project','t','t')"
