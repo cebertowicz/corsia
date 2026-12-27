@@ -7,7 +7,7 @@ vi.mock('$lib/api/docFeedback', async (original) => ({
 const writeContent = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/docs', async (original) => ({ ...(await original<typeof import('$lib/api/docs')>()), writeContent }));
 
-import { endActivityVisit, startActivityVisit } from './activityVisit';
+import { coverChat, endActivityVisit, leftUnsaved, retryUnsaved, startActivityVisit } from './activityVisit';
 import { landOnChat } from './artifactVisitTabs';
 import { sendDocFeedback } from '$lib/api/docFeedback';
 import {
@@ -33,8 +33,14 @@ function open(id: string): string {
 }
 
 beforeEach(() => threadWorkspaces.set({}));
-afterEach(() => {
+afterEach(async () => {
 	endActivityVisit();
+	// With its tab gone, a document left unsaved goes from the list, which outlives a test.
+	threadWorkspaces.set({});
+	await vi.waitFor(() => {
+		retryUnsaved(null);
+		expect(get(leftUnsaved)).toEqual([]);
+	});
 	vi.clearAllMocks();
 });
 
@@ -227,5 +233,74 @@ describe('a visit from Activity to a chat’s tabs', () => {
 		mutateWorkspace(CHAT, landOnChat);
 		endActivityVisit();
 		expect(ws()).toMatchObject({ activeSurface: 'chat', activeTabId: mine });
+	});
+
+	it('gives a second chat shown in the same visit its own view back too, and closes what was opened there', async () => {
+		const OTHER = 'thread-2';
+		openArtifactTab(OTHER, doc('theirs'));
+		const theirs = get(threadWorkspaces)[OTHER].activeTabId;
+		open('mine');
+		startActivityVisit(CHAT);
+		open('item');
+		coverChat(OTHER);
+		openArtifactTab(OTHER, doc('linked'));
+		endActivityVisit();
+		expect(get(threadWorkspaces)[OTHER].activeTabId).toBe(theirs);
+		await vi.waitFor(() => expect(get(threadWorkspaces)[OTHER].tabs.map((tab) => tab.path)).toEqual(['/docs/theirs.md']));
+		expect(paths()).toEqual(['/docs/mine.md']);
+		expect(get(threadWorkspaces)[OTHER].visit).toBeUndefined();
+	});
+
+	describe('a document left with its save failed', () => {
+		let target: Parameters<typeof seedDraft>[0];
+		const left = () => get(leftUnsaved).map((place) => place.instanceId);
+
+		beforeEach(async () => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			writeContent.mockRejectedValue(new Error('Failed to fetch'));
+			startActivityVisit(CHAT);
+			target = { instanceId: open('item'), path: '/docs/item.md', name: 'item.md', artifactId: 'art-item', projectId: null, threadId: CHAT };
+			seedDraft(target, 'server text');
+			setDraftText(target, 'typed text');
+			endActivityVisit();
+			await vi.waitFor(() => expect(left()).toEqual([target.instanceId]));
+		});
+		afterEach(() => {
+			clearDraft(target);
+			vi.mocked(console.error).mockRestore();
+		});
+
+		it('stays on the list, its comments unsent, while the save is refused again', async () => {
+			writeContent.mockClear();
+			retryUnsaved('art-next');
+			await vi.waitFor(() => expect(writeContent).toHaveBeenCalledOnce());
+			await new Promise((resolve) => setTimeout(resolve));
+			expect(left()).toEqual([target.instanceId]);
+			expect(sendDocFeedback).not.toHaveBeenCalled();
+		});
+
+		it('leaves the list once the save is in, and its comments go once', async () => {
+			writeContent.mockResolvedValue({});
+			retryUnsaved('art-next');
+			await vi.waitFor(() => expect(left()).toEqual([]));
+			retryUnsaved('art-third');
+			await new Promise((resolve) => setTimeout(resolve));
+			expect(vi.mocked(sendDocFeedback).mock.calls).toEqual([['art-item']]);
+			expect(paths()).toEqual(['/docs/item.md']);
+		});
+
+		it('isn’t tried while it is the item now open', async () => {
+			writeContent.mockClear();
+			retryUnsaved('art-item');
+			await new Promise((resolve) => setTimeout(resolve));
+			expect(writeContent).not.toHaveBeenCalled();
+			expect(left()).toEqual([target.instanceId]);
+		});
+
+		it('leaves the list when its tab was closed in the chat', async () => {
+			closeArtifactTab(CHAT, target.instanceId);
+			retryUnsaved('art-next');
+			await vi.waitFor(() => expect(left()).toEqual([]));
+		});
 	});
 });

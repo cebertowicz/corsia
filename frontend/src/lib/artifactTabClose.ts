@@ -18,10 +18,12 @@ async function sendWaitingComments(artifactId: string): Promise<void> {
 	}
 }
 
-/** The person is done with a tab that stays open: its pending edit saves, then its waiting comments go, as when it closes. */
-export async function sendCommentsOnLeaving(tab: ArtifactTab): Promise<void> {
-	if (tab.kind !== 'document' || !tab.artifactId) return;
-	if (await flushDraft({ instanceId: tab.instanceId })) await sendWaitingComments(tab.artifactId);
+/** The person is done with a tab that stays open: its pending edit saves, then its waiting comments go, as when it closes. False when the edit couldn't be saved. */
+export async function sendCommentsOnLeaving(tab: ArtifactTab): Promise<boolean> {
+	if (tab.kind !== 'document') return true;
+	if (!await flushDraft({ instanceId: tab.instanceId })) return false;
+	if (tab.artifactId) await sendWaitingComments(tab.artifactId);
+	return true;
 }
 
 /**

@@ -478,6 +478,158 @@ describe('Activity opens a document where its chat keeps it', () => {
 	});
 });
 
+/** An item from another chat than `CHAT`. */
+const elsewhere = (id: string, chat = `thread-${id}`) => ({ ...review(id), source: activitySource('Structured Plans', chat) });
+
+/** Types in the item now open, whose saves are refused, then opens the next one. Returns the tab that couldn't save. */
+async function moveOnUnsaved(next: number): Promise<string> {
+	const { instanceId } = inFront()!;
+	refuseSaves = true;
+	await vi.waitFor(() => expect(existingDraft({ instanceId })).toBeTruthy());
+	setDraftText({ instanceId }, 'Words typed here');
+	rows()[next].click();
+	await settle();
+	await vi.waitFor(() => expect(existingDraft({ instanceId })?.status).toBe('error'));
+	await settle();
+	return instanceId;
+}
+
+describe('a document whose save failed as the person moved on', () => {
+	const strip = () => [...pane().querySelectorAll<HTMLElement>('.strip .tab')];
+	// A tab draws its name more than once, to cut it in the middle.
+	const nameOf = (tab: HTMLElement) => /art-\w+\.md/.exec(tab.textContent ?? '')?.[0];
+	const names = () => strip().map(nameOf);
+	const selected = () => strip().filter((tab) => tab.getAttribute('aria-selected') === 'true').map(nameOf);
+	const tabOfPane = (name: string) => strip().find((tab) => tab.textContent?.includes(name))!;
+	const puts = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT').length;
+
+	beforeEach(() => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		served = [review('art-first'), elsewhere('art-next'), elsewhere('art-third')];
+	});
+	afterEach(() => vi.mocked(console.error).mockRestore());
+
+	it('is listed beside the next item, which stays in front', async () => {
+		await render();
+		await moveOnUnsaved(1);
+		expect(names()).toEqual(['art-next.md', 'art-first.md']);
+		expect(selected()).toEqual(['art-next.md']);
+		expect(artifacts('thread-art-next')).toEqual(['art-next']);
+	});
+
+	it('opens there with its text, and closing it returns to the item', async () => {
+		await render();
+		const instanceId = await moveOnUnsaved(1);
+		tabOfPane('art-first').click();
+		await settle();
+		expect(selected()).toEqual(['art-first.md']);
+		await vi.waitFor(() => expect(pane().querySelector('.cm-content')?.textContent).toContain('Words typed here'));
+		refuseSaves = false;
+		pane().querySelector<HTMLButtonElement>('[aria-label="Close art-first.md"]')!.click();
+		await vi.waitFor(() => expect(existingDraft({ instanceId })).toBeUndefined());
+		await settle();
+		expect(names()).toEqual(['art-next.md']);
+		expect(selected()).toEqual(['art-next.md']);
+	});
+
+	it('gives its own chat its view back when the person picked it here and moved on', async () => {
+		openInChat('art-mine');
+		await render();
+		await moveOnUnsaved(1);
+		tabOfPane('art-first').click();
+		await settle();
+		leave();
+		await settle();
+		expect(artifacts()).toEqual(['art-mine', 'art-first']);
+		expect(inFront()?.artifactId).toBe('art-mine');
+		expect(get(threadWorkspaces)[CHAT].visit).toBeUndefined();
+	});
+
+	it('tries its save again when another item opens, and stays listed while that fails', async () => {
+		await render();
+		await moveOnUnsaved(1);
+		const before = puts();
+		rows()[2].click();
+		await settle();
+		await vi.waitFor(() => expect(puts()).toBe(before + 1));
+		await settle();
+		expect(names()).toEqual(['art-third.md', 'art-first.md']);
+	});
+
+	it('leaves the list once it is saved', async () => {
+		await render();
+		const instanceId = await moveOnUnsaved(1);
+		refuseSaves = false;
+		rows()[2].click();
+		await vi.waitFor(() => expect(existingDraft({ instanceId })?.savedText).toBe('Words typed here'));
+		await settle();
+		expect(names()).toEqual(['art-third.md']);
+	});
+
+	it('is listed too when the chat already had it open', async () => {
+		openInChat('art-first');
+		await render();
+		await moveOnUnsaved(1);
+		expect(names()).toEqual(['art-next.md', 'art-first.md']);
+	});
+
+	it('is listed once when the next item is from the same chat', async () => {
+		served = [review('art-first'), review('art-next')];
+		await render();
+		await moveOnUnsaved(1);
+		expect(names().sort()).toEqual(['art-first.md', 'art-next.md']);
+		expect(selected()).toEqual(['art-next.md']);
+	});
+
+	it('is the item’s own again when the person returns to it, and its comments wait until they leave', async () => {
+		await render();
+		const instanceId = await moveOnUnsaved(1);
+		const before = puts();
+		const sent = () => vi.mocked(fetch).mock.calls
+			.filter(([url, init]) => String(url).includes('/api/doc-feedback/send') && String(init?.body).includes('art-first')).length;
+		refuseSaves = false;
+		rows()[0].click();
+		await vi.waitFor(() => expect(puts()).toBe(before + 1));
+		await settle();
+		expect(names()).toEqual(['art-first.md']);
+		expect(inFront()?.instanceId).toBe(instanceId);
+		expect(sent()).toBe(0);
+		rows()[1].click();
+		await vi.waitFor(() => expect(sent()).toBe(1));
+	});
+
+	it('takes a file opened from it out of its chat again when the person moves on', async () => {
+		await render();
+		await moveOnUnsaved(1);
+		tabOfPane('art-first').click();
+		await settle();
+		openInChat('art-linked');
+		await settle();
+		expect(names()).toEqual(['art-next.md', 'art-first.md', 'art-linked.md']);
+		expect(selected()).toEqual(['art-linked.md']);
+		rows()[1].click();
+		await settle();
+		expect(selected()).toEqual(['art-next.md']);
+		rows()[2].click();
+		await vi.waitFor(() => expect(artifacts()).toEqual(['art-first']));
+	});
+
+	it('is counted among a phone’s open files, and opens from them', async () => {
+		mobile.store!.set(true);
+		await render();
+		rows()[0].click();
+		await settle();
+		await moveOnUnsaved(1);
+		expect(get(activityPhoneItem)?.artifact).toMatchObject({ title: 'art-next.md', tabCount: 2 });
+		get(activityPhoneItem)!.artifact!.onTabs();
+		await settle();
+		const row = [...document.querySelectorAll<HTMLButtonElement>('.sheet-pick')].find((entry) => entry.textContent?.includes('art-first'))!;
+		row.click();
+		await settle();
+		expect(get(activityPhoneItem)?.artifact?.title).toBe('art-first.md');
+	});
+});
+
 describe('Activity on a phone, over the chat’s tabs', () => {
 	beforeEach(() => mobile.store!.set(true));
 

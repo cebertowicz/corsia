@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { allowSaves, chatWithItem, isPhone, openActivity, openChat, refuse, row, size, TYPED, typeInItem } from '../support/activityItems';
+import { allowSaves, backToList, chatWithItem, isPhone, openActivity, openChat, refuse, row, size, TYPED, typeInItem } from '../support/activityItems';
 import { loginByUrl } from '../support/corsia';
 import { openFilesButton } from '../support/documentBar';
 import { serverText } from '../support/documentOpen';
@@ -10,6 +10,10 @@ import { settled } from '../support/reviewFixtures';
 test.use({ seedPerTest: true });
 
 test.afterEach(allowSaves);
+
+const frame = async (page: Page, name: string) => {
+	if (process.env.ACTIVITY_OUT) await page.screenshot({ path: `${process.env.ACTIVITY_OUT}/unsaved-${name}-${size().width}.png`, animations: 'disabled' });
+};
 
 /** Holds back each save, and what follows it for the same document, as a slow server would. */
 async function slowSaves(page: Page) {
@@ -68,4 +72,57 @@ for (const how of ['refused', 'dropped'] as const) test(`a save ${how} late leav
 		await tabs.last().getByRole('tab').click();
 		await expect(text, 'what was typed is still in the item’s document').toContainText(TYPED.trim());
 	}
+});
+
+test('a document whose save was refused is found and saved again from the next item', async ({ page, request }) => {
+	page.setDefaultTimeout(15_000);
+	await page.setViewportSize(size());
+	const { item: left } = await chatWithItem(page, request, 'walter');
+	const { item: next } = await chatWithItem(page, request, 'yolanda');
+	await loginByUrl(page);
+	await openActivity(page);
+	await row(page, 'Check walter').click();
+	await expect(page.locator('.pane-col .cm-content')).toContainText(left.body);
+	refuse(left, true);
+	await typeInItem(page, left.body);
+	await backToList(page);
+	await row(page, 'Check yolanda').click();
+
+	// The next item is in front, with its chat's own file, and the one that couldn't be saved is listed after them.
+	const text = page.locator('.pane-col .cm-content');
+	const tabs = page.locator('.pane-col .strip');
+	const files = page.getByRole('dialog', { name: 'Open side panel items' });
+	const close = (doc: typeof left) => page.getByRole('button', { name: `Close ${doc.name.split('/').pop()}` });
+	const listed = (doc: typeof left) => (isPhone() ? files.locator('.sheet-row') : tabs.locator('.tab-wrap')).filter({ has: close(doc) });
+	const pick = (doc: typeof left) => listed(doc).locator(isPhone() ? '.sheet-pick' : '[role="tab"]').click();
+	if (isPhone()) await openFilesButton(page, 3).click();
+	await expect(listed(left)).toBeVisible();
+	await expect(listed(next)).toBeVisible();
+	if (isPhone()) await expect(files.locator('.sheet-row.active')).toContainText('yolanda');
+	else await expect(tabs.getByRole('tab', { selected: true })).toContainText('yolanda');
+	await expect(text).toContainText(next.body);
+	await frame(page, 'listed');
+
+	await pick(left);
+	await expect(text, 'what was typed is still there').toContainText(TYPED.trim());
+	const retry = page.locator('.pane-col').getByRole('button', { name: 'Retry', exact: true });
+	await expect(retry).toBeVisible();
+	await frame(page, 'picked');
+
+	refuse(left, false);
+	await retry.click();
+	await expect(retry).toBeHidden();
+	await expect.poll(() => serverText(request, left)).toContain(TYPED.trim());
+
+	// Saved, it leaves the list as soon as the person is back on the item.
+	if (isPhone()) {
+		await openFilesButton(page, 3).click();
+		await pick(next);
+		await expect(openFilesButton(page, 2)).toBeVisible();
+	} else {
+		await pick(next);
+		await expect(listed(left)).toHaveCount(0);
+	}
+	await expect(text).toContainText(next.body);
+	await frame(page, 'saved');
 });

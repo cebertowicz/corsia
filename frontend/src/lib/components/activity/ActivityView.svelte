@@ -7,15 +7,15 @@
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { activityOpenRequest } from '$lib/stores/activityOpen';
-	import { threadWorkspaces, shownWorkspace, getActiveTab, hasChangedTab, mutateWorkspace, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import { isTabChanged, mutateWorkspace } from '$lib/stores/artifactWorkspace';
+	import { retryUnsaved } from '$lib/activityVisit';
 	import { landOnChat } from '$lib/artifactVisitTabs';
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
-	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import { emitProductEvent } from '$lib/product_events';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, paneThread, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
 	import { isLater } from './activityPlace';
 	import { createPlacing } from './activityPlacing.svelte';
 	import { createNoteActions } from './activityNoteActions.svelte';
@@ -56,8 +56,8 @@
 	let phoneOpen = $state(false);
 	let phoneTabsOpen = $state(false);
 	let itemPane = $state<ActivityItemPane | undefined>(undefined);
-	/** The open item's pane is showing its chat's tabs, not a panel of its own. */
-	const leafShown = $derived(itemPane?.showsLeaf() ?? false);
+	/** The tabs the open item's pane lists; null while it shows a panel of its own. */
+	const leafTabs = $derived(itemPane?.leafTabs() ?? null);
 	/** The tab showing; the open item may belong to the other one. */
 	let tab = $state<ActivityTab>('tasks');
 	/** Each list's order as the person last saw it, so an item that leaves is followed by what came after it. */
@@ -108,12 +108,9 @@
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
 	const openItem = $derived([...tasks, ...notifications].find((item) => item.key === openKey) ?? null);
-	/** The chat the open item came from; its tabs are the ones the pane shows. */
-	const chat = $derived(openItem ? paneThread(openItem) : null);
-	const workspace = $derived(shownWorkspace($threadWorkspaces, chat));
-	const activeTab = $derived(getActiveTab(workspace));
 	// The phone's tab sheet only makes sense over open tabs, as in a thread: closing the last one closes it.
-	$effect(() => { if (workspace.tabs.length === 0) phoneTabsOpen = false; });
+	$effect(() => { if (!leafTabs?.strip.tabs.length) phoneTabsOpen = false; });
+	$effect(() => { void paneInstance; untrack(() => retryUnsaved(openItem ? documentOf(openItem)?.artifactId ?? null : null)); });
 	/** The open item has left the server's lists and is kept where it was while the person stays on it. */
 	const openGone = $derived(!!kept && kept.key === openKey
 		&& ![...(store.queue?.items ?? []), ...(store.queue?.notifications.items ?? [])].some((item) => item.key === openKey));
@@ -276,7 +273,7 @@
 	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
 	$effect(() => {
 		const showing = $isMobile && phoneOpen && openItem !== null;
-		const front = leafShown ? activeTab : null;
+		const front = leafTabs?.front, listed = leafTabs?.strip.tabs ?? [];
 		activityPhoneItem.set(showing
 			? {
 				backLabel: tab === 'notifications' ? 'Notifications' : 'Your tasks',
@@ -287,8 +284,8 @@
 					void tick().then(() => { if (listScroll) listScroll.scrollTop = scrolls[tab]; });
 				},
 				...(front ? { artifact: {
-					title: emailTabTitle(front.artifactId ? $emailDraftHeaders[front.artifactId] : undefined, front.title), tabCount: workspace.tabs.length,
-					anyChanged: hasChangedTab(workspace), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
+					title: emailTabTitle(front.artifactId ? $emailDraftHeaders[front.artifactId] : undefined, front.title), tabCount: listed.length,
+					anyChanged: listed.some(isTabChanged), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
 				} } : {}),
 			}
 			: null);
@@ -349,10 +346,10 @@
 	</section>
 </div>
 
-{#if $isMobile && phoneOpen && phoneTabsOpen && chat}
-	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
-		onSelect={(id) => setActiveTab(chat, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(chat, tab, () => { setActiveTab(chat, id); phoneTabsOpen = false; }, true); }}
+{#if $isMobile && phoneOpen && phoneTabsOpen && leafTabs}
+	<ArtifactTabSheet tabs={leafTabs.strip.tabs} activeKey={leafTabs.front?.instanceId ?? null}
+		onSelect={leafTabs.strip.onSelect}
+		onClose={(id) => leafTabs.strip.onClose(id, () => { phoneTabsOpen = false; })}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 

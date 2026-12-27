@@ -106,8 +106,8 @@
 	});
 	/** Bring the item's own tab back in front: its row was pressed again. */
 	export function show() { own.show(); }
-	/** Whether the chat's tabs are what this pane shows now. */
-	export function showsLeaf() { return own.leafShown; }
+	/** The tabs this pane lists now; null while it shows a panel of its own. */
+	export function leafTabs() { return own.leafShown ? own.row : null; }
 
 	/**
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
@@ -247,7 +247,7 @@
 {#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
 {#if own.browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={thread} notice={own.inFront && (noLonger || stale) ? itemNotice : undefined} bottom={own.inFront && task ? taskBottom : undefined} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
+	<div class="doc-pane"><ArtifactLeaf threadId={own.row.leafThread} strip={own.row.strip} notice={own.inFront && (noLonger || stale) ? itemNotice : undefined} bottom={own.inFront && task ? taskBottom : undefined} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
@@ -259,7 +259,7 @@
 		<div class="doc-pane" aria-busy="true"></div>
 	{:else}
 		<div class="doc-pane">
-			<ArtifactLeaf threadId={thread} notice={own.inFront && (document || noLonger || stale) ? documentNotice : undefined} protectReplyLanding={landsOnReplies} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
+			<ArtifactLeaf threadId={own.row.leafThread} strip={own.row.strip} notice={own.inFront && (document || noLonger || stale) ? documentNotice : undefined} protectReplyLanding={landsOnReplies} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
 		</div>
 	{/if}
 {:else if decision}
