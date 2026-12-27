@@ -243,6 +243,34 @@ async def test_a_start_that_finishes_before_that_stop_keeps_its_watch(sup, tmp_p
         starting.end()
 
 
+@pytest.mark.parametrize("held_at", ["health check", "key call"])
+@pytest.mark.parametrize("then", ["stop", "remove"])
+async def test_a_stopped_start_leaves_the_next_starts_record(sup, tmp_path, monkeypatch, then, held_at):
+    """Start, Stop, Start: the first start ends last, and the running server must still be stoppable."""
+    server_id = await _own_server(tmp_path)
+    starting = Starting(sup, monkeypatch, held_at)
+    try:
+        async with _client() as client:
+            first = asyncio.create_task(client.post(f"{ROUTE}/{server_id}/lifecycle/start"))
+            await asyncio.wait_for(starting.reached.wait(), 5)
+            assert (await client.post(f"{ROUTE}/{server_id}/lifecycle/stop")).json()["ok"] is True
+            second = asyncio.create_task(client.post(f"{ROUTE}/{server_id}/lifecycle/start"))
+            await _until(lambda: len(starting.pids) == 2 and sup._read_pid(server_id) == starting.pids[1])
+            starting.go_on.set()
+            assert (await first).json()["ok"] is False
+            assert (await second).json()["ok"] is True
+            assert sup._read_pid(server_id) == starting.pids[1]
+
+            ended = await (
+                client.post(f"{ROUTE}/{server_id}/lifecycle/stop") if then == "stop"
+                else client.delete(f"{ROUTE}/{server_id}")
+            )
+        assert ended.status_code == 200, ended.text
+        assert starting.running() == []
+    finally:
+        starting.end()
+
+
 async def test_a_stop_that_fails_leaves_a_server_that_was_told_to_ask_for_its_key(sup, tmp_path, monkeypatch):
     server_id = await _own_server(tmp_path)
     starting = Starting(sup, monkeypatch, "health check")

@@ -160,7 +160,7 @@ def _failed_boot_result(
                 pid,
                 exc,
             )
-    if _process_exited(pid):
+    if _process_exited(pid) and _read_pid(server_id) in (None, pid):  # a later start's record isn't this one's
         _clear_pid(server_id)
     # The log tail is for diagnosis, so it goes to the backend log; the person gets a next step.
     log.warning(
