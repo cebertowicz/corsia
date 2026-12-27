@@ -43,6 +43,8 @@ def client(monkeypatch, omlx):  # noqa: F811
         lambda sid: _SERVERS.get(sid),
     )
     monkeypatch.setattr(network_endpoints, "get_active_endpoint", lambda _sid: {"host": "127.0.0.1"})
+    monkeypatch.setattr(network_endpoints, "get_endpoints", lambda _sid: [{"host": "127.0.0.1"}])
+    monkeypatch.setattr(network_endpoints, "_server_port", lambda sid: _SERVERS[sid]["port"])
     monkeypatch.setattr(key_store_servers, "resolve_server", lambda _sid: KEY)
 
     from api.network_servers import router
@@ -153,7 +155,8 @@ def test_an_agent_is_told_a_setting_is_the_persons_before_oMLX(client, omlx, bod
 @pytest.mark.parametrize(("path", "body", "told"), [
     (f"{BASE}/settings", {"model_fallback": True}, ("model_fallback", "signed-in person", "max_concurrent_requests")),
     (f"{BASE}/settings", {"caf\u00e9\r\nx-other: 1": True}, ("caf\u00e9\r\nx-other: 1", "signed-in person")),
-    (f"{BASE}/models/m/settings", {"trust_remote_code": True}, ("signed-in person", "run its own code")),
+    (f"{BASE}/models/m/settings", {"trust_remote_code": True},
+     ("signed-in person", "run its own code", "server they run themselves", "oMLX's own settings")),
 ])
 async def test_the_agents_api_tool_says_why_and_the_attempt_is_logged(client, omlx, service_log, path, body, told):  # noqa: F811
     """Agents reach these routes through ``corsia_api``, which drops an error's body."""
@@ -171,7 +174,7 @@ async def test_the_agents_api_tool_says_why_and_the_attempt_is_logged(client, om
     assert answer["status"] == 403
     assert all(words in answer["remedy"] for words in told), answer
     assert omlx.requests == []
-    [line] = [line for line in service_log if "model server setting refused" in line]
+    [line] = [line for line in service_log if "local model change refused" in line]
     assert agent in line and "ns-test" in line and "\n" not in line
     assert repr(next(iter(body))) in line
 

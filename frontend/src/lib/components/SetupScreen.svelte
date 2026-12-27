@@ -17,14 +17,14 @@
 	import ProviderSettingsModal from './v7/ProviderSettingsModal.svelte';
 	import type { HostProvider } from '$lib/stores/providersV7';
 	import { token, user } from '$lib/stores/auth';
-	import { fetchSources, recheckSources, cancelLocalDownload, sourceIsReady, type ModelSource } from '$lib/conductorSources';
+	import { cancelLocalDownload, sourceIsReady, type ModelSource } from '$lib/conductorSources';
 	import { stopLocalServer } from '$lib/conductorSourcesApi';
 	import { createSetupConnect, POLL_MS } from '$lib/setupConnect.svelte';
 	import { loadProviders, testedProviders, type ProviderEntry } from '$lib/stores/providers';
 	import { on } from '$lib/ws/events';
 	import { connect } from '$lib/ws';
-	import { hasReadySetupModel, setupModelWorks, setupCatalog, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
-	import { readLocalRow, readPreauthLocal, withLocalRow } from '$lib/setupLocalSources';
+	import { checkSetupModels, hasReadySetupModel, setupModelWorks, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
+	import { readLocalRow, readPreauthLocal, withLocalOff, withLocalRow } from '$lib/setupLocalSources';
 	import { fetchSetupProgress, recordSetupProgress } from '$lib/setupProgress';
 	import { saveSetupReport, withReportAction, type SetupReportRow } from '$lib/setupReport';
 	import { createSetupClassifier, type ClassifierState } from '$lib/setupClassifier.svelte';
@@ -225,7 +225,7 @@
 	async function stopLocal() {
 		if (!get(token)) { await apiFetch('/api/setup/local-download/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); return; }
 		localStopFailed = undefined;
-		// Nothing changed when it fails, and the download's own poll keeps the row current: a refresh that failed too would drop the catalog and hold the switch.
+		// Nothing changed when it fails, and the download's own poll keeps the row current.
 		try { await cancelLocalDownload(); } catch (caught) { localStopFailed = { reference: (caught as { reference?: string }).reference }; return; }
 		await refreshSources();
 	}
@@ -234,6 +234,8 @@
 		if (!current) return;
 		const stopped = await stopLocalServer().catch(() => ({ ok: false, ref: undefined }));
 		localOffFailed = stopped.ok ? undefined : { reference: stopped.ref };
+		// It did stop: known before the check, so a check that fails keeps it off.
+		if (stopped.ok) { sources = withLocalOff(sources); catalog = catalog.filter((row) => row.connection !== 'omlx'); }
 		await refreshSources();
 	}
 	async function connectToAnotherComputer() {
@@ -288,15 +290,12 @@
 		} catch { accountError = 'Couldn’t save your account. Try again.'; }
 		finally { accountBusy = false; }
 	}
-	/** A failed strict check (GitHub, an endpoint) still leaves the tools it did check readable, so a picked install can start. */
 	async function refreshSources(strict = false) {
-		const current = get(token); if (!current) return;
-		try {
-			sources = await (strict ? recheckSources() : fetchSources());
-			connectFlow.sourcesChanged();
-			catalog = await setupCatalog();
-			sourceError = '';
-		} catch { catalog = []; sourceError = 'CORSIA couldn’t check your model sources. Try again.'; if (strict) await fetchSources().then((next) => { sources = next; connectFlow.sourcesChanged(); }, () => undefined); }
+		if (!get(token)) return;
+		await checkSetupModels(strict, {
+			setSources: (next) => { sources = next; connectFlow.sourcesChanged(); }, setSourceError: (next) => { sourceError = next; },
+			getCatalog: () => catalog, setCatalog: (next) => { catalog = next; },
+		});
 	}
 	async function retrySources() {
 		sourceRetry = { error: sourceError, vendors: CLI_VENDORS.filter((vendor) => !sources.some((row) => row.source === vendor) || connectFlow.awaitingSource(vendor)) };

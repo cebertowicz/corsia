@@ -11,6 +11,7 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -123,6 +124,7 @@ def mac_with(monkeypatch, gib: float, answers=()) -> SimpleNamespace:
     host_ram_bytes.cache_clear()
     monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", mac.omlx.admin_request)
     monkeypatch.setattr(llm.local_setup_flow, "start_managed_omlx", start)
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
     monkeypatch.setattr(llm.local_setup_flow, "keep_loaded", keep_loaded)
     monkeypatch.setattr("llm.local_setup_prepare.start_managed_omlx", start)
     # start_managed_omlx owns the managed process lifecycle and supplies its port above.

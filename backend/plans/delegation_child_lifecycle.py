@@ -119,14 +119,14 @@ def _waits_elsewhere(connection, plan) -> bool:
     Such a worker waits on that event or owner, not on its parent, and the
     parent already hears the wait through the child-watch and child-blocker
     digests. Other ready work left in its plan does not change that (#2637).
-    A wait armed on work below the Later cut counts too: it still fires.
+    A wait armed below the Later cut counts too: it still fires. So does a wait on a resume.
     """
-    from plans import admission, projections
+    from plans import admission, pause_authority, projections
 
     _actionable, projected = projections.actionable_leaves(connection, plan)
     later = projections.later_leaves(connection, str(plan["owner_id"]))
     projected = projected | admission.project_many([(row, plan) for row in later], db=connection)
-    return any(
+    return pause_authority.waits_on_resume(connection, plan, projected) or any(
         cause["kind"] == "waiting" or (cause.get("placed") and cause["kind"] == "blocked")
         for projection in projected.values()
         for cause in projection["causes"]

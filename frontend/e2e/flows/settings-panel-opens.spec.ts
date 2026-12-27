@@ -2,6 +2,7 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { captureConsoleErrors, loginByUrl, openSettings, openSettingsSection, saveEvidenceScreenshot, TEST_SESSION_TOKEN } from '../support/corsia';
+import { waitForMainSlideToSettle } from '../support/sidebar';
 
 test.describe('@flow:settings @surface:settings settings panel opens', () => {
 	test('System settings has no retired Core Agent controls or legacy summary requests', async ({ page }, testInfo) => {
@@ -29,6 +30,9 @@ test.describe('@flow:settings @surface:settings settings panel opens', () => {
 		await loginByUrl(page);
 		await openSettings(page);
 		const list = page.locator('.settings-view .mobile-root');
+		// Opening Settings closes the sidebar and slides the list back; the places read below hold only once it has landed.
+		await expect(page.locator('aside.sidebar'), 'the sidebar closed').not.toHaveClass(/\bopen\b/);
+		await waitForMainSlideToSettle(page);
 		// The press area lies under the name, so hovering a name that is cut off still shows it whole.
 		const hovered = await list.locator('[data-settings-row="System"] .name').evaluate((name) => {
 			const box = name.getBoundingClientRect();

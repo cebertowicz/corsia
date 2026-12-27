@@ -29,10 +29,10 @@ test.beforeEach(({}, info) => test.skip(info.project.name === 'chromium-mobile',
 type Kind = 'review' | 'decision' | 'task' | 'message' | 'approval' | 'draft';
 const RENDERER: Record<Kind, string> = { review: 'review', decision: 'decision', task: 'task', message: 'held-reply', approval: 'approval', draft: 'draft' };
 
-const AGENT_LONG = 'Quality Gate, Release & Verification Run'.padEnd(40, '.').slice(0, 40);
+const AGENT_LONG = 'Quiet Garden, Release & Verification Run'.padEnd(40, '.').slice(0, 40);
 if (AGENT_LONG.length !== 40) throw new Error('the long agent name must be 40 characters');
-const AGENTS = ['Governance & Scopes', 'CORSIA Conductor', 'Agent Substrate', AGENT_LONG];
-const PROJECTS: Array<{ id: string | null; label: string | null }> = [{ id: null, label: null }, { id: 'proj-corsia', label: 'CORSIA' }, { id: 'proj-fpsi', label: 'FPSI' }];
+const AGENTS = ['Greenhouses & Soils', 'Concert Curators', 'Agent Schedules', AGENT_LONG];
+const PROJECTS: Array<{ id: string | null; label: string | null }> = [{ id: null, label: null }, { id: 'proj-corsia', label: 'CORSIA' }, { id: 'proj-park', label: 'PARK' }];
 const TITLE_160 = 'Approve or change the wording every agent loads on each turn about when to ask you, when to decide and tell you afterwards, and when to leave it to the conductor.'.padEnd(160, ' x').slice(0, 160);
 const REASON_300 = 'Stopped workers leave their files on the shared Mac, and the disk is filling. Three owners are paused until Monday and have not said which files they need, so it waits until they wake. Thirty days is the safe default and seven saves space. Please pick one, then tell them which one you chose and why.';
 const TITLE_LATER_160 = 'Check that the short description in every app store listing still matches what the app does today, and fix the wording wherever it no longer does before anyone sees it.'.padEnd(160, ' x').slice(0, 160);
@@ -46,16 +46,16 @@ async function seedWorld(request: APIRequestContext): Promise<World> {
 	const tree = await request.get(`/api/files/tree?token=${tok()}`);
 	const root = ((await tree.json()).roots as Array<{ kind: string; path: string }>).find((r) => r.kind === 'workspace')!.path;
 	const created = await request.put(`/api/files/content?token=${tok()}`, {
-		data: { path: path.join(root, `credentials-${Date.now().toString(36)}.md`), thread_id: threads['Governance & Scopes'], create: true,
+		data: { path: path.join(root, `credentials-${Date.now().toString(36)}.md`), thread_id: threads['Greenhouses & Soils'], create: true,
 			text: '# Agents sign in with your saved passwords\n\n**Approve the design?** An agent asks before it uses a saved password.\n' },
 	});
 	expect(created.ok(), await created.text()).toBeTruthy();
 	const doc = (await created.json()).artifact.id as string;
-	raiseAsk(threads['Governance & Scopes'], doc, 'Ready for review');
+	raiseAsk(threads['Greenhouses & Soils'], doc, 'Ready for review');
 	const now = Date.now();
 	const ranked = new Date(now); ranked.setHours(20, 10, 0, 0);
 	if (ranked.getTime() > now) ranked.setDate(ranked.getDate() - 1);
-	return { now, rankedAt: ranked.toISOString(), threads, doc, ranker: threads['CORSIA Conductor'] };
+	return { now, rankedAt: ranked.toISOString(), threads, doc, ranker: threads['Concert Curators'] };
 }
 
 let seq = 0;
@@ -183,7 +183,7 @@ function later(w: World, count: number) {
 		const place = why === 0 ? { section: 'later', why: { kind: 'person' } }
 			: why === 1 ? { section: 'later', why: { kind: 'person' }, until: day(1 + (i % 9)) }
 				: why === 2 ? { section: 'later', why: { kind: 'asked' }, due: day(2 + (i % 5) + (i === 12 ? 15 : 0)) }
-					: why === 3 ? { section: 'later', why: { kind: 'lead', name: 'CORSIA Conductor', reason: i === 8 ? REASON_300 : LEADS[i % LEADS.length] } }
+					: why === 3 ? { section: 'later', why: { kind: 'lead', name: 'Concert Curators', reason: i === 8 ? REASON_300 : LEADS[i % LEADS.length] } }
 						: { section: 'later', why: { kind: 'agent', name: label } };
 		return ask(w, kind, i === 7 ? TITLE_LATER_160 : pick(kind, i + 1), label, 12 + i * 5, place, null);
 	});
@@ -198,7 +198,7 @@ function build(w: World, name: Name) {
 		const laterCount = items.filter((item) => (item as { place?: string }).place === 'later').length;
 		return {
 			count: items.length, today_count: items.length - laterCount, later_count: laterCount, next_change_at: null,
-			server_now: new Date().toISOString(), time_zone: ZONE, items, ranker: { thread_id: w.ranker, label: 'CORSIA Conductor' }, ...extra,
+			server_now: new Date().toISOString(), time_zone: ZONE, items, ranker: { thread_id: w.ranker, label: 'Concert Curators' }, ...extra,
 		};
 	};
 	switch (name) {
@@ -545,7 +545,7 @@ const asideOf = (page: Page, n: number) => rows(page).nth(n).locator('xpath=foll
 async function nudge(request: APIRequestContext, w: World) {
 	const tree = await request.get(`/api/files/tree?token=${tok()}`);
 	const root = ((await tree.json()).roots as Array<{ kind: string; path: string }>).find((r) => r.kind === 'workspace')!.path;
-	const res = await request.put(`/api/files/content?token=${tok()}`, { data: { path: path.join(root, `arrive-${Date.now().toString(36)}.md`), thread_id: w.threads['Agent Substrate'], create: true, text: '# New\n' } });
+	const res = await request.put(`/api/files/content?token=${tok()}`, { data: { path: path.join(root, `arrive-${Date.now().toString(36)}.md`), thread_id: w.threads['Agent Schedules'], create: true, text: '# New\n' } });
 	return res.status();
 }
 
@@ -630,7 +630,7 @@ test('Activity Today / Later: r2 desktop', async ({ page, request }) => {
 	await page.waitForTimeout(400);
 	const before = { menu: await rect(page.getByRole('menu')), button: await rect(asideOf(page, 5)) };
 	const extra = build(w, 'main') as { items: unknown[]; count: number };
-	const newAsk = ask(w, 'task', 'Send the signed lease to the landlord today.', 'Agent Substrate', 0.2, { section: 'today' }, 1, 'Holds up the move.');
+	const newAsk = ask(w, 'task', 'Send the signed lease to the landlord today.', 'Agent Schedules', 0.2, { section: 'today' }, 1, 'Holds up the move.');
 	const arrival = (route: import('@playwright/test').Route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...extra, count: extra.count + 1, items: [newAsk, ...extra.items] }) });
 	await page.route(QUEUE, arrival);
 	const put = await nudge(request, w);

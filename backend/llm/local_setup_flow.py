@@ -13,7 +13,7 @@ from llm.local_setup_disk import DiskSpaceError
 from llm.local_setup_download import StillDownloading
 from llm.local_setup_gates import local_memory_ok, limited_subscription_message, subscription_available
 from llm.local_setup_results import LOAD_FAILURE_CAUSES, LoadFailed, LoadRefused, SETUP_COMMAND, failure_cause, failure_message, local_setup_error
-from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings, start_managed_omlx
+from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings, require_own_name, start_managed_omlx
 
 
 async def _check_load(server_id: str, model: LocalModel) -> None:
@@ -64,6 +64,7 @@ async def _setup_new_omlx(report: Callable[..., None], events: list[str],
             return {"state": "stopped", "ok": False, "progress": events}
         ls._record_model(recorded)
         ls.record_downloaded()
+        await require_own_name(server_id, recorded)
         model = recorded
     model = model or prepare.picked_model()
     if model is None:
@@ -73,6 +74,7 @@ async def _setup_new_omlx(report: Callable[..., None], events: list[str],
         ls._record_model(model)
         await ls._download(server_id, report, model)
         ls.record_downloaded()
+        await require_own_name(server_id, model)
         # Same order as a Settings download: apply the model's settings first.
         optimal = await apply_optimal_settings(server_id, model)
         if optimal.status != "applied" and not optimal.writer_attempted:

@@ -118,6 +118,7 @@ async def test_stop_ends_the_awaited_attempt_and_the_next_turn_proceeds(
     db.commit()
 
     invocations: list[str] = []
+    writer_stalled = asyncio.Event()
 
     async def invoke(request, cancel):
         invocations.append(request.fork_id)
@@ -125,6 +126,7 @@ async def test_stop_ends_the_awaited_attempt_and_the_next_turn_proceeds(
             raise RuntimeError("provider refused the fold")
         if len(invocations) == 2:
             # A stalled writer: neither finishes nor fails; only cancel ends it.
+            writer_stalled.set()
             await cancel.wait()
             raise asyncio.CancelledError
         return ProviderForkResult("FRESH_CHECKPOINT_BODY", None)
@@ -167,6 +169,8 @@ async def test_stop_ends_the_awaited_attempt_and_the_next_turn_proceeds(
         waiting.clear()
         tasks.append(tool_boundary())
         await _reach_wait(tasks[-1], waiting)
+        # The wait can be seen before the attempt's account check has let its writer start.
+        await asyncio.wait_for(writer_stalled.wait(), 5)
         stalled = live.checkpoint_wait_scope.checkpoint_id
         assert stalled is not None and stalled != failed
         assert _statuses(db) == {failed: "failed", stalled: "running"}

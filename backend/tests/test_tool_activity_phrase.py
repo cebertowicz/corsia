@@ -88,7 +88,7 @@ def test_harness_builtin_outside_the_catalog_is_humanized():
     ),
     (
         "Read",
-        {"file_path": "/w/projects/p/.threads/af204877/skills/server-log-triage/SKILL.md"},
+        {"file_path": "/w/projects/p/.threads/7c31d0e8/skills/server-log-triage/SKILL.md"},
         "Reading server-log-triage skill",
     ),
     ("read_file", {"path": "/w/backend/tools/tool_activity.py"}, "Reading tool_activity.py"),

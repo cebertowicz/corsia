@@ -117,10 +117,12 @@ class TestLiveSessionRespawn:
     rather than relabelled (which would lie: its frozen process cwd, native
     header, and tool registry all still point at the stale root)."""
 
-    def test_random_corsia_resume_is_checked_for_stale_cwd(
+    @pytest.mark.asyncio
+    async def test_random_corsia_resume_is_checked_for_stale_cwd(
         self, child_db, monkeypatch, stale_dir, in_scope_dir,
     ):
         from subagents import cc_feed_transition
+        from subagents.cc_runtime_state import _LIVE
 
         _seed_parent(child_db)
         monkeypatch.setattr(
@@ -129,19 +131,29 @@ class TestLiveSessionRespawn:
             lambda *_args, **_kwargs: str(in_scope_dir),
         )
         provider_id = str(uuid.uuid4())
-        live = SimpleNamespace(session=SimpleNamespace(
-            returncode=None,
-            working_dir=str(stale_dir),
-            session_id=provider_id,
-            resume_session_id=provider_id,
-            reconstructed_transcript_path=None,
-        ))
-        transition = SimpleNamespace(thread_id="parent", db=child_db)
-
-        assert cc_feed_transition._stale_working_dir(transition, live) == (
-            True,
-            str(stale_dir),
+        live = SimpleNamespace(
+            session=SimpleNamespace(
+                returncode=None,
+                working_dir=str(stale_dir),
+                session_id=provider_id,
+                resume_session_id=provider_id,
+                reconstructed_transcript_path=None,
+            ),
+            resume_rejected=False, model="sonnet",
+            expected_reported_model=None, provider_context_untrusted=False,
         )
+        _LIVE.put("parent", live)
+        transition = SimpleNamespace(
+            thread_id="parent", db=child_db, target=cc_target("sonnet"),
+            held_lock=_LIVE.lock("parent"),
+        )
+
+        async with transition.held_lock:
+            assert await cc_feed_transition._replacement_reason(transition, live) == (
+                "stale_working_dir",
+                str(stale_dir),
+            )
+        _LIVE.reset()
 
     @pytest.mark.asyncio
     async def test_stale_cwd_respawns_into_corrected_dir(
