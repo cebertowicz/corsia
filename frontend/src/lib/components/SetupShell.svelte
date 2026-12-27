@@ -254,7 +254,8 @@
 	/* Content cut off under the dock: the dock's top edge shows, so the cut reads as more below. The edge is always laid out, so showing it never moves anything. */
 	.pane:has(.body:global([data-more='true'])) footer { border-top-color: var(--border-subtle); }
 	footer > div { display: flex; align-items: center; gap: var(--space-1); min-height: calc(var(--space-7) + var(--space-2)); }
-	.primary-action { display: flex; align-items: center; gap: var(--space-3); }
+	/* Aligned at the bottom, so a note that wraps never lifts the button, which would drop back when the note goes. */
+	.primary-action { display: flex; align-items: flex-end; gap: var(--space-3); }
 	.error-footer .secondary-actions { order: -1; }
 	.primary-label-stack { display: grid; grid-template-areas: 'label'; }
 	.primary-label { grid-area: label; }
@@ -263,7 +264,7 @@
 	/* Hiding overflow also lets a flex item shrink below its label, so the note beside it gives way instead. */
 	:global(.primary-action .btn.pill) { overflow: hidden; flex: none; }
 	:global(.primary-action .btn.pill) { interpolate-size: allow-keywords; transition: width var(--dur-tight) var(--ease-snap), min-width var(--dur-tight) var(--ease-snap), background var(--dur-tight) var(--ease-snap), border-color var(--dur-tight) var(--ease-snap), color var(--dur-tight) var(--ease-snap), opacity var(--dur-tight) var(--ease-snap), transform var(--dur-tight) var(--ease-snap); }
-	.footer-note { max-width: calc(var(--space-8) * 6); color: var(--text-tertiary); font-size: var(--text-subhead); text-align: right; }
+	.footer-note { align-self: center; max-width: calc(var(--space-8) * 6); color: var(--text-tertiary); font-size: var(--text-subhead); text-align: right; }
 	/* The setup floor (800 x 600): tighten the spacing before anything scrolls. */
 	@media (max-height: 43.75em) {
 		.pane { padding-top: var(--space-8); }
@@ -273,7 +274,8 @@
 	}
 	@media (max-width: 40em) {
 		.rail { display: none; }
-		.primary-action { flex-direction: column; align-items: flex-end; }
+		.primary-action { flex-direction: column; }
+		.footer-note { align-self: auto; }
 		.error-footer { flex-direction: column; align-items: stretch; gap: var(--space-3); }
 		.error-footer .primary-action { align-items: flex-start; }
 		.error-footer .primary-action :global(.btn.pill) { min-height: var(--touch-target); }
