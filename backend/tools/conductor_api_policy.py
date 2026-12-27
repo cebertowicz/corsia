@@ -35,6 +35,8 @@ OFF_LIMITS_ROWS = (
      "cancels the person's sign-in in progress"),
     ("B8", "DELETE", r"^/api/vendor-accounts/[^/]+$",
      "removes the person's subscription account"),
+    ("B8", "PUT", r"^/api/vendor-accounts/[^/]+/usage$",
+     "only the person decides whether an account spends past its plan limit"),
     ("B9", ".*", r"^/api/(?:cc/)?(?:_tool-bridge|tools?|corsia[-_]api)(?:/|$)",
      "recursion: runs tools outside per-tool identity and admission checks"),
     ("B10", ".*", r"^/api/webhooks(?:/|$)",
