@@ -106,13 +106,16 @@ async def ended_unfinished(server_id: str, task_id: str) -> bool:
 
 
 async def being_downloaded(server_id: str, repository: str) -> bool:
-    """Whether oMLX says it is downloading ``repository`` now; False when it doesn't answer."""
+    """Whether oMLX says it is downloading ``repository`` now; False when it doesn't answer.
+
+    Letter case doesn't count: oMLX takes names that differ only in it for one model, and so does a Mac's disk.
+    """
     from llm.providers.omlx_endpoints import admin_request
 
     try:
         response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
         tasks = response.json()["tasks"] if response.status_code == 200 else []
-        return any(task["repo_id"] == repository and task["status"] in _ACTIVE for task in tasks)
+        return any(task["repo_id"].casefold() == repository.casefold() and task["status"] in _ACTIVE for task in tasks)
     except Exception:  # noqa: BLE001 - a download that is writing still shows by its lock
         log.info("oMLX didn't say what it is downloading", exc_info=True)
         return False

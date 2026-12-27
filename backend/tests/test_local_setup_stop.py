@@ -337,7 +337,7 @@ def test_a_second_stop_during_the_first_does_not_keep_the_files(monkeypatch, mod
 
 
 def test_a_file_that_begins_after_the_delete_goes_too(monkeypatch, models):
-    """oMLX's cancel misses a file whose details were still being asked for; it then downloads whole."""
+    """oMLX's cancel can miss a file whose details were still being asked for; it brings the folder back."""
     folder = models / MODEL.repository
     seen: list[bool] = []
 
@@ -352,14 +352,15 @@ def test_a_file_that_begins_after_the_delete_goes_too(monkeypatch, models):
     assert not folder.exists()
 
 
-def test_a_newer_download_of_the_model_by_someone_else_is_left_alone(monkeypatch, models):
+@pytest.mark.parametrize("asked_for", [MODEL.repository, MODEL.repository.lower()], ids=["same name", "other letter case"])
+def test_a_newer_download_of_the_model_by_someone_else_is_left_alone(monkeypatch, models, asked_for):
     """An agent, or the person in oMLX itself, can ask for the same model right after the stop."""
     folder = models / MODEL.repository
     theirs: list[dict] = []
 
     def begin():
         assert not folder.exists()
-        theirs.append({"task_id": "task-2", "repo_id": MODEL.repository, "status": "downloading"})
+        theirs.append({"task_id": "task-2", "repo_id": asked_for, "status": "downloading"})
         _write(folder, SHARDS[1], index=False)
 
     monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)

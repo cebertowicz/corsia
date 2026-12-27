@@ -25,9 +25,10 @@ from llm import local_setup_download, local_setup_operation
 log = logging.getLogger(__name__)
 
 _NUMBERED_PART = re.compile(r"-(\d+)-of-(\d+)\.safetensors$")
-# oMLX's cancel aborts the transfers running at that moment. A file whose details were still being asked for holds
-# no lock yet and then downloads whole. That request takes up to 30 s (oMLX's etag_timeout) and its retry 60 s
-# (huggingface_hub's _ETAG_RETRY_TIMEOUT), so nothing can still begin once the folder has been gone this long.
+# oMLX's cancel can miss a file whose details are still being asked for: it holds no lock, and beginning it brings
+# the folder back. That request takes up to 30 s (oMLX's etag_timeout), then the first of its retries 60 s
+# (huggingface_hub's _ETAG_RETRY_TIMEOUT). With all its retries a file can begin minutes later, and that is left:
+# oMLX keeps aborting a cancelled download until it ends, so such a file leaves small marker files, never a model.
 LATE_FILE_SECONDS = 90
 _deletes: dict[Path, asyncio.Task] = {}
 
