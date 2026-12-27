@@ -226,16 +226,19 @@ def test_naming_the_skills_wanted_validates_only_those_and_picks_the_whole_reads
         validated.clear()
         opened: list = []
         monkeypatch.setattr(skill_scanning, "plain_name", noting(opened, skill_scanning.plain_name))
-        wanted = WantedSkills(frozenset({INVOICE}))
+        checked: list = []
+        monkeypatch.setattr(skill_resolution, "system_skills_root", noting(checked, skill_resolution.system_skills_root))
+        wanted = WantedSkills().naming({INVOICE})
         named = {row.name: row.path for row in resolve_effective_skills(**asked, wanted=wanted).included}
         assert {path.parent.name for path in validated} == {INVOICE} and len(validated) == 3 and not events
         opened.clear()
-        resolve_effective_skills(**{**asked, "thread_id": "root"}, wanted=wanted)
+        resolve_effective_skills(**{**asked, "thread_id": "root"}, wanted=wanted.naming({CLOSE}))
     finally:
         connection.close()
 
     assert named == {INVOICE: whole[INVOICE]} and whole[INVOICE].is_relative_to(alpha / ".threads" / "billing")
     assert opened == [], "another agent of the same project opens the shared folders' files again"
+    assert checked == [workspace], "the System files are checked again for another agent"
 
 
 @pytest.mark.parametrize("line, plain", [

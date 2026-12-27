@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from loguru import logger
@@ -48,12 +49,27 @@ def plain_name(path: Path) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class WantedSkills:
-    """The few skills one agent is asked about, by the names they declare, whatever their folders are called."""
+    """The few skills one agent is asked about, by the names they declare, whatever their folders are called.
 
-    names: frozenset[str]
-    #: Each root's files with the plain name each declares. Agents looked up in one request pass the same
-    #: dict, so a root they share is read once; it is never kept longer than that.
+    Agents looked up in one request are asked about through :meth:`naming`, which shares the two dicts: a
+    root they share is read once, and the System files are checked once. Neither is kept longer than that.
+    """
+
+    names: frozenset[str] = frozenset()
+    #: Each root's files with the plain name each declares.
     declared: dict[Path, list[tuple[Path, str | None]]] = field(default_factory=dict)
+    #: Each workspace's checked System root, or None when it isn't available.
+    system: dict[Path, Path | None] = field(default_factory=dict)
+
+    def naming(self, names: Iterable[str]) -> WantedSkills:
+        """The same request's reads, for another agent's skills."""
+        return replace(self, names=frozenset(names))
+
+    def system_root(self, workspace: Path, check: Callable[[Path], Path | None]) -> Path | None:
+        """What ``check`` finds for the workspace, which reads every System file, asked once."""
+        if workspace not in self.system:
+            self.system[workspace] = check(workspace)
+        return self.system[workspace]
 
     def files(self, root: Path) -> list[Path]:
         """The root's skill files that declare a wanted name, or whose name only validation can tell."""

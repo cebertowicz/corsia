@@ -102,11 +102,12 @@ def scope_roots(
     project_id: str | None,
     workspace: Path,
     db,
+    wanted: WantedSkills | None = None,
 ) -> tuple[list[tuple[Path, SkillScope, str]], str | None]:
     """Return roots in their deliberate System-to-thread precedence order."""
     from core.workspace_layout import resolve_workspace_root
 
-    system_dir = system_skills_root(workspace)
+    system_dir = wanted.system_root(workspace, system_skills_root) if wanted else system_skills_root(workspace)
     system_reason = None if system_dir else _SYSTEM_UNAVAILABLE
     roots: list[tuple[Path, SkillScope, str]] = []
     if system_dir is not None:
@@ -219,6 +220,7 @@ def resolve_effective_skills(
         project_id=project_id,
         workspace=workspace,
         db=db,
+        wanted=wanted,
     )
     resolution = role_context or resolve_role_context(
         thread_id=thread_id,

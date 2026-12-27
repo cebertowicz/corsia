@@ -39,9 +39,9 @@ def shown_owners(db: sqlite3.Connection, user_id: str,
     for ref, run in runs.items():
         if runner := runners[run]:
             by_runner[runner["id"]].add(ref)
-    declared: dict[Path, list[tuple[Path, str | None]]] = {}
+    wanted = WantedSkills()
     for runner_id, refs in by_runner.items():
-        for ref, entry in thread_workflow_owners(runner_id, db, WantedSkills(frozenset(refs), declared)).items():
+        for ref, entry in thread_workflow_owners(runner_id, db, wanted.naming(refs)).items():
             owners[ref], account = (entry.owner, None) if entry.owner else _file_owner(entry.skill.path, db)
             if owners[ref] == UI_PRINCIPAL:
                 people[ref] = _person(account, user_id, db)
