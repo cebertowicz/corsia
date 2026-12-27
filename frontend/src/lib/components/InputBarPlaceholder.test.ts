@@ -8,8 +8,8 @@ import { composerThreadDrafts } from './composerDrafts';
 import { activeThreadId } from '$lib/stores/threads';
 
 /**
- * The placeholder shows only while the box holds nothing at all (`:empty`). Deleting everything typed makes the browser
- * leave one line break behind, as a <br> or as a newline (#4890).
+ * The placeholder shows while the box holds nothing (`:empty`) or is marked as holding only the line break a browser
+ * leaves, as a <br> or as a newline, when everything typed is deleted (#4890).
  */
 let host: HTMLElement;
 let component: Record<string, any>;
@@ -17,6 +17,11 @@ let box: HTMLElement;
 
 const text = (value: string) => document.createTextNode(value);
 const br = () => document.createElement('br');
+/** The box's mark, read once the browser has reported the change. */
+const marked = async () => {
+	await new Promise((done) => setTimeout(done));
+	return box.hasAttribute('data-leftover-break');
+};
 /** What the browser does on an edit: changes what the box holds, then says so. */
 const edit = (...nodes: Node[]) => {
 	box.replaceChildren(...nodes);
@@ -48,14 +53,16 @@ describe('the message box after everything in it is deleted', () => {
 		['the <br> left by deleting the last character', () => [br()]],
 		['the newline left by deleting a line break', () => [text('\n')]],
 		['a <br> beside the empty text a paste leaves', () => [text(''), br(), text('')]],
-	])('is empty again: %s', (_left, nodes) => {
+	])('is marked, and keeps what the browser needs for undo: %s', async (_left, nodes) => {
 		edit(text('Hey'));
-		expect(box.matches(':empty')).toBe(false);
+		expect(await marked()).toBe(false);
 
-		edit(...nodes());
+		const left = nodes();
+		edit(...left);
 
-		expect(box.matches(':empty')).toBe(true);
-		expect(component.getInputText()).toBe('');
+		expect(await marked()).toBe(true);
+		expect([...box.childNodes]).toEqual(left);
+		expect(component.hasUnsentDraft()).toBe(false);
 	});
 
 	it.each([
@@ -64,19 +71,29 @@ describe('the message box after everything in it is deleted', () => {
 		['text that ends in a line break', () => [text('a\n')]],
 		['text beside a <br>', () => [text('a'), br()]],
 		['a space', () => [text(' ')]],
-	])('keeps what was typed: %s', (_typed, nodes) => {
-		const typed = nodes();
-		edit(...typed);
+	])('is not marked while it holds something typed: %s', async (_typed, nodes) => {
+		edit(...nodes());
 
-		expect([...box.childNodes]).toEqual(typed);
+		expect(await marked()).toBe(false);
 	});
 
-	it('waits for an input method to finish before it clears anything', () => {
-		box.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-		edit(br());
-		expect(box.childNodes).toHaveLength(1);
+	it('loses the mark while an input method is still composing over the line break', async () => {
+		const left = text('\n');
+		edit(left);
+		expect(await marked()).toBe(true);
 
-		box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
-		expect(box.matches(':empty')).toBe(true);
+		box.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+		left.data = 'に\n';
+
+		expect(await marked()).toBe(false);
+	});
+
+	it('loses the mark when the app puts text in the box', async () => {
+		edit(br());
+		expect(await marked()).toBe(true);
+
+		await component.setText('A suggestion');
+
+		expect(await marked()).toBe(false);
 	});
 });
