@@ -8,7 +8,7 @@ import pytest
 from api import files
 from doceditor.document_save import DocumentSave, save_document_text
 from infra.database import get_db
-from tests.test_guidance_history import history_scope as history_scope, SKILL_BODY, _git, _save
+from tests.test_guidance_history import history_scope as history_scope, SKILL_BODY, _IDENTITY, _git, _save
 
 REASON = re.compile(r"Reason: Restored .+’s version of [A-Z][a-z]{2} \d{1,2}, \d{4} at \d{1,2}:\d{2} [AP]M \S+\.")
 
@@ -350,7 +350,7 @@ async def opened(skill) -> tuple[bool, bool, int]:
 @pytest.mark.asyncio
 async def test_an_open_tells_a_recorded_file_with_no_version_yet_from_one_never_recorded(either_kind):
     workspace, thread_id, path, user_id = either_kind
-    _git(['commit', '--allow-empty', '-qm', 'start'], cwd=workspace)
+    _git([*_IDENTITY, 'commit', '--allow-empty', '-qm', 'start'], cwd=workspace)
     assert await opened(either_kind) == (False, True, 0)
     await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
     # The list holds the save as soon as the save is answered.
@@ -366,7 +366,7 @@ async def test_a_file_put_back_outside_corsia_still_lists_its_earlier_versions(e
     workspace, _thread, path, _user = either_kind
     await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
     _git(['rm', '-q', '--', str(path)], cwd=workspace)
-    _git(['commit', '-qm', 'removed'], cwd=workspace)
+    _git([*_IDENTITY, 'commit', '-qm', 'removed'], cwd=workspace)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(SKILL_BODY)
     offered, records, versions = await opened(either_kind)
