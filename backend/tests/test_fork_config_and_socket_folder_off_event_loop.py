@@ -78,7 +78,6 @@ async def test_config_write_and_delete_run_off_the_event_loop(monkeypatch):
 async def test_cancel_during_config_write_leaves_no_file_token_or_handle(monkeypatch):
     from core import fork_cc_bridge
     from subagents import harness_tool_bridge
-    from tools.private_runtime_files import HARNESS_MCP_DIR, private_runtime_path
 
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
@@ -89,11 +88,13 @@ async def test_cancel_during_config_write_leaves_no_file_token_or_handle(monkeyp
         working_dir="/work/project", tool_registry=object(),
     )
     seen: list = []
+    written: list[str] = []
 
     def held_write(**kwargs):
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(30), "hang guard: the test never released the write"
-        return real_write(**kwargs)
+        written.append(real_write(**kwargs))
+        return written[-1]
 
     monkeypatch.setattr(harness_tool_bridge, "write_cc_mcp_config", held_write)
 
@@ -120,8 +121,10 @@ async def test_cancel_during_config_write_leaves_no_file_token_or_handle(monkeyp
     assert handle.tool_token == ""
     assert handle.tool_executor is None
     assert request.fork_id not in fork_cc_bridge.handles
-    directory = private_runtime_path(HARNESS_MCP_DIR)
-    assert not directory.exists() or not list(directory.glob("cc-*"))
+    # This fork's own file, by the path its write returned: the folder is shared, and other
+    # tests leave their config files in it.
+    assert len(written) == 1
+    assert not Path(written[0]).exists()
 
 
 @pytest.mark.asyncio
