@@ -136,6 +136,17 @@ def test_a_pattern_through_a_linked_folder_is_reported(ownership_scope, absolute
     assert len(_notices(scope, f"touch {typed}/*.md", started)) == 1
 
 
+@pytest.mark.parametrize("folder", ["notes/../tools", "./notes/../tools", "{root}/notes/../tools"])
+def test_a_pattern_after_cd_back_over_a_linked_folder_is_reported(ownership_scope, folder):
+    """The shell drops the link and its ``..`` from the folder it is given, and enters ``tools``."""
+    scope = ownership_scope
+    _, started = _edited(scope)
+    (scope["root"] / "tools").mkdir()
+    (scope["root"] / "notes").symlink_to(scope["category"], target_is_directory=True)
+    command = f"cd {folder.format(root=scope['root'])} && touch ../shared/documents/n*.md"
+    assert len(_notices(scope, command, started)) == 1
+
+
 @pytest.mark.parametrize("command", [
     "sed -i 's/foo.*/../' shared/documents/named.md",
     "sed -i 's/[a-z]*/../g' shared/documents/named.md",
