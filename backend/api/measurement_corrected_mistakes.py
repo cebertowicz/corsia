@@ -28,17 +28,16 @@ from registry.path_access import path_allowed
 PAGE_MAX = 200
 
 # From each task's plan up to the plan of a chat that is no subagent. A subagent's plan hangs under the step the plan
-# pane shows it under, finished or not: a correction often comes after its work was accepted. Subagents of subagents
-# are few; the bound ends a malformed loop.
+# pane shows it under, finished or not: a correction often comes after its work was accepted. UNION drops a row it
+# already has, which ends a malformed loop.
 _SHOWN_IN_SQL = f"""
-    WITH RECURSIVE climb(node_id,plan_id,step_id,height) AS (
-      SELECT n.id,n.plan_id,NULL,0 FROM plan_nodes n WHERE n.id IN (SELECT value FROM json_each(:nodes))
-      UNION ALL
-      SELECT c.node_id,held.plan_id,held.id,c.height+1 FROM climb c
+    WITH RECURSIVE climb(node_id,plan_id,step_id) AS (
+      SELECT n.id,n.plan_id,NULL FROM plan_nodes n WHERE n.id IN (SELECT value FROM json_each(:nodes))
+      UNION
+      SELECT c.node_id,held.plan_id,held.id FROM climb c
         CROSS JOIN plans p ON p.id=c.plan_id AND p.owner_kind='thread'
         CROSS JOIN threads t ON t.id=p.owner_id AND t.spawned_by IS NOT NULL
         CROSS JOIN plan_nodes held ON held.id={newest_attachment_sql('p')} AND held.archived_at IS NULL
-      WHERE c.height<8
     )
     SELECT c.node_id,p.owner_id AS thread_id,c.step_id,held.title AS step_title FROM climb c
       CROSS JOIN plans p ON p.id=c.plan_id AND p.owner_kind='thread'

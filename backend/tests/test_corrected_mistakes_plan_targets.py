@@ -15,6 +15,7 @@ from plans.delegation import attach_spawned_thread
 from registry.path_access import ReadRefused, checked_read
 from tests import correction_points_fixtures as seed
 from tests.correction_points_fixtures import PERSON
+from tests.plan_writer_authorizer import raw_plan_seed
 
 
 @pytest.fixture
@@ -117,6 +118,32 @@ def test_a_subagents_subagent_opens_in_the_first_chat_that_is_no_subagent(db):
     assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": step, "step_title": "Work for worker"}]
 
 
+def test_a_long_chain_of_subagents_still_ends_at_the_first_chat_that_is_none(db):
+    chain = ["owner", *(f"worker-{height}" for height in range(12))]
+    for parent, worker in zip(chain, chain[1:], strict=False):
+        _worker(db, worker, parent)
+    inner = _task(db, chain[-1])
+    step, *_rest = [_handed(db, parent, worker) for parent, worker in zip(chain, chain[1:], strict=False)]
+
+    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": step, "step_title": "Work for worker-0"}]
+
+
+def test_subagents_whose_plans_hold_each_other_end_with_no_link(db):
+    _worker(db, "worker", "owner")
+    _worker(db, "helper", "worker")
+    inner = _task(db, "helper")
+    into_worker = _handed(db, "owner", "worker")
+    _handed(db, "worker", "helper")
+    assert _targets(db, {"task_id": inner})[0]["step_id"] == into_worker
+    # No operation makes this loop: the worker's plan now hangs under the helper's, which hangs under the worker's.
+    (helpers_plan,) = db.execute("SELECT plan_id FROM plan_nodes WHERE id=?", (inner,)).fetchone()
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET plan_id=? WHERE id=?", (helpers_plan, into_worker))
+        db.execute("UPDATE plans SET parent_plan_id=? WHERE owner_id='worker'", (helpers_plan,))
+
+    assert _listed_again(db) == [None]
+
+
 def test_a_chat_that_left_a_local_only_project_is_not_named_by_its_subagents_task(db):
     _worker(db, "worker", "owner")
     inner = _task(db, "worker")
@@ -182,7 +209,10 @@ def test_a_file_replaced_by_a_link_that_loops_does_not_fail_the_list(db, tmp_pat
     db.execute("DELETE FROM project_inference_policies")  # with a Local only project, its own check reads the file first
 
     (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
-    assert item["instruction_file"] == {"path": path, "name": "letters.md", "private": False, "outside_project": False}
+    # Outside the project, Python 3.11 can't resolve the loop and later versions can, so only the inside answer is fixed.
+    outside = item["instruction_file"].pop("outside_project")
+    assert item["instruction_file"] == {"path": path, "name": "letters.md", "private": False}
+    assert outside is False or path.startswith("standards/")
 
 
 def test_rows_that_name_no_task_are_left_as_they_were(db):
