@@ -183,6 +183,70 @@ describe('ReviewBar when another document is shown while Approve accepts', () =>
 	});
 });
 
+describe('ReviewBar when the person comes back to a failed approval before its bar can be drawn', () => {
+	/** The approval of A fails while B is shown; A's ask then can't be read. */
+	async function failedAndUnreadable() {
+		api.answerReview.mockRejectedValue(new Error('network'));
+		const { props, show } = await approveA();
+		await show('doc-b');
+		accept.answer(2);
+		await vi.waitFor(() => expect(logged).toHaveBeenCalledTimes(1));
+		const readable = api.fetchReviewBar.getMockImplementation()!;
+		api.fetchReviewBar.mockImplementation(async (id: string) => { if (id === 'doc-a') throw new Error('network'); return readable(id); });
+		props.artifactId = 'doc-a';
+		flushSync();
+		await settled();
+		expect(host.querySelector('.review-bar')).toBeNull();
+		return { props, show, readable };
+	}
+
+	it('says it on the next visit, when they left again before the ask could be read', async () => {
+		const { show, readable } = await failedAndUnreadable();
+		await show('doc-b');
+		expect(status()).toBe('');
+		api.fetchReviewBar.mockImplementation(readable);
+		await show('doc-a');
+		expect(status()).toContain('Couldn’t send. Try again.');
+		await show('doc-b');
+		await show('doc-a');
+		expect(status()).toBe('');
+	});
+
+	it('says it as soon as the ask can be read, when they stayed', async () => {
+		const { readable } = await failedAndUnreadable();
+		api.fetchReviewBar.mockImplementation(readable);
+		handlers.map.get('connected')?.();
+		await vi.waitFor(() => expect(status()).toContain('Couldn’t send. Try again.'));
+	});
+
+	it('says it on the next visit, when a comment sheet covered the bar this time', async () => {
+		api.answerReview.mockRejectedValue(new Error('network'));
+		await approveA();
+		unmount(component!);
+		accept.answer(2);
+		await vi.waitFor(() => expect(logged).toHaveBeenCalledTimes(1));
+		component = mount(ReviewBar, { target: host, props: { artifactId: 'doc-a', suppressed: true } });
+		await vi.waitFor(() => expect(host.textContent).toContain('Agent A'));
+		unmount(component);
+		component = mount(ReviewBar, { target: host, props: { artifactId: 'doc-a' } });
+		await vi.waitFor(() => expect(host.textContent).toContain('Agent A'));
+		expect(status()).toContain('Couldn’t send. Try again.');
+	});
+
+	it('says nothing on a later ask, when the one it was about had ended by then', async () => {
+		const { readable } = await failedAndUnreadable();
+		api.fetchReviewBar.mockResolvedValue({ ...read('hold-a', 'Agent A'), ask_raised: false, hold_ids: [] });
+		handlers.map.get('connected')?.();
+		await vi.waitFor(() => expect(api.fetchReviewBar).toHaveBeenLastCalledWith('doc-a'));
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(host.querySelector('.review-bar')).toBeNull();
+		api.fetchReviewBar.mockImplementation(readable);
+		handlers.map.get('plans_changed')?.();
+		await vi.waitFor(() => expect(host.textContent).toContain('Agent A'));
+		expect(status()).toBe('');
+	});
+});
+
 describe('ReviewBar when its view is closed while Approve accepts, as opening an image tab does', () => {
 	const close = () => { unmount(component!); component = null; };
 	async function reopen() {

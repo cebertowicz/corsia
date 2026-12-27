@@ -25,7 +25,7 @@ export const DRAFT_OPEN = 'Finish or discard your comment first';
 // Kept for the page, by document: an accept and the send after it run on when their bar is gone or shows another document.
 /** The documents whose Approve is still accepting suggestions. */
 const acceptingFor = new SvelteSet<string>();
-/** Each document's last failure, until a bar on screen says it. */
+/** Each document's last failure, until a bar on screen says it or its ask has ended. */
 const failedFor = new SvelteMap<string, string>();
 export function resetReviewBarForTests(): void { acceptingFor.clear(); failedFor.clear(); }
 
@@ -63,7 +63,7 @@ export function createReviewBarState() {
 		console.error('[review bar] an answer or the accept before it failed', error);
 		failedFor.set(id, message);
 	}
-	/** Says the shown document's failure, once. Only a mounted bar calls this, so one that is gone can't use it up. */
+	/** Says the shown document's failure, once. Only a bar whose status line is on screen calls this, so no other can use it up. */
 	function sayFailure() {
 		const id = artifactId, kept = id === null ? undefined : failedFor.get(id);
 		if (id === null || kept === undefined) return;
@@ -98,6 +98,7 @@ export function createReviewBarState() {
 			if (!current(id, stamp) || sequence !== loadSequence) return;
 			retry.reset();
 			read = next;
+			if (!next.ask_raised) failedFor.delete(id);
 			if ((phase === 'answered' || phase === 'stale') && askLeft(next)) {
 				// A request this answer named is still open after the refusal, so the answer to it didn't count.
 				failure = '';

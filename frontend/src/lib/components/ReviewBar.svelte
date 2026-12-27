@@ -77,7 +77,10 @@
 	$effect(() => {
 		if (bar.setTarget(artifactId)) void bar.load();
 	});
-	$effect(() => bar.sayFailure());
+	/** The review ask is drawn: a document whose ask can't be read, or that has none, shows no bar. */
+	const drawn = $derived(!personStep && !personReceipt && !commentTaskAlone && bar.visible);
+	// Said only where its status line can be read; until then the page keeps it.
+	$effect(() => { if (drawn && view === 'ask' && !busy && !suppressed) bar.sayFailure(); });
 	$effect(() => {
 		void artifactId;
 		personReceipt = null;
@@ -183,7 +186,7 @@
 
 {#if personStep || personReceipt}
 	<PersonStepReviewBar {personStep} bind:receipt={personReceipt} {suppressed} {docked} bind:capsuleClearance onAnswered={answered} onConflict={() => void bar.load()} />
-{:else if !commentTaskAlone && bar.visible}
+{:else if drawn}
 	<ReviewBarShell
 		{view} who={{ name: asker, id: read?.asker?.id ?? asker }} plus={others.length} {ask} full={ask} lineLabel={label}
 		others={read?.other_asks ?? []} askLabel="Review request" {noting} {busy} status={busy ? 'Sending your review…' : bar.failure}
