@@ -7,6 +7,7 @@ import { placeTop } from '$lib/documentReadingPlace';
 import { FAILED_IMAGE, imageFailureReason, MISSING_IMAGE, NOT_AN_IMAGE, UNAVAILABLE_IMAGE } from '$lib/imageFailure';
 import { markPortraitOnLoad } from './markdown-image-portrait';
 import { CELL_EDITOR } from './widget-cell-state';
+import { spanToShown, toStored } from './stored-text';
 
 export { FAILED_IMAGE, MISSING_IMAGE, NOT_AN_IMAGE, UNAVAILABLE_IMAGE };
 
@@ -184,7 +185,7 @@ export const markdownImages = StateField.define<Images>({
 export interface OpenImageRequest {
 	src: string;
 	alt: string;
-	/** The image's markdown range in the document. */
+	/** The image's markdown range in the document as its file holds it, which keeps each line's stored line break. */
 	from: number;
 	to: number;
 	scrollTop: number;
@@ -211,9 +212,12 @@ function loadedImageWidget(target: EventTarget | null): HTMLElement | null {
 }
 
 function requestFromWidget(view: EditorView, wrap: HTMLElement): OpenImageRequest | null {
-	const [from, to] = [Number(wrap.dataset.from), Number(wrap.dataset.to)];
-	if (!(to > from) || to > view.state.doc.length) return null;
-	return { src: wrap.dataset.src ?? '', alt: wrap.dataset.alt ?? '', from, to, scrollTop: view.scrollDOM.scrollTop, top: placeTop(view, from) };
+	const drawn = { from: Number(wrap.dataset.from), to: Number(wrap.dataset.to) };
+	if (!(drawn.to > drawn.from) || drawn.to > view.state.doc.length) return null;
+	// The widget's range is one the editor draws; the request's is the document's own, so the image's comments are
+	// anchored where the file holds that markdown.
+	const { from, to } = { from: toStored(view.state, drawn.from), to: toStored(view.state, drawn.to) };
+	return { src: wrap.dataset.src ?? '', alt: wrap.dataset.alt ?? '', from, to, scrollTop: view.scrollDOM.scrollTop, top: placeTop(view, drawn.from) };
 }
 
 function openFromWidget(view: EditorView, wrap: HTMLElement): boolean {
@@ -232,10 +236,13 @@ const DRAW_WAIT_MS = 4000;
  * opened from the margin or the comments drawer. An image off screen is scrolled to first and waited for; one that
  * does not draw gives null, and the caller keeps its comments in their cards.
  */
-export async function imageRequestAt(root: HTMLElement, { from, to }: { from: number; to: number }): Promise<OpenImageRequest | null> {
+export async function imageRequestAt(root: HTMLElement, held: { from: number; to: number }): Promise<OpenImageRequest | null> {
 	const editor = root.querySelector<HTMLElement>('.cm-editor');
 	const view = editor ? EditorView.findFromDOM(editor) : null;
-	if (!view || from > view.state.doc.length) return null;
+	if (!view) return null;
+	// The range is where the document holds the image's markdown; the widgets are laid out on the text it draws.
+	const { from, to } = spanToShown(view.state, held);
+	if (from > view.state.doc.length) return null;
 	// An image in an open cell's editor carries the cell's own positions, never the document's.
 	const widget = () => [...view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-image')]
 		.find((wrap) => !wrap.closest(CELL_EDITOR) && Number(wrap.dataset.from) < to && Number(wrap.dataset.to) > from) ?? null;

@@ -8,6 +8,7 @@ import { cursorCharLeft, cursorCharRight, deleteCharBackward, deleteCharForward 
 import { commentMarks, setCommentRanges } from './comment-marks';
 import { PORTRAIT_IMAGE } from './markdown-image-portrait';
 import { commentRail } from './comment-rail';
+import { parseStored, storedTextExtension } from './stored-text';
 import { markdownLivePreview } from './markdown-live';
 import { installLinkTargetResolver } from '$lib/linkTargetResolver';
 import { placeTop } from '$lib/documentReadingPlace';
@@ -511,5 +512,30 @@ describe('links in a rendered table', () => {
 
 	it('leaves a cell link as written when the document has no path', () => {
 		expect(hrefs(mount(LINK_DOC, 0, null))[0]).toBe('../onboarding/steps.md#top');
+	});
+});
+
+describe('an image in a file with Windows line endings', () => {
+	const PIN = '![](shots/a.png)';
+	/** Twenty lines above the image: the file holds its markdown 21 characters further along than the editor draws it. */
+	const WINDOW_DOC = [...Array.from({ length: 20 }, (_, n) => `filler ${n + 1}`), '', PIN, '', 'after the image'].join('\r\n') + '\r\n';
+	/** The editor as the app opens such a file: plain line breaks to draw, and the record of how each is stored. */
+	function mountStored(opener: (request: OpenImageRequest) => void): EditorView {
+		const parsed = parseStored(WINDOW_DOC);
+		const view = new EditorView({
+			state: EditorState.create({ doc: parsed.text, extensions: [markdown({ extensions: GFM }), markdownLivePreview, imageContext.of(() => CONTEXT), storedTextExtension(WINDOW_DOC), imageOpener.of(opener)] }),
+			parent: document.body,
+		});
+		if (!forceParsing(view, view.state.doc.length, 1_000)) throw new Error('markdown parser did not finish');
+		views.push(view);
+		return view;
+	}
+	it('gives what opening the image a comment is on needs at the place the file holds its markdown', async () => {
+		const view = mountStored(vi.fn());
+		const img = view.dom.querySelector<HTMLImageElement>('.cm-md-image img')!;
+		Object.defineProperty(img, 'complete', { configurable: true, value: true });
+		Object.defineProperty(img, 'naturalWidth', { value: 640 });
+		const at = WINDOW_DOC.indexOf(PIN);
+		expect(await imageRequestAt(document.body, { from: at, to: at + PIN.length })).toMatchObject({ alt: '', from: at, to: at + PIN.length });
 	});
 });

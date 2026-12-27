@@ -16,6 +16,7 @@
 	import { get } from 'svelte/store';
 	import { markdownTasks } from '$lib/cm/markdown-tasks';
 	import { CaretRule, releasesPress } from '$lib/cm/caret-rule';
+	import { endingsEffect, parseStored, spanToShown, storedChanges, storedText, storedTextExtension, toShown, toStored } from '$lib/cm/stored-text';
 	import { caretAtPress, commentMarks, createSheetCoverage, highlightAtPress, highlightsAtPress, pickHighlight, openCommentIds, paintSignature, setCommentRanges, type CommentRange } from '$lib/cm/comment-marks';
 	import { pendingCommentMark, setPendingComment } from '$lib/cm/pending-comment-mark';
 	import { type CommentSelection } from '$lib/stores/commentSelection';
@@ -121,7 +122,14 @@
 	/** Clear document input at an explicit mode boundary, preserving independent comment focus. */
 	export function clearInputSelection() { if (view) clearDocumentInput(view); }
 	/** A kept draft's passage offered as a selection of it would be, or the view's foot for one with no place (`to` = `from`); the box marks it, so the input selection goes. */
-	export function offerFor(from: number, to: number): SelectionOffer | null { if (!view) return null; const offer = to > from ? passageOffer(view, from, to, composerAnchor) : footOffer(view); clearDocumentInput(view); return offer; }
+	export function offerFor(from: number, to: number): SelectionOffer | null { if (!view) return null; ({ from, to } = spanToShown(view.state, { from, to })); const offer = to > from ? passageOffer(view, from, to, composerAnchor) : footOffer(view); clearDocumentInput(view); return offer && offerOut(view, offer); }
+	/** The editor's offer, in the stored text's positions and characters. */
+	const offerOut = (v: EditorView, offer: SelectionOffer): SelectionOffer => ({
+		...offer,
+		from: toStored(v.state, offer.from),
+		to: toStored(v.state, offer.to),
+		text: offer.text === v.state.sliceDoc(offer.from, offer.to) ? storedText(v.state, offer.from, offer.to) : offer.text,
+	});
 
 	let moved = false;
 	/** Tell open cards their text may have moved. The layout is read once CodeMirror has finished updating. */
@@ -149,7 +157,7 @@
 
 	/** A card's label for a comment on a table's text or its quote from code, read from this editor's own syntax tree; undefined while the editor is not up. */
 	export function widgetLabel(from: number | undefined, to: number | undefined, quote: string): string | null | undefined {
-		return view ? cardQuoteLabel(view.state, from, to, quote) : undefined;
+		return view ? cardQuoteLabel(view.state, from === undefined ? from : toShown(view.state, from), to === undefined ? to : toShown(view.state, to), quote.replace(/\r\n?/g, '\n')) : undefined;
 	}
 
 	/**
@@ -157,7 +165,7 @@
 	 * (always) or moved (only when it covered text the reader had in view); a reader's own scroll away from it is never undone.
 	 */
 	const sheetCoverage = createSheetCoverage();
-	export function coveredBySheet(from: number, opening: boolean): boolean { return sheetCoverage(view, from, opening); }
+	export function coveredBySheet(from: number, opening: boolean): boolean { return sheetCoverage(view, view ? toShown(view.state, from) : from, opening); }
 
 	/** The document a label is read from: a new one with every edit, so a cached label knows when its table may have changed. */
 	export function widgetLabelStamp(): unknown { return view?.state.doc; }
@@ -200,7 +208,7 @@
 			} else if (!hit) onCaretAway?.();
 		} else {
 			caretRule.range();
-			onSelect?.(offer);
+			onSelect?.(offer && offerOut(v, offer));
 		}
 	}
 
@@ -209,11 +217,13 @@
 		binding = activeText ? liveDocumentBinding(activeText) : undefined;
 		// The save key is the document's in prose and in an open table cell alike; a cell's edit is in the document as it is typed.
 		const saveKey = keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { onSave?.(); return true; } }]);
+		const raw = activeText?.toString() ?? value;
 		const v = new EditorView({
-			doc: activeText?.toString() ?? value,
+			doc: parseStored(raw).text,
 			parent: host!,
 			dispatchTransactions: dispatchReadingTransactions,
 			extensions: [
+				storedTextExtension(raw),
 				documentComp.of(binding?.extensions ?? localHistory),
 				saveKey,
 				cellEditorExtensions.of(saveKey),
@@ -229,7 +239,7 @@
 				pendingCommentMark,
 				suggestionMarks(() => ({ focus: (id, click) => onAnchorFocus?.(id, liveAnchor(id), true, click), hover: (id) => onSuggestionHover?.(id) })),
 				commentRail,
-				widgetComments({ onSelect: (sel) => onSelect?.(sel), onFocus: focusWidgetComments }),
+				widgetComments({ onSelect: (sel) => onSelect?.(sel && view ? offerOut(view, sel) : sel), onFocus: focusWidgetComments }),
 				imagePins({ onFocus: focusWidgetComments }),
 				commentNewSigns,
 				presenceMarks,
@@ -253,12 +263,16 @@
 				EditorView.domEventObservers({ keydown() { caretRule.released(); } }),
 				EditorView.updateListener.of((u) => {
 					if (u.docChanged) {
-						value = u.state.doc.toString();
-						if (!syncing && !u.transactions.some(t => t.effects.some(effect => effect.is(suggestionHistoryEffect)))) onEdit?.(u.changes, openCommentIds(u.startState));
+						value = storedText(u.state);
+						if (!syncing && !u.transactions.some(t => t.effects.some(effect => effect.is(suggestionHistoryEffect)))) onEdit?.(storedChanges(u), openCommentIds(u.startState));
 						if (u.transactions.some((t) => t.isUserEvent('input') || t.isUserEvent('delete'))) onTyping?.();
 					}
 					if (u.docChanged || u.geometryChanged || u.viewportChanged) announceMoved();
-					if (u.docChanged || u.geometryChanged || u.viewportChanged) onLayout?.(u.docChanged ? (p) => u.changes.mapPos(p) : undefined);
+					if (u.docChanged || u.geometryChanged || u.viewportChanged) {
+						// Open cards are told their text may have moved, with a reader of their held places after this edit.
+						const changes = u.docChanged ? storedChanges(u) : null;
+						onLayout?.(changes ? (p) => changes.mapPos(p) : undefined);
+					}
 					if (u.transactions.some(releasesPress)) caretRule.released();
 					// The editor's selection is the one writer of its Comment offer, an open empty cell's whole-cell offer included: an empty cell opening or emptied raises it, its first character takes it away.
 					// The cell closing leaves the offer up, so a press on it (which closes the cell) still lands on it.
@@ -297,14 +311,14 @@
 		activeText = text;
 		// A different live text (a reset or replacement) cannot be trusted to still hold what was typing.
 		if (previous) settleTypedReveals(view);
-		const next = text?.toString() ?? value;
+		const next = parseStored(text?.toString() ?? value);
 		syncing = true;
 		try {
 			// The sync plugin captures its Y.Text at construction. Recreate plugin
 			// values for a different store without dispatching its snapshot as edits.
 			view.setState(view.state.update({
-				effects: documentComp.reconfigure(binding?.extensions ?? localHistory),
-				changes: { from: 0, to: view.state.doc.length, insert: next },
+				effects: [documentComp.reconfigure(binding?.extensions ?? localHistory), endingsEffect(next)],
+				changes: { from: 0, to: view.state.doc.length, insert: next.text },
 			}).state);
 			// Another document is open in this editor: its place is wherever it opened.
 			holdPlace(view, captureDocumentPlace(view));
@@ -314,7 +328,7 @@
 	$effect(() => {
 		const next = value;
 		if (liveText) return;
-		const current = view?.state.doc.toString();
+		const current = view && storedText(view.state);
 		if (view && current !== undefined && next !== current) {
 			// Only the span that differs is replaced, so a comment mark on text this change leaves alone keeps its place (a whole-document
 			// replace maps every mark to the end of the document and its comment reads as 'Text changed').
@@ -343,7 +357,7 @@
 	$effect(() => {
 		// A marker's card anchors to the rows of the comment's text, read again as the canvas scrolls.
 		const ranges = highlights.map((h) => ({
-			...h,
+			...(view ? spanToShown(view.state, h) : h),
 			onMarkerFocus: h.onMarkerFocus && ((ids: string[], opener: HTMLElement, _anchor?: () => DOMRect | null, click?: MouseEvent, fromText?: boolean) => h.onMarkerFocus!(ids, opener, () => {
 				const focused = get(focusedDocComment);
 				const id = focused && ids.includes(focused) ? focused : ids.find((candidate) => curHighlights.some((highlight) => highlight.id === candidate));
@@ -364,8 +378,8 @@
 	$effect(() => {
 		const ranges = presence.map((range) => ({
 			...range,
-			span: { ...range.span },
-			highlightSpan: range.highlightSpan ? { ...range.highlightSpan } : null,
+			span: view ? { ...spanToShown(view.state, range.span) } : { ...range.span },
+			highlightSpan: range.highlightSpan ? { ...(view ? spanToShown(view.state, range.highlightSpan) : range.highlightSpan) } : null,
 		}));
 		const sig = ranges.map((range) => [
 			range.threadId, range.name, range.color, range.span.from, range.span.to,
@@ -383,7 +397,7 @@
 		if (!editor || !target) return;
 		// Only a new target moves the reader. The jump reads other state (the visible band asks whether a sheet is over the
 		// text); tracked, a sheet closing would replay the jump and pull focus back to the text from the sheet's opener.
-		untrack(() => jumpToComment(editor, target, host));
+		untrack(() => jumpToComment(editor, spanToShown(editor.state, target), host));
 	});
 </script>
 
