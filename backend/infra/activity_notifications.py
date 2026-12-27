@@ -24,11 +24,8 @@ def _document_notifications(rows: list[dict], documents: list[dict], draft_revie
     return [d for d in documents if d['detail']['artifact_id'] not in reviewed]
 
 
-def _item_row(db, item: str, replies: ItemReplies) -> dict | None:
-    """A closed item's row, shaped as a document's is; None for an item there is nothing left to open."""
-    read = public.read_activity_item(item, db=db)
-    if read is None:
-        return None
+def _item_row(item: str, read: dict, replies: ItemReplies) -> dict:
+    """A closed item's row, shaped as a document's is."""
     return {
         'renderer': 'replies', 'kind': 'replies', 'key': f'replies:{item}', 'external_id': f'replies:{item}',
         'title': clip_title(read['title']), 'raised_at': replies.latest_at, 'source': read['source'], 'open': None,
@@ -47,4 +44,6 @@ def place_replies(db, user_id: str, rows: list[dict], documents: list[dict], dra
     for row in rows:
         if replies := on_items.pop(row['key'], None):
             row['detail']['unread_replies'] = replies.unread
-    return notifications + [closed for item, replies in on_items.items() if (closed := _item_row(db, item, replies))]
+    # An item there is nothing left to open for has no row.
+    closed = public.read_activity_items(on_items, db=db)
+    return notifications + [_item_row(item, closed[item], replies) for item, replies in on_items.items() if item in closed]

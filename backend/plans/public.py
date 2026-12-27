@@ -106,7 +106,7 @@ from plans.activity_rows import dedupe_comment_tasks as dedupe_activity_comment_
 from plans.activity_rows import rows as activity_plan_rows
 # The person's comments on a task or a decision (infra/reply_context), and one such item read by
 # its Activity key once it has left the list (api/attention_items, infra/item_comment_replies).
-from plans.commented_items import commented_item, read_item as read_activity_item
+from plans.commented_items import commented_item, read_item as read_activity_item, read_items as read_activity_items
 from plans.attention_detail import _UNKNOWN_SOURCE as UNKNOWN_THREAD_SOURCE
 from plans.attention_detail import _sources as thread_sources
 from plans.user_ask import (

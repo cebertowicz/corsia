@@ -236,6 +236,50 @@ def test_the_unread_read_goes_through_the_index_from_the_comments_on_items(db):
     assert not re.search(r"SCAN (a|c|i|m|chat_\w+|messages)\b", plan), plan
 
 
+def _statements(db, run):
+    seen = []
+    raw = getattr(db, "_conn", db)
+    raw.set_trace_callback(seen.append)
+    try:
+        result = run()
+    finally:
+        raw.set_trace_callback(None)
+    return result, [sql for sql in seen if sql.lstrip().upper().startswith(("SELECT", "WITH"))]
+
+
+def test_closed_items_are_read_together_however_many_there_are(db):
+    from infra.activity_notifications import place_replies
+
+    def closed(count, start):
+        tags = []
+        for index in range(start, start + count):
+            decision = add_decision(db) if index % 2 else None
+            key = f"decision:{decision['id']}" if decision else f"task:{add_task(db, f'Task {index}')}"
+            post(key, f"box-{index}", id=f"key-{index}")
+            tags.append(deliver(db, f"box-{index}"))
+            if decision:
+                _answer_decision(db, decision, f"a{index}")
+            else:
+                close_task(db, key.partition(":")[2])
+        answer(db, "\n\n".join(f"[{tag}] {WORDS}" for tag in tags), f"answer-{start}", f"2099-01-0{1 + bool(start)}T00:00:00")
+
+    closed(2, 0)
+    two, few = _statements(db, lambda: place_replies(db, OWNER_USER, [], [], set()))
+    closed(48, 2)
+    fifty, many = _statements(db, lambda: place_replies(db, OWNER_USER, [], [], set()))
+    assert (len(two), len(fifty)) == (2, 50)
+    assert len(many) == len(few) <= 6, many
+
+
+def test_the_batch_and_the_single_read_give_an_item_the_same_shape(db):
+    from plans.commented_items import read_item, read_items
+
+    keys = [f"task:{add_task(db, description='Bring it.')}", f"decision:{add_decision(db)['id']}"]
+    together = read_items([*keys, "task:none", "decision:none", "other:1"], db=db)
+    assert list(together) == keys
+    assert together == {key: read_item(key, db=db) for key in keys}
+
+
 # -- reading one item, open or closed
 
 def read(key, user_id=OWNER_USER):
@@ -247,9 +291,9 @@ def read(key, user_id=OWNER_USER):
 ACTABLE = {"revision", "allowed_actions", "actions", "hold_ids"}
 
 
-def _answer_decision(db, decision):
+def _answer_decision(db, decision, mutation_id="a1"):
     with write_transaction(db, scope="test_answer") as conn:
-        decisions.answer(decision["id"], option_id="B", expected_revision=decision["revision"], mutation_id="a1",
+        decisions.answer(decision["id"], option_id="B", expected_revision=decision["revision"], mutation_id=mutation_id,
                          actor=PERSON, provenance="test", db=conn)
 
 
