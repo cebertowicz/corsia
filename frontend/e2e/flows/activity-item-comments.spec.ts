@@ -525,8 +525,10 @@ test.describe('frames of the review fixes', () => {
 			test.skip(!OUT, 'writes frames only when asked');
 			await page.setViewportSize({ width: 1440, height: 900 });
 			await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-			await start(page, request); await openActivity(page); await noStamp(page);
+			await start(page, request);
+			// Activity opens its first row, the task, by itself.
 			await page.route(THREADS, (route) => route.fulfill({ status: 500, json: { detail: 'Internal server error', reference: 'K7M2QX' } }));
+			await openActivity(page); await noStamp(page);
 			await openItem(page, TASK);
 			await page.setViewportSize({ width, height }); await page.waitForTimeout(700);
 			if (!(await body(page).isVisible())) await openItem(page, TASK);
