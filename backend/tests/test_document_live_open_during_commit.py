@@ -1,4 +1,5 @@
 """#5142: opening a document while another connection holds its store's write lock."""
+import asyncio
 import base64
 import hashlib
 import sqlite3
@@ -6,6 +7,7 @@ import sqlite3
 import pytest
 
 from doceditor.live_admission import OpenRefused
+from doceditor.live_lane import DocumentLane
 from doceditor.live_store import LiveStore, PendingWrite
 from doceditor.live_text import clone, create
 from tests.test_document_live_legacy_save import old_client, save_old
@@ -62,6 +64,39 @@ async def test_an_open_that_must_write_is_unavailable_until_the_commit_ends(
         assert entry.live.text == expected and entry.live.store.pending() is None
         assert manager.refused_stores == {}
     finally:
+        holder.close()
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_document_stays_refused_while_it_is_opened_again(ownership_scope, tmp_path, monkeypatch):
+    from tools.filesystem_rw import WriteFileTool
+    scope = ownership_scope
+    manager, artifact_id, path, context = await _closed(scope, tmp_path, monkeypatch)
+    expected = _changed_outside(_store_path(manager, artifact_id), path)
+    holder = _hold_writes(_store_path(manager, artifact_id))
+    loading, proceed = asyncio.Event(), asyncio.Event()
+    load = DocumentLane.load
+
+    async def held_load(lane):
+        loading.set()
+        await proceed.wait()
+        return await load(lane)
+
+    try:
+        with pytest.raises(OpenRefused):
+            await manager.open(artifact_id, path)
+        monkeypatch.setattr(DocumentLane, "load", held_load)
+        again = asyncio.create_task(manager.open(artifact_id, path))
+        await asyncio.wait_for(loading.wait(), 5)
+        written = await WriteFileTool(workspace=scope["workspace"]).execute(path=str(path), content="AGENT", **context)
+        assert written.startswith("Error") and "store_unavailable" in written
+        assert path.read_text() == expected
+        holder.rollback()
+        proceed.set()
+        assert (await again).live.text == expected and manager.refused_stores == {}
+    finally:
+        proceed.set()
         holder.close()
         await manager.close()
 

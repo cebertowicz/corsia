@@ -225,7 +225,6 @@ class LiveDocuments:
             except BaseException:
                 self._release_opening(state_path)
                 raise
-            self.refused_stores.pop(path, None)
             try:
                 publisher = self._publisher(live.store)
             except BaseException:
@@ -252,11 +251,15 @@ class LiveDocuments:
             except BaseException as error:
                 owner.closing = asyncio.create_task(self._finish_failed_open(owner, lane, live))
                 await asyncio.shield(owner.closing)
-                # Loading can write too: a store that may still clear is refused as one that failed to open.
-                if isinstance(error, StoreRefused) and not falls_back_to_plain(store_refusal(error).kind):
-                    raise await self._record_refusal(path, state_path, error) from error
+                if isinstance(error, StoreRefused):
+                    # Loading can write too: a store that may still clear is refused as one that failed to open.
+                    if not falls_back_to_plain(store_refusal(error).kind):
+                        raise await self._record_refusal(path, state_path, error) from error
+                    self.refused_stores.pop(path, None)
                 raise
             self.documents[artifact_id] = entry
+            # Only now: until the document is live, an earlier refusal still keeps plain writes off its file.
+            self.refused_stores.pop(path, None)
             self._release_opening(state_path)
             # Every store object this document's work reads reports damage to one save owner.
             entry.damage = DamageSave(entry)
