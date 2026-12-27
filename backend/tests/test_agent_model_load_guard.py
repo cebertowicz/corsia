@@ -145,3 +145,76 @@ def test_a_model_whose_type_cannot_be_read_is_not_loaded_or_pinned_for_an_agent(
     assert _load(client, model).status_code == status
     assert _save(client, model, {"pinned": True}).status_code == status
     assert _loads(omlx) == [] and _saves(omlx) == []
+
+
+_LANDING = [
+    {"model_path": "/models/acme/text"},
+    {"model_path": "/elsewhere/Acme/Text"},
+    {"model_path": "/models/.omlx/text", "source_path": "/models/acme/text/q4/text-q4.gguf"},
+]
+
+
+@pytest.mark.parametrize("server", [BASE, OWN])
+@pytest.mark.parametrize("status", ["pending", "downloading"])
+@pytest.mark.parametrize("source", ["downloads", "modelscope"])
+@pytest.mark.parametrize("where", _LANDING)
+def test_an_agent_waits_for_a_models_download_to_finish(client, omlx, server, status, source, where):  # noqa: F811
+    """A download that resumes after a restart can bring another kind of model into the same folder."""
+    omlx.models = [{**TEXT, **where}]
+    setattr(omlx, source, [{"repo_id": "acme/text", "status": status}])
+
+    for response in (_load(client, "text", server=server), _save(client, "text", {"pinned": True}, server=server)):
+        assert response.status_code == 403
+        assert "still downloading" in response.json()["detail"]
+    assert _loads(omlx) == [] and _saves(omlx) == []
+
+
+@pytest.mark.parametrize("task", [
+    {"repo_id": "acme/text", "status": "completed"},
+    {"repo_id": "acme/text", "status": "failed"},
+    {"repo_id": "acme/text", "status": "cancelled"},
+    {"repo_id": "acme/text-2", "status": "downloading"},
+    {"repo_id": "other/text", "status": "downloading"},
+])
+def test_other_downloads_do_not_hold_a_model_back(client, omlx, task):  # noqa: F811
+    omlx.models = [{**TEXT, "model_path": "/models/acme/text"}]
+    omlx.downloads = [task]
+
+    assert _load(client, "text").status_code == 200
+    assert _save(client, "text", {"pinned": True}).status_code == 200
+
+
+def test_the_downloads_are_read_before_the_list(client, omlx):  # noqa: F811
+    """oMLX rebuilds the list as a download ends, so a list read first could still show the old kind."""
+    assert _load(client, "text").status_code == 200
+
+    listed = omlx.paths.index("/v1/models/status")
+    assert omlx.paths.index("/admin/api/hf/tasks") < listed
+    assert omlx.paths.index("/admin/api/ms/tasks") < listed
+
+
+@pytest.mark.parametrize("source,answer", [("downloads", None), ("modelscope", 500)])
+def test_an_agent_does_not_load_while_the_downloads_cannot_be_read(client, omlx, source, answer):  # noqa: F811
+    setattr(omlx, source, answer)
+
+    assert _load(client, "text").status_code == 503
+    assert _save(client, "text", {"pinned": True}).status_code == 503
+    assert _loads(omlx) == [] and _saves(omlx) == []
+
+
+@pytest.mark.parametrize("server,status", [(BASE, 503), (OWN, 200)])
+def test_only_a_persons_own_server_may_give_no_admin_sign_in(client, omlx, monkeypatch, server, status):  # noqa: F811
+    from infra import key_store_servers
+
+    monkeypatch.setattr(key_store_servers, "resolve_server", lambda _sid: None)
+
+    assert _load(client, "text", server=server).status_code == status
+    assert _load(client, "stt", server=server).status_code == (403 if status == 200 else 503)
+
+
+def test_the_signed_in_person_does_not_wait_for_a_download(client, omlx):  # noqa: F811
+    seed_account("u-person", _PERSON, kind="session")
+    omlx.models = [{**TEXT, "model_path": "/models/acme/text"}]
+    omlx.downloads = [{"repo_id": "acme/text", "status": "downloading"}]
+
+    assert _load(client, "text", token=_PERSON).status_code == 200

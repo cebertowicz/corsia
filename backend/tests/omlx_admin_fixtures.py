@@ -41,6 +41,7 @@ class FakeOmlx:
         # Model ids a settings PUT answers 404 "Model not found" for, as 0.7.0's routes.py does at 2745.
         self.missing_models: set[str] = set()
         self.downloads: list[dict] | None = [{"task_id": "task-1", "status": "completed"}]  # None answers 503
+        self.modelscope: list[dict] | int = 503  # its downloads, or the status it answers without the package
         # The files Hugging Face lists for a repository; None means it has none of that name.
         self.repositories: dict[str, list[str] | None] = {}
         self.no_model_route = False  # an oMLX without the model settings route: FastAPI's 404 "Not Found"
@@ -115,6 +116,10 @@ class FakeOmlx:
             if self.downloads is None:
                 return httpx.Response(503)
             return httpx.Response(200, json={"tasks": self.downloads})
+        if path == "/admin/api/ms/tasks":
+            if isinstance(self.modelscope, int):
+                return httpx.Response(self.modelscope)
+            return httpx.Response(200, json={"tasks": self.modelscope})
         if path == "/admin/api/hf/model-info":
             files = self.repositories.get(request.url.params["repo_id"], ["config.json", "model.safetensors"])
             if files is None:

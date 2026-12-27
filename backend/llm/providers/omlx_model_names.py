@@ -69,7 +69,7 @@ def _is_from(row: dict, repo_id: str, folder: str) -> bool:
 async def held_by_another(cfg: dict, name: str, repo_id: str) -> bool:
     """Whether oMLX's ``name`` is a model from somewhere other than ``repo_id``. Raises ``NamesUnreadable``.
 
-    A name oMLX does not list is held by nobody: it reports a download complete just before it lists it.
+    A name oMLX does not list is held by nobody.
     """
     folder = await _download_folder(cfg)
     return any(row.get("id") == name and not _is_from(row, repo_id, folder) for row in await _listed(cfg))
@@ -100,8 +100,14 @@ async def _repository_names(cfg: dict, repo_id: str) -> set[str]:
     return _names(repo_id, [str(file.get("name") or "") for file in files if isinstance(file, dict)])
 
 
-async def _downloading(cfg: dict) -> list[str]:
-    response = await admin_request(cfg, "GET", "/hf/tasks", timeout=15.0)
+async def downloading(cfg: dict, source: str = "hf") -> list[str]:
+    """The repositories oMLX is downloading from Hugging Face (``hf``) or ModelScope (``ms``).
+
+    oMLX answers 503 for ModelScope when its optional package isn't installed: nothing downloads from there.
+    """
+    response = await admin_request(cfg, "GET", f"/{source}/tasks", timeout=15.0)
+    if source == "ms" and response.status_code in {404, 503}:
+        return []
     payload = response.json() if response.status_code == 200 else None
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, list):
@@ -115,7 +121,8 @@ async def name_taken(cfg: dict, repo_id: str) -> dict[str, Any] | None:
 
     Each name is compared with the models oMLX lists and with the downloads under way. A repository whose
     model is already listed is the signed-in person's to download again: that replaces the model's files.
-    oMLX lists no model with weights missing, so an agent can still retry a download that stopped partway.
+    An agent can retry a download that stopped partway only while oMLX lists no model from it; oMLX can list
+    one with files missing, and the person deletes that copy first.
     """
     repo_id = repo_id.strip()
     try:
@@ -123,12 +130,12 @@ async def name_taken(cfg: dict, repo_id: str) -> dict[str, Any] | None:
         listed = await _listed(cfg)
         if any(_is_from(row, repo_id, folder) for row in listed):
             return {"status": 403, "message": (
-                f"This computer already has {repo_id}, so it wasn't downloaded again. "
+                f"This computer already has {repo_id}, or part of it, so it wasn't downloaded again. "
                 "To replace it, ask the signed-in person to delete it in Settings › Providers first."
             )}
         names = await _repository_names(cfg, repo_id)
         taken = next((str(row["id"]) for row in listed if str(row.get("id") or "").casefold() in names), None)
-        for other in [] if taken else await _downloading(cfg):
+        for other in [] if taken else await downloading(cfg):
             if other.casefold() != repo_id.casefold() and (shared := names & await _repository_names(cfg, other)):
                 taken = min(shared)
                 break
