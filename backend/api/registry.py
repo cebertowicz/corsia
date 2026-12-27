@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from infra.auth import (
+    RequestToken,
     authenticate_async,
     is_owner_sentinel,
     may_access_artifact,
@@ -203,7 +204,7 @@ async def register_artifact(token: str, body: RegisterBody):
 
 @router.get("/artifacts/resolve")
 async def resolve_artifact(
-    token: str,
+    token: RequestToken,
     integration: str | None = None,
     type: str | None = None,
     external_id: str | None = None,

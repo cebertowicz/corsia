@@ -199,7 +199,7 @@ def codex(monkeypatch, tmp_path, history):
     rollout = tmp_path / "rollout.jsonl"
     monkeypatch.setattr(fork_codex, "_registered_rollout", lambda _thread: SimpleNamespace(rollout=str(rollout)))
 
-    async def capture(thread_id, boundary, *, target, prefix_bytes):
+    async def capture(thread_id, boundary, *, target, prefix_bytes, measured):
         return SimpleNamespace(boundary=boundary, prefix=rollout.read_bytes()[:prefix_bytes])
 
     monkeypatch.setattr(fork_codex, "capture_or_refusal", capture)
@@ -916,7 +916,7 @@ def test_switching_away_from_codex_leaves_no_copy_until_it_sends_again(monkeypat
     models.register_artifact(integration="codex", type="thread", external_id="codex-thread", parent_thread_id=THREAD,
                              metadata={"rollout_path": str(rollout)})
 
-    async def capture(thread_id, boundary, *, target, prefix_bytes):
+    async def capture(thread_id, boundary, *, target, prefix_bytes, measured):
         return SimpleNamespace(boundary=boundary, prefix=rollout.read_bytes()[:prefix_bytes])
 
     monkeypatch.setattr("llm.codex_rollout_files.default_codex_sessions_root", lambda: sessions)

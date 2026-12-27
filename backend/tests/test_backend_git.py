@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+from infra import build_info, restart_authorization, update_status
 from infra.backend_git import GIT_CONFIG_ARGS, git_argv
 from infra.project_repo_policy import (
     RepoPolicy,
@@ -298,3 +299,42 @@ def test_dirty_submodule_still_reads_dirty(tmp_path):
 
     assert _repo_is_clean(repo) is False
     assert repo_checkout_state(repo).clean is False
+
+
+def test_the_version_read_runs_nothing_the_checkout_names(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    marker = _plant_fsmonitor(repo, tmp_path)
+    _control_fires(marker, "git", "--no-optional-locks", "status", "--porcelain", cwd=repo)
+    monkeypatch.setattr(build_info, "_REPO_ROOT", repo)
+
+    assert build_info._git_read(["status", "--porcelain"]) == "M tracked"
+    assert not marker.exists()
+
+
+def test_the_update_check_runs_nothing_the_checkout_names(tmp_path, monkeypatch):
+    clone, head = _clone_behind_origin(tmp_path, "serving")
+    marker = tmp_path / "hook-ran"
+    _marker_script(clone / ".git" / "hooks" / "reference-transaction", marker)
+    _control_fires(marker, "git", "fetch", "--quiet", "origin", cwd=clone)
+    _git(clone, "-c", "core.hooksPath=/dev/null", "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(update_status, "_SERVING_ROOT", clone)
+
+    update_status._git(["fetch", "--quiet", "origin", "refs/heads/main"])
+
+    assert update_status._git(["rev-parse", "origin/main"]) == head
+    assert not marker.exists()
+
+
+def test_the_restart_check_reads_through_the_shared_set(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    ran = []
+    real = subprocess.check_output
+    monkeypatch.setattr(
+        restart_authorization.subprocess, "check_output",
+        lambda argv, **kwargs: ran.append(argv) or real(argv, **kwargs),
+    )
+
+    head = restart_authorization._git(["rev-parse", "HEAD"], repo)
+
+    assert head == _git(repo, "rev-parse", "HEAD").strip()
+    assert git_argv("rev-parse", "HEAD") in ran
