@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 
@@ -595,3 +596,237 @@ def test_runtime_download_failure_reconnects_without_cached_failure(runtime, mon
     assert failed["failure_class"] == "runtime_download_failed"
     assert working["state"] == "working"
     assert attempts == 2
+
+
+# One app, its approved config and a change to it that may wait for the person.
+_EVERYWHERE = {"mode": "all", "project_ids": [], "outside_projects": False}
+_KEY_REFS = [{"kind": "env", "name": "APP_TOKEN"}]
+_APPROVED = {"command": "approved-server", "key_refs": []}
+_PROPOSED = {"command": "proposed-server", "key_refs": []}
+
+
+def _write(write, *args, **kwargs):
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        result = write(*args, db=db, **kwargs)
+        db.commit()
+        return result
+    finally:
+        db.close()
+
+
+def _approved_app(config=_APPROVED) -> str:
+    from connections.app_lifecycle import create_app
+
+    return str(_write(create_app, "App", config, _EVERYWHERE)["id"])
+
+
+def _new_app_request(config=_PROPOSED) -> str:
+    from connections.app_lifecycle import create_pending_app
+
+    return str(_write(create_pending_app, "App", config, _EVERYWHERE, actor_thread_id="agent-thread")["id"])
+
+
+def _propose_change(app_id: str, config=_PROPOSED) -> None:
+    from connections.app_lifecycle import propose_config
+
+    _write(propose_config, app_id, config, actor_thread_id="agent-thread", expected_revision=1)
+
+
+def _age_past_review_window(app_id: str) -> None:
+    _write(lambda db: db.execute(
+        "UPDATE connected_apps SET state_since='2000-01-01T00:00:00' WHERE id=?", (app_id,),
+    ))
+
+
+def _shown_state(app_id: str) -> str:
+    from api.connected_app_rows import server_row
+    from connections.app_reach import get_app
+
+    return _write(lambda db: server_row(get_app(app_id, db=db), on_here=True, full=False, db=db))["state"]
+
+
+def _save_key(app_id: str) -> str:
+    """Store a value for the app's declared key and return its entry name."""
+    from infra import key_store
+    from tools.mcp_secrets import entry_name
+
+    entry = entry_name(app_id, "secret_env", "APP_TOKEN")
+    _write(key_store.set_managed_value, entry, "fixture-value")
+    return entry
+
+
+async def _key_saved(app_id: str) -> None:
+    from api.keys import _reconnect_connected_app_for_key
+
+    await _reconnect_connected_app_for_key(await asyncio.to_thread(_save_key, app_id))
+
+
+async def _decline(app_id: str) -> None:
+    from api.connected_apps import decline_server
+
+    await decline_server(app_id, {"id": "person", "token_kind": "session"})
+
+
+@pytest.fixture
+def launches(runtime, isolated_db, monkeypatch):
+    """The real runtime over real rows, recording every config that reaches a connect."""
+    mcp_runtime, tools, _gate = runtime
+    commands: list[str] = []
+    connect = mcp_runtime.connect_mcp_servers
+
+    async def recording_connect(config, registry, stack):
+        commands.extend(server["command"] for server in config.values())
+        return await connect(config, registry, stack)
+
+    monkeypatch.setattr(mcp_runtime, "connect_mcp_servers", recording_connect)
+    return mcp_runtime, commands, tools
+
+
+def _assert_running_approved(mcp_runtime, tools, app_id: str) -> None:
+    assert mcp_runtime.connected_app_state(app_id)["state"] == "working"
+    assert mcp_runtime._app_configs[app_id][1]["command"] == "approved-server"
+    assert [tool.session_open for tool in tools].count(True) == 1 and tools[-1].session_open
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["in-window", "past-window"])
+def test_startup_runs_the_approved_config_while_a_change_waits(launches, expired):
+    mcp_runtime, commands, tools = launches
+    app_id = _approved_app()
+    _propose_change(app_id)
+    if expired:
+        _age_past_review_window(app_id)
+
+    async def scenario():
+        await mcp_runtime.start_connected_app_runtime()
+        _assert_running_approved(mcp_runtime, tools, app_id)
+
+    asyncio.run(scenario())
+
+    assert commands == ["approved-server"]
+    assert _shown_state(app_id) == ("expired" if expired else "awaiting_approval")
+
+
+def test_reconnect_runs_the_approved_config_again_while_a_change_waits(launches):
+    mcp_runtime, commands, tools = launches
+    app_id = _approved_app()
+
+    async def scenario():
+        await mcp_runtime.apply_connected_app_runtime("connect", app_id)
+        await asyncio.to_thread(_propose_change, app_id)
+        await mcp_runtime.apply_connected_app_runtime("reconnect", app_id)
+        _assert_running_approved(mcp_runtime, tools, app_id)
+
+    asyncio.run(scenario())
+
+    assert commands == ["approved-server", "approved-server"]
+
+
+@pytest.mark.parametrize("before_decline", ["restart", "reconnect"])
+def test_the_approved_config_is_running_after_a_decline(launches, before_decline):
+    mcp_runtime, commands, tools = launches
+    app_id = _approved_app()
+
+    async def scenario():
+        if before_decline == "reconnect":
+            await mcp_runtime.apply_connected_app_runtime("connect", app_id)
+            await asyncio.to_thread(_propose_change, app_id)
+            await mcp_runtime.apply_connected_app_runtime("reconnect", app_id)
+        else:
+            await asyncio.to_thread(_propose_change, app_id)
+            await mcp_runtime.start_connected_app_runtime()
+        await _decline(app_id)
+        _assert_running_approved(mcp_runtime, tools, app_id)
+
+    asyncio.run(scenario())
+
+    assert set(commands) == {"approved-server"}
+
+
+def test_a_saved_key_restarts_the_approved_config_while_a_change_waits(launches):
+    mcp_runtime, commands, tools = launches
+    app_id = _approved_app({**_APPROVED, "key_refs": _KEY_REFS})
+    _propose_change(app_id, {**_PROPOSED, "key_refs": _KEY_REFS})
+
+    async def scenario():
+        await _key_saved(app_id)
+        _assert_running_approved(mcp_runtime, tools, app_id)
+
+    asyncio.run(scenario())
+
+    assert commands == ["approved-server"]
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["in-window", "past-window"])
+def test_a_proposed_change_never_reaches_a_connect_before_approval(launches, expired):
+    from connections.app_reach import AppPendingApprovalError
+    from tools.connected_apps_runtime import refresh_local_app_fences, restart_after_saved_write
+
+    mcp_runtime, commands, _tools = launches
+    app_id = _approved_app({**_APPROVED, "key_refs": _KEY_REFS})
+    _save_key(app_id)
+
+    async def scenario():
+        await mcp_runtime.apply_connected_app_runtime("connect", app_id)
+        await asyncio.to_thread(_propose_change, app_id, {**_PROPOSED, "key_refs": _KEY_REFS})
+        if expired:
+            await asyncio.to_thread(_age_past_review_window, app_id)
+        await mcp_runtime.start_connected_app_runtime()
+        for action in ("connect", "restart", "reconnect"):
+            with contextlib.suppress(AppPendingApprovalError):
+                await mcp_runtime.apply_connected_app_runtime(action, app_id)
+        await restart_after_saved_write(app_id)
+        await refresh_local_app_fences()
+        await _key_saved(app_id)
+        await _decline(app_id)
+        await mcp_runtime.apply_connected_app_runtime("restart", app_id)
+
+    asyncio.run(scenario())
+
+    assert commands and set(commands) == {"approved-server"}
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["in-window", "past-window"])
+def test_a_new_app_waiting_for_approval_never_starts(launches, expired):
+    from connections.app_reach import AppPendingApprovalError
+    from tools.connected_apps_runtime import refresh_local_app_fences, restart_after_saved_write
+
+    mcp_runtime, commands, tools = launches
+    app_id = _new_app_request({**_PROPOSED, "key_refs": _KEY_REFS})
+    if expired:
+        _age_past_review_window(app_id)
+
+    async def scenario():
+        assert app_id not in await mcp_runtime.start_connected_app_runtime()
+        for action in ("connect", "restart", "reconnect"):
+            with pytest.raises(AppPendingApprovalError):
+                await mcp_runtime.apply_connected_app_runtime(action, app_id)
+        await restart_after_saved_write(app_id)
+        await refresh_local_app_fences()
+        await _key_saved(app_id)
+        await _decline(app_id)
+
+    asyncio.run(scenario())
+
+    assert commands == [] and tools == []
+
+
+def test_an_approved_change_replaces_the_running_config_once(launches):
+    from connections.app_lifecycle import approve_proposal
+
+    mcp_runtime, commands, tools = launches
+    app_id = _approved_app()
+
+    async def scenario():
+        await mcp_runtime.apply_connected_app_runtime("connect", app_id)
+        await asyncio.to_thread(_propose_change, app_id)
+        await asyncio.to_thread(_write, approve_proposal, app_id)
+        await mcp_runtime.apply_connected_app_runtime("connect", app_id)
+        await mcp_runtime.apply_connected_app_runtime("connect", app_id)
+
+    asyncio.run(scenario())
+
+    assert commands == ["approved-server", "proposed-server"]
+    assert [tool.session_open for tool in tools] == [False, True]
