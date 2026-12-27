@@ -168,7 +168,7 @@ async def _spawn(
     if isinstance(confined, str):
         return confined
     confinement, read_paths = confined
-    scope = dispatch_scope(kwargs, parent.get("project_id"))
+    scope = dispatch_scope(kwargs, parent.get("project_id"), local_only=bool(parent.get("local_only")))
     # A rule-started worker's level was checked with its workflow's settings.
     effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else parse_effort(kwargs)
     if effort_error:

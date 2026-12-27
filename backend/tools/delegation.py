@@ -261,7 +261,7 @@ class DelegateCreateThreadTool(Tool):
             model = require_explicit_thread_model(requested)
         except DelegationModelRequired as e:
             return f"Error: {e}"
-        scope = dispatch_scope(kwargs, current.get("project_id"))
+        scope = dispatch_scope(kwargs, current.get("project_id"), local_only=bool(current.get("local_only")))
         receipt: dict[str, str] = {}
         if effort is None:
             model, refusal = await run_in_db(lambda: eligible_delegation_model(model, **scope))

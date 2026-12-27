@@ -9,12 +9,13 @@ project boundaries. Turning it on or off writes it down the family (``spawned_by
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from infra.model_switch_inputs import next_input_model
 from llm.locality import locality_refusal
 from llm.locality import cloud_off_project_ids, locality_cause, project_cloud_models_off
-from prompts.cloud_off import thread_local_only_text
+from prompts.cloud_off import local_only_text
 
 LOCAL_ONLY_REFUSAL_CODE = "local_only_requires_local_model"
 _ANCESTOR_DEPTH = 64
@@ -45,7 +46,8 @@ class LocalityRefused(Exception):
     code = LOCAL_ONLY_REFUSAL_CODE
 
     def __str__(self) -> str:
-        return thread_local_only_text(self.selector, list(self.ready_local_selectors), spawn=self.spawn)
+        return local_only_text(
+            self.selector, list(self.ready_local_selectors), cause=self.cause, spawn=self.spawn)
 
 
 def _is_cloud(selector: str, *, db: sqlite3.Connection) -> bool:
@@ -56,11 +58,18 @@ def _is_cloud(selector: str, *, db: sqlite3.Connection) -> bool:
 
 
 def _ready_local_selectors() -> tuple[str, ...]:
+    """The local models that are ready, read on a connection of their own.
+
+    A refusal is raised inside its caller's write, and the catalog read closes this thread's
+    pooled connection, which rolls an open transaction back. Another thread has another connection.
+    """
     from llm.model_status import catalog_base_rows
 
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="ready-local") as reader:
+        rows = reader.submit(catalog_base_rows).result()
     return tuple(sorted({
         str(status["litellm_model"])
-        for status in catalog_base_rows()
+        for status in rows
         if status.get("is_local") is True
         and status.get("status") == "ready"
         and status.get("litellm_model")
