@@ -1909,6 +1909,9 @@ class TestLoudFailure:
 
         def read_until_refused(*args):
             loop.call_soon_threadsafe(reading.set)
+            # Hang ceiling for this wait and the one on second_exit_settled, not a speed
+            # bound: the whole test took at most 0.46 s on Python 3.11 at host load
+            # about 50 (three runs, Dec 27). 15 s still fails a hang before CI's 60 s dump.
             assert refused.wait(15), "the first process did not refuse during the read"
             return original_read(*args)
 
@@ -1957,7 +1960,7 @@ class TestLoudFailure:
                 claude_dir=str(tmp_path / "empty-claude-home"),
                 broadcast=lambda sid, m: casts.append((sid, m)),
             )
-        await asyncio.wait_for(second_exit_settled.wait(), 15)
+        await asyncio.wait_for(second_exit_settled.wait(), 15)  # hang ceiling: basis at refused.wait above
 
         errors = [(m.get("message", {}).get("metadata") or {}).get("type") for _, m in casts]
         assert errors.count("tool_bridge_unavailable") == 2  # one for each process

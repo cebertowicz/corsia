@@ -1021,6 +1021,10 @@ class TestExitCausality:
         session = CCStreamSession(binary=fake_claude, session_id="slow-exit", on_exit=on_exit)
         await session.start()
         session._proc.stdin.close()  # end of input: the process exits by itself
+        # Hang ceilings here and below, not speed bounds: this whole test took at most
+        # 0.17 s on Python 3.11 at host load about 50 (three runs, Dec 27). 15 s still
+        # fails a hang before CI's 60 s faulthandler dump. The 0.01 s passed to close() in
+        # these two tests stands in for its 30 s drain limit, so the limit passes at once.
         await asyncio.wait_for(exit_reported.wait(), 15)
         assert session.returncode == 0
 
@@ -1046,6 +1050,7 @@ class TestExitCausality:
         session = CCStreamSession(binary=str(deaf), session_id="deaf")
         await session.start()
 
+        # Hang ceiling: the whole test took at most 0.04 s under the same conditions.
         assert await asyncio.wait_for(session.close(timeout=0.01), 15) == -9
 
     @pytest.mark.asyncio

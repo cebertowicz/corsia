@@ -345,7 +345,7 @@ class CCStreamSession:
             try:
                 await asyncio.wait_for(self._drain_reader(), timeout=timeout)
             except asyncio.TimeoutError:
-                log.warning("cc_stream: reader did not drain in %ss; killing", timeout)
+                log.warning("cc_stream: reader did not drain in %ss; %s", timeout, "killing" if self._proc.returncode is None else "process already exited")
                 self._kill_if_running()
                 await self._drain_reader()
             if self._reader.cancelled() and self._proc.returncode is None:
