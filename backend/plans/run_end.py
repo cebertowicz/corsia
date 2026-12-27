@@ -97,7 +97,10 @@ def close_run(node_id: str, reason: str, common: dict, *, expected_revision: int
         errors.require_node_revision(node, expected_revision)
     below = _open_below(db, node_id)
     for open_id in below:
-        closure.close_node(open_id, reason=reason, actor_id=common["actor_id"], provenance=common["provenance"], db=db)
+        closure.close_node(
+            open_id, reason=reason, actor_id=common["actor_id"], provenance=common["provenance"], db=db,
+            closing=(node_id, *below),
+        )
     return below
 
 

@@ -46,9 +46,11 @@ REASON_REQUIRED = (
 def close_node(
     node_id: str, *, reason: str, actor_id: str | None = None,
     provenance: str = "plan_service", expected_revision: int | None = None,
-    db=None,
+    db=None, closing: tuple[str, ...] = (),
 ) -> service.PlanNode:
     """Close one node as no longer wanted; it stays on the plan, folded.
+
+    ``closing`` names the runs this close is part of closing whole (``run_end.close_run``).
 
     Raises:
         PlanInputError: ``reason`` is empty.
@@ -67,7 +69,7 @@ def close_node(
         service._transition(
             connection, node_id, service.CLOSED, actor_id=actor_id,
             provenance=provenance, verification_result=None, verified_by=None,
-            payload={"reason": recorded},
+            payload={"reason": recorded}, closing=closing,
         )
         # The guards run second so they judge a node that is already terminal:
         # a delegation the close itself settled no longer blocks, and anything

@@ -30,50 +30,36 @@ def transition_affected_nodes(connection, node_id: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys([node_id, *(row["node_id"] for row in rows)]))
 
 
-def transition_before(connection, node, *, ends: bool):
+def transition_before(connection, node, *, ends: bool, closing=()):
     """A transition's snapshot: its own and its dependents' blocked truth, and, when it
-    ends ``node``'s work, the state its waiters read and the workflow runs above it that
-    work waits on (``phases_waited_on``)."""
+    ends ``node``'s work, the workflow runs above it that work waits on (``phases_waited_on``)."""
     affected = transition_affected_nodes(connection, node["id"])
-    phases = phases_waited_on(connection, node["parent_id"], skip=affected) if ends else ({}, {})
-    return blocked_snapshot(connection, affected), phases, _read_state(connection, node["id"]) if ends else None
+    phases = phases_waited_on(connection, node["parent_id"], skip=affected, closing=closing) if ends else ({}, {})
+    return blocked_snapshot(connection, affected), phases
 
 
-def _read_state(connection, node_id: str) -> str:
-    """The state work waiting on ``node_id`` reads (``node_waits.prerequisite_state_sql``)."""
-    return str(connection.execute(
-        f"SELECT {node_waits.prerequisite_state_sql(connection, 'p')} AS state FROM plan_nodes p WHERE p.id=?", (node_id,),
-    ).fetchone()["state"])
-
-
-def settle_transition(
-    connection, node_id: str, before, *, actor_id: str | None, provenance: str, causal_event_id: str,
-) -> None:
-    """The deltas of ``transition_before``'s snapshot, once the transition is written.
-
-    Work in other plans that waits on ``node_id`` hears its end only if what it reads changed:
-    a workflow run that ended was told then, so settling its phase afterwards is no news (#5163).
-    """
-    from plans.cross_plan import prerequisite_settled
-
-    blocked, phases, read = before
+def settle_transition(connection, before, *, actor_id: str | None, provenance: str, causal_event_id: str) -> None:
+    """The deltas of ``transition_before``'s snapshot, once the transition is written."""
+    blocked, phases = before
     settle_blocked_deltas(
         connection, blocked, actor_id=actor_id, provenance=provenance, causal_event_id=causal_event_id,
     )
     settle_phases_waited_on(
         connection, phases, actor_id=actor_id, provenance=provenance, causal_event_id=causal_event_id,
     )
-    if read is not None and _read_state(connection, node_id) != read:
-        prerequisite_settled(connection, node_id, actor_id=actor_id, provenance=provenance)
 
 
-def phases_waited_on(connection, parent_id: str | None, *, skip=()) -> tuple[dict[str, str], dict[str, bool]]:
+def phases_waited_on(
+    connection, parent_id: str | None, *, skip=(), closing=(),
+) -> tuple[dict[str, str], dict[str, bool]]:
     """Each unsettled workflow run at or above ``parent_id`` that work waits on, with the state its
     waiters read (``node_waits.prerequisite_state_sql``), and those waiters' blocked truth, before a write (#3145).
 
     A run's phase keeps its stored state when the run ends, so the write that ends it --
     its last open step settling or leaving, which records the end -- takes this snapshot and
     hands it to ``settle_phases_waited_on``. ``skip`` holds dependents the caller already snapshots.
+    ``closing`` holds runs the same write closes whole (``run_end.close_run``): their close is the
+    news, so the end their last step records on the way is not told as well.
     """
     if parent_id is None:
         return {}, {}
@@ -97,7 +83,8 @@ def phases_waited_on(connection, parent_id: str | None, *, skip=()) -> tuple[dic
             (node_waits.encoded_ids(states),),
         )
     ]
-    return states, blocked_snapshot(connection, [node_id for node_id in waiting if node_id not in set(skip)])
+    blocked = blocked_snapshot(connection, [node_id for node_id in waiting if node_id not in set(skip)])
+    return {phase_id: state for phase_id, state in states.items() if phase_id not in closing}, blocked
 
 
 def settle_phases_waited_on(
@@ -116,7 +103,9 @@ def settle_phases_waited_on(
         connection, blocked, actor_id=actor_id, provenance=provenance, causal_event_id=causal_event_id,
     )
     for phase_id, prior in states.items():
-        state = _read_state(connection, phase_id)
+        state = connection.execute(
+            f"SELECT {node_waits.prerequisite_state_sql(connection, 'p')} AS state FROM plan_nodes p WHERE p.id=?", (phase_id,),
+        ).fetchone()["state"]
         if state != prior and state in service._TERMINAL_STATES:
             prerequisite_settled(connection, phase_id, actor_id=actor_id, provenance=provenance)
 

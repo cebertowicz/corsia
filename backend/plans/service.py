@@ -305,7 +305,7 @@ def transition_node(node_id: str, new_state: str, *, actor_id: str | None = None
 def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *, actor_id: str | None,
                 provenance: str, verification_result: str | None, verified_by: str | None,
                 settles_worker: bool = True, payload: dict | None = None,
-                sent_back: bool = False) -> PlanNode:
+                sent_back: bool = False, closing: tuple[str, ...] = ()) -> PlanNode:
     """Apply a validated transition; ``settles_worker=False`` keeps a rejected step's worker.
 
     ``settles_worker=False`` is also the one sign that the work continues on a
@@ -317,13 +317,13 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
     of what, and no consumer has to join two events to read one outcome.
 
     ``sent_back`` marks the close as a rejection's round, in the same write as
-    the state (the row fact the plan aggregates read).
+    the state (the row fact the plan aggregates read). ``closing``: ``material_events.phases_waited_on``.
     """
     from plans import material_events
 
     node = _live_node_row(connection, node_id)
     old_state = node["state"]
-    before = material_events.transition_before(connection, node, ends=new_state in _TERMINAL_STATES and settles_worker)
+    before = material_events.transition_before(connection, node, ends=new_state in _TERMINAL_STATES and settles_worker, closing=closing)
     if new_state not in _TRANSITIONS.get(old_state, frozenset()):
         raise errors.illegal_transition(
             old_state, new_state, _TRANSITIONS.get(old_state, frozenset()),
@@ -356,11 +356,12 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
             provenance=provenance, settles_worker=settles_worker,
         )
     material_events.settle_transition(
-        connection, node_id, before, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
+        connection, before, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
     )
     if new_state in _TERMINAL_STATES and settles_worker:
-        from plans.cross_plan import conductor_task_settled
+        from plans.cross_plan import conductor_task_settled, prerequisite_settled
 
+        prerequisite_settled(connection, node_id, actor_id=actor_id, provenance=provenance)
         conductor_task_settled(connection, node_id, outcome=new_state)
     return _node_from_row(connection, _node_row(connection, node_id))
 

@@ -11,10 +11,10 @@ one place that closes that gap, inside the prerequisite's write:
 - the dependent's owner gets one wake per dependent, prerequisite and outcome,
   through ``plan_wake.append``, the one writer of plan wakes.
 
-It is called from exactly three places: ``material_events.settle_transition``
-when a prerequisite is accepted or fails for good (a rejection hands its
-dependents to the revision instead, ``dependencies.move_dependents``, and they
-keep waiting), ``material_events.settle_phases_waited_on`` when a workflow run's
+It is called from exactly three places: ``service._transition`` when a
+prerequisite is accepted or fails for good (a rejection hands its dependents
+to the revision instead, ``dependencies.move_dependents``, and they keep
+waiting), ``material_events.settle_phases_waited_on`` when a workflow run's
 recorded end settles its phase (#3145), and ``dependencies.drop_edges_for_node``
 when a prerequisite is closed or archived. A close drops the node's edges in the same write
 (``archival.release_closed``), so its news is the edge going, told once there.
@@ -31,24 +31,42 @@ from __future__ import annotations
 from infra.project_fence import WITHHELD_LOCAL_ONLY_CHAT
 from plans import plan_wake
 from plans.node_states import _ACCEPTED_STATES, _TERMINAL_STATES, CLOSED, in_work_sql
+from plans.node_waits import encoded_ids
 from prompts.plan_local_only_chat import LOCAL_ONLY_CHAT_TASK, WAKE_LOCAL_ONLY_CHAT_TASK_SETTLED
 
 
 def prerequisite_settled(connection, node_id: str, *, actor_id: str | None, provenance: str) -> None:
-    """Tell each foreign dependent's owner that ``node_id`` was accepted or failed."""
+    """Tell each foreign dependent's owner that ``node_id`` was accepted or failed, once per outcome."""
     prerequisite = _prerequisite(connection, node_id)
     if prerequisite["state"] == CLOSED:
         return
     outcome = "done" if prerequisite["state"] in _ACCEPTED_STATES else "failed"
     _tell(
-        connection, prerequisite, _dependents(connection, prerequisite),
+        connection, prerequisite, _untold(connection, prerequisite, _dependents(connection, prerequisite), outcome),
         outcome=outcome, actor_id=actor_id, provenance=provenance,
     )
     if outcome == "failed":
-        _tell_own_plan(
-            connection, prerequisite,
-            _dependents(connection, prerequisite, own_plan=True, not_owner=actor_id),
-        )
+        own = _dependents(connection, prerequisite, own_plan=True, not_owner=actor_id)
+        _tell_own_plan(connection, prerequisite, _untold(connection, prerequisite, own, outcome))
+
+
+def _untold(connection, prerequisite, dependents: list, outcome: str) -> list:
+    """The dependents whose owner has not been sent this outcome of ``prerequisite`` yet.
+
+    A workflow run is told when it ends and its phase may be settled by hand later (#5163): the same
+    news at a later revision, which a wake's identity counts as new. One told was also reconciled then.
+    """
+    if not dependents:
+        return []
+    wakes = {plan_wake.wake_id(plan_wake.PREREQUISITE_SETTLED, str(row["id"]), ""): row for row in dependents}
+    about = f":{prerequisite['id']}:{outcome}"
+    told = {row["prefix"] for row in connection.execute(
+        # CROSS JOIN reads each dependent's own wakes by an id range, never the messages table.
+        "SELECT DISTINCT d.value AS prefix FROM json_each(?) d CROSS JOIN messages m"
+        " ON m.id>d.value AND m.id<d.value||? WHERE substr(m.id,-length(?))=?",
+        (encoded_ids(wakes), "\uffff", about, about),
+    )}
+    return [row for prefix, row in wakes.items() if prefix not in told]
 
 
 def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:

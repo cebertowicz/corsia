@@ -379,3 +379,142 @@ async def test_failing_a_finished_run_by_hand_still_tells_its_dependent(isolated
 
     assert [wake.rsplit(":", 1)[-1] for wake in _wakes(run, other)] == ["done", "failed"]
     assert [cause["reason_key"] for cause in _causes(task)[0]] == ["dependency_failed"]
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_moving_a_runs_last_open_work_out_ends_it_and_tells_its_dependent_once(
+    isolated_db, tmp_path, monkeypatch, start,
+):
+    """A move ends the run as a settle does, and says so then; marking the run done later is no news."""
+    run, phase, steps, other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    if start:
+        await _start(run, phase)
+    extra = await run.update("add", {
+        "title": "Tidy the notes", "acceptance_criteria": "Tidy", "size": "XS", "intent": "Tidy", "parent_id": phase,
+    })
+    assert not isinstance(extra, str), extra
+    home = await run.update("add", {"title": "Later work", "acceptance_criteria": "Done", "kind": "phase", "intent": "Tidy"})
+    assert not isinstance(home, str), home
+    for step in steps:
+        await _done(run, step)
+    assert _wakes(run, other) == []
+
+    moved = await run.update("edit", _args(run, extra["node"]["id"], parent_id=home["node"]["id"]))
+    assert not isinstance(moved, str), moved
+
+    told = _wakes(run, other)
+    assert len(told) == 1 and told[0].endswith(f":{phase}:done")
+    assert _causes(task) == ([], {})
+    assert _blocked_events(run, task) == ["blocked_raised", "blocked_cleared"]
+
+    await _done(run, phase)
+    assert _wakes(run, other) == told
+
+
+async def test_marking_a_run_done_tells_a_dependent_its_end_never_told(isolated_db, tmp_path, monkeypatch):
+    """A started run that ended on an older build told nobody; settling it by hand still does."""
+    run, phase, steps, other, _task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    await _start(run, phase)
+    with monkeypatch.context() as older:
+        older.setattr(cross_plan, "prerequisite_settled", lambda *_args, **_kw: None)
+        for step in steps:
+            await _done(run, step)
+    assert _wakes(run, other) == []
+
+    await _done(run, phase)
+
+    wakes = _wakes(run, other)
+    assert len(wakes) == 1 and wakes[0].endswith(f":{phase}:done")
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_accepting_a_finished_run_with_a_follow_up_does_not_tell_its_dependent_again(
+    isolated_db, tmp_path, monkeypatch, start,
+):
+    run, phase, steps, other, _task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    if start:
+        await _start(run, phase)
+    for step in steps:
+        await _done(run, step)
+    told = _wakes(run, other)
+    assert len(told) == 1
+    if not start:
+        await _start(run, phase)
+    submitted = await run.update("request_review", _args(run, phase, evidence="All steps done"))
+    assert not isinstance(submitted, str), submitted
+
+    followed = await run.update("accept_with_follow_up", _args(
+        run, phase, verification_result="passed", title="Fix the typo", acceptance_criteria="Typo fixed", size="XS",
+    ))
+    assert not isinstance(followed, str), followed
+
+    assert _wakes(run, other) == told
+
+
+@pytest.mark.parametrize("start", [False, True])
+@pytest.mark.parametrize("finished", [0, 1])
+async def test_closing_a_run_tells_its_dependent_only_that_it_closed(
+    isolated_db, tmp_path, monkeypatch, start, finished,
+):
+    """Its steps close first and record an end on the way; the close is the one piece of news."""
+    run, phase, steps, other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, OPTIONAL_STEPS)
+    if start:
+        await _start(run, phase)
+    for step in steps[:finished]:
+        await _done(run, step)
+
+    closed = await run.update("close_node", _args(run, phase, reason="Not wanted any more"))
+    assert not isinstance(closed, str), closed
+
+    assert [wake.rsplit(":", 1)[-1] for wake in _wakes(run, other)] == ["closed"]
+    assert _causes(task) == ([], {})
+    assert _blocked_events(run, task)[-1] == "blocked_cleared"
+
+
+async def _nested_and_outer_waited_on(tmp_path, monkeypatch):
+    """An outer run whose last open step is an optional nested run; another plan waits on each of the two."""
+    from plans import dependencies, service
+    from tests.event_routing_helpers import mk_thread
+    from tests.test_workflow_optional_nested_skip import _run
+
+    run = _run(tmp_path, monkeypatch)
+    started = await run.start("outer")
+    outer, (build, nested) = started["node"]["id"], (step["id"] for step in started["steps"])
+    other = mk_thread("nested-run-dependent-owner")
+    db = get_db()
+    try:
+        plan = service.ensure_plan("thread", other, db=db)
+        for title, waits_on in (("After the review", nested), ("After it all", outer)):
+            task = service.add_node(
+                plan.id, kind="task", title=title, acceptance_criteria="Done", provenance="test.run_end", db=db,
+            ).id
+            db.commit()
+            dependencies.add_dependency(task, waits_on, provenance="test.run_end", db=db)
+            db.commit()
+    finally:
+        db.close()
+    await _done(run, build)
+    assert _wakes(run, other) == []
+    return run, outer, nested, other
+
+
+def _told(run, other):
+    return sorted(tuple(wake.rsplit(":", 2)[-2:]) for wake in _wakes(run, other))
+
+
+async def test_closing_a_nested_run_still_tells_that_the_outer_run_ended(isolated_db, tmp_path, monkeypatch):
+    run, outer, nested, other = await _nested_and_outer_waited_on(tmp_path, monkeypatch)
+
+    closed = await run.update("close_node", _args(run, nested, reason="Not needed this time"))
+    assert not isinstance(closed, str), closed
+
+    assert _told(run, other) == sorted([(nested, "closed"), (outer, "done")])
+
+
+async def test_closing_an_outer_run_tells_only_the_closes(isolated_db, tmp_path, monkeypatch):
+    run, outer, nested, other = await _nested_and_outer_waited_on(tmp_path, monkeypatch)
+
+    closed = await run.update("close_node", _args(run, outer, reason="Not wanted any more"))
+    assert not isinstance(closed, str), closed
+
+    assert _told(run, other) == sorted([(nested, "closed"), (outer, "closed")])
