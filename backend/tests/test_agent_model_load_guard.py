@@ -46,8 +46,11 @@ _PERSONS_MODELS = [
 
 @pytest.fixture(autouse=True)
 def _listed(monkeypatch, omlx, tmp_path):  # noqa: F811
-    from llm import network_discovery, network_endpoints
+    from api import local_model_guard
+    from llm import local_model_load, network_discovery, network_endpoints
 
+    monkeypatch.setattr(local_model_guard, "_CHECKS", {})  # a lock belongs to the event loop it first waited in
+    monkeypatch.setattr(local_model_load, "_SEAT_LOCKS", {})
     monkeypatch.setattr(network_discovery, "discover_and_notify", AsyncMock())
     monkeypatch.setattr(network_endpoints, "get_endpoints", lambda _sid: [{"host": "127.0.0.1"}])
     monkeypatch.setattr(network_endpoints, "_server_port", lambda sid: _SERVERS[sid]["port"])
@@ -287,8 +290,8 @@ def test_a_persons_own_servers_files_are_not_read(client, omlx):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_a_second_download_cannot_start_behind_a_models_check(client, omlx, monkeypatch):  # noqa: F811
-    """The second request passes its name check while the first download runs, then waits on Hugging Face."""
+async def test_a_download_is_checked_again_after_hugging_face_answers(client, omlx, monkeypatch):  # noqa: F811
+    """The first download of a repository ends while a second request for it waits on Hugging Face."""
     from fastapi import HTTPException
 
     from api import local_model_guard as guard
@@ -296,7 +299,7 @@ async def test_a_second_download_cannot_start_behind_a_models_check(client, omlx
     from llm.providers import omlx_model_names
 
     server, agent = {"id": "ns-test", "provider": "omlx"}, {"token_kind": "agent"}
-    text = omlx.models[0]
+    text = {**omlx.models[0], "source_repo_id": "acme/text"}
     omlx.models, omlx.downloads = [], _began([_ran("downloading", 60)])
     asked, answer = asyncio.Event(), asyncio.Event()
 
@@ -310,19 +313,95 @@ async def test_a_second_download_cannot_start_behind_a_models_check(client, omlx
     async def second():
         async with guard.free_model_name(server, "acme/text", agent):
             await provider.start_model_download({"server_id": server["id"]}, "acme/text")
-            omlx.downloads = _began([_ran("completed", 60), _ran("downloading", 0)])
 
     download = asyncio.create_task(second())
     await asyncio.wait_for(asked.wait(), 5)
     omlx.models, omlx.downloads = [text], _began([_ran("completed", 60)])  # the first one finishes
-    check = asyncio.create_task(guard.require_person_for_model(server, "text", agent))
-    await asyncio.sleep(0.05)
+    async with asyncio.timeout(5), guard.require_person_for_model(server, "text", agent):
+        pass  # the slow lookup holds up no other agent's load
     answer.set()
-    await asyncio.wait_for(download, 5)
 
     with pytest.raises(HTTPException) as refused:
-        await asyncio.wait_for(check, 5)
-    assert refused.value.status_code == 403 and "still downloading" in refused.value.detail
+        await asyncio.wait_for(download, 5)
+    assert refused.value.status_code == 403 and "already has acme/text" in refused.value.detail
+    assert "/admin/api/hf/download" not in omlx.paths
+
+
+@pytest.mark.asyncio
+async def test_a_download_that_starts_during_the_lookup_is_looked_up_too(client, omlx, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+
+    from api import local_model_guard as guard
+    from llm.providers import omlx_model_names
+
+    omlx.models, omlx.downloads, looked_up = [], [], []
+
+    async def names(cfg, repo_id):
+        looked_up.append(repo_id)
+        omlx.downloads = _began([{**_ran("downloading", 0), "repo_id": "other/repo"}])
+        return {"text"}
+
+    monkeypatch.setattr(omlx_model_names, "_repository_names", names)
+
+    with pytest.raises(HTTPException) as refused:
+        async with guard.free_model_name({"id": "ns-test", "provider": "omlx"}, "acme/text", {"token_kind": "agent"}):
+            pytest.fail("started a download whose name another one is taking")
+    assert refused.value.status_code == 403
+    assert looked_up == ["acme/text", "other/repo"]
+
+
+@pytest.mark.asyncio
+async def test_a_load_is_checked_after_it_waits_for_another_load(client, omlx, tmp_path):  # noqa: F811
+    from fastapi import HTTPException
+
+    from api import network_servers
+    from llm.local_model_load import seat_lock
+
+    async with seat_lock("ns-test"):
+        body = network_servers.ModelBody(model="text")
+        load = asyncio.create_task(network_servers.load_model("ns-test", body, user={"token_kind": "agent"}))
+        await asyncio.sleep(0.1)
+        assert not load.done()
+        # Meanwhile the model is deleted, and another repository's of that name is downloaded.
+        omlx.models = [_on_disk(tmp_path, {"id": "text", "engine_type": "vlm", "config_model_type": "GOT"})]
+
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(load, 5)
+    assert refused.value.status_code == 403 and "signed-in person" in refused.value.detail
+    assert _loads(omlx) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["load_model", "update_model_settings"])
+async def test_no_agent_download_starts_until_the_server_answers_a_load_or_pin(client, omlx, monkeypatch, change):  # noqa: F811
+    """oMLX can make a load wait behind another, and looks the name up again when its turn comes."""
+    from api import network_server_lifecycle, network_servers
+    from llm.providers import omlx as provider
+
+    agent = {"token_kind": "agent"}
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow(cfg, model_id, *_body):
+        asked.set()
+        await answer.wait()
+        return {"ok": True}
+
+    monkeypatch.setattr(provider, change, slow)
+    monkeypatch.setattr(network_servers, "notify_cached_model_loaded", lambda *_: None)
+    if change == "load_model":
+        first = network_servers.load_model("ns-test", network_servers.ModelBody(model="text"), user=agent)
+    else:
+        first = network_server_lifecycle.update_daemon_model_settings("ns-test", "text", {"pinned": True}, user=agent)
+    first = asyncio.create_task(first)
+    await asyncio.wait_for(asked.wait(), 5)
+    wanted = network_server_lifecycle.ModelDownload(repo_id="other/new")
+    download = asyncio.create_task(network_server_lifecycle.download_daemon_model("ns-test", wanted, user=agent))
+    await asyncio.sleep(0.1)
+    assert "/admin/api/hf/download" not in omlx.paths
+
+    answer.set()
+    await asyncio.wait_for(asyncio.gather(first, download), 5)
+    assert "/admin/api/hf/download" in omlx.paths
 
 
 def test_the_downloads_are_read_before_the_list(client, omlx):  # noqa: F811

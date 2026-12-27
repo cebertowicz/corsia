@@ -208,8 +208,9 @@ async def ensure_loaded(target: ExecutionTarget) -> None:
     up loaded. A shutdown drain cancels a load still in flight, and a caller waiting on
     it is cancelled with it. Never unloads, and never relies on oMLX's implicit load on
     a chat request.
-    A target that isn't a local oMLX model returns at once. A caller on a send path first
-    applies the load route's check, ``api.local_model_guard.require_person_for_model``.
+    A target that isn't a local oMLX model returns at once. A send path needs the load route's
+    check too, ``api.local_model_guard.require_person_for_model``, entered inside the seat's lock
+    in ``_load``: entered before it, the two locks would be taken in the opposite order to the route's.
     """
     from infra.db_async import run_in_db
     from infra.send_target import omlx_seat_and_model

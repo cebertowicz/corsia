@@ -119,8 +119,31 @@ async def download_tasks(cfg: dict, source: str = "hf") -> list[dict]:
     return [task for task in tasks if isinstance(task, dict)]
 
 
-async def name_taken(cfg: dict, repo_id: str) -> dict[str, Any] | None:
+def _unreadable(e: Exception) -> dict[str, Any]:
+    log.warning("Could not check a model's name before its download: %s", type(e).__name__)
+    return {"status": 503, "message": ADMIN_KEY_NEEDED if str(e) == ADMIN_KEY_NEEDED else UNREADABLE}
+
+
+async def look_up_names(cfg: dict, repo_ids: list[str], names: dict[str, set[str]]) -> dict[str, Any] | None:
+    """Add to ``names`` every name each repository's models could get; a refusal when one can't be read.
+
+    This asks Hugging Face, so it can take a while: hold no lock around it.
+    """
+    try:
+        for repo_id in repo_ids:
+            names[repo_id.casefold()] = await _repository_names(cfg, repo_id)
+    except NoSuchRepository as e:
+        return {"status": 404, "message": f"Hugging Face has no repository named {e} that this computer can read."}
+    except (httpx.HTTPError, OmlxAdminError, NamesUnreadable, ValueError) as e:
+        return _unreadable(e)
+    return None
+
+
+async def name_taken(cfg: dict, repo_id: str, names: dict[str, set[str]]) -> dict[str, Any] | None:
     """Why an agent may not download ``repo_id``, as ``status`` and ``message``; None when it may.
+
+    ``names`` holds what ``look_up_names`` has read so far. When a repository this answer needs is not in
+    it, the answer is ``look_up``, those repositories, and nothing is decided yet.
 
     Each name is compared with the models oMLX lists and with the downloads under way. A repository whose
     model is already listed is the signed-in person's to download again: that replaces the model's files.
@@ -136,18 +159,18 @@ async def name_taken(cfg: dict, repo_id: str) -> dict[str, Any] | None:
                 f"This computer already has {repo_id}, or part of it, so it wasn't downloaded again. "
                 "To replace it, ask the signed-in person to delete it in Settings › Providers first."
             )}
-        names = await _repository_names(cfg, repo_id)
-        taken = next((str(row["id"]) for row in listed if str(row.get("id") or "").casefold() in names), None)
-        running = [] if taken else [task for task in await download_tasks(cfg) if under_way(task)]
-        for other in [str(task.get("repo_id") or "") for task in running]:
-            if other.casefold() != repo_id.casefold() and (shared := names & await _repository_names(cfg, other)):
-                taken = min(shared)
-                break
-    except NoSuchRepository as e:
-        return {"status": 404, "message": f"Hugging Face has no repository named {e} that this computer can read."}
+        own = names.get(repo_id.casefold())
+        if own is None:
+            return {"look_up": [repo_id]}
+        taken = next((str(row["id"]) for row in listed if str(row.get("id") or "").casefold() in own), None)
+        if taken is None:
+            running = {str(task.get("repo_id") or "") for task in await download_tasks(cfg) if under_way(task)}
+            others = {other for other in running if other.casefold() != repo_id.casefold()}
+            if unknown := sorted(other for other in others if other.casefold() not in names):
+                return {"look_up": unknown}
+            taken = min((name for other in others for name in own & names[other.casefold()]), default=None)
     except (httpx.HTTPError, OmlxAdminError, NamesUnreadable, ValueError) as e:
-        log.warning("Could not check a model's name before its download: %s", type(e).__name__)
-        return {"status": 503, "message": ADMIN_KEY_NEEDED if str(e) == ADMIN_KEY_NEEDED else UNREADABLE}
+        return _unreadable(e)
     if taken is None:
         return None
     return {"status": 403, "message": (

@@ -66,7 +66,7 @@ from llm.providers.omlx_lifecycle import (
 )
 from llm.providers.omlx_downloads import read_download_task, start_model_download
 from llm.providers.omlx_model_guard import person_only_model, pins
-from llm.providers.omlx_model_names import name_taken
+from llm.providers.omlx_model_names import look_up_names, name_taken
 from llm.providers.omlx_settings import (
     get_model_config,
     get_model_runtime_info,

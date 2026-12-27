@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -224,9 +225,8 @@ async def update_daemon_model_settings(
     cfg = {"server_id": server_id}
     provider_module = for_provider(server["provider"])
     require_person_for_setting(provider_module.person_only_model_setting(body), user, server_id)
-    if provider_module.pins(body):
-        await require_person_for_model(server, model_id, user)
-    result = await provider_module.update_model_settings(cfg, model_id, body)
+    async with require_person_for_model(server, model_id, user) if provider_module.pins(body) else nullcontext():
+        result = await provider_module.update_model_settings(cfg, model_id, body)
     if not result.get("ok"):
         status = result.get("status", 502)
         log.warning("Could not save model settings: %s", result.get("message"))

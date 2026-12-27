@@ -13,8 +13,9 @@ from llm import local_setup_gates
 from llm.providers import for_provider
 
 
-# One for each server, held from a download's name check until the download has started. That check can wait on
-# Hugging Face while an earlier download of the same model ends, and an agent must not load the model in between.
+# One for each server, held from an agent's check until the server has answered what was checked: a load, a pin or
+# a download's start. No agent's download can give a name to another model in between, even while the server makes a
+# load wait its turn. Nothing asks Hugging Face while holding it.
 _CHECKS: dict[str, asyncio.Lock] = {}
 
 
@@ -50,14 +51,20 @@ def require_person_for_setting(refused: tuple[str, str] | None, user: dict, serv
         _refuse(user, server_id, refused[0], status=403, reason=refused[1])
 
 
-async def require_person_for_model(server: dict, model_id: str, user: dict) -> None:
-    """Refuse an agent that loads a model, or keeps one loaded, that only the signed-in person may."""
+@asynccontextmanager
+async def require_person_for_model(server: dict, model_id: str, user: dict) -> AsyncIterator[None]:
+    """Load a model, or keep one loaded, inside this. An agent is refused one that only the signed-in person may.
+
+    Enter it after any other wait: the name can be another model's by then.
+    """
     if is_person_session(user):
+        yield
         return
     async with _checking(server):
         refused = await for_provider(server["provider"]).person_only_model({"server_id": server["id"]}, model_id)
-    if refused is not None:
-        _refuse(user, server["id"], model_id, status=refused["status"], reason=refused["message"])
+        if refused is not None:
+            _refuse(user, server["id"], model_id, status=refused["status"], reason=refused["message"])
+        yield
 
 
 @asynccontextmanager
@@ -66,8 +73,15 @@ async def free_model_name(server: dict, repo_id: str, user: dict) -> AsyncIterat
     if is_person_session(user):
         yield
         return
-    async with _checking(server):
-        refused = await for_provider(server["provider"]).name_taken({"server_id": server["id"]}, repo_id)
+    provider, cfg = for_provider(server["provider"]), {"server_id": server["id"]}
+    names: dict[str, set[str]] = {}
+    while True:
+        async with _checking(server):
+            refused = await provider.name_taken(cfg, repo_id, names)
+            if refused is None:
+                yield
+                return
+        if "look_up" in refused:
+            refused = await provider.look_up_names(cfg, refused["look_up"], names)
         if refused is not None:
             _refuse(user, server["id"], repo_id, status=refused["status"], reason=refused["message"])
-        yield
