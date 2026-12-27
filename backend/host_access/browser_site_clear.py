@@ -371,7 +371,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         # After the pages, whose requests could start one again.
         await asyncio.wait_for(_end_service_workers(cdp, domain), browser_cdp.BROWSER_CALL_TIMEOUT)
         await asyncio.sleep(stopped + DELETE_WAIT - time.monotonic())
-        stored = await _stored(cdp, domain) if ask_chrome else None  # now that nothing of the site can save any more
+        stored = await _stored(cdp, domain) if ask_chrome else None  # after the wait
         cookies = await _cookies(cdp, domain)
         origins |= found.origins | _cookie_origins(cookies) | (stored.origins if stored else frozenset())
         await _call(cdp, "Network.enable", session=session)
