@@ -291,10 +291,13 @@ def shutdown_pool(reconfigure: Callable[[], None] | None = None) -> None:
             idle = retire_connections(_all_connections)
         for conn in idle:
             _release_connection(conn)
-        folded = bool(listed) and checkpoint_wal(str(DB_PATH))
+        if not listed:
+            wal = "no checkpoint run"
+        else:
+            wal = "WAL checkpointed" if checkpoint_wal(str(DB_PATH)) else "WAL not fully checkpointed"
         if reconfigure is not None:
             reconfigure()
-        log.info("SQLite pool shut down (%d connections, WAL %s)", listed, "checkpointed" if folded else "not fully checkpointed")
+        log.info("SQLite pool shut down (%d connections, %s)", listed, wal)
 
     close_pool(close)
 

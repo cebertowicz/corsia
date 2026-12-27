@@ -321,6 +321,18 @@ def test_pool_close_reports_a_checkpoint_another_thread_blocks(isolated_db, monk
     assert [line for line in logged if line.startswith("SQLite pool shut down")][0].endswith("WAL not fully checkpointed)")
 
 
+def test_pool_close_with_no_connection_left_does_not_report_an_incomplete_checkpoint(isolated_db, monkeypatch, caplog):
+    database.close_thread_db()
+    monkeypatch.setattr(database, "_all_connections", [])
+    with caplog.at_level(logging.INFO):
+        database.shutdown_pool()
+
+    logged = [record.getMessage() for record in caplog.records]
+    assert [line for line in logged if "SQLite pool" in line or "checkpoint" in line] == [
+        "SQLite pool shut down (0 connections, no checkpoint run)"
+    ]
+
+
 def test_pool_close_keeps_what_a_cursor_opened_earlier_commits(isolated_db):
     path = str(database.DB_PATH)
     with database.write_transaction(None, scope="probe_schema") as db:
