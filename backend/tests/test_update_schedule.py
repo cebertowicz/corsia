@@ -679,7 +679,7 @@ def test_due_tonight_launches_when_the_packaged_manifest_is_newer(isolated_db, m
     monkeypatch.setattr(update_status.platform_paths, "app_bundle_root", lambda: bundle)
     monkeypatch.setattr(update_status, "_bundle_current_version", lambda: "1.0.0")
     monkeypatch.setattr(update_status, "_tauri_platform_key", lambda: "darwin-aarch64")
-    monkeypatch.setattr(update_status, "urlopen", lambda _endpoint, timeout: Response())
+    monkeypatch.setattr(update_status, "urlopen", lambda _endpoint, **_kwargs: Response())
     launches = []
 
     async def launch(_user, _token, trigger, *, port, claim):

@@ -113,7 +113,7 @@ def test_model_load_completed_emits(mock_posthog, monkeypatch):
          patch("core.agent.get_agent", new=AsyncMock(return_value=fake_agent)):
         _ctx.return_value.build_system_prompt.return_value = ""
         body = ns.ModelBody(model="qwen3-coder-30b")
-        asyncio.run(ns.load_model("srv-1", body))
+        asyncio.run(ns.load_model("srv-1", body, user={"token_kind": "session"}))
 
     events = [evt for evt, _sid in mock_posthog]
     assert "model.load.completed" in events
@@ -137,7 +137,7 @@ def test_model_load_failed_emits(mock_posthog, monkeypatch):
 
     body = ns.ModelBody(model="qwen3-coder-80b")
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(ns.load_model("srv-1", body))
+        asyncio.run(ns.load_model("srv-1", body, user={"token_kind": "session"}))
     assert exc_info.value.status_code == 507
 
     events = [evt for evt, _sid in mock_posthog]

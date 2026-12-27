@@ -6,7 +6,7 @@ import hashlib
 import logging
 from pathlib import Path
 
-from doceditor import document_save
+from doceditor import document_file_write
 from doceditor.document_save import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import UI_THREAD
 from infra import config
@@ -32,7 +32,7 @@ def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) ->
         return
     target = history_target(path, Path(config.WORKSPACE))
     if target is None or not target.document:
-        document_save.write_atomic_plain(path, text, prior_sha256)
+        document_file_write.write_atomic_plain(path, text, prior_sha256)
         return
     required = bool(operation and operation.history_required)
     saved = save_with_history(
@@ -40,7 +40,7 @@ def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) ->
         author=_live_author(operation.actor if operation else None), reason=operation.reason if operation else None,
         expected={path: prior_sha256}, atomic=required,
         accepted_suggestions=operation.accepted if operation else (),
-        write=lambda _path, data: document_save.write_atomic_plain(path, data.decode("utf-8"), prior_sha256),
+        write=lambda _path, data: document_file_write.write_atomic_plain(path, data.decode("utf-8"), prior_sha256),
     )
     if saved.outcome == "stale":
         from registry.durable_write_preconditions import check_expected_content

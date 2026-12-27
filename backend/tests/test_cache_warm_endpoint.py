@@ -1180,7 +1180,7 @@ def test_model_load_does_not_warm_without_composer_intent(monkeypatch, mock_post
              patch("core.context_builder.ContextBuilder",
                    lambda *_a, **_kw: MagicMock(build_system_prompt=lambda **_: "S")):
             body = ns.ModelBody(model="qwen3.6-35b-a3b-mxfp8")
-            await ns.load_model("srv-1", body)
+            await ns.load_model("srv-1", body, user={"token_kind": "session"})
             await asyncio.sleep(0)
 
     asyncio.run(_drive())

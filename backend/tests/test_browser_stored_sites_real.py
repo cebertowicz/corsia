@@ -35,7 +35,19 @@ SAVE = "localStorage.setItem('mark', 'yes')"
 SAVE_DATABASE = """new Promise((done, failed) => { const asked = indexedDB.open('mark', 1); asked.onerror = failed;
     asked.onsuccess = () => { asked.result.close(); done('yes') } })"""
 NEVER = "new Promise(() => {})"
+# Seconds a browser call may take in the cases about what Chrome's list gives. A machine of the macOS job once took longer
+# than a clear waits, by how much isn't known. What bounds the number is that job's time: it may take 35 minutes, takes
+# about 21, and stops at its first failure, so a passing run waits this long once and a page that never answers adds one
+# more. The native browser job has no such room and keeps the product's limit.
+# What a clear does when Chrome takes too long is in test_browser_stored_sites.
+ANSWER_LIMIT = 30 if MAC_JOB else browser_cdp.BROWSER_CALL_TIMEOUT
 READ_DATABASE = "indexedDB.databases().then(all => all.length ? 'yes' : 'null')"
+
+
+@pytest.fixture
+def time_to_answer(monkeypatch):
+    """For a case about what Chrome's list gives, not how fast: every browser call of its clears may take ANSWER_LIMIT."""
+    monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", ANSWER_LIMIT)
 
 
 @contextmanager
@@ -110,6 +122,7 @@ def _said(events):
     return outcomes(events), [kwargs["properties"].get("frames") for _args, kwargs in events]
 
 
+@pytest.mark.usefixtures("time_to_answer")
 @pytest.mark.parametrize("own_page", [False, True], ids=["in another site's page", "in its own page"])
 async def test_what_a_sites_frame_saved_is_deleted_and_another_sites_is_kept(tmp_path, reset_records, own_page):  # noqa: F811
     profile = tmp_path / "chrome-profile"
@@ -127,6 +140,7 @@ async def test_what_a_sites_frame_saved_is_deleted_and_another_sites_is_kept(tmp
             assert await site.show(site.only_reads) == ("null", "yes")
 
 
+@pytest.mark.usefixtures("time_to_answer")
 @pytest.mark.parametrize("how", ["running", "approved again", "at launch"])
 async def test_a_restart_keeps_what_was_saved_and_the_clear_after_it_deletes_it(tmp_path, reset_records, how):  # noqa: F811
     profile = tmp_path / "chrome-profile"
@@ -152,6 +166,7 @@ async def test_a_restart_keeps_what_was_saved_and_the_clear_after_it_deletes_it(
             assert await site.show(site.only_reads) == ("null", "yes")
 
 
+@pytest.mark.usefixtures("time_to_answer")
 @pytest.mark.parametrize("how", ["running", "at launch"])
 async def test_a_database_saved_before_a_restart_is_deleted_with_no_page_opened_since(tmp_path, reset_records, how):  # noqa: F811
     """Chrome leaves databases out of its list until something in the browser has used one: here nothing has."""
@@ -173,6 +188,7 @@ async def test_a_database_saved_before_a_restart_is_deleted_with_no_page_opened_
             assert await site.show(site.only_reads, READ_DATABASE) == ("null", "yes")
 
 
+@pytest.mark.usefixtures("time_to_answer")
 async def test_what_else_is_listed_is_deleted_when_chrome_does_not_say_its_databases_are_loaded(
         tmp_path, reset_records, monkeypatch):  # noqa: F811
     profile = tmp_path / "chrome-profile"
@@ -212,13 +228,14 @@ async def test_chromes_page_never_asks_for_the_list_itself(tmp_path):
         assert "getAllSites" in await said("asked")
 
 
+@pytest.mark.usefixtures("time_to_answer")
 async def test_no_reader_of_the_page_list_ever_gets_chromes_page(tmp_path, reset_records, monkeypatch):  # noqa: F811
     """Read over and over from before the page is made until after it closed. Chrome's own list does show it."""
     profile, stop, seen = tmp_path / "chrome-profile", Event(), Event()
     read, raw, given = browser_stored_sites.read, {}, set()
 
     async def later(*args):
-        assert await asyncio.to_thread(seen.wait, 3), "Chrome's list never showed the page"
+        assert await asyncio.to_thread(seen.wait, ANSWER_LIMIT), "Chrome's list never showed the page"
         return await read(*args)
     monkeypatch.setattr(browser_stored_sites, "read", later)
 
@@ -269,6 +286,8 @@ async def test_the_agents_tabs_and_the_pane_stay_as_they_were(monkeypatch, pane,
     if not answers:  # the page then stays open for the whole time a read can take
         monkeypatch.setattr(browser_stored_sites, "_LOAD_DATABASES", NEVER)
         monkeypatch.setattr(browser_stored_sites, "_LIST", NEVER)
+    else:
+        monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", ANSWER_LIMIT)
     with _pages() as port:
         around = f"http://localhost:{port}"
         async with running_browser() as (endpoint, command), browser_cdp.CdpClient(endpoint) as browser:
