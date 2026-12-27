@@ -1,4 +1,4 @@
-"""Read-only feedback batch projections for document consumers."""
+"""Feedback batch state for document consumers: batch counts for the app, the one-time report of undelivered batches, and the person's read marks, which it writes."""
 
 from __future__ import annotations
 
