@@ -225,7 +225,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "RUNNER_TOOL_CACHE" not in workflow
 
 
-def test_l3_enables_contract_suite_for_integration_matrix() -> None:
+def test_l3_enables_contract_suite_for_integration_tests() -> None:
     workflow = (
         Path(__file__).resolve().parents[2] / ".github/workflows/integration.yml"
     ).read_text()

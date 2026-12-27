@@ -229,6 +229,9 @@ async def test_harness_marker_does_not_shadow_any_shared_result(deleg_db):
     assert _parent_completion(deleg_db, "isolated-turn", "isolated") == "sender-self"
     parent = deleg_db.execute("SELECT content FROM messages WHERE id='parent-completion:isolated-turn'").fetchone()[0]
     assert FINAL in parent and INJECTION not in parent
+    # _parent_completion wrote on this connection and left the commit to its caller;
+    # a database job refuses to start inside an open transaction.
+    deleg_db.commit()
     result = await DelegateStatusTool().execute("isolated", _thread_id="sender-self")
     assert FINAL in result and INJECTION not in result
     with internal_request("u-test", "sender-self"):

@@ -127,7 +127,7 @@ async def test_cc_bridge_owns_token_allowlist_exact_call_and_cancel(review_env):
     provider = replace(
         _request(None), fork_id=row["fork_id"], thread_id="reviewer", mcp_config="fixture",
     )
-    with bind_bridge(provider, ARTIFACT_REVIEW_KIND, asyncio.Event()) as (_request_, handle):
+    async with bind_bridge(provider, ARTIFACT_REVIEW_KIND, asyncio.Event()) as (_request_, handle):
         http = Request({"type": "http", "client": ("127.0.0.1", 42),
                         "headers": [(b"x-corsia-fork-id", row["fork_id"].encode())]})
         assert authenticate(http, "reviewer", handle.tool_token) is handle
@@ -511,7 +511,7 @@ async def test_warm_cc_review_advertises_the_source_tool_list(review_env, frozen
     source_tools = ({"type": "function", "function": {"name": "write_file", "parameters": {}}},)
     warm = SimpleNamespace(tool_definitions=source_tools if frozen else None)
     provider = replace(_request(None), fork_id=row["fork_id"], thread_id="reviewer", warm_source=warm)
-    with bind_bridge(provider, ARTIFACT_REVIEW_KIND, asyncio.Event()) as (_request_, handle):
+    async with bind_bridge(provider, ARTIFACT_REVIEW_KIND, asyncio.Event()) as (_request_, handle):
         advertised = definitions(handle)
         expected = source_tools if frozen else dynamic_tool_definitions(handle.tool_registry)
         assert json.dumps(advertised, sort_keys=False) == json.dumps(expected, sort_keys=False)

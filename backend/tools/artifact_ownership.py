@@ -22,7 +22,7 @@ from registry.removal_events import broadcast_artifact_removal_event
 from tools.artifact_person_handover import handover_to_person
 from tools.artifact_tool_helpers import causal_turn_id, handover_refusal, to_json
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 
 
 def _rehome_to_thread(db, integration, type_, external_id, new_owner_thread_id, actor_thread_id, authority, reason, causal_event_id, metadata):
@@ -91,7 +91,7 @@ class ArtifactRehomeTool(Tool):
         if not isinstance(type_, str) or not type_.strip():
             return "Error: type is required"
         type_ = type_.strip()
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -229,7 +229,7 @@ class ArtifactReleaseTool(Tool):
         if not isinstance(type_, str) or not type_.strip():
             return "Error: type is required"
         type_ = type_.strip()
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context

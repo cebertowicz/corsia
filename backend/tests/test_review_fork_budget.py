@@ -63,7 +63,7 @@ async def cc_review(provider, calls, cancel):
     # Claude Code reviews have no turn cap; the review's wall-clock limit bounds them.
     assert ARTIFACT_REVIEW_KIND.step_limits['claude-code'] is None
     assert '--max-turns' not in command
-    with bind_bridge(provider, ARTIFACT_REVIEW_KIND, cancel) as (_configured, handle):
+    async with bind_bridge(provider, ARTIFACT_REVIEW_KIND, cancel) as (_configured, handle):
         async def bound(operation, _call_id, _name, _arguments):
             return await operation()
 

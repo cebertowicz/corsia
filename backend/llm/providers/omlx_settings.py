@@ -197,7 +197,8 @@ def person_only_model_setting(value: Any) -> tuple[str, str] | None:
         if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
             return name, (
                 "Only the signed-in person can let a model run its own code. "
-                "CORSIA has no button for it, so use a model that doesn't need it."
+                "CORSIA has no button for it. On an oMLX server they run themselves, they can turn it on in "
+                "oMLX's own settings; otherwise use a model that doesn't need it."
             )
         if (refused := person_only_model_setting(item)) is not None:
             return refused
