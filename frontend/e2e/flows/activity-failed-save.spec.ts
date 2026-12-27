@@ -1,28 +1,16 @@
-import { chmodSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { backToList, chatWithItem, isPhone, openActivity, openChat, row, TYPED, typeInItem } from '../support/activityItems';
-import { createThread, loginByUrl } from '../support/corsia';
+import { allowSaves, backToList, chatWithItem, isPhone, line, nextItem, openActivity, openChat, refuse, row, size, TYPED, typeInItem } from '../support/activityItems';
+import { loginByUrl } from '../support/corsia';
 import { backToChat, openFilesButton } from '../support/documentBar';
-import { createDocument, serverText, type TestDocument } from '../support/documentOpen';
+import { serverText } from '../support/documentOpen';
 import { enterDocumentEdit } from '../support/documentReading';
-import { raiseAsk } from '../support/reviewAsk';
 import { settled } from '../support/reviewFixtures';
 
 test.use({ seedPerTest: true, colorScheme: 'light' });
 
-const line = (page: Page) => page.locator('.status-notices .notice.unsaved:not(.leaving)');
-const size = () => (isPhone() ? { width: 393, height: 852 } : { width: 1440, height: 900 });
-
-const refused = new Set<TestDocument>();
-/** While on, the server can't write this document. Its folder holds nothing else. */
-function refuse(doc: TestDocument, on: boolean) {
-	chmodSync(path.dirname(doc.docPath), on ? 0o555 : 0o755);
-	chmodSync(doc.docPath, on ? 0o444 : 0o644);
-	if (on) refused.add(doc); else refused.delete(doc);
-}
-test.afterEach(() => { for (const doc of [...refused]) refuse(doc, false); });
+test.afterEach(allowSaves);
 
 /** Holds back each save, and what follows it for the same document, as a slow server would. */
 async function slowSaves(page: Page) {
@@ -43,18 +31,24 @@ async function slowSaves(page: Page) {
 	return state;
 }
 
-/** Another chat's item, to go on to. */
-async function nextItem(page: Page, request: Parameters<typeof createThread>[0], name: string) {
-	const thread = await createThread(request, `${name}-${Date.now()}`);
-	const doc = await createDocument(request, thread, `${name}-${Date.now()}.md`);
-	raiseAsk(thread, doc.artifactId, `Check ${name}`);
-	return doc;
-}
-
 /** From a chat showing a document, back to Activity. */
 async function leaveForActivity(page: Page) {
 	if (isPhone()) await backToChat(page).click();
 	await openActivity(page);
+}
+
+/** Counts each time the line comes from now on, however briefly. */
+async function watchLine(page: Page) {
+	await expect(page.locator('.status-notices .notice.unsaved')).toHaveCount(0);
+	await page.evaluate(() => {
+		document.body.dataset.linesSeen = '0';
+		new MutationObserver((records) => {
+			const came = records.flatMap(({ addedNodes }) => [...addedNodes])
+				.filter((node) => node instanceof Element && (node.matches('.notice.unsaved') || node.querySelector('.notice.unsaved')));
+			document.body.dataset.linesSeen = String(Number(document.body.dataset.linesSeen) + came.length);
+		}).observe(document.body, { childList: true, subtree: true });
+	});
+	return () => page.evaluate(() => document.body.dataset.linesSeen);
 }
 
 async function shot(page: Page, name: string) {
@@ -93,9 +87,15 @@ test('a document that didn’t save is named until it is saved, and Open leads t
 	await expect(page.locator('.leaf-col .cm-content')).toContainText(TYPED.trim());
 	await expect(line(page), 'the document is on screen').toHaveCount(0);
 	await shot(page, 'failed-opened');
-	// At a desk Activity shows its first item, which is this document, so go on to another.
+	// At a desk Activity shows its first item, which is this document, so the line never comes on the way there.
+	const lines = await watchLine(page);
+	await leaveForActivity(page);
+	if (!isPhone()) {
+		await expect(page.locator('.pane-col .cm-content')).toContainText(TYPED.trim());
+		await page.waitForTimeout(1500);
+		expect(await lines(), 'times the line came').toBe('0');
+	}
 	const elsewhere = async () => {
-		await leaveForActivity(page);
 		await row(page, 'Check last').click();
 		await expect(page.locator('.pane-col .cm-content')).toContainText(last.body);
 	};
@@ -110,8 +110,9 @@ test('a document that didn’t save is named until it is saved, and Open leads t
 	await retry.click();
 	await expect.poll(() => serverText(request, item)).toContain(TYPED.trim());
 	await expect(retry).toHaveCount(0);
+	await leaveForActivity(page);
 	await elsewhere();
-	await settled(page);
+	await page.waitForTimeout(1500);
 	await expect(line(page), 'saved').toHaveCount(0);
 });
 
@@ -154,6 +155,23 @@ test('with a long name, and with several, the line stays one row clear of the an
 	await expect(page.locator('.leaf-col .cm-content')).toContainText(second.own.body);
 	await expect(line(page)).toContainText('Couldn’t save 2 documents');
 	await shot(page, 'failed-chat');
+
+	// From the keyboard, Open shows the longest-waiting one. The line then names the other, and more Enters do nothing.
+	const open = line(page).getByRole('button', { name: 'Open' });
+	await expect(open).toBeEnabled();
+	await page.keyboard.press('Shift');
+	await open.focus();
+	await page.keyboard.press('Enter');
+	const text = page.locator('.leaf-col .cm-content');
+	await expect(text).toContainText(item.body);
+	await expect(line(page)).toContainText('tango');
+	const shown = await text.innerText();
+	await page.keyboard.press('Enter');
+	await expect(open).toBeEnabled();
+	await page.keyboard.press('Enter');
+	await settled(page);
+	expect(await text.innerText(), 'the same document, unchanged').toBe(shown);
+	await expect(line(page)).toContainText('tango');
 });
 
 for (const how of ['refused', 'dropped'] as const) test(`a save ${how} late leaves the person typing where they are`, async ({ page, request }) => {

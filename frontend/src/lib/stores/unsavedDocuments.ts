@@ -2,10 +2,10 @@ import { derived } from 'svelte/store';
 import { frontInChat } from '$lib/artifactVisitTabs';
 import { showArtifactThreadRequest } from '$lib/openArtifactInThread';
 import { mutateWorkspace, threadWorkspaces } from './artifactWorkspace';
-import { documentsOnScreen } from './docSaveBars';
+import { comesOnScreen, documentsOnScreen } from './docSaveBars';
 import { docSaveDrafts } from './docSaveDrafts';
 
-/** An open document whose last save failed, while it isn't on screen. */
+/** An open document whose last save failed, once it has been off screen for a moment. */
 export interface UnsavedDocument {
 	/** The tab's instance, which is its draft's key. */
 	key: string;
@@ -34,5 +34,6 @@ export const unsavedDocuments = derived([docSaveDrafts, documentsOnScreen, threa
 /** Shows the document in its chat, from wherever the person is. */
 export function openUnsaved({ key, threadId }: UnsavedDocument): void {
 	mutateWorkspace(threadId, (ws) => frontInChat(ws, key));
+	comesOnScreen(key);
 	showArtifactThreadRequest.set({ threadId });
 }

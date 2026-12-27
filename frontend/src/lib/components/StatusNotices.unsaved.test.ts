@@ -10,6 +10,8 @@ vi.mock('$lib/stores/unsavedDocuments', async () => {
 });
 
 import StatusNotices from './StatusNotices.svelte';
+import { statusNoticeLayout } from '$lib/stores/statusNotices';
+import { get } from 'svelte/store';
 import { connectionInterrupted, drainStatus, securityAlert } from '$lib/stores/connection';
 import type { UnsavedDocument } from '$lib/stores/unsavedDocuments';
 
@@ -81,6 +83,62 @@ describe('the line for a document that didn’t save', () => {
 		expect(line()?.classList).toContain('unsaved');
 		set();
 		expect(line()?.classList).toContain('security');
+	});
+
+	describe('its room', () => {
+		beforeEach(() => {
+			// Motion on, so a fading line would still be there, and a strip as tall as on a phone.
+			vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+			vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(70);
+			const style = document.createElement('style');
+			style.textContent = '.notice { animation-duration: 0.15s; }';
+			host.append(style);
+			unmount(component);
+			component = mount(StatusNotices, { target: host });
+			flushSync();
+		});
+		afterEach(() => { vi.restoreAllMocks(); });
+		const room = () => get(statusNoticeLayout);
+
+		it('goes with the line when Open shows the last document', async () => {
+			set('plan.md');
+			await wait(0);
+			expect(room()).toMatchObject({ height: 70, readingHeight: 70 });
+			mocks.open.mockImplementation(() => unsaved.set([]));
+			action()!.click();
+			flushSync();
+			expect(room()).toMatchObject({ height: 0, readingHeight: 0, holdOnShrink: false, atOnce: true });
+			await wait(0);
+			expect(host.querySelector('.notice')).toBeNull();
+		});
+
+		it('stays when Open leaves another document waiting, and closes after the line has faded once that one is saved', async () => {
+			set('a.md', 'b.md');
+			await wait(0);
+			mocks.open.mockImplementation(() => unsaved.set([doc('b.md')]));
+			action()!.click();
+			flushSync();
+			expect(room()).toMatchObject({ height: 70, readingHeight: 70 });
+			set();
+			expect(room()).toMatchObject({ height: 0, readingHeight: 70, holdOnShrink: true, atOnce: false });
+		});
+	});
+
+	it('takes focus off Open when it turns to the next document, so a second Enter opens nothing', async () => {
+		// jsdom has no keyboard modality, so any focused action counts as focused from the keyboard.
+		const matches = Element.prototype.matches;
+		vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+			return matches.call(this, selector.replace(':focus-visible', ':focus'));
+		});
+		set('a.md', 'b.md');
+		action()!.focus();
+		set('b.md');
+		await wait(0);
+		expect(document.activeElement).toBe(host.querySelector('.status-notices'));
+		await wait(1000);
+		expect(action()!.disabled).toBe(false);
+		expect(document.activeElement).toBe(host.querySelector('.status-notices'));
+		vi.restoreAllMocks();
 	});
 
 	it('keeps Open from acting for a second after Retry goes, and after the last document it opened', async () => {

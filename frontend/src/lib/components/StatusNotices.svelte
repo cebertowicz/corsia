@@ -61,16 +61,20 @@
 	let stripHeight = 0;
 	let publishedHeight = 0;
 	let dismissed = false;
+	let opened = false;
 	// The header band leaves with the capsule. The room under it closes once the capsule has gone (closeRoom), so the
 	// text never rises through the fading words. While a notice shows, both use the strip's measured height.
 	$: publishLayout(lines.length ? stripHeight : 0);
-	onDestroy(() => statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: false }));
+	onDestroy(() => statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: false, atOnce: false }));
 
 	// Only Dismiss may move the text to close the space. Any other time a notice goes or gets shorter, the text stays put.
+	// Open puts another text there, so the last line goes with its room before that text is drawn.
 	function publishLayout(height: number) {
 		if (lines.length) dismissed = false;
+		const atOnce = opened && !lines.length;
+		opened = false;
 		if (height === publishedHeight) return;
-		statusNoticeLayout.set({ height, readingHeight: height || $statusNoticeLayout.readingHeight, holdOnShrink: !dismissed });
+		statusNoticeLayout.set({ height, readingHeight: atOnce ? 0 : height || $statusNoticeLayout.readingHeight, holdOnShrink: !dismissed && !atOnce, atOnce });
 		publishedHeight = height;
 	}
 
@@ -78,7 +82,7 @@
 	const leaving = new Set<HTMLElement>();
 
 	function closeRoom() {
-		if (!lines.length && !leaving.size) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: !dismissed });
+		if (!lines.length && !leaving.size && $statusNoticeLayout.readingHeight) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: !dismissed, atOnce: false });
 	}
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -101,7 +105,7 @@
 		return () => {
 			node.classList.add('leaving');
 			leaving.add(node);
-			if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
+			if ($statusNoticeLayout.atOnce || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
 			return { duration: parseFloat(getComputedStyle(node).animationDuration) * 1000 };
 		};
 	}
@@ -131,7 +135,8 @@
 	async function restLeavingFocus(root: HTMLElement, next: typeof lines) {
 		const button = document.activeElement;
 		const outgoing = button?.matches('.notice-action:focus-visible') && root.contains(button) ? button.closest('.notice') : null;
-		if (!outgoing || next.some(({ kind }) => outgoing.classList.contains(kind))) return;
+		// The same line can turn to another document. Its button then waits, and a waiting button can't hold focus.
+		if (!outgoing || (!actionWaits && next.some(({ kind }) => outgoing.classList.contains(kind)))) return;
 		await tick();
 		if (document.activeElement !== document.body && document.activeElement !== button) return;
 		if (!actionsCovered) root.focus({ preventScroll: true });
@@ -188,7 +193,7 @@
 		<div class="notice unsaved" role="alert" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>
 			<svg class="notice-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
 			<span class="notice-text" class:notice-file={line.name}>{line.text}{#if line.name}&nbsp;<span class="notice-quote"><MiddleName name={line.name} tail={extensionOf(line.name)} /></span>{/if}</span>
-			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} disabled={actionWaits} onclick={() => openUnsaved(line.opens)}>Open</button>
+			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} disabled={actionWaits} onclick={() => { opened = true; openUnsaved(line.opens); }}>Open</button>
 		</div>
 	{:else}
 		<div class="notice security" role="alert" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>

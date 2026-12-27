@@ -32,7 +32,7 @@
 		isDraggingOver: boolean;
 		onOpenLightbox: (url: string) => void;
 		onAutoCreateThread: () => Promise<void>;
-		onArtifactHeaderInset?: (width: number | null) => void;
+		onArtifactHeaderInset?: (width: number | null) => (() => void) | void;
 	} = $props();
 
 	const workspace = $derived(shownWorkspace($threadWorkspaces, threadId));
@@ -93,10 +93,7 @@
 
 	// Header and leaf are siblings. Publish the exact occupied right-column width on
 	// their shared ancestor, rather than making either duplicate split layout rules.
-	$effect(() => {
-		onArtifactHeaderInset(artifactHeaderInset);
-		return () => onArtifactHeaderInset(null);
-	});
+	$effect(() => onArtifactHeaderInset(artifactHeaderInset));
 
 	// Publish the measured mode so the app header can take over in compact.
 	$effect(() => { canvasCompact.set(artifactFullCanvas); });

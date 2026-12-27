@@ -30,6 +30,7 @@
 	import ThreadSettingsView from './ThreadSettingsView.svelte';
 	import ChatPanel from './ChatPanel.svelte';
 	import ChatArtifactSplit from './ChatArtifactSplit.svelte';
+	import { createHeaderInset } from '$lib/headerInset.svelte';
 	import SettingsView from './SettingsView.svelte';
 	import MeasurementPage from './MeasurementPage.svelte';
 	import DocumentsView from './DocumentsView.svelte';
@@ -105,7 +106,8 @@
 
 	const easeOutQuint = cubicOut;
 	let mainEl = $state<HTMLElement | undefined>(undefined);
-	let artifactHeaderInset = $state<number | null>(null);
+	const headerInset = createHeaderInset();
+	const artifactHeaderInset = $derived(headerInset.width);
 	let headerRightControlsInset = $state(0);
 	let sidebarDragging = $state(false);
 	const mainDrawer = createMainDrawerController({
@@ -221,7 +223,7 @@
 		}
 	}}
 >
-	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px" use:preserveNoticeScroll={{ height: $statusNoticeLayout.readingHeight, holdOnShrink: $statusNoticeLayout.holdOnShrink, view: readingView }}>
+	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px" use:preserveNoticeScroll={{ height: $statusNoticeLayout.readingHeight, holdOnShrink: $statusNoticeLayout.holdOnShrink, atOnce: $statusNoticeLayout.atOnce, view: readingView }}>
 	<Sidebar
 		bind:open={sidebarOpen}
 		onNewChat={onNewChat}
@@ -262,7 +264,7 @@
 				onBrowseSkills={openSkillDocumentsFromThreadSettings}
 			/>
 		{:else if activeView === 'activity'}
-			<ActivityView projectId={$uiScope?.id ?? null} {onSelectThread} {onOpenLightbox} onHeaderInset={(width) => (artifactHeaderInset = width)} />
+			<ActivityView projectId={$uiScope?.id ?? null} {onSelectThread} {onOpenLightbox} onHeaderInset={headerInset.publish} />
 		{:else if activeView === 'chat'}
 			<ChatArtifactSplit
 				bind:chatPanelRef
@@ -270,7 +272,7 @@
 				{isDraggingOver}
 				onOpenLightbox={onOpenLightbox}
 				onAutoCreateThread={onAutoCreateThread}
-				onArtifactHeaderInset={(width) => (artifactHeaderInset = width)}
+				onArtifactHeaderInset={headerInset.publish}
 			/>
 		{:else if activeView === 'settings'}
 			<SettingsView

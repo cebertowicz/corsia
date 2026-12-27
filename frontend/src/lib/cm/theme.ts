@@ -25,7 +25,9 @@ export const docTheme = EditorView.theme({
 	'.cm-content': {
 		padding: '4px var(--doc-phone-inset, 0px) 40vh var(--doc-inset, 24px)',
 		caretColor: 'var(--accent)',
-		maxWidth: '100%'
+		maxWidth: '100%',
+		// A text shorter than its pane has nothing to scroll; the room lets it be held still under a notice (documentReadingPlace.ts).
+		minHeight: 'calc(100% + var(--reading-room, 0px))'
 	},
 	// The text's left inset is --doc-inset (24px; the image viewer sets 0), the document header takes the same. --doc-phone-inset
 	// is set once on the canvas (DocViewer.css) for a touch pointer at phone width, so the text keeps that inset on the right too.

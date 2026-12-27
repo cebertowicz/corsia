@@ -212,6 +212,6 @@ describe('the reading place when the notice gets shorter', () => {
 		start('security');
 		action()!.click();
 		await wait(0);
-		expect(get(statusNoticeLayout)).toEqual({ height: 0, readingHeight: 0, holdOnShrink: false });
+		expect(get(statusNoticeLayout)).toEqual({ height: 0, readingHeight: 0, holdOnShrink: false, atOnce: false });
 	});
 });

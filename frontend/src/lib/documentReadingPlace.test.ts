@@ -69,9 +69,11 @@ function pane({ lines = 400, header = 49, height = 600, image }: { lines?: numbe
 	const view = new EditorView({ doc: numbered(lines, image), parent: frameEl, dispatchTransactions: dispatchKeepingPlace });
 	views.push(view);
 	const scroller = view.scrollDOM;
-	const max = () => Math.max(0, view.contentHeight - inner());
+	// The theme's least height of the text: the pane's, and the room to hold a short one still.
+	const tall = () => Math.max(view.contentHeight, inner() + (Number.parseFloat(scroller.style.getPropertyValue('--reading-room')) || 0));
+	const max = () => tall() - inner();
 	Object.defineProperties(scroller, {
-		scrollHeight: { configurable: true, get: () => view.contentHeight },
+		scrollHeight: { configurable: true, get: tall },
 		clientHeight: { configurable: true, get: () => inner() },
 		clientWidth: { configurable: true, get: () => screen.width },
 		scrollTop: {
@@ -249,6 +251,90 @@ describe('keepPlaceWhenEditorMoves', () => {
 		await page.frame();
 		expect(page.scroller.scrollTop).toBe(0);
 		expect(page.painted.at(-1)).toBe(title + 104);
+		page.stop();
+	});
+
+	/** Puts the cursor, or a selection from the start of the text, on the line reading `Line n`, which starts `at` px down the text. */
+	function inText(page: ReturnType<typeof pane>, n: number, { at, focused = true, selected = false }: { at: number; focused?: boolean; selected?: boolean }) {
+		const line = [...page.view.contentDOM.querySelectorAll('.cm-line')].find((el) => el.textContent === `Line ${n}`)!;
+		const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode()!;
+		if (focused) page.view.contentDOM.focus();
+		const selection = document.getSelection()!;
+		if (selected) selection.setBaseAndExtent(page.view.contentDOM.querySelector('.cm-line')!, 0, text, 3);
+		else selection.collapse(text, 3);
+		Range.prototype.getClientRects = () => [{ top: page.scroller.getBoundingClientRect().top - page.scroller.scrollTop + at }] as unknown as DOMRectList;
+	}
+
+	for (const selected of [false, true]) {
+		it(`keeps the text still at the very start while a notice comes and goes over someone ${selected ? 'selecting' : 'typing'}, and is the start again after`, async () => {
+			const page = pane();
+			const title = await page.readAt(0);
+			inText(page, 10, { at: 200, focused: !selected, selected });
+			for (let round = 0; round < 2; round++) {
+				await page.frame(() => { page.screen.top += 70; });
+				await page.frame();
+				expect(page.scroller.scrollTop).toBe(70);
+				await page.frame(() => { page.screen.top -= 70; });
+				await page.frame();
+				expect(page.scroller.scrollTop).toBe(0);
+			}
+			expect(off(page.painted, title)).toEqual([]);
+			await page.frame(() => { page.screen.header += 104; });
+			await page.frame();
+			expect(page.scroller.scrollTop).toBe(0);
+			expect(page.painted.at(-1)).toBe(title + 104);
+			page.stop();
+		});
+	}
+
+	it('holds from where the start is on screen when the review bar grew before the notice', async () => {
+		const page = pane();
+		const title = await page.readAt(0);
+		inText(page, 10, { at: 200 });
+		await page.frame(() => { page.screen.header += 104; });
+		await page.frame();
+		await page.frame(() => { page.screen.top += 70; });
+		await page.frame();
+		expect(page.painted.at(-1)).toBe(title + 104);
+		page.stop();
+	});
+
+	it('keeps a text that fits its pane still too, through a second, taller notice, and leaves it nothing to scroll after', async () => {
+		const page = pane({ lines: 6 });
+		const title = await page.readAt(0);
+		inText(page, 5, { at: 200 });
+		for (const step of [46, 24, -24, -46]) {
+			await page.frame(() => { page.screen.top += step; });
+			await page.frame();
+		}
+		expect(off(page.painted, title)).toEqual([]);
+		expect(page.scroller.scrollHeight).toBe(page.scroller.clientHeight);
+		page.stop();
+	});
+
+	it('never puts the line being typed in under the edge: a cursor near the start holds only as much as leaves it in view', async () => {
+		const page = pane();
+		const title = await page.readAt(0);
+		inText(page, 1, { at: 24 });
+		await page.frame(() => { page.screen.top += 70; });
+		await page.frame();
+		expect(page.scroller.scrollTop).toBe(24);
+		await page.frame(() => { page.screen.top -= 70; });
+		await page.frame();
+		expect(page.scroller.scrollTop).toBe(0);
+		expect(page.painted.at(-1)).toBe(title);
+		page.stop();
+	});
+
+	it('moves the title with the notice for someone at the very start who is not in the text', async () => {
+		const page = pane();
+		const title = await page.readAt(0);
+		inText(page, 10, { at: 200, focused: false });
+		page.view.contentDOM.blur();
+		await page.frame(() => { page.screen.top += 70; });
+		await page.frame();
+		expect(page.scroller.scrollTop).toBe(0);
+		expect(page.painted.at(-1)).toBe(title + 70);
 		page.stop();
 	});
 
