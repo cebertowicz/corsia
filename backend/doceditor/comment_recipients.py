@@ -1,13 +1,13 @@
 """Comment-thread participants, tags and recipient notification state."""
 from __future__ import annotations
 
-import json
 import sqlite3
 from typing import Literal
 
 from core.agent_roster_queries import agent_rows
 from doceditor import comment_acks, writer_line_count
 from doceditor.comment_action_errors import CommentActionError
+from doceditor.comment_visibility import NOT_SHOWN, withheld_authors
 from infra.accounts import get_user
 from infra.queries import get_thread_for_user
 
@@ -271,46 +271,6 @@ def stopped_replies(
     return {str(item["id"]): ended[root_id(item)] for item in replies if root_id(item) in ended and not tagged(item)}
 
 
-def _withheld_authors(db, rows, recipient_id: str, *, reader: dict | None = None) -> set[str]:
-    """Local only agent authors whose words this recipient may not read on the models it runs on."""
-    from infra.local_only import reads_on_cloud
-
-    authors = {str(row["author_thread_id"]) for row in rows
-               if row["author_kind"] == "agent" and row["author_thread_id"]}
-    if not authors:
-        return set()
-    rows = db.execute(
-        'SELECT a.value AS author,t.id,t.local_only,t.project_id,p.cloud_models_off FROM json_each(?) a '
-        'LEFT JOIN threads t ON t.id=a.value LEFT JOIN project_inference_policies p ON p.project_id=t.project_id',
-        (json.dumps(list(authors)),),
-    ).fetchall()
-    withheld = {row['author'] for row in rows if row['id'] is None}
-    local_only = {row['author'] for row in rows if row['id'] and (row['local_only'] or row['cloud_models_off'])}
-    if local_only:
-        recipient = db.execute('SELECT model,pending_model FROM threads WHERE id=?', (recipient_id,)).fetchone()
-        if reads_on_cloud({**dict(recipient), **(reader or {})} if recipient else None, db=db):
-            withheld |= local_only
-    return withheld
-
-
-def visible_comment_threads(db, threads: list[dict], recipient_id: str, *, reader: dict | None = None) -> list[dict]:
-    """Filter Local-only comments after anchoring, retaining the context of visible replies."""
-    rows = [item for root in threads for item in [root, *root.get('replies', [])]]
-    withheld = _withheld_authors(db, rows, recipient_id, reader=reader)
-    visible = []
-    for root in threads:
-        replies = [reply for reply in root.get('replies', []) if reply.get('author_thread_id') not in withheld]
-        if root.get('author_thread_id') in withheld:
-            if not replies:
-                continue
-            root = {**root, 'author': '(not shown: this agent is Local only)',
-                    'body': '(not shown: this agent is Local only)'}
-            if root.get('replacement') is not None:
-                root['replacement'] = '(not shown: this agent is Local only)'
-        visible.append({**root, 'replies': replies})
-    return visible
-
-
 def thread_context(db, item: dict, recipient_id: str) -> str:
     """Render earlier comments as bounded context for a tagged reply, never a Local only agent's text."""
     from plans.public import THREAD_CONTEXT_MAX_BYTES
@@ -321,7 +281,7 @@ def thread_context(db, item: dict, recipient_id: str) -> str:
         """SELECT id,author,author_kind,author_thread_id,body,anchor_text,created_at FROM doc_comments
            WHERE id=? OR parent_id=? ORDER BY created_at,id""", (root, root),
     ).fetchall()
-    withheld = _withheld_authors(db, rows, recipient_id)
+    withheld = withheld_authors(db, rows, recipient_id)
     root_row = next((row for row in rows if row["id"] == root), None)
     header = ["Thread so far (context, not new feedback):"]
     if root_row and root_row["anchor_text"]:
@@ -331,7 +291,7 @@ def thread_context(db, item: dict, recipient_id: str) -> str:
         if row["id"] == item["id"]:
             break
         hidden = row["author_kind"] == "agent" and str(row["author_thread_id"]) in withheld
-        prior.append(f'- {row["author"]}: ' + ("(not shown: this agent is Local only)" if hidden else row["body"]))
+        prior.append(f'- {row["author"]}: ' + (NOT_SHOWN if hidden else row["body"]))
     measure = lambda value: len(value.encode("utf-8"))
     def marker(count: int) -> str:
         return (f'… {count} earlier comments not shown; read them all with '
