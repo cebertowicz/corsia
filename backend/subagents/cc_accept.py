@@ -191,9 +191,7 @@ async def _feed_frame(
     async with live.event_lock:
         try:
             if live.checkpoint_wait_scope.stop_requested:
-                raise asyncio.CancelledError(
-                    "Claude Code Stop requested before provider write"
-                )
+                raise asyncio.CancelledError("Claude Code Stop requested before provider write")
             feed_kwargs: dict[str, Any] = (
                 {"media_projection": media_projection}
                 if media_projection is not None else {}
@@ -232,6 +230,8 @@ async def _feed_frame(
                     await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)
                 if not stopped:
                     await _report_prewrite_failure(thread_id, live, identity, error, bcast)
+                elif not isinstance(error, asyncio.CancelledError):  # Stop landed inside feed: not a failed send
+                    raise asyncio.CancelledError("Claude Code Stop requested before provider write") from error
             if observation.write_observed and (
                 not observation.accepted or settle_delivery is not None
             ):

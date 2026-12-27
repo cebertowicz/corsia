@@ -258,10 +258,9 @@ async def test_stop_during_a_steers_check_returns_the_message_unwritten(turn, ch
     assert [item.message_id for item in driven.args[0].items] == ["steer"]
 
 
-@pytest.mark.asyncio
-async def test_stop_during_a_turns_first_check_settles_it_cancelled_and_unwritten(turn, check):
-    """This feed's task is not cancelled by Stop: only the look after the check keeps the frame unsent."""
-    from subagents import cc_accept, cc_stop
+async def _held_first_message(turn, check):
+    """A Turn's first message, stopped inside its account check."""
+    from subagents import cc_accept
 
     settled: list[str] = []
 
@@ -280,17 +279,70 @@ async def test_stop_during_a_turns_first_check_settles_it_cancelled_and_unwritte
     check.held = True
     task = asyncio.create_task(accept())
     await check.running()
+    return task, observation, settled
+
+
+@pytest.mark.asyncio
+async def test_stop_during_a_turns_first_check_settles_it_cancelled_and_unwritten(turn, check):
+    """Stop does not cancel this feed's task: the look after the check ends it, as a cancellation."""
+    from subagents import cc_stop
+
+    task, observation, settled = await _held_first_message(turn, check)
     stop = asyncio.create_task(cc_stop.stop("thread-1", expected_turn_id=turn.identity.turn_id))
     await _until(lambda: turn.session._closing)
     check.release.set()
 
-    with pytest.raises(RuntimeError, match="terminated before provider write"):
+    with pytest.raises(asyncio.CancelledError):
         await task
     assert turn.process.returncode is None, "the killed process was still unreaped when the check ended"
     assert (observation.write_observed, observation.accepted, settled) == (False, False, ["cancelled"])
     turn.process.reaped.set()
     assert await stop is True
     assert turn.process.frames == []
+
+
+@pytest.mark.asyncio
+async def test_a_close_without_a_stop_still_fails_the_turns_first_message(turn, check):
+    from subagents.cc_process_exit import _CommittedTerminalFailure
+
+    task, observation, settled = await _held_first_message(turn, check)
+    turn.session._request_terminate()
+    check.release.set()
+
+    with pytest.raises(_CommittedTerminalFailure) as failed:
+        await task
+    error = failed.value.publication_error  # what the feed raises to its caller
+    assert type(error) is RuntimeError and "terminated before provider write" in str(error)
+    assert (observation.write_observed, settled, turn.process.frames) == (False, ["error"], [])
+
+
+@pytest.mark.asyncio
+async def test_stop_during_a_main_chats_first_check_sends_no_error_to_the_socket(
+    main_db, fake_claude, check, monkeypatch,  # noqa: F811
+):
+    """The socket's own send and Stop handlers, over a real process."""
+    import ws as ws_mod
+
+    monkeypatch.setattr("subagents.cc_runtime_resume._resolve_binary", lambda *_args: fake_claude)
+    monkeypatch.setattr("infra.send_effects._schedule_title_effect", lambda *_args: None)
+    socket, user = SimpleNamespace(send_json=AsyncMock()), {"id": "steve"}
+    check.held = True
+    send = asyncio.create_task(ws_mod._handle_message(socket, user, "steve", {
+        "thread_id": "main-1", "input_id": "input-1", "content": "hello",
+    }))
+    await check.running()
+    live = _LIVE.get("main-1")
+    ws_mod._handle_stop(user, "main-1", live.corsia_turn.turn_id, ws=socket)
+    await _until(lambda: live.session._closing)
+    check.release.set()
+    await asyncio.wait({send}, timeout=HANG_GUARD)
+
+    sent = [call.args[0] for call in socket.send_json.await_args_list]
+    assert [frame for frame in sent if frame["type"] == "error"] == []
+    assert send.cancelled() and live.session.input_frame_log == []
+    row = main_db.execute("SELECT delivery_state FROM messages WHERE thread_id='main-1' AND role='user'").fetchone()
+    assert row["delivery_state"] == "cancelled"
+    await _until(lambda: main_db.execute("SELECT status FROM active_turns").fetchone()["status"] == "cancelled")
 
 
 @pytest.mark.asyncio
