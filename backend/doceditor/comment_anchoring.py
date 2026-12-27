@@ -196,7 +196,12 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
             from doceditor.live_tools import find_live
             entry = find_live(Path(path))
             if entry is not None:
+                # Read before the ranges, so a move they already show counts as shown.
+                held = entry.live.moves.held()
                 current_text, ranges = entry.live.snapshot
+                # A range older than the row's last move would put the comment back where it was.
+                stale = {row["id"] for row in threads if entry.live.moves.later(held, row["id"], row)}
+                ranges = {identifier: span for identifier, span in ranges.items() if identifier not in stale}
                 save = False
         try:
             if current_text is None:

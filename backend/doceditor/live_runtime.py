@@ -231,6 +231,7 @@ class LiveDocuments:
             self.refused_stores.pop(path, None)
             try:
                 publisher = self._publisher(live.store)
+                live.moves = publisher.moves
             except BaseException:
                 live.close()
                 self._release_opening(state_path)

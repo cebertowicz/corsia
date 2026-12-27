@@ -134,7 +134,7 @@ async def test_a_move_lands_on_the_text_held_when_it_is_followed(
             anchor_prefix=prefix, anchor_suffix=suffix, db=ownership_scope["db"])
         entry.live.track_range(row["id"], 2, 3)
         typing(entry, **typed)
-        await live_comments.follow_move(entry.live, row)
+        await live_comments.follow_move(entry.live, row, 1)
         assert entry.live.ranges.get(row["id"]) == tracked
         assert entry.live.snapshot == (entry.live.text, entry.live.ranges)
     finally:

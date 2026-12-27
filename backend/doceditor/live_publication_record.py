@@ -37,6 +37,8 @@ class Publication:
     decision: dict
     ranges: dict[str, tuple[int, int]] | None = None
     suggestion_accept: bool = False
+    #: The last comment move each of ``ranges`` shows (``CommentMoves.held``), so a later move is not undone by it.
+    moves: dict[str, int] | None = None
 
     @staticmethod
     def decision_for(path: Path, shared: SharedTarget | None, authority: WriteAuthority | None = None) -> dict:
@@ -66,6 +68,8 @@ class Publication:
         """Encode evidence without consulting files or the application database."""
         data = asdict(self)
         data["prior_mirror"] = base64.b64encode(self.prior_mirror).decode("ascii")
+        if not data["moves"]:
+            del data["moves"]  # A build from before this field can't read a record that names it.
         return json.dumps(data)
 
     @classmethod

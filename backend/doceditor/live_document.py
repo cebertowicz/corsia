@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from doceditor.document_scope import MAX_TEXT_BYTES
+from doceditor.live_moves import CommentMoves
 from doceditor.live_store import BrowserMessage, LiveStore
 from doceditor.live_states import PastStates, StateKey, state_key
 from doceditor.live_text import clone, create, follow_steps, shift_spans, text_digest, utf16_delta, utf16_length
@@ -70,6 +71,8 @@ class LiveDocument:
         self.backlog_limit = backlog_limit
         self.backlog_bytes = 0
         self.ranges: dict[str, tuple[int, int]] = {}
+        # Which stored moves ``ranges`` shows; an opened document shares its publisher's.
+        self.moves = CommentMoves()
         # Ranges whose text was just typed over: the rest of the word typed at their end joins them (``follow_spans``).
         self.open_ends: set[str] = set()
         # Selections a capture tracks before their comment exists, oldest first. They move with the text

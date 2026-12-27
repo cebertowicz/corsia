@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal
 from doceditor import health_records, live_events
 from doceditor.live_author import agent_author
 from doceditor.live_candidate import build_candidate
-from doceditor.live_comments import candidate_ranges, judge_outside_write, settle_places
+from doceditor.live_comments import candidate_places, judge_outside_write, settle_places
 from doceditor.live_document import LiveDocument, file_hash
 from doceditor.live_file_gone import FileGoneNotice
 from doceditor.live_store import StoreRefused
@@ -300,7 +300,7 @@ class DocumentLane:
         if accepted:
             operation = replace(operation, accepted=tuple(accepted))
         text = str(fork["text"])
-        ranges = candidate_ranges(self.live, fork)
+        places = candidate_places(self.live, fork)
         await self.validate_actor(text, operation.actor)
         publication = await self.policy(operation, text) if self.policy else None
         merged = operation.kind == "write" and text != operation.content
@@ -311,7 +311,7 @@ class DocumentLane:
         # never able to fail it.
         writer = await agent_author(operation.actor, operation.kind)
         if publication is not None:
-            publication = replace(publication, ranges=ranges)
+            publication = replace(publication, **places)
         record = await record_candidate(self.live, fork, prior_hash, publication, operation)
         await _checkpoint("record")
         try:

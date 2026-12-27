@@ -486,7 +486,7 @@ def test_only_a_failed_judgement_counts_as_a_fallback():
     original = live_comments.carried_places
     live_comments.carried_places = lambda _live, _judgement: None
     try:
-        assert live_comments.settle_places(live, ("projection", {})) is True
+        assert live_comments.settle_places(live, ("projection", {}, {})) is True
     finally:
         live_comments.carried_places = original
 
