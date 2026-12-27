@@ -7,7 +7,7 @@ in explicit headers, assignments, URLs, cookies, and private-key blocks.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 import re
 from typing import Any
 
@@ -25,25 +25,22 @@ _SENSITIVE_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _TEXT_ASSIGNMENT_KEY = _CREDENTIAL_KEY
-# The next label, with its own value after it, so the label before it has none. An opening bracket,
-# or one that names a group, may come first, as in JSON. A value can end in "=", so an "=" written
-# straight after the word makes it a label only when a quoted value follows.
-_LABEL_NAME = (
-    r"(?:[{\[(]\s*(?:\\?[\"']?[\w.-]+\\?[\"']?\s*:\s*)?)*"
-    rf"\\?[\"']?{_TEXT_ASSIGNMENT_KEY}\\?[\"']?"
-)
-_NEXT_LABEL = rf"{_LABEL_NAME}(?:(?:\s*:|\s+=)(?=\s|\\?[\"'])|=(?=[^\S\r\n]*\\?[\"']))"
 # A quote may be escaped (\") when the text is itself JSON-encoded, such as a tool call's arguments.
+_ASSIGNMENT_LABEL = (
+    rf"(?P<prefix>(?:(?P<key_quote>\\?[\"']){_TEXT_ASSIGNMENT_KEY}(?P=key_quote)"
+    rf"|(?<![A-Za-z0-9_-]){_TEXT_ASSIGNMENT_KEY})\s*[:=]\s*)"
+)
+_ASSIGNMENT_LABEL_RE = re.compile(_ASSIGNMENT_LABEL, re.IGNORECASE)
 _ASSIGNMENT_RE = re.compile(
-    rf"(?P<prefix>(?<![A-Za-z0-9_-])"
-    rf"(?:(?P<key_quote>\\?[\"']){_TEXT_ASSIGNMENT_KEY}(?P=key_quote)"
-    rf"|{_TEXT_ASSIGNMENT_KEY})\s*[:=]\s*)"
+    _ASSIGNMENT_LABEL +
     r"(?:(?P<quote>\\?[\"'])(?P<quoted>.*?)(?P=quote)"
-    rf"|(?!{_NEXT_LABEL})(?P<bare>(?:{_LABEL_NAME}=[^\S\r\n]+(?!{_NEXT_LABEL}))?[^\s,;&}}\]]+))",
+    r"|(?P<bare>[^\s,;&}\]]+))",
     re.IGNORECASE,
 )
+_COOKIE_LABEL = r"(?P<prefix>(?<![A-Za-z0-9_-])cookie\s*=\s*)"
+_COOKIE_LABEL_RE = re.compile(_COOKIE_LABEL, re.IGNORECASE)
 _COOKIE_ASSIGNMENT_RE = re.compile(
-    r"(?P<prefix>(?<![A-Za-z0-9_-])cookie\s*=\s*)"
+    _COOKIE_LABEL +
     r"(?:(?P<quote>[\"'])(?P<quoted>.*?)(?P=quote)"
     r"|(?P<bare>[^\s,;&}\]]+))",
     re.IGNORECASE,
@@ -55,13 +52,11 @@ _TOKEN_SCHEME = r"token\s+(?=[A-Za-z0-9_.-]{20,})"
 _AUTH_SCHEME_RE = re.compile(
     r"(?P<prefix>\b(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
     rf"(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
-    rf"(?!{_NEXT_LABEL})"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]\\]+)",
     re.IGNORECASE,
 )
 _AUTH_SPACE_SCHEME_RE = re.compile(
     rf"(?P<prefix>\bauthorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
-    rf"(?!{_NEXT_LABEL})"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
@@ -73,7 +68,6 @@ _NETRC_PASSWORD_RE = re.compile(
 )
 _OAUTH_TOKEN_RE = re.compile(
     r"(?P<prefix>(?<![A-Za-z0-9_-])oauth[-_]?token\s+)"
-    rf"(?!{_NEXT_LABEL})"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
@@ -244,19 +238,24 @@ _TOKEN_PREFIX_RE = re.compile(
 # Detect embedded shapes even where a preceding word character hides their boundary.
 _TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(r"\b", ""))
 
-# Applied in this order; sanitize_credential_text and credential_spans share it.
-_RULES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = (
+_Rules = tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...]
+# Applied in this order; sanitize_credential_text and credential_spans share them.
+_WHOLE_VALUE_RULES: _Rules = (
     (_PEM_PRIVATE_KEY_RE, _redact_private_key),
     (_URL_USERINFO_RE, _redact_url_userinfo),
     (_COOKIE_HEADER_RE, _redact_cookie_header),
+)
+# These hide the next word, which may itself be a label (see _labelled_values). Each reads the text
+# as it was before the others changed it, so a label one of them hides still hides its own value.
+_NEXT_WORD_RULES: _Rules = (
     (_AUTH_SCHEME_RE, _redact_auth_scheme),
     (_AUTH_SPACE_SCHEME_RE, _redact_space_value),
     (_NETRC_PASSWORD_RE, _redact_space_value),
     (_OAUTH_TOKEN_RE, _redact_space_value),
     (_ASSIGNMENT_RE, _redact_assignment),
     (_COOKIE_ASSIGNMENT_RE, _redact_assignment),
-    (_TOKEN_PREFIX_RE, _redact_token_prefix),
 )
+_RULES: _Rules = (*_WHOLE_VALUE_RULES, *_NEXT_WORD_RULES, (_TOKEN_PREFIX_RE, _redact_token_prefix))
 # Rules that recognize a credential by its own text, not by a key or header
 # around it. Their matches stay secret whatever the text parses as.
 _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
@@ -267,13 +266,39 @@ _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
 }
 
 
+# The label alone, for the rules whose value can run on over further labels.
+_LABEL_RES = {_ASSIGNMENT_RE: _ASSIGNMENT_LABEL_RE, _COOKIE_ASSIGNMENT_RE: _COOKIE_LABEL_RE}
+
+
+def _labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """Each label with its value, in order, also a label that stands inside the value before it."""
+    label_re = _LABEL_RES.get(pattern, pattern)
+    at = bare_end = 0
+    while label := label_re.search(text, at):
+        at = label.end("prefix")
+        if at < bare_end and text[at] not in "\\\"'":
+            continue  # Its value ends where the one it stands in ends, which is hidden already.
+        match = pattern.match(text, label.start())
+        if match is None:
+            continue
+        if match.groupdict().get("quote") is None:
+            bare_end = match.end()
+        elif not label_re.match(text, at):
+            at = match.end()
+        yield match
+
+
 def sanitize_credential_text(value: str) -> str:
     """Redact recognized credential values while retaining useful context."""
     if not isinstance(value, str) or not value:
         return value
-    for pattern, callback in _RULES:
+    for pattern, callback in _WHOLE_VALUE_RULES:
         value = pattern.sub(callback, value)
-    return value
+    kept, end = [], 0
+    for start, stop in _changed_spans(value, _NEXT_WORD_RULES):
+        kept += [value[end:start], REDACTION_MARKER]
+        end = stop
+    return _TOKEN_PREFIX_RE.sub(_redact_token_prefix, "".join(kept) + value[end:])
 
 
 def credential_spans(
@@ -287,11 +312,16 @@ def credential_spans(
     ``never_code`` adds URL userinfo and cookie values to those.
     """
     selected = _SHAPE_PATTERNS if shape_only else _NEVER_CODE_PATTERNS if never_code else None
+    return _changed_spans(
+        value, tuple(rule for rule in _RULES if selected is None or rule[0] in selected),
+    )
+
+
+def _changed_spans(value: str, rules: _Rules) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
-    for pattern, callback in _RULES:
-        if selected is not None and pattern not in selected:
-            continue
-        for match in pattern.finditer(value):
+    for pattern, callback in rules:
+        labelled = (pattern, callback) in _NEXT_WORD_RULES
+        for match in _labelled_values(pattern, value) if labelled else pattern.finditer(value):
             old, new = match.group(0), callback(match)
             limit = min(len(old), len(new))
             # Trim only text outside the markers: a value whose edge happens
