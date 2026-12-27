@@ -232,28 +232,43 @@ class _Pipe:
 
 
 class _Provider:
-    """A process stand-in: alive, with a pipe, and nothing to read from it."""
+    """A process stand-in: alive, with a pipe, and nothing to read from it.
 
-    def __init__(self) -> None:
+    ``hold_exit`` keeps the exit unpublished, as a killed process does until its
+    ``wait()`` is reaped: ``returncode`` stays None and the killer waits.
+    """
+
+    def __init__(self, *, hold_exit: bool = False) -> None:
         self.stdin = _Pipe()
         self.returncode = None
+        self.kills = 0
+        self.hold_exit = hold_exit
+        self.exiting = asyncio.Event()
+        self.exit_released = asyncio.Event()
 
     def kill(self) -> None:
-        self.returncode = -9
+        self.kills += 1
+
+    def let_exit(self) -> None:
+        self.exit_released.set()
 
     async def wait(self) -> int:
-        return self.returncode if self.returncode is not None else 0
+        self.exiting.set()
+        if self.hold_exit:
+            await self.exit_released.wait()
+        self.returncode = -9
+        return self.returncode
 
 
 @pytest.mark.asyncio
-async def test_a_shutdown_during_the_account_check_leaves_an_unwritten_input_running(
+async def test_shutdown_waits_behind_a_feed_already_in_its_account_check(
     thread, drained, monkeypatch,
 ):
-    """A first message refused by a session closing at shutdown keeps its place (#5359).
+    """A shutdown cannot close a session under a feed that is already in its account check.
 
-    The account check of the feed is held, the real ``shutdown_all`` runs under it, and only
-    then does the check return. What the shutdown contract promises is that nothing reached
-    the process, so the Turn is left running and the input waits for the next startup.
+    The feed holds ``event_lock`` across the check and ``prepare_live_close`` needs that same
+    lock, so the real ``shutdown_all`` waits behind it. The frame then goes out, and the write
+    the provider never acknowledged is settled ambiguous, which nothing resends.
     """
     from infra.input_writes import fence_batch_write
     from infra.thread_input_types import TurnIdentity
@@ -279,8 +294,8 @@ async def test_a_shutdown_during_the_account_check_leaves_an_unwritten_input_run
 
     def held_account_check(checked, _provider_name):
         entered.set()
-        closing_at_release.append(checked._closing)  # read from this thread: one bool
         assert release.wait(_HANG_GUARD_SECONDS), "the account check was never released"
+        closing_at_release.append(checked._closing)  # as the check returns, not as it began
         return "acct-1"
 
     monkeypatch.setattr(vendor_write_admission, "require_session_write", held_account_check)
@@ -310,16 +325,125 @@ async def test_a_shutdown_during_the_account_check_leaves_an_unwritten_input_run
         feed_error = exc
     await shutdown
 
-    # What the contract promises: nothing was written, so the Turn keeps its place.
+    # What happens: nothing refused the feed, so its frame reached the process.
     turns = _rows("SELECT status FROM active_turns")
     inputs = _rows(
         "SELECT delivery_state,write_started_at,write_outcome FROM messages WHERE id='first'"
     )
     observed = (
-        f"closing_at_release={closing_at_release} frames={provider.stdin.written!r} "
+        f"closing_at_release={closing_at_release} frames={len(provider.stdin.written)} "
         f"settled={settled} feed_error={feed_error!r} turns={turns} inputs={inputs}"
     )
     assert closing_at_release == [False], f"the check saw a closing session: {observed}"
+    assert feed_error is None, f"the feed was refused: {observed}"
+    assert len(provider.stdin.written) == 1, observed
+    # The write was never acknowledged, so it is settled ambiguous and never resent, and the
+    # shutdown's own settle ends the Turn cancelled.
+    assert turns == [("cancelled",)], observed
+    assert inputs == [("ambiguous", "t1", "ambiguous")], observed
+
+
+@pytest.mark.asyncio
+async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
+    thread, drained, monkeypatch,
+):
+    """The reported fault (#5359): the shutdown is already terminating when the feed arrives.
+
+    ``prepare_live_close`` holds ``event_lock`` only to quarantine, then releases it, and
+    ``terminate`` waits for the process to exit without it. So a first message fed in that
+    wait gets the lock at once and is refused by a session that is closing. Nothing reached
+    the provider, so the contract leaves the Turn running and the input for the next startup.
+    """
+    import infra.app_loop as app_loop
+    from infra.input_writes import dispatch_fenced_batch
+    from infra.provider_write_evidence import ProviderWriteEvidence
+    from infra.thread_input_types import TurnIdentity
+    from subagents import cc_accept, cc_shutdown
+    from subagents.cc_runtime_state import _LIVE, _Live
+    from subagents.cc_stream import CCStreamSession
+
+    # The input is admitted while the process still takes work: from the mark on, admit_input
+    # holds new Turns for the next startup (infra.thread_driver), so the window is an input
+    # already claimed and past its dispatch's own shutting_down() check.
+    batch = _send("first", "closing-turn", intent="apply_now")
+    identity = TurnIdentity(batch.turn_id, batch.turn_order)
+
+    # The real mark of a stopping process, undone after the test.
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    monkeypatch.setattr(app_loop, "_ENDING", None)
+    app_loop.begin_shutdown()
+    assert app_loop.shutting_down()
+
+    provider = _Provider(hold_exit=True)
+    session = CCStreamSession(binary="claude", session_id="s1", corsia_thread_id=THREAD)
+    session._proc = provider
+    live = _Live(
+        session=session, parent_thread_id=None, name="cc",
+        corsia_turn=None, turn_active=False,
+    )
+    _LIVE.put(THREAD, live)
+
+    # The real shutdown reaches terminate, which closes the session and waits for the exit.
+    shutdown = asyncio.create_task(cc_shutdown.shutdown_all())
+    await asyncio.wait_for(provider.exiting.wait(), _HANG_GUARD_SECONDS)
+    assert session._closing is True
+    assert provider.kills == 1
+
+    # The account check passes, so what decides is the session's own state after it.
+    from subagents import vendor_write_admission
+
+    monkeypatch.setattr(
+        vendor_write_admission, "require_session_write",
+        lambda _session, _provider: "acct-1",
+    )
+
+    frame = SimpleNamespace(  # the shape build_cc_user_frame returns
+        turn_text="first", snapshot_id="snap-1",
+        snapshot=SimpleNamespace(to_dict=lambda: {}), continuity_accounting=None,
+    )
+    settled: list[str] = []
+
+    async def settle_terminal(outcome, _error):
+        settled.append(outcome)
+
+    evidence = ProviderWriteEvidence()
+
+    async def dispatch(write_evidence):
+        return await cc_accept.accept_reconstructed_input(
+            THREAD, live, frame, turn_id=batch.turn_id,
+            mark_accepted=write_evidence.mark_accepted,
+            mark_ambiguous=write_evidence.mark_ambiguous,
+            settle_delivery_terminal=settle_terminal,
+            transfer_delivery_to_turn=write_evidence.transfer_to_turn,
+            preadmitted_turn=identity,
+            bcast=lambda _sid, _message: None,
+        )
+
+    feed = asyncio.create_task(dispatch_fenced_batch(
+        batch, dispatch, attempt_id="write", started_at="t1", evidence=evidence,
+    ))
+    feed_error = None
+    try:
+        await asyncio.wait_for(feed, _HANG_GUARD_SECONDS)
+    except BaseException as exc:  # noqa: BLE001 - the test reports what the feed raised
+        feed_error = exc
+    provider.let_exit()
+    shutdown_error = None
+    try:
+        await asyncio.wait_for(shutdown, _HANG_GUARD_SECONDS)
+    except BaseException as exc:  # noqa: BLE001 - what the shutdown did with the live is a fact
+        shutdown_error = f"{type(exc).__name__}: {exc}"
+
+    turns = _rows("SELECT status FROM active_turns")
+    inputs = _rows(
+        "SELECT delivery_state,write_started_at,write_outcome FROM messages WHERE id='first'"
+    )
+    observed = (
+        f"closing={session._closing} kills={provider.kills} frames={len(provider.stdin.written)} "
+        f"settled={settled} feed_error={type(feed_error).__name__}: {feed_error} "
+        f"shutdown_error={shutdown_error} turns={turns} inputs={inputs}"
+    )
+    # What the contract promises: nothing was written, so the Turn keeps its place.
     assert provider.stdin.written == [], f"a frame reached the process: {observed}"
     assert turns == [("running",)], observed
     assert inputs == [("queued", None, None)], observed
