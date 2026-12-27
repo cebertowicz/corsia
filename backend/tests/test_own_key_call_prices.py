@@ -646,3 +646,184 @@ async def test_the_responses_parsers_see_only_calls_with_no_api_base(
     )
     assert len(vendor_requests) == (0 if api_base else 1)
     assert response.usage["cost_usd"] == (None if api_base else pytest.approx(0.001))
+
+
+def _measured(rows: dict[str, tuple[str, int, int, int, int]]) -> dict[str, tuple[str, float | None]]:
+    """Each row's Measurement outcome and dollars, through the real grouped read.
+
+    ``rows`` is ``{id: (model, prompt, completion, cache_write, cache_read)}``.
+    """
+    from core.measurement_pricing import classify_usage_rows, grouped_usage_sql
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        for row_id, (model, *counts) in rows.items():
+            db.execute(
+                "INSERT INTO llm_usage (id,thread_id,model,prompt_tokens,completion_tokens,"
+                "cache_creation_tokens,cache_read_tokens,total_tokens,source,created_at) "
+                "VALUES (?,'thread',?,?,?,?,?,?,'conversation','2026-09-22T12:00:00Z')",
+                (row_id, model, *counts, sum(counts)),
+            )
+        db.commit()
+        shapes = db.execute(grouped_usage_sql({"row": "u.id"}, "llm_usage u")).fetchall()
+    finally:
+        db.close()
+    return {
+        row["row"]: (row["outcome"], row["dollars"])
+        for row in classify_usage_rows([dict(shape) for shape in shapes], {})
+    }
+
+
+def _priced(dollars: float) -> tuple[str, object]:
+    return ("priced", pytest.approx(dollars))
+
+
+def test_measurement_prices_own_key_rows_from_the_call_time_rates(monkeypatch, isolated_db):
+    import litellm
+
+    from llm.pricing import calculate_cost
+
+    monkeypatch.setattr(litellm, "model_cost", {
+        "map-only": _map_entry(
+            "openai", input_cost_per_token=2e-06, output_cost_per_token=1e-05,
+            cache_creation_input_token_cost=2e-06,
+        ),
+    })
+    measured = _measured({
+        "anthropic": ("anthropic/claude-sonnet-5-6", 1000, 500, 0, 0),
+        "openai": ("openai/gpt-5.4", 1000, 500, 0, 0),
+        "map": ("openai/map-only", 1000, 500, 0, 0),
+        "neither": ("openai/not-listed-anywhere", 1000, 500, 0, 0),
+        "cached": ("anthropic/claude-sonnet-5-6", 1000, 500, 0, 3000),
+    })
+    # 1,000 input + 500 output + 0 written + 0 cached, per million:
+    # claude-sonnet-5-6: 1,000 x $2 + 500 x $10 = $0.007.
+    # gpt-5.4: 1,000 x $2.50 + 500 x $15 = $0.01.
+    # map-only: 1,000 x $2 + 500 x $10 = $0.007.
+    assert measured == {
+        "anthropic": _priced(0.007), "openai": _priced(0.01), "map": _priced(0.007),
+        "neither": ("no_list_price", None),
+        # Which stored cache counts may be priced is unchanged.
+        "cached": ("contract_unproven", None),
+    }
+    usage = {"prompt_tokens": 1000, "completion_tokens": 500,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    assert calculate_cost("anthropic/claude-sonnet-5-6", usage) == pytest.approx(0.007)
+    assert calculate_cost("openai/gpt-5.4", usage) == pytest.approx(0.01)
+    assert calculate_cost("openai/map-only", usage) == pytest.approx(0.007)
+
+
+def test_a_row_is_unproven_when_its_tier_can_reach_past_the_models_bound(monkeypatch, isolated_db):
+    import litellm
+
+    def bounded(bound: str) -> dict:
+        return _map_entry("anthropic", **{
+            "input_cost_per_token": 2e-06, "output_cost_per_token": 1e-05,
+            f"input_cost_per_token_above_{bound}": 4e-06,
+            f"output_cost_per_token_above_{bound}": 2e-05,
+        })
+
+    monkeypatch.setattr(litellm, "model_cost", {
+        "bound-200k": bounded("200k_tokens"), "bound-32k": bounded("32k_tokens"),
+    })
+    measured = _measured({
+        "90k": ("anthropic/bound-200k", 90_000, 0, 0, 0),
+        "150k": ("anthropic/bound-200k", 150_000, 0, 0, 0),
+        "250k": ("anthropic/bound-200k", 250_000, 0, 0, 0),
+        "300k": ("anthropic/bound-200k", 300_000, 0, 0, 0),
+        # Even the lowest tier reaches past a bound under the smallest one.
+        "under-32k": ("anthropic/bound-32k", 1_000, 0, 0, 0),
+        "at-272k": ("openai/gpt-5.4", 272_000, 0, 0, 0),
+        "over-272k": ("openai/gpt-5.4", 272_001, 0, 0, 0),
+    })
+    unproven = ("context_tier_unproven", None)
+    assert measured == {
+        # 90,000 input + 0 output + 0 written + 0 cached: 90,000 x $2 per million.
+        "90k": _priced(0.18),
+        "150k": unproven, "250k": unproven, "300k": unproven, "under-32k": unproven,
+        # 272,000 input + 0 output + 0 written + 0 cached: 272,000 x $2.50 per million.
+        "at-272k": _priced(0.68), "over-272k": unproven,
+    }
+
+
+def test_an_openai_row_that_may_hide_writes_in_its_prompt_stays_unproven(monkeypatch, isolated_db):
+    import litellm
+
+    base = {"input_cost_per_token": 2e-06, "output_cost_per_token": 1e-05}
+    monkeypatch.setattr(litellm, "model_cost", {
+        "no-write-rate": _map_entry("openai", **base),
+        # Writes cost the input rate below the bound and more above it.
+        "long-writes-differ": _map_entry("openai", **base, **{
+            "cache_creation_input_token_cost": 2e-06,
+            "input_cost_per_token_above_272k_tokens": 4e-06,
+            "output_cost_per_token_above_272k_tokens": 2e-05,
+            "cache_creation_input_token_cost_above_272k_tokens": 5e-06,
+        }),
+    })
+    measured = _measured({
+        "apart": ("openai/gpt-5.6-sol", 1000, 500, 0, 0),
+        "same": ("openai/gpt-5.4", 1000, 500, 0, 0),
+        "unlisted": ("openai/no-write-rate", 1000, 500, 0, 0),
+        "long": ("openai/long-writes-differ", 1000, 500, 0, 0),
+        # Anthropic reports its writes outside the prompt, so a zero is a zero.
+        "anthropic": ("anthropic/claude-sonnet-5-6", 1000, 500, 0, 0),
+    })
+    hidden = ("contract_unproven", None)
+    assert measured == {
+        "apart": hidden, "unlisted": hidden, "long": hidden,
+        # 1,000 input + 500 output + 0 written + 0 cached, per million:
+        # gpt-5.4: 1,000 x $2.50 + 500 x $15; sonnet: 1,000 x $2 + 500 x $10.
+        "same": _priced(0.01), "anthropic": _priced(0.007),
+    }
+
+
+def test_one_read_prices_every_row_from_one_map(monkeypatch):
+    """The map is replaced in the middle of a read: only the next read sees it."""
+    import litellm
+
+    from core import measurement_pricing
+
+    def entry(input_rate: float) -> dict:
+        return _map_entry(
+            "anthropic", input_cost_per_token=input_rate, output_cost_per_token=1e-05)
+
+    first_map = {"one": entry(2e-06), "two": entry(2e-06)}
+    second_map = {"one": entry(4e-06), "two": entry(4e-06)}
+    monkeypatch.setattr(litellm, "model_cost", first_map)
+    real_price = measurement_pricing.api_equivalent
+
+    def replace_the_map_then_price(*args, **kwargs):
+        litellm.model_cost = second_map
+        return real_price(*args, **kwargs)
+
+    monkeypatch.setattr(measurement_pricing, "api_equivalent", replace_the_map_then_price)
+    rows = [
+        {"model": f"anthropic/{name}", "admission": "ok", "input_tier": "short_bound",
+         "idle_hours": 0, "cache_creation_1h_tokens": 0, "prompt_tokens": 1000,
+         "completion_tokens": 0, "cache_creation_tokens": 0, "cache_read_tokens": 0}
+        for name in ("one", "two")
+    ]
+    first = measurement_pricing.classify_usage_rows(rows, {})
+    second = measurement_pricing.classify_usage_rows(rows, {})
+    # 1,000 input + 0 output + 0 written + 0 cached: x $2, then x $4, per million.
+    assert [row["dollars"] for row in first] == [pytest.approx(0.002)] * 2
+    assert [row["dollars"] for row in second] == [pytest.approx(0.004)] * 2
+
+
+def test_the_stored_charge_prices_a_new_calls_writes_at_the_write_rate(isolated_db):
+    from infra.database import get_db
+    from infra.llm_usage import record_llm_usage
+    from llm.providers.openai_translation import _parse_responses_response
+
+    response = _parse_responses_response(
+        _responses_reply(cached=4_000, written=7_000), "openai/gpt-5.6-sol")
+    record_llm_usage("thread", "openai/gpt-5.6-sol", response.usage)
+    db = get_db()
+    try:
+        stored = db.execute("SELECT cost_usd FROM llm_usage").fetchone()[0]
+    finally:
+        db.close()
+    # 12,000 input of which 4,000 cached and 7,000 written, 500 output:
+    # 1,000 x $5 + 4,000 x $0.50 + 7,000 x $6.25 + 500 x $30, per million.
+    assert stored == pytest.approx(0.06575)
