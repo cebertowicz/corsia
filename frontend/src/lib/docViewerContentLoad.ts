@@ -8,7 +8,10 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 import type { DocViewerProps } from '$lib/docViewerProps';
 import type { DocOpenRefusal } from '$lib/docOpenRefusal';
 
-/** Starts the existing viewer load, keeping tab drafts authoritative over an older server snapshot. */
+/**
+ * Starts the existing viewer load, keeping tab drafts authoritative over an older server snapshot. What it returns is called
+ * when the viewer leaves this load, for another one or for good.
+ */
 export function loadCurrentViewer(context: {
 	target: DocViewerTarget;
 	isCurrent: () => boolean;
@@ -18,9 +21,7 @@ export function loadCurrentViewer(context: {
 	snapshot: (text: string) => void;
 	failure: (failure: { refusal: DocOpenRefusal | null; state: 'ready' | 'error'; text: string | null; readonly: boolean }) => void;
 	reloadAttention: () => void;
-	/** Loads the same target again. */
-	reload: () => void;
-}) {
+}): () => void {
 	const { target } = context;
 	const signal = loadSignal(context.onSignal, target);
 	focusedDocComment.set(null);
@@ -28,19 +29,21 @@ export function loadCurrentViewer(context: {
 	const opened = openFromDraft(existingDraft(target), artifactId);
 	context.begin(artifactId, opened);
 	signal(opened.signal);
-	// An email draft reads as sending, and read-only, only while its send runs. So a load that began during one is not used
-	// if the send has ended since, and the draft is loaded once more when it ends.
+	const read = (from: ReturnType<typeof openFromDraft>, onReady: (content: ViewerContent) => void) => void loadViewerContent({ target,
+		isCurrent: context.isCurrent, onReady, onSnapshot: context.snapshot, onUnavailable: () => signal({ status: 'unavailable' }) })
+		.catch((error) => {
+			if (!context.isCurrent()) return;
+			handleViewerFailure(error, from, { signal, reloadAttention: context.reloadAttention, fail: context.failure });
+		});
+	// An email draft reads as sending, and read-only, only while its send runs. So what was read during one is not used if the
+	// send has ended since, and the draft is read once more when it ends. The document is in use by then: nothing on it closes.
 	const sending = get(sendsUnderWay);
-	const ready = (content: ViewerContent) => {
+	let left = false;
+	read(opened, (content) => {
 		const id = content.artifactId;
 		if (!id || !sending.has(id)) { context.ready(content); return; }
 		if (get(sendsUnderWay).has(id)) context.ready(content);
-		whenSendEnds(id, () => { if (context.isCurrent()) context.reload(); });
-	};
-	void loadViewerContent({ target, isCurrent: context.isCurrent, onReady: ready,
-		onSnapshot: context.snapshot, onUnavailable: () => signal({ status: 'unavailable' }) })
-		.catch((error) => {
-			if (!context.isCurrent()) return;
-			handleViewerFailure(error, opened, { signal, reloadAttention: context.reloadAttention, fail: context.failure });
-		});
+		whenSendEnds(id, () => { if (!left && context.isCurrent()) read(openFromDraft(existingDraft(target), id), context.ready); });
+	});
+	return () => { left = true; };
 }

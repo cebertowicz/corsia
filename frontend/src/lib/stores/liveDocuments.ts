@@ -89,6 +89,7 @@ function awaitConnection(opening: Opening): void {
 export function openLiveDocument(target: DocViewerTarget, registeredArtifactId?: string, writable = false): Promise<LiveOpenOutcome> {
 	const binding: Binding = bindings.get(target.instanceId) ?? { target, session: null }, held = binding.session;
 	if (held && !(writable && !held.writable && held.connection === 'connected')) return Promise.resolve(held);
+	if (held) return reopen(binding, held).then(() => bindings.get(target.instanceId) === binding ? binding.session : Promise.reject(new Error('The document closed while opening')));
 	bindings.set(target.instanceId, binding);
 	return new Promise((resolve, reject) => {
 		const opening: Opening = { binding, controller: new AbortController(), deadline: Date.now() + LIVE_OPEN_WAIT_MS, registeredArtifactId,
@@ -228,25 +229,23 @@ function connectionChanged(state: string): void {
 	for (const session of sessions.values()) reopenLiveSession(session);
 }
 
-/**
- * Re-runs an existing session's own open, on reconnect and from its refusal's Retry. It never
- * takes the non-live path: a non-live answer or a typed refusal refuses the session in place.
- */
+/** Re-runs an existing session's own open, on reconnect and from its refusal's Retry. */
 export function reopenLiveSession(session: LiveDocumentSession): void {
 	const binding = [...bindings.values()].find(binding => binding.session === session);
-	if (!binding) return;
-	session.reconnecting();
-	const opening: Opening = { binding, controller: new AbortController(), expectedArtifactId: session.artifactId,
-		resolve: outcome => {
-			if (!outcome || typeof outcome === 'string') session.refuse(sessionRefusal(outcome));
-		},
+	if (binding) { session.reconnecting(); void reopen(binding, session); }
+}
+
+/** Never takes the non-live path: a non-live answer or a typed refusal refuses the session in place. Settles once answered. */
+function reopen(binding: Binding, session: LiveDocumentSession): Promise<void> {
+	return new Promise(done => requestOpen({ binding, controller: new AbortController(), expectedArtifactId: session.artifactId,
+		resolve: outcome => { if (!outcome || typeof outcome === 'string') session.refuse(sessionRefusal(outcome)); done(); },
 		reject: error => {
 			const refusal = docOpenRefusal(error);
-			if (refusal) { session.refuse(refusal); return; }
-			session.disconnected();
-			console.error('document reconnect failed', error);
-		} };
-	requestOpen(opening);
+			if (refusal) session.refuse(refusal);
+			else if (session.connection === 'reconnecting') session.disconnected();
+			if (!refusal) console.error('document reopen failed', error);
+			done();
+		} }));
 }
 
 export function closeLiveDocument(instanceId: string): void {

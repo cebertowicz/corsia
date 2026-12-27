@@ -5,6 +5,7 @@ import { connectionState } from './connection';
 import { emit } from '$lib/ws/events';
 import { encodeUpdate } from './documentWire';
 import { DocOpenError } from '$lib/docOpenRefusal';
+import type { LiveDocumentSession } from './liveDocumentSession';
 import { closeLiveDocument, LIVE_OPEN_WAIT_MS, liveDocumentBindings, openLiveDocument, startLiveDocuments } from './liveDocuments';
 
 const device = vi.hoisted(() => ({
@@ -28,10 +29,10 @@ function begin() {
 	const outcome = openLiveDocument(target).then(value => ({ value }), error => ({ error }));
 	return outcome;
 }
-function reply() {
+function reply(writable = true) {
 	const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
 	const server = new Y.Doc(); server.getText('text').insert(0, 'server text');
-	emit('doc_opened', { type: 'doc_opened', live: true, writable: true, artifact_id: 'artifact', store_id: 'store',
+	emit('doc_opened', { type: 'doc_opened', live: true, writable, artifact_id: 'artifact', store_id: 'store',
 		request_id: request.request_id, update: encodeUpdate(Y.encodeStateAsUpdate(server)), vector: encodeUpdate(Y.encodeStateVector(server)) });
 	server.destroy();
 }
@@ -95,6 +96,52 @@ it('releases device ownership on close even when loading never finishes', async 
 	device.ready = Promise.resolve();
 	const next = openLiveDocument({ ...target, instanceId: 'next' }); reply();
 	expect(await settled(next)).toEqual(expect.objectContaining({ artifactId: 'artifact' }));
+});
+
+/** A tab's session held read-only, asked to open again because the file can now be written. */
+async function reopenHeld() {
+	const outcome = begin(); reply(false);
+	const held = (await outcome as { value: LiveDocumentSession }).value;
+	const again = openLiveDocument(target, undefined, true).then(value => ({ value }), error => ({ error }));
+	return { held, again, request: wire.frames.findLast(frame => frame.type === 'doc_open')! };
+}
+
+it('opens a session held read-only again in place, for the same artifact', async () => {
+	const { held, again, request } = await reopenHeld();
+	expect(request.expected_artifact_id).toBe('artifact');
+	reply();
+	expect(await settled(again)).toEqual({ value: held });
+	expect(held.writable).toBe(true);
+});
+
+it.each([
+	['a non-live answer', { type: 'doc_opened', live: false, live_unavailable: 'store_damaged' }, 'store_damaged'],
+	['another artifact', { type: 'doc_opened', live: true, writable: true, artifact_id: 'other', store_id: 'store', update: 'AAA=', vector: 'AA==' }, 'not_live'],
+	['a typed refusal', { type: 'doc_error', kind: 'setup_failed', code: 'setup_failed', title: '', message: '' }, 'setup_failed'],
+])('keeps the session held read-only on %s', async (_answer, frame, code) => {
+	const { held, again, request } = await reopenHeld();
+	emit(frame.type, { ...frame, request_id: request.request_id });
+	expect(await settled(again)).toEqual({ value: held });
+	expect(get(liveDocumentBindings)).toEqual({ opening: held });
+	expect([held.writable, held.connection, held.refusal?.code]).toEqual([false, 'refused', code]);
+});
+
+it('keeps the session held read-only and connected on an untyped failure', async () => {
+	const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const { held, again, request } = await reopenHeld();
+	emit('doc_error', { type: 'doc_error', request_id: request.request_id, message: 'no' });
+	expect(await settled(again)).toEqual({ value: held });
+	expect([held.writable, held.connection]).toEqual([false, 'connected']);
+	expect(logged).toHaveBeenCalled();
+});
+
+it('says a tab closed while its held session was opening again, and tells the server', async () => {
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	const { again } = await reopenHeld();
+	closeLiveDocument(target.instanceId);
+	expect(await settled(again)).toEqual({ error: expect.objectContaining({ message: expect.stringContaining('closed') }) });
+	expect(wire.frames.some(frame => frame.type === 'doc_close')).toBe(true);
+	expect(get(liveDocumentBindings)).toEqual({});
 });
 
 it('waits for the socket before opening and opens once it connects', async () => {

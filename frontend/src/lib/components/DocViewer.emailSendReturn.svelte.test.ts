@@ -59,6 +59,7 @@ function render() {
 }
 async function open() { render(); await settle(); await answerOpens(); }
 async function closeTab() { await unmount(component!); component = undefined; host.remove(); closeLiveDocument(target.instanceId); clearDraft(target); }
+const editor = () => EditorView.findFromDOM(host.querySelector<HTMLElement>('.cm-editor')!)!;
 const line = () => host.querySelector('.email-send-bar .bar-text')?.textContent?.trim();
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.email-send-bar button')].find(b => b.textContent?.trim() === name);
 async function press(name: string) { button(name)!.click(); await settle(); }
@@ -67,6 +68,8 @@ async function refuse() { held = 'open'; sends.at(-1)!(reply({ state: 'failed' }
 
 beforeEach(() => {
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+	Range.prototype.getClientRects = vi.fn(() => [] as unknown as DOMRectList);
+	Range.prototype.getBoundingClientRect = vi.fn(() => new DOMRect());
 	vi.spyOn(EditorView.prototype, 'coordsAtPos').mockReturnValue(null);
 	server = new Y.Doc(); server.getText('text').insert(0, TEXT);
 	answered = 0; sends = []; held = 'open';
@@ -143,6 +146,53 @@ describe('a draft opened again while its send is under way', () => {
 		expect(get(liveDocumentBindings)[target.instanceId].writable).toBe(true);
 		await press('Send now');
 		expect(sends).toHaveLength(2);
+	});
+
+	it('keeps the comment being written on it when the send ends', async () => {
+		await open();
+		await press('Send now');
+		await closeTab();
+		await open();
+		editor().dispatch({ selection: { anchor: TEXT.indexOf('Eight'), head: TEXT.indexOf(' so far') } });
+		await settle();
+		host.querySelector<HTMLButtonElement>('.sel-comment')!.click();
+		await settle();
+		const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+		box.value = 'Is it nine now?'; box.dispatchEvent(new Event('input', { bubbles: true }));
+		await refuse();
+		await answerOpens();
+		expect(line()).toBe(FAILED);
+		expect(get(liveDocumentBindings)[target.instanceId].writable).toBe(true);
+		expect(document.querySelector('.composer textarea')).toBe(box);
+		expect(box.value).toBe('Is it nine now?');
+	});
+
+	it('stays read-only, with its text, when live editing is refused as the send ends', async () => {
+		await open();
+		await press('Send now');
+		await closeTab();
+		await open();
+		const session = get(liveDocumentBindings)[target.instanceId];
+		await refuse();
+		for (; answered < opens().length; answered += 1) emit('doc_opened', { type: 'doc_opened', live: false, live_unavailable: 'store_damaged', request_id: opens()[answered].request_id });
+		await settle();
+		expect(editor().state.readOnly).toBe(true);
+		expect(get(liveDocumentBindings)[target.instanceId]).toBe(session);
+		expect(session.refusal?.code).toBe('store_damaged');
+		expect(host.querySelector('.cm-content')?.textContent).toContain('Eight so far.');
+	});
+
+	it('is not opened again by a send that ends after its tab was closed', async () => {
+		await open();
+		await press('Send now');
+		await closeTab();
+		await open();
+		await closeTab();
+		const before = api.fetchContent.mock.calls.length, asked = opens().length;
+		await refuse();
+		expect(api.fetchContent.mock.calls.length).toBe(before);
+		expect(opens()).toHaveLength(asked);
+		expect(get(liveDocumentBindings)).toEqual({});
 	});
 
 	it('is read once more when the send ends, and not again', async () => {

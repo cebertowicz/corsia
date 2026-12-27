@@ -229,7 +229,7 @@
 		const key = targetKey;
 		reloadNonce;
 		if (!key) return;
-		untrack(() => {
+		return untrack(() => {
 			const d = target;
 			if (!d) return;
 			const seq = ++loadSeq;
@@ -237,7 +237,7 @@
 			draftController.leave(prevTarget, key);
 			prevTarget = leavePreviousTarget(prevTarget, d);
 			commentUI.closeAll();
-			loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
+			return loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
 				begin: (nextId, opened) => {
 					// These fields describe the mounted target, not its predecessor; a reload of the same file keeps the server's known answer.
 					if (nextId !== loadedArtifactId) serverReadOnly = false;
@@ -250,7 +250,7 @@
 				snapshot: (text) => { editText = text; },
 				failure: (failure) => { openRefusal = failure.refusal; docState = failure.state;
 					if (failure.text !== null) editText = failure.text; readonly = failure.readonly; confirming = false; },
-				reloadAttention: activityEmailState.reloadAttention, reload: () => { reloadNonce += 1; },
+				reloadAttention: activityEmailState.reloadAttention,
 			});
 		});
 	});
