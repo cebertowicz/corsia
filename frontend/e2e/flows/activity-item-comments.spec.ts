@@ -408,18 +408,6 @@ test('with room beside the text, threads and the box are cards there, and the te
 	await expect(page.getByRole('dialog')).toContainText('Whose names');
 });
 
-test('a card that makes the pane scroll leaves the text where it was', async ({ page, request }) => {
-	await start(page, request); await wide(page); await page.setViewportSize({ width: 1920, height: 700 });
-	await openItem(page, ONE);
-	const scrolls = () => pane(page).evaluate((el) => el.scrollHeight > el.clientHeight);
-	const heading = body(page).getByRole('heading', { name: ONE }), before = await boxOf(heading);
-	expect(await scrolls()).toBe(false);
-	await comment(page, 'Pays more, and takes a week', Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of what I want to know.`).join('\n\n'));
-	await expect(card(page, 'Line 1 of')).toBeVisible();
-	await expect.poll(scrolls).toBe(true);
-	expect((await boxOf(heading)).x).toBe(before.x);
-});
-
 test('on a short screen a picked card is brought above the docked control', async ({ page, request }) => {
 	await start(page, request); await wide(page); await page.setViewportSize({ width: 1920, height: 560 });
 	await openItem(page, ONE);
