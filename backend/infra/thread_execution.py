@@ -332,10 +332,8 @@ async def drive_thread(
     return None
 
 
-async def drive_idle_thread(
-    thread_id: str, *, connection_limit_subject=None,
-) -> SendResult | InboxQueuedInput | None:
-    """Start one idle FIFO head, unless new Turns wait for a restart, without changing a running Turn's boundary."""
+async def drive_idle_thread(thread_id: str, **claim) -> SendResult | InboxQueuedInput | None:
+    """Start one idle FIFO head (``claim`` goes to ``start_idle_turn``), unless new Turns wait for a restart. Never changes a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
     from infra.shutdown_claims import claim_idle_turn
     from infra.turn_claim import run_claiming
@@ -345,7 +343,7 @@ async def drive_idle_thread(
         turn_id=str(uuid.uuid4()),
         boot_epoch=BOOT_EPOCH,
         started_at=utc_now_iso(),
-        **({'connection_limit_subject': connection_limit_subject} if connection_limit_subject is not None else {}),
+        **claim,
     )
     if admission is not None:
         return await drive_turn_admission(admission)

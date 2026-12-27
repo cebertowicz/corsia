@@ -277,3 +277,53 @@ async def test_an_idle_start_refused_while_startup_resumes_runs_after_the_releas
         launched.assert_awaited_once()
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_lifts, running", [(True, ["idle-thread"]), (False, [])])
+async def test_an_agent_recovery_held_for_a_limit_is_asked_again_after_the_release(
+    isolated_db, signed_in_defaults, launched, monkeypatch, limit_lifts, running,
+) -> None:
+    """A limit that lifts before the release starts it; one only past its reset still waits for its probe."""
+    from automation import restart_startup
+    from connections.harness_usage import record_allowed
+    from infra.database import get_db
+    from infra.shutdown_claims import claim_idle_turn
+    from infra.thread_input_types import HeldAdmission
+    from loguru import logger
+    from vendor_account_fixtures import default_receipt
+
+    db = get_db()
+    try:
+        _limited_idle_thread(db, "idle-thread")
+        operation_id = self_restart.try_acquire(None, None, None, None, "test update", db=db)
+        assert operation_id is not None
+        assert self_restart.transition_operation(
+            operation_id, expected="holding", target="steering", db=db,
+        )
+        db.commit()
+        receipt = default_receipt("claude-code", db=db)
+        refused = object()  # the start this verdict would trigger, as the hold answers it
+
+        def verdict_lands_after_recovery() -> list[str]:
+            if limit_lifts:
+                record_allowed(
+                    provider="claude-code", scope_model="sonnet", source="test",
+                    receipt=receipt, release_signal=False,
+                )
+                assert claim_idle_turn(
+                    "idle-thread", turn_id="must-not-start", boot_epoch="boot", started_at="t1", held=refused,
+                ) is refused
+            return []
+
+        monkeypatch.setattr("doceditor.agent_comment_writes.recover_line", verdict_lands_after_recovery)
+        monkeypatch.setattr(restart_startup, "_replay_held_webhooks", AsyncMock())
+
+        recovered, wakes, _rolled_back = await restart_startup.reconcile_startup_continuity(logger)
+        assert [type(item) for item in recovered.batches] == [HeldAdmission] and wakes == ("idle-thread",)
+        await restart_startup.drive_startup_continuity(recovered, wakes, logger)
+
+        rows = db.execute("SELECT thread_id FROM active_turns WHERE status='running'").fetchall()
+        assert [row["thread_id"] for row in rows] == running
+    finally:
+        db.close()

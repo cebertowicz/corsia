@@ -108,7 +108,11 @@ async def test_a_wake_saved_after_recovery_starts_an_agent_recovery_did_not(monk
     async def record(name):
         order.append(name)
 
+    async def ask_again(_thread_id, *, hold_expired_limit_at_startup):
+        order.append("asked again" if hold_expired_limit_at_startup else "agent")
+
     monkeypatch.setattr(thread_execution, "drive_thread", record)
+    monkeypatch.setattr(thread_execution, "drive_idle_thread", ask_again)
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", lambda _item: record("settlement"))
     monkeypatch.setattr(turn_admission_driver, "drive_turn_admission", lambda _item: record("admission"))
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", lambda: record("webhooks"))
@@ -130,6 +134,7 @@ async def test_a_wake_saved_after_recovery_starts_an_agent_recovery_did_not(monk
 
     assert order.count("agent") == starts
     assert not starts or order.index("settlement") < order.index("agent")
+    assert order.count("asked again") == (recovery_did == "holds it for a usage limit")
 
 
 @pytest.mark.asyncio

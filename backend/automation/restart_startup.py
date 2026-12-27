@@ -289,7 +289,7 @@ async def _drive_recovered_settlement(
 
 async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     """Drive independent conversations; their durable claims preserve FIFO order."""
-    from infra.thread_execution import drive_thread
+    from infra.thread_execution import drive_idle_thread, drive_thread
     from infra.thread_input_types import FailedInputBatch, HeldAdmission
     from infra.carry_in_drain import request_drain
     from infra.turn_admission_driver import drive_turn_admission
@@ -297,7 +297,7 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
 
     # Recovery has settled prior-boot Turns, so an open C1 claim is now interrupted work.
     request_drain()
-    # Recovery starts these, or holds them for a usage limit an ordinary start would not see.
+    # Recovery starts these, or holds them for a usage limit.
     # A claim that failed started nothing, so input saved since still needs its start.
     claimed_threads = {
         item.thread_id for item in recovered.batches if not isinstance(item, FailedInputBatch)
@@ -317,6 +317,13 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
         ):
             await drive_thread(thread_id)
 
+    async def drive_held(item):
+        # The limit may have lifted while the restart still refused this thread's start. Ask again
+        # by recovery's own rule: an ordinary start would run past a reset limit's single probe.
+        await drive_turn_admission(item)
+        if item.thread_id in wake_threads:
+            await drive_idle_thread(item.thread_id, hold_expired_limit_at_startup=True)
+
     # Each action is a zero-argument callable, not a coroutine built here: the gather's
     # children cancel before they start when this drive is stopped, and a coroutine
     # nothing ever awaits leaves one "was never awaited" line in the log per action.
@@ -327,7 +334,8 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
                recovered.registered_recovery_turns)))
           for item in recovered.settlements),
         *((f"Turn admission for {item.thread_id}",
-           partial(drive_then_wake, item.thread_id, partial(drive_turn_admission, item)))
+           partial(drive_held, item) if isinstance(item, HeldAdmission)
+           else partial(drive_then_wake, item.thread_id, partial(drive_turn_admission, item)))
           for item in recovered.batches),
         *((f"wake for {thread_id}", partial(drive_thread, thread_id))
           for thread_id in wake_threads if thread_id not in own_item),
