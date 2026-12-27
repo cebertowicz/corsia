@@ -13,11 +13,14 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
+import litellm
+
 from core.cost_identity import IDENTITY_GROUP, identity_columns, identity_join
 from core.measurement_token_contract import TOKEN_BUCKETS, buckets_reported_sql, contract_proven_sql, total_agrees_sql
 from infra.node_usage_schema import NODE_GROUPS_TABLE
 from llm.api_equivalent import (
     api_equivalent, has_unpublished_cache_rate, is_not_api_priced, long_context_bound, price_identity,
+    writes_may_hide_in_prompt,
 )
 from llm.list_prices import LIST_PRICES, LONG_CONTEXT_BOUNDS, listing_for_host
 from llm.network_endpoints import is_cloud_server
@@ -40,11 +43,18 @@ def input_tier_sql(alias: str) -> str:
 INPUT_TIER_SQL = input_tier_sql("u")
 
 
-def _above_long_context_bound(input_tier: str, model: str, listing: str | None) -> bool:
-    """Whether a row's input tier reaches past the identity's own long-context bound."""
-    bound = long_context_bound(model, listing)
-    exceeded = int(input_tier.removeprefix(_TIER_PREFIX)) if input_tier.startswith(_TIER_PREFIX) else 0
-    return bound is not None and exceeded >= bound
+def _above_long_context_bound(input_tier: str, model: str, listing: str | None,
+                              model_map: Mapping[str, Any]) -> bool:
+    """Whether a row's input tier can reach past the identity's own long-context bound.
+
+    A model priced from the map may have a bound that is not one of the stored
+    tiers' edges, so the tier's upper end decides: the next larger edge, or no
+    limit above the largest.
+    """
+    bound = long_context_bound(model, listing, model_map)
+    floor = int(input_tier.removeprefix(_TIER_PREFIX)) if input_tier.startswith(_TIER_PREFIX) else 0
+    ceiling = min((edge for edge in LONG_CONTEXT_BOUNDS if edge > floor), default=float("inf"))
+    return bound is not None and ceiling > bound
 
 
 # Providers with a published idle-hours vector bill by the call's own time, so
@@ -273,6 +283,8 @@ def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str])
     ``listings`` is ``endpoint_listings``: an External row prices only when its
     server is a listed cloud endpoint whose regional list carries its served identity.
     """
+    # LiteLLM's map is replaced while the app runs: one read prices from one map.
+    model_map = litellm.model_cost
     classified: list[dict[str, Any]] = []
     for row in rows:
         one_hour = int(row["cache_creation_1h_tokens"] or 0)
@@ -281,18 +293,21 @@ def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str])
             classified.append({**row, "outcome": "not_api_priced", "dollars": None})
             continue
         listing = endpoint_listing(model, listings)
-        reason = "no_list_price" if price_identity(model, listing) is None else (
+        reason = "no_list_price" if price_identity(model, listing, model_map) is None else (
             None if row["admission"] == "ok" else row["admission"])
-        if reason is None and _above_long_context_bound(str(row["input_tier"]), model, listing):
+        if reason is None and writes_may_hide_in_prompt(model, model_map):
+            reason = "contract_unproven"
+        if reason is None and _above_long_context_bound(str(row["input_tier"]), model, listing, model_map):
             reason = "context_tier_unproven"
         idle_hours = bool(row.get("idle_hours"))
         buckets = tuple(int(row[bucket]) for bucket in TOKEN_BUCKETS)
         dollars = None if reason else api_equivalent(
-            model, *buckets, one_hour_cache_write=one_hour, idle_hours=idle_hours, listing=listing)
+            model, *buckets, one_hour_cache_write=one_hour, idle_hours=idle_hours, listing=listing,
+            model_map=model_map)
         if dollars is None and reason is None:
             reason = ("cache_rate_unpublished" if has_unpublished_cache_rate(
                 model, buckets[2], buckets[3], one_hour_cache_write=one_hour,
-                idle_hours=idle_hours, listing=listing) else "no_list_price")
+                idle_hours=idle_hours, listing=listing, model_map=model_map) else "no_list_price")
         classified.append({
             **row, "outcome": reason or "priced", "dollars": dollars,
         })

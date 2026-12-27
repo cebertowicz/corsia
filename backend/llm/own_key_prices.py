@@ -55,14 +55,16 @@ _built: tuple[Any, dict[tuple[str, str], ListPrice | None]] | None = None
 _LITELLM_MAP_SOURCE: str = litellm.model_cost_map_url
 
 
-def own_key_price(model: str) -> ListPrice | None:
+def own_key_price(model: str, model_map: Mapping[str, Any] | None = None) -> ListPrice | None:
     """The published price a call on the person's own key bills at, or None.
 
     Answers only for ``anthropic/<id>`` and ``openai/<id>`` selectors. The
     maintained list wins when it carries the exact id with no listing;
     otherwise LiteLLM's map is read -- the entry ``<id>``, else
     ``<provider>/<id>``, and only when its ``litellm_provider`` is that
-    provider. No prefixes, dates or similar names match.
+    provider. No prefixes, dates or similar names match. A read that prices
+    many rows passes the ``model_map`` it took once; otherwise the current
+    map is read.
     """
     provider, slash, model_id = model.partition("/")
     if not slash or provider not in _OWN_KEY_PROVIDERS or not model_id:
@@ -70,16 +72,16 @@ def own_key_price(model: str) -> ListPrice | None:
     listed = _LISTED.get(model_id)
     if listed is not None:
         return listed
-    return _map_price(provider, model_id)
+    return _map_price(litellm.model_cost if model_map is None else model_map, provider, model_id)
 
 
-def _map_price(provider: str, model_id: str) -> ListPrice | None:
-    """Build once per map object; a replaced map is rebuilt on the next read."""
+def _map_price(model_map: Mapping[str, Any], provider: str, model_id: str) -> ListPrice | None:
+    """Build once per map object; another map is rebuilt on its first read."""
     global _built
-    model_map = litellm.model_cost
-    if _built is None or _built[0] is not model_map:
-        _built = (model_map, {})
-    built = _built[1]
+    cache = _built
+    if cache is None or cache[0] is not model_map:
+        cache = _built = (model_map, {})
+    built = cache[1]
     key = (provider, model_id)
     if key not in built:
         built[key] = _price_from_map(model_map, provider, model_id)
