@@ -196,7 +196,13 @@ async def test_cold_large_document_reload_uses_snapshot(ownership_scope, tmp_pat
         new = 'prefix\n' + old
         entry.live.path.write_text(new)
         started = time.perf_counter()
-        rows, checked = comment_anchoring.anchored_threads(entry.artifact_id, str(entry.live.path), None)
+        from infra.database import get_db
+
+        owned = get_db()
+        try:
+            rows, checked = comment_anchoring.anchored_threads(entry.artifact_id, str(entry.live.path), owned)
+        finally:
+            owned.close()
         elapsed = time.perf_counter() - started
         row = next(row for row in rows if row['id'] == 'large-reload')
         assert checked and not row['orphaned']
@@ -378,9 +384,21 @@ async def test_reload_advances_surviving_anchor_and_its_version_together(ownersh
         await invoke('http', ownership_scope, entry, 'survives-reload')
         await manager.close()
         new = 'prefix\na b\nsecond\n'
-        rows, anchored = comment_anchoring.anchored_threads(
-            entry.artifact_id, str(entry.live.path), None if own_connection else ownership_scope['db'], text=new,
-        )
+        from infra.database import get_db
+
+        if own_connection:
+            # A separate connection from the test's own, which the production path may not hold.
+            owned = get_db()
+            try:
+                rows, anchored = comment_anchoring.anchored_threads(
+                    entry.artifact_id, str(entry.live.path), owned, text=new,
+                )
+            finally:
+                owned.close()
+        else:
+            rows, anchored = comment_anchoring.anchored_threads(
+                entry.artifact_id, str(entry.live.path), ownership_scope['db'], text=new,
+            )
         comment = next(row for row in rows if row['id'] == 'survives-reload')
         assert anchored and not comment['orphaned']
         assert (comment['from_off'], comment['to_off']) == (9, 10)

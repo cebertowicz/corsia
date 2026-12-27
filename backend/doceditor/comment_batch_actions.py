@@ -188,11 +188,10 @@ async def _accept_batch(
 
 def _record_batch(
     comment_ids: list[str], decision: str, *, decided_by: str, actor_thread_id: str | None, reason: str | None,
-    hashes: tuple[str, str] | None = None, db=None,
+    hashes: tuple[str, str] | None = None,
 ) -> str:
     """Record one decision on every id in one transaction, returning its shared event id."""
-    owns_db = db is None
-    db = db or get_db()
+    db = get_db()
     try:
         with write_transaction(db, scope="record_suggestion_decisions") as connection:
             decided_at = utc_now()
@@ -219,8 +218,7 @@ def _record_batch(
                 )
         return decision_event_id
     finally:
-        if owns_db:
-            db.close()
+        db.close()
 
 
 async def _decide_batch(

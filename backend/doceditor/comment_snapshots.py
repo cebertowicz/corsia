@@ -79,11 +79,6 @@ def read_many(db: sqlite3.Connection, snapshot_ids) -> dict[int, str]:
     return result
 
 
-def read(db: sqlite3.Connection, snapshot_id: int) -> str:
-    """Read an exact version; a broken reference is an error, not a legacy row."""
-    return read_many(db, [snapshot_id])[snapshot_id]
-
-
 def adopt_existing(path: Path, *, artifact_id: str | None = None) -> bytes | None:
     """Read and adopt existing bytes before replacing the file."""
     before = path.read_bytes() if path.exists() else None
