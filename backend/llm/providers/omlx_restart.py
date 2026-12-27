@@ -27,10 +27,12 @@ backend shutdown    watches dropped             restart cancelled               
 ==================  ==========================  ===============================  =================
 
 A stop is announced (``Life.announce_stop``) before any signal is sent, so the exit it causes is
-never read as a crash. The pid record is replaced when the new process spawns, with no await between
-the spawn and the write; before that no process of this server exists, and a stop reaches a server
-whose restart has not spawned yet through its ``Life``. An exit CORSIA was not told about (a Force
-Quit, ``kill``) looks like a crash and is restarted; after three restarts in ten minutes it gives up.
+never read as a crash. The process it signals is noted as well (``omlx_process.ask_to_end``): a start
+still waiting on that process can't undo the stop, and a start that spawned its own is left alone.
+The pid record is replaced when the new process spawns, with no await between the spawn and the
+write; before that no process of this server exists, and a stop reaches a server whose restart has
+not spawned yet through its ``Life``. An exit CORSIA was not told about (a Force Quit, ``kill``)
+looks like a crash and is restarted; after three restarts in ten minutes it gives up.
 """
 
 from __future__ import annotations
@@ -185,7 +187,8 @@ async def stop(
     """Stop a server that is running or has a restart in flight, and never restart it for that.
 
     ``spawned`` says whether a pid record exists. A stop that fails leaves the server running, so a
-    later exit is a crash again; one that works forgets the server's ``Life``.
+    later exit is a crash again; one that works forgets the server's ``Life``, unless a start beside it
+    has spawned a new process, which keeps it.
     """
     life = lives.setdefault(server_id, Life())
     task = life.announce_stop()
@@ -195,7 +198,7 @@ async def stop(
         result: dict[str, Any] = {"ok": True, "already_stopped": True, "message": "Stopped before the restart finished"}
     else:
         result = await stop_process()
-    if result.get("ok"):
+    if result.get("ok") and not spawned():
         life.drop_watch()
         lives.pop(server_id, None)
     else:
@@ -244,7 +247,7 @@ def on_exit(
     life.unwatch = None
     loaded = sorted(forget_loaded_on_exit(server_id))
     status, clean = observed if observed is not None else process.reap_status(pid)
-    if life.stopping:
+    if life.stopping or process.asked_to_end(pid):
         log.info("oMLX %s (pid %s) stopped as asked; not restarting", server_id, pid)
         return
     if life.restart is not None and not life.restart.done():
