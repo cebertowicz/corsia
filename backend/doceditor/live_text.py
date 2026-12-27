@@ -181,6 +181,30 @@ def _changes(steps: Sequence[tuple[str, int]]) -> list[tuple[int, int, int]]:
     return [(start, end, inserted) for start, end, inserted in changes]
 
 
+def removed_lengths(prior: bytes, state: bytes, spans: Sequence[tuple[int, int]]) -> list[int]:
+    """How much of each span's text (UTF-16) the edits from ``prior`` to ``state``, a later state of it, deleted.
+
+    Read from the document's own record of what was deleted, so words typed again that match the old ones still count.
+    """
+    doc = clone(prior)
+    text = doc["text"]
+    before = str(text)
+    removed: list[tuple[int, int]] = []
+    def changed(event):
+        position = 0
+        for kind, count in utf16_delta(before, event.delta):
+            if kind == "delete":
+                removed.append((position, position + count))
+            if kind != "insert":
+                position += count
+    observer = text.observe(changed)
+    try:
+        doc.apply_update(state)
+    finally:
+        text.unobserve(observer)
+    return [sum(max(0, min(end, last) - max(start, first)) for first, last in removed) for start, end in spans]
+
+
 def shift_spans(spans: Sequence[tuple[int, int]], steps: Sequence[tuple[str, int]]) -> list[tuple[int, int]]:
     """Map spans through one edit's ``utf16_delta`` steps with exclusive edges, following nothing typed over.
 

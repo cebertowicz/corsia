@@ -146,4 +146,5 @@ async def transition_suggestion_history(
                 except Exception as restore_error:
                     raise CommentActionError('unrecorded', _not_restored(direction)) from restore_error
             raise CommentActionError('unrecorded', _not_recorded(direction)) from exc
-        return {'text': text, 'revision': result.get('revision') if result else target_hash}
+        return {'text': text, 'revision': result.get('revision') if result else target_hash,
+                'version': result.get('version') if result else None}

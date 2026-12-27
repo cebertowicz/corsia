@@ -12,11 +12,14 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from api.registry_ownership import _change_ownership
 from auth_fixtures import OWNER_USER
 from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
 from registry import service as registry_service
+from registry.document_ownership_change import OwnershipBody
 from registry.instruction_owners import recorded_owner
+from registry.shared_principals import resolve_explicit_owner
 from tests.project_ref_helpers import select_workspace
 from tests.skill_sidecar_helpers import workflow_skill
 
@@ -81,6 +84,30 @@ def _owner(path: Path) -> str | None:
         return recorded_owner(path, db=db)
     finally:
         db.close()
+
+
+def test_the_lead_is_offered_and_takes_the_file_without_the_agent_switch(workspace):
+    """A new install's lead agent is only named as lead, never enabled as an agent (``ensure_corsia_agent``)."""
+    db = get_db()
+    try:
+        db.execute("UPDATE threads SET agent_enabled=0 WHERE id='lead'")
+        db.commit()
+    finally:
+        db.close()
+    path, artifact = _file(workspace, "context/RULES.md", "ui")
+
+    view = _opened(path)
+    assert view["owner_choices"] == ["lead"]
+    assert "lead" in [choice["id"] for choice in view["choices"]]
+    db = get_db()
+    try:
+        assert resolve_explicit_owner("Lead agent", project_id=None, user_id=OWNER_USER, db=db) == "lead"
+    finally:
+        db.close()
+
+    refusal, _changed = _change_ownership(artifact["id"], OwnershipBody(owner="lead"), PERSON)
+    assert refusal is None
+    assert _owner(path) == "lead"
 
 
 def _moves_while_judged(monkeypatch, artifact: dict, target: Path, mover: str) -> None:

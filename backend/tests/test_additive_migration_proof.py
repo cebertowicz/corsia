@@ -53,6 +53,11 @@ _PINNED_BODIES = {
         conn.execute(CREATE_TABLE)
         conn.execute(CREATE_INDEX)
     ''',
+    237: '''
+    def step(conn):
+        conn.execute(CREATE_TABLE)
+        conn.execute(CREATE_INDEX)
+    ''',
     209: '''
     def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

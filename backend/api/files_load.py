@@ -17,7 +17,7 @@ from connections.mail.email_document import email_draft_view, parse_document
 from tools.reviewed_drafts import draft_record_at
 from registry.path_access import ReadRefused, checked_read, shared_context_path
 from registry.doc_freshness import artifact_freshness
-from registry.document_supervisor import is_multi_person, ownership as document_ownership
+from registry.document_supervisor import ownership as document_ownership
 from registry.instruction_owners import owner_agents_at
 from registry.identity_bridge import written_row
 
@@ -127,12 +127,11 @@ def read_document(path: str, user_id: str, project_id: str | None, thread_id: st
             art = art or registry_service.register_write_strict(thread_id, str(p), db=db)
         else:
             art = registry_service.resolve_file_identity(str(p), db=db)
-        multi_person = is_multi_person(db)
-        freshness = artifact_freshness(art, p, db=db, multi_person=multi_person, user_id=user_id)
+        freshness = artifact_freshness(art, p, db=db, for_person=True, user_id=user_id)
         # Only a registered file shows an owner. Each write above commits its own transaction, so this read
         # (a standards file's workflow is read from disk) holds no write lock.
         ownership = document_ownership(
-            db, art, user_id=user_id, workspace=config.WORKSPACE, multi_person=multi_person,
+            db, art, user_id=user_id, workspace=config.WORKSPACE,
             owner_agents=owner_agents_at(p, workspace=config.WORKSPACE, db=db),
         ) if art else None
         draft = draft_record_at(p, "email", db=db)
@@ -144,20 +143,18 @@ def read_document(path: str, user_id: str, project_id: str | None, thread_id: st
         writable = False
         draft = draft if parse_document(text) is not None else None
     notification = art or {"integration": "workspace", "type": artifact_type, "external_id": str(p)}
-    from infra.guidance_targets import document_target, guidance_target
+    from infra.guidance_targets import history_target
 
     # Guidance files and documents are recorded, a faulted one included so History shows its fault.
     # Whether this file has history is decided by its one owner, api/files.py content, which also asks
-    # Git whether history is off for the whole workspace, off the database pool.
-    target = guidance_target(p, config.WORKSPACE)
-    document = document_target(p, config.WORKSPACE) if target is None else None
-    recorded = target is not None or document is not None
+    # Git whether a version is recorded, off the database pool.
+    target = history_target(p, config.WORKSPACE)
     return {"text": text, "size": st.st_size, "mtime": st.st_mtime,
             "revision": revision(raw), "writable": writable, "artifact": art,
-            "freshness": freshness, "ownership": ownership, "_recorded": recorded,
+            "freshness": freshness, "ownership": ownership,
             # The draft record makes this file an email draft, which the viewer opens as an email.
             "email_draft": email_draft_view(draft["id"], text, draft["state"]) if draft else None,
-            "_document": (p, document) if document else None,
+            "_history": (p, target) if target else None,
             "_notification": notification}
 
 

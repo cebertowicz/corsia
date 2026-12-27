@@ -246,8 +246,9 @@ class _Tasks:
     def __init__(self, db: sqlite3.Connection, rows: list[sqlite3.Row]) -> None:
         said = [json.loads(row["attributes"]) for row in rows if row["attributes"]]
         ids = {node for one in said for entry in one.get("about") or () for node in entry.values()}
+        # CROSS JOIN starts from the named tasks; a plain join starts from every chat's plan and reads all its tasks.
         self._nodes = {row["id"]: row for row in db.execute(
-            "SELECT n.id,n.title,p.owner_id FROM plan_nodes n JOIN plans p ON p.id=n.plan_id "
+            "SELECT n.id,n.title,p.owner_id FROM plan_nodes n CROSS JOIN plans p ON p.id=n.plan_id "
             "WHERE p.owner_kind='thread' AND n.id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(ids)),),
         )}
 
