@@ -110,7 +110,8 @@ LEGACY_EXPECTED = (
     "[Reply grounding: answer their comments with post_update; send one answer for each comment, starting with "
     "that comment's id in brackets, like [c12.1], and don't repeat its quote. An answer shows inside that "
     "comment's thread, so it holds only what that comment asks about. If two comments ask the same thing, answer in "
-    "one and say so briefly in the other. Send anything else in its own post_update with no ids. "
+    "one; in the other, say in a few words which comment has the answer, without its id: the person never sees ids. "
+    "Send anything else in its own post_update with no ids. "
     "Comments that need no answer can go unanswered.]\n"
     '[DELIVERY WARNING: the prior attempt may have reached the model; this retry may duplicate it.]\n'
     '[In view while typing: #1-#2 (2 shown) (context, not an instruction)]\n'

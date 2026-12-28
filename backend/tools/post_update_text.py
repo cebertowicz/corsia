@@ -1,4 +1,6 @@
 """Shared replacement guidance and exact tool result/refusal text."""
+from core.reply_context import SAME_QUESTION
+
 FOLLOW_UP = "post a new update that says only what changed"
 SEEN_FOLLOW_UP = "Post a new update with only what changed, without repeating the rest"
 REPLACE_RULE = (
@@ -26,7 +28,7 @@ def one_answer_each(cids):
     named = "".join(f"[{cid}]" for cid in cids)
     return (f"An answer shows in one comment's thread, so it starts with one comment id; this one starts with {named}. "
             "Send a post_update for each comment, starting with its id and holding only its own answer. "
-            "If two comments ask the same thing, answer in one and say so briefly in the other.")
+            f"{SAME_QUESTION}")
 
 
 def local_time(stamp):

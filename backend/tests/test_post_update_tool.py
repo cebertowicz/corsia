@@ -142,7 +142,8 @@ async def test_an_answer_naming_two_comments_is_refused_with_the_way_to_send_it(
     assert result == (
         "Error: Nothing was saved. An answer shows in one comment's thread, so it starts with one comment id; "
         "this one starts with [c12.3][c12.4]. Send a post_update for each comment, starting with its id and holding "
-        "only its own answer. If two comments ask the same thing, answer in one and say so briefly in the other."
+        "only its own answer. If two comments ask the same thing, answer in one; in the other, say in a few words which "
+        "comment has the answer, without its id: the person never sees ids."
     )
     assert deleg_db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='sender-self'").fetchone()[0] == 0
 
