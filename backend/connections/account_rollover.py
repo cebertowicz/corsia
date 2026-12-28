@@ -188,11 +188,12 @@ def _move_observation(source, reason: str | None, receipt, *, provider: str, pro
 
 def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
     """Read a replay-safe rollover move plan without changing queue or binding state."""
+    from infra.model_switch_inputs import switch_can_commit
     from infra.vendor_turn_binding import model_vendor
 
-    row = db.execute('SELECT model,execution_epoch,runtime_context_epoch,switch_operation_id,user_id,lifecycle_state FROM threads WHERE id=?',
+    row = db.execute('SELECT model,execution_epoch,switch_operation_id,switch_status,lifecycle_state FROM threads WHERE id=?',
                      (thread_id,)).fetchone()
-    if row is None or row['lifecycle_state'] != 'active' or row['switch_operation_id'] is not None or db.execute(
+    if row is None or row['lifecycle_state'] != 'active' or switch_can_commit(row) or db.execute(
             "SELECT 1 FROM active_turns WHERE thread_id=? AND status IN ('running','waiting_retry')", (thread_id,)).fetchone():
         return None
     eligible_ids = [str(item['id']) for item in eligible_rows]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -35,6 +36,10 @@ NO_STORAGE = "Frame corresponds to an opaque origin and its storage key cannot b
 # The page or frame went away before the call reached it.
 GONE = ("No target with given id found", "Session with given id not found.",
         "Frame tree node for given frame not found")
+# The deletes start no sooner than this many seconds after the site's scripts were stopped, to give work they had
+# already started time to finish. One second is a chosen cost, not a measured threshold: every clear keeps its browser
+# busy for it. The pages that close themselves in test_browser_site_clear_frames_e2e run against it.
+DELETE_WAIT = 1.0
 # A storage key put together from Chrome's list in a form Chrome doesn't use.
 NO_SUCH_KEY = "Unable to deserialize storage key"
 # Run in a worker: closes it and returns the function that did, or false if that function returned anything.
@@ -214,7 +219,7 @@ async def _end_worker(cdp, session: str) -> None:
     return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
 
     A worker that gives no answer fails the clear, even one that only waits for a slow response, unless it or the page
-    or frame it belongs to has gone by then.
+    or frame it belongs to has gone by then. Either way the deletes start no sooner than DELETE_WAIT after that.
     """
     try:
         await _end_workers_of(cdp, session)
@@ -360,12 +365,14 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             session = await _attach(cdp, target_id)
         await _stop_scripts(cdp, found.sessions)
         await _end_shared_workers(cdp, domain)
+        stopped = time.monotonic()
         for page, frames in found.pages.items():
             await asyncio.wait_for(_close(cdp, page, frames), browser_cdp.BROWSER_CALL_TIMEOUT)
         await browser_tab_history.forget(cdp, domain, tabs)
         # After the pages, whose requests could start one again.
         await asyncio.wait_for(_end_service_workers(cdp, domain), browser_cdp.BROWSER_CALL_TIMEOUT)
-        stored = await _stored(cdp, domain) if ask_chrome else None  # now that nothing of the site can save any more
+        await asyncio.sleep(stopped + DELETE_WAIT - time.monotonic())
+        stored = await _stored(cdp, domain) if ask_chrome else None  # after the wait
         cookies = await _cookies(cdp, domain)
         origins |= found.origins | _cookie_origins(cookies) | (stored.origins if stored else frozenset())
         await _call(cdp, "Network.enable", session=session)

@@ -49,7 +49,8 @@ _SAVED_SQL = (
     "WHERE s.installed_at>=? AND s.installed_at<? AND t.user_id=? AND t.project_id=? "
     "AND " + thread_available_sql("t") + " ORDER BY s.generation_order"
 )
-_COUNTS_FROM_SQL = "SELECT installed_at FROM checkpoint_sizes ORDER BY installed_at LIMIT 1"
+#: When the first saved install happened; nothing before it can be counted.
+COUNTS_FROM_SQL = "SELECT installed_at FROM checkpoint_sizes ORDER BY installed_at LIMIT 1"
 
 
 def _stats(values: list[int]) -> list[int | None]:
@@ -126,7 +127,7 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
     """
     # Install times are stored as naive UTC text, and the index compares text.
     since, until = (datetime.fromisoformat(at).replace(tzinfo=None).isoformat() for at in (since, until))
-    first = db.execute(_COUNTS_FROM_SQL).fetchone()
+    first = db.execute(COUNTS_FROM_SQL).fetchone()
     saves: dict[str, dict[int, dict]] = {}
     latest: dict[str, dict[str, int]] = {}
     not_saved: Counter[str] = Counter()

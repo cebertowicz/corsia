@@ -52,7 +52,7 @@ def stop_reason(db, node, *, paused_plan_binds: bool = True) -> str | None:
     if hold is None:
         return None
     if hold["kind"] == "blocked":
-        return "review has unresolved blocking findings"
+        return "review has an unresolved blocker"
     return "review has an unresolved pause hold"
 
 

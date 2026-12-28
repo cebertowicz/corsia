@@ -12,6 +12,7 @@ from core.skill_validation import is_skill_file
 from core.system_projection import is_system_projection_path
 from core.workspace_context_sources import is_workspace_context_file
 from doceditor.comment_actions import DocumentWriter
+from doceditor.document_file_write import write_plain
 from doceditor.document_save_errors import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import (
     MAX_TEXT_BYTES,
@@ -221,29 +222,6 @@ def validate_live_write(path: Path, text: str, actor) -> Path:
     return resolved
 
 
-def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None) -> None:
-    """The lane's non-guidance rename, with no application-DB transaction.
-
-    Validation and registration stay with the document save owner. The stage
-    name is deterministic so recovery can remove it after a killed process.
-    With ``prior_sha256``, the file is compared with it immediately before the
-    rename, in this same synchronous call. A writer can still race the check and rename.
-    """
-    from tools.filesystem_effects import stage_bound_bytes, unlink_bound_file
-
-    leaf = f".corsia-live-{path.name}.stage"
-    stage = path.with_name(leaf)
-    unlink_bound_file(stage, missing_ok=True)
-    try:
-        from registry.durable_write_preconditions import checked_file_mode, replace_if_expected
-
-        mode = checked_file_mode(path, prior_sha256)
-        stage_bound_bytes(path, text.encode("utf-8"), leaf=leaf, mode=mode)
-        replace_if_expected(stage, path, prior_sha256)
-    finally:
-        unlink_bound_file(stage, missing_ok=True)
-
-
 def _write_document(
     body: DocumentSave, resolved: Path, direct_user: bool, expected_sha256: str | None = None,
     reports: list[Callable[[], None]] | None = None, suppress_feedback: bool = False,
@@ -275,8 +253,6 @@ def _write_document(
     actor = body.thread_id or UI_THREAD
     if isinstance(decision, dict):
         return _saved_payload(resolved, actor, {**decision, "_notification": decision["artifact"]})
-    if body.create:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
     reaches_owner = decision is not None and decision.reaches_owner
     before = resolved.read_bytes() if reaches_owner or (not body.thread_id and resolved.is_file()) else None
     from doceditor.comment_snapshots import adopt_before_write
@@ -284,7 +260,7 @@ def _write_document(
     # Only the thread-less save compares against the file's prior bytes; a threaded
     # save compares against its registration's last_written_sha256.
     prior_sha256 = hashlib.sha256(before).hexdigest() if before is not None and not body.thread_id else None
-    resolved.write_text(body.text, encoding="utf-8")
+    write_plain(resolved, body.text, create=body.create)
     new_sha256 = hashlib.sha256(body.text.encode("utf-8")).hexdigest()
     db = get_db()
     try:

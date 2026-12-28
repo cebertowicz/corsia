@@ -133,7 +133,7 @@ exit 1
     assert "CORSIA_DEVICES_DISABLE=1" in launched_environment
 
 
-def test_drain_does_not_cancel_an_unconfirmed_lost_start_response(
+def test_drain_releases_its_own_operation_after_a_lost_start_response(
     tmp_path: Path,
 ) -> None:
     trace = tmp_path / "curl.log"
@@ -156,8 +156,10 @@ drain_and_wait restart 9999
         for call in calls
         if "-X POST" in call and "/api/system/drain?" in call
     )
-    assert re.search(r'"operation_id":"([0-9a-f]{32})"', post)
-    assert not any("-X DELETE" in call for call in calls)
+    requested = re.search(r'"operation_id":"([0-9a-f]{32})"', post)
+    assert requested is not None
+    delete = next(call for call in calls if "-X DELETE" in call)
+    assert delete.endswith(f"operation_id={requested.group(1)}")
 
 
 def test_drain_surfaces_bounded_refusal_detail() -> None:
@@ -230,7 +232,10 @@ drain_and_wait restart 9999
     )
 
     assert result.returncode != 0
-    assert result.stderr == "WARN: Could not set drain mode\n"
+    assert result.stderr == (
+        "WARN: Could not set drain mode\n"
+        "WARN: Could not cancel drain mode after failed drain\n"
+    )
 
 
 def test_drain_starts_when_these_files_cannot_write_the_running_servers_data(
@@ -240,6 +245,8 @@ def test_drain_starts_when_these_files_cannot_write_the_running_servers_data(
     unusable = tmp_path / "python"
     unusable.write_text(
         "#!/bin/bash\n"
+        "# An isolated one-liner works unless it adds this checkout's code to its path; anything else is refused.\n"
+        f"[[ \"$1\" != -I || \"$*\" == *sys.path* ]] || exec '{sys.executable}' \"$@\"\n"
         "echo 'sqlite3.OperationalError: table self_restart_requests has no column named kind' >&2\n"
         "exit 1\n"
     )
@@ -295,6 +302,7 @@ drain_and_wait restart 9999
     assert result.stderr == (
         "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\n"
         "WARN: Could not set drain mode\n"
+        "WARN: Could not cancel drain mode after failed drain\n"
     )
 
 
@@ -484,6 +492,46 @@ begin_legacy_settings_drain 'http://127.0.0.1:9999/api/system/drain?token=test'
     assert cancelled.read_text() == "01234567-89a"
 
 
+def test_interrupted_legacy_handoff_releases_its_operation(tmp_path: Path) -> None:
+    released = tmp_path / "released"
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+curl() {
+    case " $* " in
+        *" -X DELETE "*) request="$*"; printf '%s' "${request##*operation_id=}" > "$RELEASED" ;;
+        *" -X POST "*) kill -TERM $$ ;;
+        *) printf '%s' '{"active":true,"operation_id":"01234567-89a","reason":"update"}' ;;
+    esac
+}
+run_owned_restart_lifecycle drain_and_wait "update and restart" 9999 legacy-settings-update
+""",
+        env={"RELEASED": str(released)},
+    )
+
+    assert result.returncode != 0
+    assert released.read_text() == "01234567-89a"
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "warned"),
+    [("200", 0, False), ("409", 22, False), ("000", 7, False), ("000", 28, True), ("500", 22, True)],
+)
+def test_release_warns_only_when_a_hold_may_remain(answer: str, status: int, warned: bool) -> None:
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+curl() { printf '%s' "$ANSWER"; return "$STATUS"; }
+cancel_failed_drain 'http://127.0.0.1:9999/api/system/drain?x=y' op
+""",
+        env={"ANSWER": answer, "STATUS": str(status)},
+    )
+
+    assert (result.returncode != 0) is warned
+    assert ("Could not cancel drain mode" in result.stderr) is warned
+
+
 def test_request_bound_drain_reuses_the_backend_operation(tmp_path: Path) -> None:
     trace = tmp_path / "curl.log"
     result = _run_bash(
@@ -611,8 +659,7 @@ drain_and_wait restart 9999
 
     assert result.returncode != 0
     assert (
-        "-sf --max-time 5 -X DELETE "
-        "http://127.0.0.1:9999/api/system/drain?token=test-token"
+        "-X DELETE http://127.0.0.1:9999/api/system/drain?token=test-token"
     ) in trace.read_text()
     assert drain_state.read_text() == "inactive"
 
@@ -959,7 +1006,10 @@ SERVICE_PLIST="${LAUNCHCTL_TRACE}.plist"
 printf 'old plist\\n' > "$SERVICE_PLIST"
 service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
-service_install() { printf 'new plist\\n' > "$SERVICE_PLIST"; }
+stage_service_definition() {
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
+}
 service_loaded_definition_matches() { return 1; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
@@ -984,9 +1034,10 @@ def test_service_restart_marks_its_definition_refresh_as_internal(
     result = _run_bash(
         _SERVICE_RESTART_PREAMBLE
         + """
-service_install() {
+stage_service_definition() {
     printf 'install-mode=%s\\n' "${1:-direct}" >> "$LAUNCHCTL_TRACE"
-    printf 'new plist\\n' > "$SERVICE_PLIST"
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
 }
 launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
 service_restart
@@ -2206,12 +2257,16 @@ service_restart
     assert "does not own the backend listener" in result.stderr.lower()
 
 
-def test_service_restart_installs_definition_before_drain(tmp_path: Path) -> None:
+def test_service_restart_stages_definition_before_drain(tmp_path: Path) -> None:
     trace = tmp_path / "launchctl.log"
     result = _run_bash(
         _SERVICE_RESTART_PREAMBLE
         + """
-service_install() { printf 'install\\n' >> "$LAUNCHCTL_TRACE"; }
+stage_service_definition() {
+    printf 'stage\\n' >> "$LAUNCHCTL_TRACE"
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
+}
 drain_and_wait() { printf 'drain\\n' >> "$LAUNCHCTL_TRACE"; }
 launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
 service_restart
@@ -2221,7 +2276,7 @@ service_restart
 
     assert result.returncode == 0, result.stderr
     assert trace.read_text().splitlines() == [
-        "install",
+        "stage",
         "drain",
         "bootout gui/501/com.corsia.prod",
         f"bootstrap gui/501 {trace}.plist",
@@ -2989,7 +3044,7 @@ source scripts/corsia.d/service.sh
 launchctl_bootout_wait() { launchctl bootout "$1"; }
 require_owned_service_definition() { return 0; }
 service_installed() { return 0; }
-service_install() { return 0; }
+stage_service_definition() { return 0; }
 service_is_loaded() { return 0; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
@@ -3058,7 +3113,9 @@ service_is_loaded() { return 0; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
 is_backend_running() { return 0; }
-service_install() { return 0; }
+stage_service_definition() { return 0; }
+# The real one runs launchctl from Python, past the shell stand-in below.
+launchctl_bootout_wait() { return 1; }
 drain_and_wait() { printf 'drain\\n' >> "$DRAIN_TRACE"; return 1; }
 launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
 """
@@ -3409,6 +3466,7 @@ handoff_redeploy_restart() {
     bounce_server
 }
 wait_for_backend_health() { return 0; }
+redeploy_git_settings() { return 0; }
 redeploy_sync_python_dependencies() { printf 'STEP:dependencies\\n' >> "$TRACE"; return "${DEPS_RC:-0}"; }
 redeploy_build() { printf 'STEP:build\\n' >> "$TRACE"; return "${BUILD_RC:-0}"; }
 """
@@ -4443,7 +4501,7 @@ def test_outer_lifecycle_envelope_disables_nested_runtime_cleanup(tmp_path: Path
 source scripts/corsia.d/runtime.sh
 readonly _CORSIA_LIFECYCLE_ENVELOPE_ACTIVE=true
 CORSIA_RESTART_OPERATION_ID=abababababababababababababababab
-cancel_drain_if_confirmed() { touch "$CLEANUP_TRACE"; }
+cancel_failed_drain() { touch "$CLEANUP_TRACE"; }
 fail_late() { return 17; }
 run_owned_restart_lifecycle fail_late
 """,

@@ -3,9 +3,12 @@
 The real-Chrome case is tests/test_browser_frame_password_real.py; these cover the shapes it can't stage cheaply:
 nested frames, a hidden frame element, an unreadable frame owner and a page with too many frames.
 """
+import asyncio
+import json
+
 import pytest
 
-from host_access import browser_cdp, browser_control, browser_cdp_frames, browser_steps, browser_step_lifecycle as lifecycle
+from host_access import browser_cdp, browser_cdp_batch, browser_control, browser_cdp_frames, browser_steps, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserSessionError
 from tests.test_browser_password_guard import clean_password_guard  # noqa: F401 - autouse fixture
@@ -79,6 +82,7 @@ class FramedPage:
             "DOM.getDocument": {"root": {"nodeId": 1}},
             "DOM.performSearch": {"searchId": "search", "resultCount": len(doc.get("passwords", {}))},
             "DOM.discardSearchResults": {},
+            "Inspector.enable": {},
         }[method]
 
 
@@ -238,3 +242,112 @@ async def test_a_read_that_lands_on_a_guarded_fields_frame_element_is_refused(mo
     for ref in ("@page-field", "@link"):
         with pytest.raises(BrowserSessionError, match="filled in a password field"):
             await browser_control.require_page_access("thread", probe, ("get", "value", ref), resolve=resolve)
+
+
+class GoingFrames:
+    """A socket whose page holds two frames, "one" and "other". It says only what it is given to say."""
+
+    def __init__(self, *said):
+        self.said, self.sent = list(said), []
+
+    async def send(self, message):
+        self.sent.append(json.loads(message))
+
+    async def recv(self):
+        if not self.said:
+            await asyncio.Event().wait()
+        return json.dumps(self.said.pop(0))
+
+
+def _attached(child):
+    return {"method": "Target.attachedToTarget", "params": {"sessionId": child, "targetInfo": {"type": "iframe", "targetId": child}}}
+
+
+def _detached(session):
+    return {"method": "Target.detachedFromTarget", "params": {"sessionId": session}}
+
+
+async def _going(client_type, *said):
+    client = client_type("ws://page")
+    client.socket = GoingFrames(_attached("one"), _attached("other"), {"id": 1, "result": {}}, *said)
+    await client.call("Target.setAutoAttach")
+    return client
+
+
+@pytest.mark.asyncio
+async def test_a_frame_that_goes_while_it_is_asked_fails_the_check():
+    """Chrome sends no answer for it, only the event that it went."""
+    client = await _going(browser_cdp.CdpClient, _detached("one"))
+    frame = browser_cdp_frames.FrameSession(client, "one")
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await asyncio.wait_for(frame.call("Page.getFrameTree"), 1)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_asked_of_a_frame_that_goes_fails_too():
+    client = await _going(browser_cdp_batch.BatchingCdpClient, {"id": 2, "result": {}}, _detached("one"))
+    frame = browser_cdp_frames.FrameSession(client, "one")
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await asyncio.wait_for(client.call_many(frame.session_id, "DOM.getBoxModel", [{"nodeId": 1}, {"nodeId": 2}]), 1)
+
+
+@pytest.mark.asyncio
+async def test_a_frame_that_went_during_another_question_fails_the_next_one():
+    client = await _going(browser_cdp.CdpClient, _detached("one"), {"id": 2, "result": {}})
+    await client.call("DOM.getDocument")
+    frame = browser_cdp_frames.FrameSession(client, "one")
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await asyncio.wait_for(frame.call("Page.getFrameTree"), 1)
+
+
+@pytest.mark.asyncio
+async def test_another_frame_going_leaves_the_question_waiting_for_its_answer():
+    client = await _going(browser_cdp.CdpClient, _detached("other"), {"id": 2, "result": {"here": True}})
+    frame, _other = (browser_cdp_frames.FrameSession(client, name) for name in ("one", "other"))
+    assert await frame.call("Page.getFrameTree") == {"here": True}
+
+
+@pytest.mark.asyncio
+async def test_a_session_no_frame_search_reads_still_waits_for_its_callers_own_limit():
+    """A caller that asks a session directly tells an unanswered question from a refused one."""
+    client = await _going(browser_cdp.CdpClient, _detached("one"))
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await client.call_in("one", "Page.getFrameTree")
+
+
+def _crashed(session):
+    return {"method": "Inspector.targetCrashed", "params": {}, "sessionId": session}
+
+
+@pytest.mark.asyncio
+async def test_a_frame_that_stops_while_it_is_asked_fails_the_check():
+    """Its process ended. Chrome keeps the frame attached, sends no answer for it, and says only that it stopped."""
+    client = await _going(browser_cdp.CdpClient, {"id": 2, "result": {}}, _crashed("one"))
+    frame = browser_cdp_frames.FrameSession(client, "one")
+    await browser_cdp_frames.hear_crash(frame)
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await asyncio.wait_for(frame.call("Page.getFrameTree"), 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer_first", [False, True])
+async def test_a_frame_that_had_stopped_before_the_check_fails_it(answer_first):
+    """Chrome tells a new connection of an earlier stop only once it asks for the frame's Inspector events."""
+    client = browser_cdp.CdpClient("ws://page")
+
+    class StoppedFrame(GoingFrames):
+        async def send(self, message):
+            await super().send(message)
+            sent = self.sent[-1]
+            answer = {"id": sent["id"], "result": {}}
+            if sent["method"] == "Target.setAutoAttach":
+                self.said += [_attached("one"), answer]
+            elif sent["method"] == "DOM.getFrameOwner":
+                self.said.append({"id": sent["id"], "result": {"backendNodeId": 10}})
+            elif sent["method"] == "Inspector.enable" and sent.get("sessionId") == "one":
+                self.said += [answer, _crashed("one")] if answer_first else [_crashed("one"), answer]
+
+    client.socket = StoppedFrame()
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await asyncio.wait_for(browser_cdp_frames.child_frames(client, client), 1)

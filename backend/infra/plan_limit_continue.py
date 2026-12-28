@@ -310,15 +310,23 @@ def unanswered_rerun_notices(message_ids: tuple[str, ...]) -> list[tuple[str, st
 
 def queue_continue_or_withdraw_wake(
     db: sqlite3.Connection, turn_id: str, thread_id: str, *,
-    outcome: str, error: object, limit_recorded: bool,
+    outcome: str, error: object, limit_recorded: bool, user_stop: bool = False,
 ) -> None:
     """Queue the continue input a Turn's terminal cause leaves behind, if it leaves one.
+
+    A user's Stop leaves none and ends the plan liveness reminder, armed or queued.
 
     Any other error leaves none and withdraws the plan liveness reminder the
     Turn never read (``plan_liveness_terminal.withdraw_unread_wake``), so it
     cannot start the successor before the backoff.
     """
-    if outcome == "cancelled" and isinstance(error, PlanLimitStop):
+    if user_stop:
+        from automation.plan_liveness import cancel_plan_wake
+        from infra.queued_input_settlement import cancel_queued_liveness_wakes
+
+        cancel_plan_wake(thread_id, db=db)
+        cancel_queued_liveness_wakes(db, thread_id)
+    elif outcome == "cancelled" and isinstance(error, PlanLimitStop):
         queue_plan_limit_continue(db, turn_id, thread_id)
     elif outcome == "error" and limit_recorded:
         queue_limit_refusal_continue(db, turn_id, thread_id)

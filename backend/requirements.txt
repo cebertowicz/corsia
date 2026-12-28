@@ -18,7 +18,7 @@ pillow==13.0.0
 # HEIC/HEIF decoding: Apple devices hand the browser a HEIC from the
 # ordinary photo picker, and plain Pillow cannot open it. Optional at
 # runtime - CORSIA degrades to a named decline without it.
-pillow-heif==1.7.0
+pillow-heif==1.9.0
 litellm @ git+https://github.com/BerriAI/litellm.git@e1fc955464bf493c15aef08f98e0e22bdf24d4cf
 # Direct vendor SDKs cover first-party OpenAI/Anthropic paths. litellm still
 # handles the long tail and OpenAI-compatible local/network providers.
@@ -32,7 +32,7 @@ certifi==2026.10.18
 ddgs==9.16.1
 cryptography==48.0.1
 # Opens PDFs for read_file: page text, form values and page pictures (PDFium).
-pypdfium2==5.14.0
+pypdfium2==5.16.0
 spake2==0.9
 packaging==26.2
 semver==3.0.4

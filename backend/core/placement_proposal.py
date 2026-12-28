@@ -8,7 +8,8 @@ thread id, and a marker that makes creation idempotent across restarts.
 
 The issue goes to the repository of the thread's own project, as its project
 repository policy registers it; workspace-wide lessons too. Nothing is filed
-anywhere else: with no registered GitHub repository the lesson stays unplaced.
+anywhere else: with no registered GitHub repository, or no lane label in the
+conductor's notes, the lesson stays with its thread and its next review says so.
 Nothing leaves this computer from a Local only thread or project, or from a thread
 that was once in such a project, and nothing is filed in a repository GitHub does
 not report as private (#4444).

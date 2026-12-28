@@ -79,6 +79,8 @@ describe('source routes', () => {
 			['/api/providers/local/cancel', 'POST'],
 			['/api/providers/local/downloads/org%2Fmodel', 'DELETE'],
 		]);
+		// Settings' cancel asks for no delete.
+		expect(fetchMock.mock.calls[5]?.[1]?.body).toBeUndefined();
 		for (const [, init] of fetchMock.mock.calls.slice(3)) {
 			expect(init).toMatchObject({ headers: { Authorization: 'Bearer tok' } });
 		}

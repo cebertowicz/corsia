@@ -1,10 +1,4 @@
-"""The ownership payload reports the condition the ownership PUT refuses on.
-
-The control must not offer the person as an owner when taking the document over
-would be refused, so the load payload carries ``multi_person`` and the refusal
-reads the same predicate (``document_supervisor.is_multi_person``). One test
-covers both sides of each installation shape so the two cannot drift.
-"""
+"""The person changes a document's owner and supervisor, whatever accounts the install holds."""
 
 from __future__ import annotations
 
@@ -31,14 +25,14 @@ def _view(artifact_id: str):
     """The ownership payload as the document load builds it."""
     import infra.config as config
     from infra.database import get_db
-    from registry.document_supervisor import is_multi_person, ownership
+    from registry.document_supervisor import ownership
     from registry import models
 
     db = get_db()
     try:
         return ownership(
             db, models.get_artifact(artifact_id, db=db),
-            user_id=PERSON["id"], workspace=config.WORKSPACE, multi_person=is_multi_person(db), owner_agents=None,
+            user_id=PERSON["id"], workspace=config.WORKSPACE, owner_agents=None,
         )
     finally:
         db.close()
@@ -58,7 +52,7 @@ def _one_person_account():
 
 @pytest.fixture
 def owned_document(isolated_db):
-    """A registered document owned by an agent thread, on a two-person installation."""
+    """A registered document owned by an agent thread, on an install with two account rows."""
     import infra.config as config
     from infra.database import get_db
     from registry import service
@@ -97,29 +91,25 @@ def test_two_people_can_take_ownership_and_see_who_took_it(owned_document):
     from registry.document_supervisor import ownership
 
     client, artifact_id = owned_document
-    assert _view(artifact_id)["multi_person"] is True
     taken = client.put(f"/api/artifacts/{artifact_id}/ownership", json={"owner": "user"})
     assert taken.status_code == 200, taken.text
     assert taken.json()["ownership"]["owner"]["label"] == "You"
     db = get_db()
     try:
         artifact = models.get_artifact(artifact_id, db=db)
-        other = ownership(db, artifact, user_id=SECOND_PERSON, workspace=config.WORKSPACE, multi_person=True, owner_agents=None)
+        other = ownership(db, artifact, user_id=SECOND_PERSON, workspace=config.WORKSPACE, owner_agents=None)
         assert other["owner"]["label"] == OWNER_USER
     finally:
         db.close()
 
 
-def test_single_person_installation_reports_no_flag_and_allows_the_person(owned_document):
+def test_the_person_can_take_ownership_with_one_account(owned_document):
     client, artifact_id = owned_document
     _one_person_account()
 
-    assert _view(artifact_id)["multi_person"] is False
     changed = client.put(f"/api/artifacts/{artifact_id}/ownership", json={"owner": "user"})
     assert changed.status_code == 200, changed.text
-    payload = changed.json()["ownership"]
-    assert payload["multi_person"] is False
-    assert payload["owner"]["kind"] == "person"
+    assert changed.json()["ownership"]["owner"]["kind"] == "person"
 
 
 def _comment_recipients(artifact_id: str) -> tuple[str, ...]:

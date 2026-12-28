@@ -3,10 +3,9 @@
 One flight fetches the files of the newest pinned version into a staging folder
 beside the asset root, verifies every byte against the pinned manifest, swaps the
 whole folder into place and self-tests it; the previous version serves until then.
-The classifier runtime owns the asset's meaning; this module only delivers and
-proves it. The release host is never
-trusted: the manifest's sha256 comes from source (`PINNED_MANIFESTS`) and each file
-is checked against that manifest by size and sha256 before it is installed.
+The classifier runtime owns the asset's meaning; this module only delivers and proves it.
+The release host is never trusted: the manifest's sha256 comes from source (`PINNED_MANIFESTS`)
+and each file is checked against that manifest by size and sha256 before it is installed.
 """
 
 from __future__ import annotations
@@ -193,7 +192,12 @@ class ClassifierDownload:
                 self._check_disk(root, staging, files)
                 self._set(state="downloading", bytes_done=self._staged_bytes(staging, files), bytes_total=total)
                 for name, details in files.items():
-                    self._fetch_file(client, staging / name, name, details, files, total)
+                    try:
+                        self._fetch_file(client, staging / name, name, details, files, total)
+                    except OSError as error:
+                        logger.warning("Corrections classifier download could not write %s: %s", name, error)
+                        self._check_disk(root, staging, files, cause=error)
+                        raise
                 self._set(state="verifying")
                 if not self._discard_damaged(staging, files):
                     break
@@ -256,19 +260,16 @@ class ClassifierDownload:
             raise _Failure("manifest_mismatch", _reader(error)) from error
 
     def _staged_bytes(self, staging: Path, files: dict[str, dict]) -> int:
-        total = 0
-        for name, details in files.items():
-            path = staging / name
-            if path.is_file():
-                total += min(path.stat().st_size, int(details["bytes"]))
-        return total
+        sizes = {staging / name: int(details["bytes"]) for name, details in files.items()}
+        return sum(min(path.stat().st_size, size) for path, size in sizes.items() if path.is_file())
 
-    def _check_disk(self, root: Path, staging: Path, files: dict[str, dict]) -> None:
+    def _check_disk(self, root: Path, staging: Path, files: dict[str, dict], *, cause: OSError | None = None) -> None:
+        """Stop for space when what is left to fetch doesn't fit; ``cause`` is the failed write that made us look again."""
         needed = sum(int(d["bytes"]) for d in files.values()) - self._staged_bytes(staging, files)
         needed += DISK_MARGIN_BYTES
         free = self._free_bytes(root)
         if free < needed:
-            raise _Failure("disk_full", short_of_space(needed - free), bytes_needed=needed)
+            raise _Failure("disk_full", short_of_space(needed - free), bytes_needed=needed) from cause
 
     def recheck_space(self) -> State:
         """Resume a download that stopped for lack of space once there is room; otherwise refresh how much is missing."""

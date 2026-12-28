@@ -11,7 +11,7 @@ from typing import Any, Sequence
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
 from host_access import browser_agent_verbs, browser_editable_text, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
-from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
+from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError, nothing_sent
 from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 from infra.product_events import emit_product_event
@@ -139,26 +139,28 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         config = await asyncio.to_thread(browser_cli.check_local_mode, args)
     except identity.BrowserIdentityError as exc:
         raise BrowserSetupError(str(exc)) from exc
-    await owner._pin_native()
-    runtime = await browser_session_reap.admit(owner, thread_id, lease_id=lease_id, show_window=show_window, session=session)
-    if not pane and runtime.chrome is not None and runtime.chrome.exited:
-        runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
-    trusted_navigation, open_url = browser_own_open.own_open(
-        args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
-    await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
-    browser_grant_cleanup.require_unfenced(runtime, pane=pane)
+    with nothing_sent():
+        await owner._pin_native()
+        runtime = await browser_session_reap.admit(owner, thread_id, lease_id=lease_id, show_window=show_window, session=session)
+        if not pane and runtime.chrome is not None and runtime.chrome.exited:
+            runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
+        trusted_navigation, open_url = browser_own_open.own_open(
+            args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
+        await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
+        browser_grant_cleanup.require_unfenced(runtime, pane=pane)
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()
     finally:
         owner._queued_actions -= 1
     try:
-        browser_grant_cleanup.require_unfenced(runtime, pane=pane)
-        # Decided here because a saved fill may have held the lock, and set the limit, while this command waited.
-        if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
-            upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
-            if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
-                raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+        with nothing_sent():
+            browser_grant_cleanup.require_unfenced(runtime, pane=pane)
+            # Decided here because a saved fill may have held the lock, and set the limit, while this command waited.
+            if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
+                upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
+                if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
+                    raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
         rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url)
         if (show_window or pane) and not rendered.startswith("Error:"):
             # A connected pane already shows the page, so only an agent's share reveals it.
@@ -171,8 +173,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         runtime.action_lock.release()
 
 
-async def _start_again(owner: Any, runtime: Any, *, lease_id: str | None, show_window: bool | None,
-                       session: str) -> Any:
+async def _start_again(owner: Any, runtime: Any, *, lease_id: str | None, show_window: bool | None, session: str) -> Any:
     """Close a session whose Chrome died or was quit, and admit a fresh one on the same saved sign-in.
 
     Its agent-browser daemon outlives Chrome, so without this every later command fails its page check.
@@ -203,28 +204,28 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
                                 properties={"command": args[0], "reason": "person_input"})
         raise BrowserSessionError(browser_agent_verbs.PANE_INPUT_REFUSAL)
-    # One page target per command: the probe, a read's target and a write all act on the same page.
-    endpoint = await browser_cdp.page_endpoint(command) if guarded or shared_write else ""
-    note, filled_field_visit, saved_fill = None, False, False
-    if guarded:
-        access = await browser_control.check_page_access(
-            thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
-            resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
-            current_session=partial(owner.session_identity, thread_id), navigation_url=open_url,
-            # The saved-login lookup runs only where the guard would send this command to the person for a password.
-            login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
-        note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
-        timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if filled_field_visit else timeout
-        # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
-        await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
+    agents = () if pane else args  # what the two watches below follow: a pane's command is the person's
+    with nothing_sent():
+        before, endpoint = await browser_login_capture.pick_page(runtime, command, agents, needed=guarded or shared_write)
+        note, filled_field_visit, saved_fill = None, False, False
+        if guarded:
+            access = await browser_control.check_page_access(
+                thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
+                resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
+                current_session=partial(owner.session_identity, thread_id), navigation_url=open_url,
+                # The saved-login lookup runs only where the guard would send this command to the person for a password.
+                login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
+            note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
+            timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if filled_field_visit else timeout
+            # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
+            await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
-    async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, () if pane else args, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
-                await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args, runtime.record.site_profile) as writes):
+    async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, agents, run=command, before=before, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
+                await browser_login_capture.agent_writes(thread_id, endpoint, agents, runtime.record.site_profile, before) as writes):
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
-            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
-                                                                    partial(browser_pane_state.agent_acted, thread_id))
+            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id, partial(browser_pane_state.agent_acted, thread_id))
             return _noted(written, note)
         saved_sign_in = runtime.record.saved_sign_in
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
@@ -246,7 +247,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 else:
                     result, unfinished = await browser_wrapped_click.click_or_run(
                         owner, runtime, command, endpoint, args, lease_id=lease_id, timeout=timeout)
-                finished(not unfinished and not result.timed_out)
+                finished(not unfinished and not result.timed_out, result)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.
                 await writes.settle(then=partial(browser_pane_state.page_command_finished, thread_id, tuple(args)))
@@ -383,8 +384,7 @@ async def _command(owner: Any, runtime: Any, lease_id: str | None, args: Sequenc
     return result
 
 
-def _validate(thread_id: str, args: Sequence[str], timeout: float, show_window: bool | None,
-              pane: bool) -> None:
+def _validate(thread_id: str, args: Sequence[str], timeout: float, show_window: bool | None, pane: bool) -> None:
     if not isinstance(thread_id, str) or not thread_id:
         raise BrowserSessionError("browser command requires exact thread identity")
     invalid_preference = show_window is not None and not isinstance(show_window, bool)

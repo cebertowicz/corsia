@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import partial
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple, Sequence
 
 from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records
 from host_access import browser_launch, browser_site_clear
@@ -172,6 +172,12 @@ async def _holders(owner: Any, profile: str) -> tuple[Any, ...]:
         return tuple(runtime for runtime in owner._sessions.values() if runtime.record.site_profile == profile)
 
 
+def _may_hold_browser(runtime: Any) -> bool:
+    """False only for a session whose browser was never started, as after a command the fence refused."""
+    from host_access.browser_session_launch import not_started
+    return runtime.record.terminal_state != "running" or runtime.chrome is not None or not not_started(runtime)
+
+
 async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -> None:
     """Before a fresh saved-profile browser starts, lower a fence that no running browser holds.
 
@@ -179,9 +185,10 @@ async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -
     keeps it up while a browser on the profile can't be confirmed closed; once none holds the profile it guards
     nothing. The launch this runtime is about to make stops or refuses any leftover on the profile
     (close_orphans: BrowserProfileInUse names a live one) and clears every PENDING site before its first
-    command (recover_launch), and a copy can't start without a running holder. A runtime a failed close left
-    unverified is reaped first, so it no longer holds the profile. Lowered only for a domain still PENDING,
-    whose clear is still owed to that launch, and never for the person's own pane commands, which no fence stops.
+    command (recover_launch), and a copy can't start without a running holder. A runtime whose
+    close failed or finished late is reaped first, so it no longer holds the profile, and a session whose browser
+    hasn't started holds nothing. Lowered only for a domain still PENDING, whose clear is still owed to that launch,
+    and never for the person's own pane commands, which no fence stops.
     Where no browser launches on the saved profile (Linux), a throwaway whose daemon hasn't started yet holds no
     site, so it may lower it the same way; one already started may still hold the site, and agent-browser's daemon,
     not CORSIA, launched its Chrome, so its binding, not runtime.chrome, says it started.
@@ -194,12 +201,12 @@ async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -
     if (pane or not profile or not fresh or runtime.chrome is not None
             or runtime.attempt is not None or not records.fenced(profile)):
         return
-    from host_access.browser_session_reap import reap_unverified
+    from host_access.browser_session_reap import reap_ended
     for other in await _holders(owner, profile):
         if other is not runtime:
-            await reap_unverified(owner, other)
+            await reap_ended(owner, other)
     async with owner._grant_cleanup_lock:
-        if any(other is not runtime for other in await _holders(owner, profile)):
+        if any(other is not runtime and _may_hold_browser(other) for other in await _holders(owner, profile)):
             return
         lifted = records.lift(profile, await asyncio.to_thread(records.pending, profile))
     if lifted:
@@ -240,6 +247,26 @@ async def _tabs_shown(runtime: Any, profile: str, domain: str) -> frozenset[str]
     return shown if (await asyncio.to_thread(records.frames, profile, domain))[1] else None
 
 
+class _Holder(NamedTuple):
+    """What the clear came to in one of the browsers holding the site."""
+    cleared: bool  # False too when no browser was running
+    whole: bool = False  # whether all the site's frames saved in it was known
+    closed: bool | None = None  # after a clear that failed, whether the browser was confirmed closed
+
+
+async def _clear_holder(owner: Any, runtime: Any, profile: str, domain: str, cause: str, sites: list[str],
+                        origins: tuple[str, ...], keys: tuple[str, ...]) -> _Holder:
+    tabs = partial(_tabs_shown, runtime, profile, domain) if runtime.chrome and runtime.chrome.frames else None
+    try:
+        cleared, listed = await _clear_runtime(owner, runtime, sites, origins, keys, tabs)
+        # A frame seen while it was cleared is recorded before complete, which then keeps the record.
+        return _Holder(cleared, cleared and await _frames_written(runtime, domain) and listed)
+    except Exception as exc:
+        log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
+        await _emit("clear_failed", cause)
+        return _Holder(False, closed=await _close_failed(owner, runtime, cause))
+
+
 async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> bool:
     """Clear every running holder; keep the record unless all were cleared. False keeps the fence."""
     for runtime in await _holders(owner, profile):
@@ -251,24 +278,16 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
     origins = tuple(await asyncio.to_thread(records.origins, profile, domain))
     keys, _ = await asyncio.to_thread(records.frames, profile, domain)
     await asyncio.to_thread(browser_grant_copy.drop, profile, domain)
-    known: list[bool] = []  # for each browser cleared, whether all the site's frames saved in it was
-    confirmed = True
-    holder_cleared = False
-    for runtime in await _holders(owner, profile):
-        tabs = partial(_tabs_shown, runtime, profile, domain) if runtime.chrome and runtime.chrome.frames else None
-        try:
-            cleared, listed = await _clear_runtime(owner, runtime, sites, origins, keys, tabs)
-            holder_cleared |= cleared and runtime.record.profile == profile
-            if cleared:  # A frame seen while it was cleared is recorded before complete, which then keeps the record.
-                known.append(await _frames_written(runtime, domain) and listed)
-        except Exception as exc:
-            log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
-            await _emit("clear_failed", cause)
-            confirmed = False
-            if not await _close_failed(owner, runtime, cause):
-                return False
-    if not confirmed:
-        return True  # The record stays for the next launch; every failed browser was closed.
+    holders = await _holders(owner, profile)
+    async with asyncio.TaskGroup() as group:  # side by side, so the wait inside each clear is spent once
+        tasks = [group.create_task(_clear_holder(owner, runtime, profile, domain, cause, sites, origins, keys))
+                 for runtime in holders]
+    results = [task.result() for task in tasks]
+    if failed := [result for result in results if result.closed is not None]:
+        return all(result.closed for result in failed)  # The record stays for the next launch.
+    holder_cleared = any(result.cleared and runtime.record.profile == profile
+                         for runtime, result in zip(holders, results, strict=True))
+    known = [result.whole for result in results if result.cleared]
     if not holder_cleared and browser_grant_effects.saved_profile_used():
         await _emit("deferred", cause)  # No saved-profile browser is running; its next launch clears.
         return True

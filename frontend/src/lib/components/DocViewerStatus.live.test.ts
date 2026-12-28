@@ -108,6 +108,46 @@ it('says the copy is not saved at once when its store fails inside the line\'s m
 	expect(host.textContent).toContain(UNSAVED_LINE);
 	expect(button('Copy text')).toBeDefined();
 });
+const REFUSED_UNSAVED = "Changes aren't saved on this device; keep this tab open.";
+const refusedNow = { code: 'store_unavailable', title: 'Live editing is unavailable for this document.', message: 'Not right now.' } as const;
+it('says the copy is not saved while a refused document can still be typed in, then clears after its minimum time', () => {
+	vi.useFakeTimers(); setup();
+	const { copy: device, write, fail } = deviceCopy();
+	session.attachDevice(device as any, []); session.refuse(refusedNow); render();
+	expect(host.textContent).toContain(refusedNow.title);
+	expect(host.textContent).not.toContain(REFUSED_UNSAVED);
+	fail('Device write was aborted'); flushSync();
+	expect(host.textContent).toContain(REFUSED_UNSAVED);
+	button('Copy text').click(); expect(copy).toHaveBeenCalledWith('live text');
+	device.error = ''; write(true); flushSync();
+	passTime(CONNECTION_LINE_MIN_MS - 100); expect(host.textContent).toContain(REFUSED_UNSAVED);
+	passTime(100); expect(host.textContent).not.toContain(REFUSED_UNSAVED);
+});
+it('says so while refused once a device write stays open past the settling window', () => {
+	vi.useFakeTimers(); setup();
+	const { copy: device, write } = deviceCopy();
+	session.attachDevice(device as any, []); session.refuse(refusedNow); render();
+	write(false); flushSync();
+	passTime(WRITE_STUCK_AFTER_MS - 100); expect(host.textContent).not.toContain(REFUSED_UNSAVED);
+	passTime(100); expect(host.textContent).toContain(REFUSED_UNSAVED);
+	passTime(100); write(true); flushSync();
+	passTime(CONNECTION_LINE_MIN_MS - 200); expect(host.textContent).toContain(REFUSED_UNSAVED);
+	passTime(100); expect(host.textContent).not.toContain(REFUSED_UNSAVED);
+});
+it('moves between the disconnected and refused warnings at once, showing one of them at a time', () => {
+	vi.useFakeTimers(); setup(); session.deviceError = 'quota refused';
+	session.disconnected(); render(); expect(host.textContent).toContain(UNSAVED_LINE);
+	session.refuse(refusedNow); flushSync();
+	expect(host.textContent).toContain(REFUSED_UNSAVED); expect(host.textContent).not.toContain(UNSAVED_LINE);
+	session.disconnected(); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE); expect(host.textContent).not.toContain(REFUSED_UNSAVED);
+});
+it('leaves the refusal alone when a damaged store made the document read-only', () => {
+	setup(); session.deviceError = 'quota refused';
+	session.refuse({ ...refusedNow, code: 'store_damaged' }); render();
+	expect(host.textContent).toContain(refusedNow.title);
+	expect(host.textContent).not.toContain(REFUSED_UNSAVED);
+});
 /** The session's own answer to a reopen: the connection is back. */
 function connectAgain() { session.opened(Y.encodeStateAsUpdate(new Y.Doc()), Y.encodeStateVector(new Y.Doc())); flushSync(); }
 it('keeps the disconnected line its minimum time when the connection returns sooner', () => {

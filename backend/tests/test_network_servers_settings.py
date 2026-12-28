@@ -227,22 +227,23 @@ def test_lifecycle_unknown_provider_returns_clean_error(client, monkeypatch):
 def test_loading_or_pinning_a_model_clears_a_failed_keep_attempt(client, monkeypatch):
     from llm import local_keep_loaded
 
+    person = _person()
     model = "Qwen3.8-27B-oQ4e"
     monkeypatch.setitem(local_keep_loaded._FAILED, ("ns-test", model), local_keep_loaded.NOT_LOADED)
     with patch("llm.providers.omlx.load_model", new=AsyncMock(return_value={"ok": False, "message": "no"})):
-        client.post("/api/settings/network-servers/ns-test/models/load", params=_auth(), json={"model": model})
+        client.post("/api/settings/network-servers/ns-test/models/load", params=person, json={"model": model})
     assert local_keep_loaded.failures("ns-test") == {}
 
     monkeypatch.setitem(local_keep_loaded._FAILED, ("ns-test", model), local_keep_loaded.NOT_KEPT)
     with patch("llm.providers.omlx.update_model_settings", new=AsyncMock(return_value={"ok": True})):
-        r = client.put(f"/api/settings/network-servers/ns-test/models/{model}/settings", params=_auth(), json={"pinned": True})
+        r = client.put(f"/api/settings/network-servers/ns-test/models/{model}/settings", params=person, json={"pinned": True})
     assert r.status_code == 200, r.text
     assert local_keep_loaded.failures("ns-test") == {}
 
 
 def test_a_person_request_loads_and_unloads_a_model(client, monkeypatch):
-    """The Settings screen's own request reaches the provider handler: the route
-    carries no caller rule, so a person is never sent the agents' refusal."""
+    """The Settings screen's own request reaches the provider handler without the
+    check agents get: oMLX's list is never read, so a person is never refused by it."""
     from llm import network_discovery as nd
     from llm.providers import omlx
 
@@ -252,11 +253,16 @@ def test_a_person_request_loads_and_unloads_a_model(client, monkeypatch):
     monkeypatch.setattr(omlx, "unload_model", unload)
     monkeypatch.setattr(nd, "discover_and_notify", AsyncMock())
 
-    r = client.post("/api/settings/network-servers/ns-test/models/load", params=_auth(), json={"model": "m"})
+    check = AsyncMock()
+    monkeypatch.setattr(omlx, "person_only_model", check)
+    person = _person()
+
+    r = client.post("/api/settings/network-servers/ns-test/models/load", params=person, json={"model": "m"})
     assert r.status_code == 200, r.text
     load.assert_awaited_once()
+    check.assert_not_awaited()
 
-    r = client.post("/api/settings/network-servers/ns-test/models/unload", params=_auth(), json={"model": "m"})
+    r = client.post("/api/settings/network-servers/ns-test/models/unload", params=person, json={"model": "m"})
     assert r.status_code == 200, r.text
     unload.assert_awaited_once()
 
@@ -288,7 +294,7 @@ def test_model_settings_failure_hides_upstream_message(client, caplog):
     })):
         response = client.put(
             "/api/settings/network-servers/ns-test/models/m/settings",
-            params=_auth(), json={"pinned": True},
+            params=_person(), json={"pinned": True},
         )
     assert response.status_code == 502
     assert response.json()["detail"] == "Couldn’t save this model’s settings. Try again."
@@ -388,3 +394,10 @@ async def test_provider_model_settings_read_keeps_counts_and_drops_key_values():
 
 def _auth() -> dict[str, str]:
     return dict(zip(("token",), (_TOKEN,)))
+
+
+def _person() -> dict[str, str]:
+    """The query of a signed-in person's request; ``_auth`` is an agent's."""
+    session = "test-person-session"
+    seed_account("u-person", session, kind="session")
+    return dict(zip(("token",), (session,)))

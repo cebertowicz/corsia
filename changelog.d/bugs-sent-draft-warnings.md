@@ -1,0 +1,1 @@
+- When you send an email draft, or choose not to send it, the amber warnings above it now go away. Before, they stayed, and a reply you had sent warned you about itself as a newer email when you opened it again.

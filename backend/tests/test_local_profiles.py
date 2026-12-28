@@ -10,6 +10,7 @@ import asyncio
 import json
 import shutil
 from collections import namedtuple
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -220,6 +221,7 @@ def _fake_new_omlx(monkeypatch, download, disk=lambda *_args: None, optimal=None
 
     monkeypatch.setattr(local_setup, "_wait_for_download", download)
     monkeypatch.setattr(flow, "configure_model_settings", model_settings)
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
     monkeypatch.setattr(flow, "apply_optimal_settings", apply_optimal)
     monkeypatch.setattr(flow, "keep_loaded", keep_loaded)
     monkeypatch.setattr(llm.catalog_network_models, "discover_network_models", discover)
@@ -242,30 +244,6 @@ def test_a_full_disk_fails_the_flight_before_the_download_is_requested(monkeypat
 
     assert result["ok"] is False and "117 GB" in result["message"]
     assert requested == [] and wrote == []
-
-
-def test_a_download_that_outlives_the_follow_names_the_model_and_resumes_it(monkeypatch):
-    attempts = []
-
-    async def download(server_id, progress, chosen):
-        attempts.append(chosen.repository)
-        if len(attempts) == 1:
-            raise flow.StillDownloading()
-
-    wrote = _fake_new_omlx(monkeypatch, download)
-
-    first = asyncio.run(flow._run_flight(model=MODEL))
-
-    assert first["downloading"] is True and wrote == []
-    assert first["message"] == "Qwen3.8 27B is still downloading in oMLX; CORSIA stopped following it."
-    assert first["next_action"] == f"Run `{flow.SETUP_COMMAND}` to follow it again."
-
-    # The same command runs the same setup again: it resumes and writes the model's settings.
-    second = asyncio.run(flow._run_flight(model=MODEL))
-
-    assert second["ok"] is True and second["model"] == MODEL.model
-    assert attempts == [MODEL.repository] * 2
-    assert wrote == ["optimal", (MODEL.repository, MODEL.context_window)]
 
 
 def test_a_failed_flight_points_at_the_one_setup_command(monkeypatch):

@@ -141,6 +141,11 @@ def _route_with_known_model(monkeypatch) -> None:
 
     monkeypatch.setattr("llm.local_settings_download.note_reachable", already_online)
 
+    async def one_copy(_config, _name):
+        return None
+
+    monkeypatch.setattr("llm.providers.omlx_model_names.shared_name", one_copy)
+
 
 @pytest.mark.asyncio
 async def test_delete_known_omlx_model_without_settings_record(monkeypatch, tmp_path) -> None:
@@ -605,7 +610,7 @@ async def test_download_names_a_model_missing_from_recommendations(monkeypatch) 
     monkeypatch.setattr(provider_local_models, "_clear_failed_record", lambda _model_id: None)
 
     with pytest.raises(HTTPException) as raised:
-        await provider_local_models.download_model({"repository": MODEL.repository}, {})
+        await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "session"})
 
     assert raised.value.status_code == 400
     assert raised.value.detail == "Couldn't download that model: it isn't in the list for this computer right now. Pick another from the list."
@@ -627,7 +632,7 @@ async def test_download_resumes_the_same_model_operation(monkeypatch) -> None:
 
     monkeypatch.setattr("llm.local_setup_flow.begin_settings_download", begin)
 
-    assert await provider_local_models.download_model({"repository": MODEL.repository}, {}) == {"ok": True, "resumed": True}
+    assert await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "session"}) == {"ok": True, "resumed": True}
     assert resumed == [MODEL]
 
 
@@ -645,7 +650,27 @@ async def test_download_refuses_another_model_operation(monkeypatch) -> None:
     )
 
     with pytest.raises(HTTPException, match="Other is already downloading"):
-        await provider_local_models.download_model({"repository": MODEL.repository}, {})
+        await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "session"})
+
+
+@pytest.mark.asyncio
+async def test_an_agent_is_sent_to_its_own_download_route(monkeypatch) -> None:
+    started: list[LocalModel] = []
+
+    async def begin(model):
+        started.append(model)
+        return {"ok": True}
+
+    _route_a_download(monkeypatch)
+    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: None)
+    monkeypatch.setattr("llm.local_setup_flow.begin_settings_download", begin)
+
+    with pytest.raises(HTTPException) as raised:
+        await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "agent"})
+
+    assert raised.value.status_code == 403
+    assert "/models/download" in raised.value.detail
+    assert started == []
 
 
 async def _recommendations_for(model: LocalModel):
@@ -693,7 +718,7 @@ async def test_a_terminal_operation_blocks_neither_another_download_nor_its_own_
     monkeypatch.setattr("llm.local_setup_flow.begin_settings_download", begin)
     other = LocalModel("Jundot/Other", 1_000_000, 32_768)
     monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: _operation_with(other, result))
-    assert await provider_local_models.download_model({"repository": MODEL.repository}, {}) == {"ok": True}
+    assert await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "session"}) == {"ok": True}
     assert started == [MODEL]
 
     _route_with_known_model(monkeypatch)
@@ -713,17 +738,25 @@ async def test_a_terminal_operation_blocks_neither_another_download_nor_its_own_
     assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
 
 
-@pytest.mark.parametrize("result", [None, {"ok": True, "downloading": True}])
+@pytest.mark.parametrize("result", [None, {"ok": True, "downloading": True}], ids=["unfinished", "earlier-version-stopped-following"])
 @pytest.mark.asyncio
-async def test_an_in_flight_operation_still_blocks_another_download_and_its_own_delete(monkeypatch, result) -> None:
+async def test_an_in_flight_operation_still_blocks_another_download_and_its_own_delete(monkeypatch, tmp_path, result) -> None:
+    monkeypatch.setattr(local_setup_operation, "_state_root", lambda: tmp_path)
+    read_record = local_setup_operation.read
+
+    def saved(model: LocalModel) -> local_setup_operation.Operation:
+        local_setup_operation.write(_operation_with(model, result))
+        return read_record()
+
     _route_a_download(monkeypatch)
-    other = LocalModel("Jundot/Other", 1_000_000, 32_768)
-    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: _operation_with(other, result))
+    other = saved(LocalModel("Jundot/Other", 1_000_000, 32_768))
+    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: other)
     with pytest.raises(HTTPException, match="Other is already downloading"):
-        await provider_local_models.download_model({"repository": MODEL.repository}, {})
+        await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "session"})
 
     _route_with_known_model(monkeypatch)
-    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: _operation_with(MODEL, result))
+    own = saved(MODEL)
+    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: own)
     with pytest.raises(HTTPException, match="while it is downloading"):
         await provider_local_models.delete_download(MODEL.repository, {})
 

@@ -353,12 +353,13 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     page = _LivePage(ownership_scope, entry)
     page.snapshot("a b\nsecond\n")
-    # "a b\nsecond\n": one edit at offset 2 loses "b", shifts "second" along, leaves "a" alone.
+    # "a b\nsecond\n": deleting "b" at offset 2 loses it, shifts "second" back, leaves "a" alone. Nothing is
+    # typed in its place: a comment whose words are typed over keeps its place on the new ones.
     stayed = page.anchor("a", 0, 1)
     gone = page.anchor("b", 2, 3)
     moved = page.anchor("second", 4, 10)
     page.snapshot("a b\nsecond\n")
-    typing(entry, 2, delete=1, insert="Xy")
+    typing(entry, 2, delete=1, insert="")
     try:
         await _publish(entry, ownership_scope,
                        until=lambda: bool(_outcome_rows(ownership_scope["db"], "document.comment.reanchored")))
@@ -379,7 +380,7 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
         # The wait is on the moved root's stored offsets: the offsets and the record are committed
         # together, so once the second publication has moved them its record is already in.
         monkeypatch.setattr(health_records, "_today", lambda: "2099-01-01")
-        typing(entry, 0, insert="Q")
+        typing(entry, 0, insert="QQQ")
         await _publish(entry, ownership_scope, until=lambda: page.offset(moved) == (6, 12))
         after = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
         assert [row["result"] for row in after if row["comment_id"] == moved] == ["kept", "kept"], \
@@ -486,7 +487,7 @@ def test_only_a_failed_judgement_counts_as_a_fallback():
     original = live_comments.carried_places
     live_comments.carried_places = lambda _live, _judgement: None
     try:
-        assert live_comments.settle_places(live, ("projection", {})) is True
+        assert live_comments.settle_places(live, ("projection", {}, {})) is True
     finally:
         live_comments.carried_places = original
 

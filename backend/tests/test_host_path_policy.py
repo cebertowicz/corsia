@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -304,8 +305,8 @@ def test_the_floor_token_location_does_not_follow_the_environment(tmp_path, monk
     assert not any("chosen" in str(root) for root in after.credential_roots)
 
 
-def test_hard_floor_denials_say_that_no_lease_will_open_them(tmp_path) -> None:
-    """An agent must not request a lease that cannot possibly help."""
+def test_only_places_no_lease_opens_say_so(tmp_path) -> None:
+    """An agent must not request a lease that cannot help, nor be told that one cannot when it can."""
     from tools.host_path_policy import ProtectedHostPathPolicy
 
     home = tmp_path / "home"
@@ -316,18 +317,37 @@ def test_hard_floor_denials_say_that_no_lease_will_open_them(tmp_path) -> None:
         safehouse_paths=(tmp_path / "bin" / "safehouse",),
     )
 
-    for path, for_write in (
-        (home / ".corsia" / "config.json", False),
-        (home / ".ssh" / "id_ed25519", False),
-        (Path("/dev/disk0"), False),
-        (tmp_path / "generated.sb", True),
-        (tmp_path / "bin" / "safehouse", True),
-        (Path("/tmp/corsia-restart"), True),
-        (home, True),
+    launch_agent = home / "Library" / "LaunchAgents" / "com.corsia.dev.plist"
+    leased_rules = policy.hard_floor_sandbox_rules(include_state=True)
+    closed_files = set(re.findall(r'\(literal "([^"]+)"', leased_rules))
+    closed_folders = [Path(folder) for folder in re.findall(r'\(subpath "([^"]+)"', leased_rules)]
+    for path, for_write, closed_to_leases in (
+        (home / ".corsia" / "credentials" / "file", False, True),
+        (tmp_path / "state" / "corsia.db", False, True),
+        (tmp_path / "generated.sb", True, True),
+        (tmp_path / "bin" / "safehouse", True, True),
+        (home, True, True),
+        (home / ".corsia" / "config.json", False, False),
+        (home / ".config" / "safehouse" / "config.toml", False, False),
+        (home / ".ssh" / "id_ed25519", False, False),
+        (Path("/dev/disk0"), False, False),
+        (Path("/tmp/corsia-restart"), True, False),
+        (launch_agent, True, False),
     ):
         message = policy.denial(path, for_write=for_write)
         assert message is not None, path
-        assert "No host-access lease can open it." in message, path
+        assert ("No host-access lease can open it." in message) is closed_to_leases, path
+        if not closed_to_leases:
+            assert policy.hard_floor_denial(path, for_write=for_write) is None, path
+            assert str(path) not in closed_files, path
+            assert not any(path.is_relative_to(folder) for folder in closed_folders), path
+    # A leased shell can't rename or replace the home folder either, so its denial keeps the ending.
+    assert f'(deny file-write* (literal "{policy.home}"))' in leased_rules
+    # It can read the folder above the stored secrets, but not rename or replace it.
+    for for_write in (False, True):
+        folder = policy.denial(home / ".corsia", for_write=for_write)
+        assert folder is not None and folder.endswith("A host-access lease can read this folder but not change the folder itself.")
+    assert f'(deny file-write* (literal "{home / ".corsia"}"))' in leased_rules
 
 
 def test_state_root_denial_names_the_resolved_path(tmp_path) -> None:
@@ -391,18 +411,19 @@ def test_refusals_keep_the_failing_call_with_the_program() -> None:
     assert denied_paths_in(text) == (Path("/Users/x/repo/.worktrees/task/."),)
 
 
-def test_shell_output_guidance_identifies_state_and_other_hard_floor(
+def test_shell_output_guidance_excludes_a_lease_only_where_none_can_help(
     tmp_path,
 ) -> None:
-    """State and other hard-floor denials both exclude lease access."""
+    """The state folder excludes lease access; a folder a reviewed lease can open does not."""
     policy = _token_policy(tmp_path)
     state_root = tmp_path / "state"
 
-    hard = policy.denial_guidance_for_output(
+    reviewable = policy.denial_guidance_for_output(
         f"cat: {policy.home / '.corsia' / 'config.json'}: Operation not permitted"
     )
-    assert hard is not None
-    assert "No host-access lease can open it." in hard
+    assert reviewable is not None
+    assert "blocked in protected mode" in reviewable
+    assert "No host-access lease" not in reviewable
 
     state_guidance = policy.denial_guidance_for_output(
         f"sqlite3: {state_root / 'corsia.db'}: Operation not permitted"
@@ -411,6 +432,28 @@ def test_shell_output_guidance_identifies_state_and_other_hard_floor(
     assert str(state_root) in state_guidance
     assert "audit_read" in state_guidance
     assert "No host-access lease can open it." in state_guidance
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("place", "names_a_lease"), [("home/.corsia/config.json", True), ("state/corsia.db", False)])
+async def test_a_refused_shell_read_names_a_lease_only_where_one_can_help(tmp_path, monkeypatch, place, names_a_lease) -> None:
+    from tools import host_path_policy, shell_cwd
+    from tools.repo_worktree_guidance import shell_denial_guidance
+
+    policy = _token_policy(tmp_path)
+    monkeypatch.setattr(host_path_policy, "current_protected_host_path_policy", lambda **_: policy)
+
+    async def no_lease(_thread_id):
+        return False
+
+    monkeypatch.setattr(shell_cwd, "_thread_has_live_lease", no_lease)
+    said = await shell_denial_guidance(
+        f"cat: {tmp_path / place}: Operation not permitted", tmp_path, [], "thread-1", leased=False, linux=False,
+    )
+
+    assert str(tmp_path / place) in said
+    assert ("request_host_access" in said) is names_a_lease
+    assert ("No host-access lease can open it." in said) is not names_a_lease
 
 
 def test_shell_output_guidance_stays_silent_on_unrelated_failures(

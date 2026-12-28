@@ -33,6 +33,7 @@ import infra.build_info as build_info
 from infra import platform_paths, update_changes
 from infra.backend_git import git_argv
 from infra.git_failure_text import git_failure_text
+from infra.https_context import client_context, git_settings
 from infra.repo_branch_identity import branch_from_head_ref
 
 # Serving checkout root: backend/infra/update_status.py -> repo root.
@@ -76,6 +77,7 @@ def _git(args: list[str], timeout: int = 30) -> str:
         text=True,
         timeout=timeout,
         check=False,
+        env={**os.environ, **git_settings(_SERVING_ROOT, "origin")} if args[0] == "fetch" else None,
     )
     if result.returncode != 0:
         raise RuntimeError(git_failure_text(result.stderr or result.stdout))
@@ -131,7 +133,9 @@ def _bundle_current_version() -> str:
 def _manifest(endpoint: str) -> dict:
     """Fetch and decode the Tauri updater manifest with a bounded timeout."""
     try:
-        with urlopen(endpoint, timeout=_PACKAGE_TIMEOUT_SECONDS) as response:  # noqa: S310 -- endpoint is build-stamped
+        with urlopen(  # noqa: S310 -- endpoint is build-stamped
+            endpoint, timeout=_PACKAGE_TIMEOUT_SECONDS, context=client_context(),
+        ) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (HTTPError, URLError, OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Could not fetch packaged update manifest: {exc}") from exc

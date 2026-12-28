@@ -162,7 +162,7 @@ async def test_an_edit_before_approval_reaches_nothing_and_an_agent_edit_after_w
     journey.portal.call(mcp_runtime.start_connected_app_runtime)
 
     assert proposed["state"] == "awaiting_approval" and get_app(row["id"], db=get_db())["config"]["url"] == MCP_URL
-    assert env.fake.mcp_calls == calls
+    assert env.fake.mcp_calls == calls + 1  # startup asked the approved address; only that one is counted
 
 
 async def test_a_sign_in_import_from_a_folder_no_project_owns_gets_the_place_step(journey, env, tmp_path):  # noqa: F811

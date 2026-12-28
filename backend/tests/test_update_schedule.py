@@ -319,8 +319,9 @@ def test_drain_cap_and_service_token_cover_the_full_authenticated_shell_span(mon
     hard_cap_timeout = int(re.search(
         r'hard_cap_response=\$\(loopback_curl -sf --max-time (\d+)', shell_source
     ).group(1))
+    # The options may run onto continued lines, but not past the end of the command.
     terminal_cancel_timeout = int(re.search(
-        r'if loopback_curl -sf --max-time (\d+) -X DELETE', shell_source
+        r'loopback_curl -sf --max-time (\d+)(?:[^\\\n]|\\\n)*? -X DELETE ', shell_source
     ).group(1))
 
     monkeypatch.setenv("CORSIA_DRAIN_MAX_WAIT", str(backend_cap + 1))
@@ -679,7 +680,7 @@ def test_due_tonight_launches_when_the_packaged_manifest_is_newer(isolated_db, m
     monkeypatch.setattr(update_status.platform_paths, "app_bundle_root", lambda: bundle)
     monkeypatch.setattr(update_status, "_bundle_current_version", lambda: "1.0.0")
     monkeypatch.setattr(update_status, "_tauri_platform_key", lambda: "darwin-aarch64")
-    monkeypatch.setattr(update_status, "urlopen", lambda _endpoint, timeout: Response())
+    monkeypatch.setattr(update_status, "urlopen", lambda _endpoint, **_kwargs: Response())
     launches = []
 
     async def launch(_user, _token, trigger, *, port, claim):

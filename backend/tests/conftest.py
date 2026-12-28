@@ -22,6 +22,11 @@ _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from tests import keep_chrome_hidden  # noqa: E402 - needs the path above
+from tests.chrome_start_report import pytest_terminal_summary  # noqa: E402, F401 - pytest finds the hook by its name here
+
+keep_chrome_hidden.install()
+
 
 _TEST_MODEL_WINDOWS = [
     ("anthropic/claude-3-5-sonnet", 200000),
@@ -279,6 +284,7 @@ def use_database(monkeypatch):
 def isolated_db(tmp_path, monkeypatch):
     import infra.database as db_mod
     from auth_fixtures import seed_test_accounts
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "test.db"
 
@@ -290,7 +296,7 @@ def isolated_db(tmp_path, monkeypatch):
         # test would otherwise flush into the next test's fresh database.
         monkeypatch.setattr("plans.tool_dispatches._UNATTRIBUTED_COUNTS", {})
 
-        from infra.schema import SCHEMA_SQL
+        new_database(db_path)
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
         # Match what startup does: WAL is a persistent, database-level property, so
@@ -299,8 +305,6 @@ def isolated_db(tmp_path, monkeypatch):
         # waits out, so a worker opening its first connection during another
         # thread's write would fail instantly with "database is locked".
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA_SQL)
-        conn.commit()
         # Startup's step after the schema (``init_db``): the per-node usage groups' triggers.
         from core.node_usage_groups import ensure as ensure_node_usage_groups
         ensure_node_usage_groups(conn)
@@ -412,16 +416,15 @@ class _NoClose:
 def main_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
     from auth_fixtures import seed_test_accounts
     from vendor_account_fixtures import seed_signed_in_defaults
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "m.db"
+    new_database(db_path)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     # See the note in the isolated_db fixture: WAL here, so a pooled connection
     # opened during another thread's write never converts the file.
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(SCHEMA_SQL)
-    conn.commit()
     from core.node_usage_groups import ensure as ensure_node_usage_groups
     ensure_node_usage_groups(conn)
     _seed_model_profiles(conn)
@@ -514,6 +517,15 @@ def _no_held_usage_between_tests():
     held = sys.modules.get("infra.retained_usage")
     if held is not None:
         held._held.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_noted_password_pages_between_tests():
+    """The notes are process-wide and many browser tests reuse a thread and visit name; each test starts with none."""
+    shown = sys.modules.get("host_access.browser_shown_password")
+    if shown is not None:
+        shown._visits.clear()
     yield
 
 

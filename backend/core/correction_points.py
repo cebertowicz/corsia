@@ -156,8 +156,12 @@ def correction_counts(db: sqlite3.Connection, user_id: str, scope: MeasurementSc
 
 def correction_list(
     db: sqlite3.Connection, user_id: str, scope: MeasurementScope, name: str, *, limit: int, offset: int,
+    private: LocalOnly | None = None,
 ) -> dict[str, Any]:
-    """One page of one list, newest correction first and its points in order."""
+    """One page of one list, newest correction first and its points in order.
+
+    ``private`` is the caller's own, when it judges more chats for the same reply, so none is judged twice.
+    """
     params = {**scope.params(user_id), "limit": limit + 1, "offset": offset}
     if name == "waiting":
         found = db.execute(WAITING_SQL, params).fetchall()
@@ -167,7 +171,7 @@ def correction_list(
     agents = _agent_names(db, rows)
     endings = _endings(db, rows)
     tasks = _Tasks(db, rows)
-    private = LocalOnly(db)
+    private = private or LocalOnly(db)
     return {
         "items": [_item(row, agents, endings, tasks, private) for row in rows],
         "next_offset": offset + limit if len(found) > limit else None,
@@ -246,8 +250,9 @@ class _Tasks:
     def __init__(self, db: sqlite3.Connection, rows: list[sqlite3.Row]) -> None:
         said = [json.loads(row["attributes"]) for row in rows if row["attributes"]]
         ids = {node for one in said for entry in one.get("about") or () for node in entry.values()}
+        # CROSS JOIN starts from the named tasks; a plain join starts from every chat's plan and reads all its tasks.
         self._nodes = {row["id"]: row for row in db.execute(
-            "SELECT n.id,n.title,p.owner_id FROM plan_nodes n JOIN plans p ON p.id=n.plan_id "
+            "SELECT n.id,n.title,p.owner_id FROM plan_nodes n CROSS JOIN plans p ON p.id=n.plan_id "
             "WHERE p.owner_kind='thread' AND n.id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(ids)),),
         )}
 

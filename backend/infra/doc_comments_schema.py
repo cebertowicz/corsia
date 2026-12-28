@@ -49,6 +49,22 @@ ANCHORS_BY_SNAPSHOT_INDEX_SQL = """
         ON doc_comments(snapshot_id) WHERE snapshot_id IS NOT NULL;
 """
 
+#: Where a comment sits once people typed over the words it was made on (doceditor.typed_places). The comment's own
+#: row keeps those words and wins wherever they can be placed, so typing them back finds the comment again.
+#: ``snapshot_id`` is the document text these offsets count from.
+TYPED_PLACES_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_typed_places (
+        comment_id TEXT PRIMARY KEY REFERENCES doc_comments(id) ON DELETE CASCADE,
+        snapshot_id INTEGER NOT NULL REFERENCES doc_comment_snapshots(id),
+        from_off INTEGER NOT NULL,
+        to_off INTEGER NOT NULL,
+        anchor_text TEXT NOT NULL,
+        anchor_prefix TEXT,
+        anchor_suffix TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_doc_comment_typed_places_snapshot ON doc_comment_typed_places(snapshot_id);
+"""
+
 DOC_COMMENTS_SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS doc_comments (
         id TEXT PRIMARY KEY,
@@ -97,9 +113,12 @@ DOC_COMMENTS_SCHEMA_SQL = """
         closed_by_agreement INTEGER NOT NULL DEFAULT 0,
         -- The document text these offsets count from (doceditor.comment_snapshots).
         -- NULL for comments written before snapshots were kept, which are placed as before.
+        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id),
+        -- How many times someone moved this comment to other words. A save or a page that took the
+        -- comment's place before the last of them never puts it back (doceditor.live_publisher).
         -- Kept last, because an upgrade appends it here and a fresh schema and a migrated
         -- database are compared column by column in order.
-        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id)
+        anchor_moves INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_doc_comments_artifact
         ON doc_comments(artifact_id, created_at);
@@ -182,6 +201,6 @@ COMMENT_IDENTITY_MOVES_SQL = """
     );
 """
 # Snapshots come first: doc_comments references them.
-DOCUMENT_SCHEMA_SQL = (DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL + DOC_COMMENTS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
+DOCUMENT_SCHEMA_SQL = (DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL + DOC_COMMENTS_SCHEMA_SQL + TYPED_PLACES_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
                        + COMMENT_RECIPIENT_SCHEMA_SQL + WRITER_LINE_SCHEMA_SQL + COMMENT_IDENTITY_MOVES_SQL
                        + SUGGESTION_HISTORY_SCHEMA_SQL + PAGE_CLAIMS_SCHEMA_SQL + BATCH_DELIVERED_NODE_INDEX_SQL + ";\n")
