@@ -285,18 +285,17 @@ def _clear_stale(account, projection, receipt) -> bool:
         if item['phase'] != 'pending':
             continue
         destination, reason = Path(item['destination']), None
-        if (item['cleanup_revision'], item['cleanup_login_seq']) != (receipt.account_revision, receipt.login_seq):
-            reason = 'it is recorded for another login'
-        elif item['source'] != str(source):
-            reason = f"it was made for {item['source']}, not {source}"
-        elif destination != Path(item['home']) / 'auth.json' or destination == source or not _safe_parents(destination):
-            reason = 'it is not a file CORSIA may remove'
-        else:
-            try:
-                if item['kind'] != 'live' or _link_state(source, destination) != 'intact':
-                    destination.unlink(missing_ok=True)  # Unlink the owned path; never follow its target.
-            except OSError as exc:
-                reason = str(exc)
+        try:  # Startup runs this for every account: a folder that cannot be read must not stop it.
+            if (item['cleanup_revision'], item['cleanup_login_seq']) != (receipt.account_revision, receipt.login_seq):
+                reason = 'it is recorded for another login'
+            elif item['source'] != str(source):
+                reason = f"it was made for {item['source']}, not {source}"
+            elif destination != Path(item['home']) / 'auth.json' or destination == source or not _safe_parents(destination):
+                reason = 'it is not a file CORSIA may remove'
+            elif item['kind'] != 'live' or _link_state(source, destination) != 'intact':
+                destination.unlink(missing_ok=True)  # Unlink the owned path; never follow its target.
+        except OSError as exc:
+            reason = str(exc)
         if reason is not None:
             log.warning("account %s: the previous login's link %s was not cleared: %s", account['id'], destination, reason)
             return False

@@ -390,3 +390,25 @@ def test_startup_leaves_a_signed_out_accounts_earlier_link_to_its_next_sign_in(i
 
     assert get_account("x8")["discovery"]["auth_projection"] == record["auth_projection"]
     assert (runtime / "auth.json").is_symlink()
+
+
+def test_a_folder_that_cannot_be_read_does_not_stop_startup_or_the_other_accounts(isolated_db, roots, caplog):
+    from connections.account_projection import repair_moved_projections
+    from connections.vendor_accounts import get_account
+
+    legacy, current = roots
+    records = {}
+    for account_id in ("x9", "y1"):
+        source, runtime = _make_homes(current, account_id)
+        records[account_id] = _signed_in_again(source, runtime, recorded_source=source, recorded_runtime=runtime)
+        _insert(account_id, "codex", str(source), str(runtime), records[account_id])
+    closed = current / "runtime/vendor-accounts/x9"
+    closed.chmod(0)
+    try:
+        repair_moved_projections(legacy_root=legacy, state_root=current)
+    finally:
+        closed.chmod(0o700)
+
+    assert get_account("x9")["discovery"]["auth_projection"] == records["x9"]["auth_projection"]
+    assert get_account("y1")["discovery"]["auth_projection"]["stale"] == []
+    assert str(closed / "runtime/auth.json") in caplog.text and "Permission denied" in caplog.text
