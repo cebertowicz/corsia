@@ -1,0 +1,1 @@
+- The shared browser doesn't open CORSIA's own address, because agents use that browser too. If you type it there, the pane says why. Other sites, and any other CORSIA you run for testing, open as before.
