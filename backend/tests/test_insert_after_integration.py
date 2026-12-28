@@ -158,3 +158,67 @@ async def test_accept_all_keeps_both_insertions(integration_client, doc, _regist
     assert response.status_code == 200, response.text
     assert len(response.json()["accepted"]) == 2
     assert moved.read_text(encoding="utf-8") == "Heading one two\n"
+
+
+def _decision_writes(allowed: bool) -> None:
+    """Make every write of a suggestion's decision fail, as a database fault would, or work again."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        if allowed:
+            db.execute("DROP TRIGGER refuse_decision")
+        else:
+            db.execute("CREATE TRIGGER refuse_decision BEFORE UPDATE OF decision ON doc_comments "
+                       "WHEN NEW.decision IS NOT NULL BEGIN SELECT RAISE(ABORT, 'forced'); END")
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_bulk", [False, True])
+@pytest.mark.parametrize("again_bulk", [False, True])
+@pytest.mark.parametrize("replacement, insert_after, applied", [
+    (" one", True, "Heading one\n"),
+    ("Heading one", False, "Heading one\n"),  # what it wrote still holds the text it replaces
+])
+async def test_an_accept_whose_decision_was_not_saved_never_edits_twice(
+        integration_client, doc, _registrable_roots, caplog, first_bulk, again_bulk, replacement, insert_after, applied):
+    from doceditor import comments as store
+
+    owner = _mk_thread(integration_client, _OWNER, title="Owner")
+    moved = doc.parent / ".threads" / owner / doc.name
+    moved.parent.mkdir(parents=True)
+    doc.rename(moved)
+    moved.write_text("Heading\n", encoding="utf-8")
+    await ArtifactRegisterTool().execute(path=str(moved), _thread_id=owner)
+    created = json.loads(await DocCommentCreateTool().execute(
+        doc_path=str(moved), quote="Heading", replacement=replacement, insert_after=insert_after, _thread_id=owner))["comment"]
+
+    async def decide(decision, bulk=False):
+        return await DocCommentUpdateTool().execute(
+            comment_id=created["id"], decision=decision, **({"all_from_author": True} if bulk else {}), _thread_id=owner)
+
+    _decision_writes(allowed=False)
+    try:
+        assert "The edit was applied to the document, but the decision could not be recorded" in await decide("accept", first_bulk)
+    finally:
+        _decision_writes(allowed=True)
+    assert moved.read_text(encoding="utf-8") == applied
+    assert [record for record in caplog.records if "acceptance was not recorded" in record.getMessage()
+            and created["id"] in record.getMessage()]
+
+    async def accept_again():
+        answer = await decide("accept", again_bulk)
+        reason = json.loads(answer)["skipped"][0]["reason"] if again_bulk else answer
+        assert "The edit was applied to the document, but the decision could not be recorded." in reason
+        assert moved.read_text(encoding="utf-8") == applied
+        assert store.get_comment(created["id"])["decision"] is None
+
+    await accept_again()
+    assert not (await decide("reject")).startswith("Error")
+    assert store.get_comment(created["id"])["decision"] == "rejected"
+    assert not (await DocCommentUpdateTool().execute(
+        comment_id=created["id"], resolved=False, _thread_id=owner)).startswith("Error")
+    await accept_again()

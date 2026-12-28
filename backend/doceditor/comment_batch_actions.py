@@ -9,6 +9,7 @@ records every decision in one write. Every batch path shares ``_accept_batch`` a
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
@@ -18,8 +19,8 @@ from typing import Any
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
-    DECISIONS, DocumentWriter, _record_decision_row, accept_lock, insertion_position, splice_suggestion, suggestion_span,
-    suggestion_edit_span, validate_decision_reason,
+    DECISIONS, UNRECORDED_MESSAGE, DocumentWriter, _record_decision_row, accept_lock, insertion_position, splice_suggestion,
+    suggestion_edit_span, suggestion_span, unrecorded_accepts, validate_decision_reason,
 )
 from doceditor.comment_permissions import check_decider, owner_row
 from doceditor.doc_text import read_suggestion_text
@@ -28,6 +29,8 @@ from doceditor.suggestion_overlap import is_pending_suggestion, suggestions_over
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
 from registry import models as registry_models
+
+log = logging.getLogger(__name__)
 
 
 def _open_author_suggestions(comment_id: str, user_id: str, actor_thread_id: str | None):
@@ -247,8 +250,11 @@ async def _accept_and_record(
     user_id: str, decided_by: str, actor_thread_id: str | None, write: DocumentWriter, reason: str | None,
     suggestion_accept: bool,
 ) -> dict[str, Any]:
+    in_text = [{"id": row["id"], "reason": UNRECORDED_MESSAGE.format(cause="")}
+               for row in rows if row["id"] in unrecorded_accepts]
+    rows = [row for row in rows if row["id"] not in unrecorded_accepts]
     if not rows:
-        return {"accepted": [], "skipped": [], "text": None, "revision": None}
+        return {"accepted": [], "skipped": in_text, "text": None, "revision": None}
     text, accepted, skipped, receipt, hashes = await _accept_batch(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, write=write,
         suggestion_accept=suggestion_accept)
@@ -258,14 +264,18 @@ async def _accept_and_record(
             event_id = await run_in_db(
                 _record_batch, accepted, decision,
                 decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason, hashes=hashes)
-        except sqlite3.Error as exc:
+        except Exception as exc:
+            unrecorded_accepts.update(accepted)
+            log.warning("Suggestions %s are in the document but their acceptance was not recorded", accepted, exc_info=True)
+            if not isinstance(exc, sqlite3.Error):
+                raise
             raise CommentActionError(
                 "unrecorded", f"The edit was applied to the document, but the decision could not be recorded ({exc}). "
                 "The suggestions now read as stale; reject them to close them.",
             ) from exc
     return {
         "accepted": accepted,
-        "skipped": skipped,
+        "skipped": in_text + skipped,
         "text": text,
         "revision": receipt.get("revision") if receipt else None,
         **({"decision_event_id": event_id} if event_id else {}),

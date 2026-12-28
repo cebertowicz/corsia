@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
@@ -28,6 +29,8 @@ from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
 from registry import models as registry_models
 
+log = logging.getLogger(__name__)
+
 DECISIONS = {"accept": "accepted", "reject": "rejected"}
 SUGGESTION_REASON_MAX_CHARS = 2_000
 
@@ -40,6 +43,16 @@ INSERT_STALE_MESSAGE = (
     "The text this suggestion follows is no longer in the document, so it cannot be applied. "
     "Reject it, or ask its author to suggest again against the current text."
 )
+
+UNRECORDED_MESSAGE = (
+    "The edit was applied to the document, but the decision could not be recorded{cause}. "
+    "The suggestion now reads as stale; reject it to close it."
+)
+
+# Suggestions whose edit is in the document though recording their acceptance failed. The quote an insertion
+# follows is still there, so only this keeps a second Accept from inserting the text again, after a reject and
+# re-open too. Kept in this server process, as the lock below is; an id is added only when recording fails.
+unrecorded_accepts: set[str] = set()
 
 # Writes ``text`` to the document at ``path`` in scope ``project_id``, recording ``reason`` and the
 # accepted suggestion ids (the last argument) where the save keeps history; raises when refused.
@@ -290,6 +303,8 @@ async def _decide_suggestion(
     live_receipt = None
     hashes = None
     if decision == "accept":
+        if comment_id in unrecorded_accepts:
+            raise CommentActionError("unrecorded", UNRECORDED_MESSAGE.format(cause=""))
         from doceditor.live_suggestions import accept_live
         live_receipt = await accept_live(artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
         if live_receipt is None:
@@ -315,14 +330,13 @@ async def _decide_suggestion(
 
     try:
         row = await run_in_db(_record)
-    except sqlite3.Error as exc:
-        if decision != "accept":
-            raise
-        raise CommentActionError(
-            "unrecorded",
-            f"The edit was applied to the document, but the decision could not be recorded ({exc}). "
-            "The suggestion now reads as stale; reject it to close it.",
-        ) from exc
+    except Exception as exc:
+        if decision == "accept":
+            unrecorded_accepts.add(comment_id)
+            log.warning("Suggestion %s is in the document but its acceptance was not recorded", comment_id, exc_info=True)
+            if isinstance(exc, sqlite3.Error):
+                raise CommentActionError("unrecorded", UNRECORDED_MESSAGE.format(cause=f" ({exc})")) from exc
+        raise
     if live_receipt is not None and include_document:
         row["_live_receipt"] = live_receipt
     return row
