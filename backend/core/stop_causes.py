@@ -5,6 +5,8 @@ from __future__ import annotations
 PLAN_LIMIT_REASON = "plan_limit_overage_off"
 #: A harness Turn the vendor refused for a usage limit (the account is recorded limited).
 VENDOR_LIMIT_REFUSAL_REASON = "vendor_usage_limit_refusal"
+#: A harness Turn that failed on an account whose login has since been found signed out.
+LOGIN_ENDED_REASON = "account_login_ended"
 #: A harness Turn the provider refused because its context outgrew the window.
 CONTEXT_OVERFLOW_REASON = "context_overflow.continue"
 CLAUDE_LOGIN_RACE_REASON = "claude_login_race"

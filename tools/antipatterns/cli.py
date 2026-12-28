@@ -103,7 +103,7 @@ def _detect_mode(args: argparse.Namespace) -> str:
 
 
 def _git_staged_files(repo_root: Path) -> list[str]:
-    """Return repo-relative paths of staged and modified files."""
+    """Return repo-relative paths of staged and modified files, named as they are on disk (``-z``)."""
     try:
         result = subprocess.run(
             [
@@ -111,16 +111,16 @@ def _git_staged_files(repo_root: Path) -> list[str]:
                 "diff",
                 "--cached",
                 "--name-only",
+                "-z",
                 "--diff-filter=ACMR",
             ],
             cwd=repo_root,
             capture_output=True,
-            text=True,
             check=True,
         )
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
         raise RuntimeError(f"git diff --cached failed: {exc}") from exc
-    return [line for line in result.stdout.splitlines() if line.strip()]
+    return [path for path in os.fsdecode(result.stdout).split("\0") if path]
 
 
 def _build_parser() -> argparse.ArgumentParser:
