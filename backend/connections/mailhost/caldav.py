@@ -76,8 +76,11 @@ class _ReplyTree(ET.TreeBuilder):
 def _parsed(content: bytes) -> ET.Element:
     """The reply's root element."""
     parser = ET.XMLParser(target=_ReplyTree())
+    flush = getattr(parser, "flush", None)  # Python 3.11 has it from 3.11.9
     for start in range(0, len(content), PARSE_SLICE_BYTES):
         parser.feed(content[start:start + PARSE_SLICE_BYTES])
+        if flush:
+            flush()
     return parser.close()
 
 

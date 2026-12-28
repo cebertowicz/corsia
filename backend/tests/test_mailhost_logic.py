@@ -206,7 +206,14 @@ def test_a_calendar_reply_that_is_not_whole_xml_is_refused(content) -> None:
         caldav._responses(content)
 
 
-def test_a_calendar_reply_is_refused_at_its_document_type(monkeypatch) -> None:
+def test_an_ordinary_calendar_reply_reads_on_a_python_whose_parser_has_no_flush(monkeypatch) -> None:
+    monkeypatch.setattr(caldav.ET, "XMLParser", type("Older", (caldav.ET.XMLParser,), {"flush": None}))
+    [(href, _props)] = caldav._responses(_reply().encode())
+    assert href == "/work/caf\u00e9.ics"
+
+
+@pytest.mark.parametrize("comment_slices", [0, 10], ids=["first", "after-a-long-comment"])
+def test_a_calendar_reply_is_refused_at_its_document_type(monkeypatch, comment_slices) -> None:
     fed: list[int] = []
 
     class Counting(caldav.ET.XMLParser):
@@ -215,12 +222,13 @@ def test_a_calendar_reply_is_refused_at_its_document_type(monkeypatch) -> None:
             super().feed(data)
 
     monkeypatch.setattr(caldav.ET, "XMLParser", Counting)
-    declared = " ".join(f"a{number} CDATA #IMPLIED" for number in range(20_000))
-    content = _reply(f"<!DOCTYPE d [<!ATTLIST d {declared}>]>").encode()
-    assert len(content) > 5 * caldav.PARSE_SLICE_BYTES
+    declared = " ".join(f"a{number} CDATA #IMPLIED" for number in range(50_000))
+    comment = f"<!--{'c' * comment_slices * caldav.PARSE_SLICE_BYTES}-->"
+    content = _reply(f"{comment}<!DOCTYPE d [<!ATTLIST d {declared}>]>").encode()
+    assert len(content) > (comment_slices + 10) * caldav.PARSE_SLICE_BYTES
     with pytest.raises(caldav.CalendarUnavailable):
         caldav._responses(content)
-    assert fed == [caldav.PARSE_SLICE_BYTES]
+    assert fed == [caldav.PARSE_SLICE_BYTES] * (comment_slices + 1)
 
 
 def test_a_key_label_is_the_address_for_a_typed_in_host_and_never_drops_the_address() -> None:
