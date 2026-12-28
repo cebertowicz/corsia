@@ -15,7 +15,7 @@ from thread.model_state import ModelSwitchOutcome
 # possible, so that the withholding isn't read as the reason the switch failed.
 WITHHELD_CAUSE = (
     "The switch to this model failed. You can switch the thread to another model. The cause was "
-    "recorded, but it can't be shown to you because it may quote an untrusted agent's thread."
+    "recorded, but it can't be shown to you because it may quote messages you can't read."
 )
 
 
@@ -56,13 +56,26 @@ async def switch_reply(
 
 
 def _cause_for(reader: Reader, thread_id: str, cause: str | None) -> str | None:
-    """The recorded cause, under the rule ``delegate_status`` applies to the same field."""
+    """The recorded cause, where the threads list would show this reader the same field."""
+    if reader.is_person:
+        return cause
     from infra.database import get_db
-    from infra.thread_confinement import read_restriction
+    from infra.project_fence import HistoryFence
+    from infra.thread_confinement import may_read_transcript
 
     db = get_db()
     try:
-        return cause if read_restriction(db, reader, thread_id) is None else WITHHELD_CAUSE
+        row = db.execute(
+            "SELECT id, confinement, project_id, local_only_cut_seq FROM threads WHERE id=?", (thread_id,),
+        ).fetchone()
+        fence = HistoryFence.for_reader(reader, db=db)
+        readable = (
+            row is not None
+            and may_read_transcript(reader, row)
+            and not fence.fences_project(row["project_id"])
+            and fence.hidden_below(row["local_only_cut_seq"]) is None
+        )
+        return cause if readable else WITHHELD_CAUSE
     finally:
         db.close()
 

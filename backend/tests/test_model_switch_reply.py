@@ -114,16 +114,33 @@ def test_a_failed_switch_that_named_an_account_stays_a_failed_call(quiet_thread,
     assert json.loads(result)["account_id"] == "account-2"
 
 
+def _make_untrusted(db):
+    db.execute("UPDATE threads SET confinement='untrusted', confined_read_dirs='[\"/row\"]' WHERE id='quiet'")
+
+
+def _put_in_another_project(db):
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('beta','Beta','t','t')")
+    db.execute("UPDATE threads SET project_id='beta' WHERE id='quiet'")
+
+
+def _move_out_of_a_local_only_project(db):
+    db.execute("UPDATE threads SET local_only_cut_seq=1 WHERE id='quiet'")
+
+
+_UNREADABLE = [_make_untrusted, _put_in_another_project, _move_out_of_a_local_only_project]
+
+
 @pytest.mark.parametrize("ask", [_by_route, _by_tool])
-def test_an_untrusted_agents_cause_is_withheld_from_another_agent(
-        client, quiet_thread, refused, monkeypatch, ask):  # noqa: F811
+@pytest.mark.parametrize("make_unreadable", _UNREADABLE)
+def test_a_cause_from_a_thread_the_agent_may_not_read_is_withheld(
+        client, quiet_thread, refused, monkeypatch, make_unreadable, ask):  # noqa: F811
     from thread.model_switch_reply import WITHHELD_CAUSE
 
     async def an_agent(_token):
         return {"id": "u-test", "token_kind": "internal", "thread_id": "sender-self"}
 
     monkeypatch.setattr("api.delegation_model.authenticate_async", an_agent)
-    quiet_thread.execute("UPDATE threads SET confinement='untrusted', confined_read_dirs='[\"/row\"]' WHERE id='quiet'")
+    make_unreadable(quiet_thread)
     quiet_thread.commit()
 
     reply = ask(client)
@@ -133,8 +150,9 @@ def test_an_untrusted_agents_cause_is_withheld_from_another_agent(
     assert _CAUSE not in json.dumps(reply)
 
 
-def test_the_person_still_reads_an_untrusted_agents_cause(client, quiet_thread, refused):  # noqa: F811
-    quiet_thread.execute("UPDATE threads SET confinement='untrusted', confined_read_dirs='[\"/row\"]' WHERE id='quiet'")
+@pytest.mark.parametrize("make_unreadable", _UNREADABLE)
+def test_the_person_still_reads_every_cause(client, quiet_thread, refused, make_unreadable):  # noqa: F811
+    make_unreadable(quiet_thread)
     quiet_thread.commit()
 
     assert _by_route(client)["error"] == _CAUSE
