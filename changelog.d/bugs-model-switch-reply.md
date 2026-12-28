@@ -1,0 +1,1 @@
+- An agent that moves another agent to a different model is now told at once when the move fails, and why, unless the reason could quote messages it isn't allowed to read. A script of yours that runs `corsia delegate set-model` gets a failed exit then. Before, the reply said the move was accepted and to check on it later, although it had already ended.
