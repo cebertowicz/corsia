@@ -9,6 +9,7 @@ Neither queues anything unless rollover is on and another account can take the w
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from functools import partial
 
@@ -68,34 +69,52 @@ def login_last_answered(provider: str, account_id: str, *, db: sqlite3.Connectio
     return max((time for time in times if time is not None), default=None)
 
 
+#: The latest Turn of each chat bound to the account, where that Turn failed. ``turn_order`` is the
+#: row id, so the thread index finds a chat's latest Turn in one seek, however many it ran.
+_STOPPED_SQL = (
+    "SELECT b.thread_id,t.id AS turn_id,t.ended_at FROM thread_vendor_accounts b "
+    "JOIN active_turns t ON t.turn_order=(SELECT MAX(turn_order) FROM active_turns WHERE thread_id=b.thread_id) "
+    "WHERE b.account_id=? AND t.status='error'"
+)
+
+
+def _stopped_turns(receipt, answered_at: datetime | None) -> list[tuple[str, str]]:
+    """The (chat, Turn) pairs the end of ``receipt``'s login stopped, read without the write lock."""
+    from connections.usage_windows import parse_time
+    from infra.database import get_db
+    from infra.vendor_login import read_turn_receipt
+
+    stopped: list[tuple[str, str]] = []
+    with closing(get_db()) as db:
+        for row in db.execute(_STOPPED_SQL, (receipt.account_id,)).fetchall():
+            ended = parse_time(row["ended_at"])
+            if answered_at is not None and ended is not None and ended <= answered_at:
+                continue
+            if read_turn_receipt(str(row["turn_id"]), db=db) == receipt:
+                stopped.append((str(row["thread_id"]), str(row["turn_id"])))
+    return stopped
+
+
 def continue_ended_login(receipt, answered_at: datetime | None) -> None:
     """Continue each chat whose latest Turn failed on the login ``receipt`` names, since it last answered.
 
     Runs once the sign-out has committed, so a failure here never undoes it. A Turn that failed
     before the login last answered failed for another reason and stays as it is.
     """
-    from connections.usage_windows import parse_time
     from infra.connection_limit_drive import schedule_limited_heads
     from infra.database import write_transaction
-    from infra.vendor_login import read_turn_receipt
     from infra.write_effects import after_commit
 
+    stopped = _stopped_turns(receipt, answered_at)
+    if not stopped:
+        return
     queued: list[str] = []
     with write_transaction(None, scope="ended_login_continue") as db:
-        bound = db.execute("SELECT thread_id FROM thread_vendor_accounts WHERE account_id=?",
-                           (receipt.account_id,)).fetchall()
-        for row in bound:
-            thread_id = str(row["thread_id"])
-            turn = db.execute("SELECT id,status,ended_at FROM active_turns WHERE thread_id=? "
-                              "ORDER BY turn_order DESC LIMIT 1", (thread_id,)).fetchone()
-            if turn is None or turn["status"] != "error":
-                continue
-            ended = parse_time(turn["ended_at"])
-            if answered_at is not None and ended is not None and ended <= answered_at:
-                continue
-            if read_turn_receipt(str(turn["id"]), db=db) != receipt:
-                continue
-            if queue_ended_login_continue(db, str(turn["id"]), thread_id):
+        for thread_id, turn_id in stopped:
+            # The chat may have run again or moved since the read.
+            still = db.execute(_STOPPED_SQL + " AND b.thread_id=? AND t.id=?",
+                               (receipt.account_id, thread_id, turn_id)).fetchone()
+            if still is not None and queue_ended_login_continue(db, turn_id, thread_id):
                 queued.append(thread_id)
         if queued:
             after_commit(db, partial(schedule_limited_heads, queued))

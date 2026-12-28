@@ -252,6 +252,30 @@ async def test_a_turn_that_ran_on_an_older_login_does_not_go_on(chat):
     assert _continues(db, thread) == []
 
 
+async def test_chats_the_login_did_not_stop_never_reach_the_write_lock(chat, monkeypatch):
+    """Finding the stopped chats is one read by index, before the write; other bound chats cost it nothing."""
+    from infra import ended_login_continue as ended
+
+    db, thread, first, _second = chat(signed_in=True)
+    _end(db)
+    await _settle()
+    for n in range(30):
+        db.execute("INSERT INTO threads(id,user_id,model,created_at,updated_at) "
+                   "VALUES (?,'user','claude-code/test','t','t')", (f"idle-{n}",))
+        db.execute("INSERT INTO thread_vendor_accounts(thread_id,provider,account_id) "
+                   "VALUES (?,'claude-code',?)", (f"idle-{n}", first))
+    db.commit()
+    asked = []
+    monkeypatch.setattr(ended, "queue_ended_login_continue",
+                        lambda _db, _turn, thread_id: asked.append(thread_id) or False)
+
+    sign_out_expired(receipt_of("claude-code", first, db=db), db=db)
+
+    assert asked == [thread]
+    plan = " | ".join(row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + ended._STOPPED_SQL, (first,)))
+    assert "SCAN t" not in plan and "SCAN active_turns" not in plan, plan
+
+
 async def test_a_chat_since_moved_to_another_account_is_left_alone(chat):
     from connections.account_moves import commit_move
     from infra.database import write_transaction
@@ -266,6 +290,31 @@ async def test_a_chat_since_moved_to_another_account_is_left_alone(chat):
     await _settle()
 
     assert _continues(db, thread) == []
+
+
+async def test_a_chat_that_moves_between_the_read_and_the_write_is_left_alone(chat, monkeypatch):
+    from connections.account_moves import commit_move
+    from infra import ended_login_continue as ended
+    from infra.database import write_transaction
+
+    db, thread, first, second = chat(signed_in=True)
+    _end(db)
+    await _settle()
+    read = ended._stopped_turns
+
+    def read_then_move(receipt, answered_at):
+        stopped = read(receipt, answered_at)
+        with write_transaction(db, scope="test_move") as connection:
+            commit_move(thread, "claude-code", second, "account_pinned", db=connection)
+        return stopped
+
+    monkeypatch.setattr(ended, "_stopped_turns", read_then_move)
+    asked = []
+    monkeypatch.setattr(ended, "queue_ended_login_continue", lambda *args: asked.append(args) or False)
+
+    sign_out_expired(receipt_of("claude-code", first, db=db), db=db)
+
+    assert asked == []
 
 
 async def test_an_account_the_person_chose_during_the_turn_takes_the_work(chat):
