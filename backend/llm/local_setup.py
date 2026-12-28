@@ -41,6 +41,8 @@ class _Flight:
     download_stalled: bool = False
     download_percent: int | None = None
     operation_lock: IO[str] | None = None
+    # A stop said the files are deleted; whichever of two overlapping stops ends the flight does it.
+    delete_files: bool = False
 
 
 _flight = _Flight()
@@ -99,7 +101,7 @@ def start_flight(work: Coroutine[Any, Any, dict], stage: str, *,
         _flight.onboarding = operation.onboarding
         _flight.downloaded = False
     _flight.result, _flight.stage, _flight.finishing = None, stage, False
-    _flight.server_id = None
+    _flight.server_id, _flight.delete_files = None, False
     _flight.download_eta_seconds, _flight.download_stalled, _flight.download_percent = None, False, None
     _flight.task = asyncio.create_task(work)
     _flight.task.add_done_callback(_observe_setup_task)
@@ -353,23 +355,30 @@ async def cancel_local_setup(*, delete_files: bool = False) -> dict:
         return {"ok": True, "cancelled": False}
     operation = local_setup_operation.read()
     task_id = operation.task_id if operation else None
-    delete_files = delete_files and bool(task_id and _flight.server_id)
-    if task_id and _flight.server_id:
-        response = await admin_request(
-            {"server_id": _flight.server_id}, "POST", f"/hf/cancel/{path_name(task_id)}", timeout=15.0,
-        )
-        if response.status_code not in (200, 202, 204, 404, 409):
-            raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")
-        if delete_files and response.status_code in (404, 409):  # nothing to cancel: it may have finished
-            delete_files = await local_setup_download.ended_unfinished(_flight.server_id, task_id, operation.repository)
+    _flight.delete_files = _flight.delete_files or delete_files
+    unfinished = False
+    try:
+        if task_id and _flight.server_id:
+            response = await admin_request(
+                {"server_id": _flight.server_id}, "POST", f"/hf/cancel/{path_name(task_id)}", timeout=15.0,
+            )
+            if response.status_code not in (200, 202, 204, 404, 409):
+                raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")
+            unfinished = response.status_code not in (404, 409)
+            if not unfinished and _flight.delete_files:  # nothing to cancel: it may have finished
+                unfinished = await local_setup_download.ended_unfinished(_flight.server_id, task_id, operation.repository)
+    except BaseException:
+        _flight.delete_files = False  # this stop failed; the next one says for itself what happens to the files
+        raise
     task.cancel()
     await asyncio.wait({task})
     if _flight.task is not task:  # another stop ended it, and a new download has begun
         return {"ok": True, "cancelled": True}
-    taken = None
-    if delete_files and operation is not None and not _flight.downloaded:
-        # Before the flight ends, with no await between: from then on a new download may write in the folder.
-        taken = local_setup_stop.take_stopped_download(operation)
+    taken, current = None, local_setup_operation.read()
+    if (delete_files or _flight.delete_files) and unfinished and current and current.in_flight and not _flight.downloaded:
+        # Only while the saved operation hasn't ended, and with no await before it does: from then on what is in the
+        # folder can be anyone's.
+        taken = local_setup_stop.take_stopped_download(current)
     if not (_flight.result or {}).get("cancelled"):  # not already published by a stop that overlapped this one
         finish_flight({"ok": True, "cancelled": True})
         _download_progress(None, False, None)

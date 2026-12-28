@@ -66,11 +66,14 @@ def _began_before(folder: Path) -> None:
 
 def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=lambda: None,
           downloaded: bool = False, cancel_status: int = 200, ended_as: str = "cancelled",
-          stops: int = 1, others: list[dict] | None = None, afterwards=None,
-          looks: list | None = None) -> list[tuple[str, str]]:
+          waits: tuple[float, ...] = (0.02,), overlapping: tuple[bool, ...] = (), ends_itself: bool = False,
+          refused_first: bool = False, others: list[dict] | None = None, afterwards=None, looks: list | None = None) -> list[tuple[str, str]]:
     """Stop a real setup download of which only oMLX's answers are faked.
 
     ``on_start`` and ``on_cancel`` are what oMLX does in the folder once asked to download and to cancel.
+    ``overlapping`` are further stops made at the same moment, each with its own ``delete_files``; ``waits`` is how long
+    oMLX takes to answer each stop. With ``ends_itself`` its list already says the download ended while it takes that long.
+    With ``refused_first`` an earlier stop that promised to delete is refused by oMLX.
     ``afterwards`` is awaited once the stop has answered.
     ``looks`` is how oMLX fails to answer each question after the stop: a status, or an error; it answers once they run out.
     """
@@ -97,13 +100,16 @@ def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=l
                 if isinstance(failure, Exception):
                     raise failure
                 return Response({}, failure)
-            status = "completed" if downloaded else ended_as if answered else "downloading"
+            ended = answered or (ends_itself and cancelled)
+            status = "completed" if downloaded else ended_as if ended else "downloading"
             ours = {"task_id": "task-1", "repo_id": MODEL.repository, "status": status}
             return Response({"tasks": [ours, *(others or [])]})
+        if refusals:
+            return Response({}, refusals.pop())
         cancelled.append(True)
-        await asyncio.sleep(0.02)  # long enough for a second stop to begin
+        await asyncio.sleep(waits[len(cancelled) - 1])  # long enough for a second stop to begin
         answered.append(True)
-        if len(cancelled) == 1:
+        if len(answered) == 1:
             on_cancel()
         return Response({}, cancel_status)
 
@@ -118,14 +124,18 @@ def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=l
         local_setup.start_flight(local_setup_flow._run_flight(), "Installing")
         await asyncio.wait_for(asked.wait(), 5)
         await asyncio.sleep(0.01)
-        answers = await asyncio.gather(*(local_setup.cancel_local_setup(delete_files=delete_files and not later)
-                                         for later in range(stops)))
-        assert answers == [{"ok": True, "cancelled": True}] * stops
+        if refusals:
+            with pytest.raises(RuntimeError):
+                await local_setup.cancel_local_setup(delete_files=True)
+        stops = (delete_files, *overlapping)
+        answers = await asyncio.gather(*(local_setup.cancel_local_setup(delete_files=promised) for promised in stops))
+        assert answers == [{"ok": True, "cancelled": True}] * len(stops)
         assert local_setup.setup_status()["state"] == "stopped"
         assert not local_setup_operation.read().in_flight
         if afterwards is not None:
             await afterwards()
 
+    refusals = [500] if refused_first else []
     asked = asyncio.Event()
     monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
     monkeypatch.setattr(local_setup_flow, "_setup_new_omlx", setup)
@@ -318,14 +328,59 @@ def test_a_partial_file_nobody_is_writing_does_not_hold_the_delete(monkeypatch, 
     assert not folder.exists()
 
 
-def test_a_second_stop_during_the_first_does_not_keep_the_files(monkeypatch, models):
+@pytest.mark.parametrize("waits", [(0.02, 0.02), (0.02, 0.1), (0.1, 0.02)], ids=["together", "it ends last", "it ends first"])
+def test_an_overlapping_stop_that_promised_nothing_does_not_keep_the_files(monkeypatch, models, waits):
     folder = models / MODEL.repository
     published: list[dict] = []
     finish_flight = local_setup.finish_flight
     monkeypatch.setattr(local_setup, "finish_flight", lambda result: published.append(result) or finish_flight(result))
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), stops=2)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), overlapping=(False,), waits=waits)
     assert not folder.exists()
     assert published == [{"ok": True, "cancelled": True}]
+
+
+def test_a_stop_that_failed_says_nothing_for_a_later_one(monkeypatch, models):
+    folder = models / MODEL.repository
+    _stop(monkeypatch, delete_files=False, on_start=lambda: _write(folder, SHARDS[0]), refused_first=True)
+    assert (folder / SHARDS[0]).exists()
+
+
+def _fill_once_ended(monkeypatch, folder: Path, *, asked_again: bool = False) -> None:
+    """Someone puts a whole copy in the folder's place as soon as the download has ended.
+
+    With ``asked_again`` setup has also been asked for once more, and hasn't begun yet.
+    """
+    finish_flight = local_setup.finish_flight
+
+    def ended(result):
+        finish_flight(result)
+        shutil.rmtree(folder, ignore_errors=True)
+        _write(folder, *SHARDS, "notes.txt")
+        monkeypatch.setattr(local_setup, "finish_flight", finish_flight)
+        if asked_again:
+            local_setup.clear_result()
+        return result
+
+    monkeypatch.setattr(local_setup, "finish_flight", ended)
+
+
+@pytest.mark.parametrize("asked_again", [False, True])
+@pytest.mark.parametrize("cancel_status", [200, 404])
+def test_a_second_stop_answered_late_takes_nothing(monkeypatch, models, cancel_status, asked_again):
+    folder = models / MODEL.repository
+    _fill_once_ended(monkeypatch, folder, asked_again=asked_again)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), overlapping=(True,),
+          waits=(0.02, 0.2), cancel_status=cancel_status)
+    assert {path.name for path in folder.iterdir()} == {*SHARDS, "notes.txt"}
+
+
+@pytest.mark.parametrize("cancel_status", [200, 404])
+def test_a_stop_answered_after_the_download_failed_takes_nothing(monkeypatch, models, cancel_status):
+    folder = models / MODEL.repository
+    _fill_once_ended(monkeypatch, folder)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), ends_itself=True, ended_as="failed",
+          waits=(0.2,), cancel_status=cancel_status)
+    assert {path.name for path in folder.iterdir()} == {*SHARDS, "notes.txt"}
 
 
 @pytest.mark.parametrize("failures", [[], [503] * 3, [ConnectionError("refused")] * 3], ids=["answering", "errors", "silent"])
