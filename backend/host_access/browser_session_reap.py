@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import sys
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -152,9 +153,65 @@ async def reap_unverified(owner: Any, runtime: Any) -> bool:
     return True
 
 
+def _exited(binding: Any) -> bool:
+    """Whether the recorded daemon is gone; one that can't be read counts as still there."""
+    try:
+        return _daemon_birth(binding) is None
+    except (psutil.Error, OSError, identity.BrowserIdentityError):
+        return False
+
+
+async def _reap_finished(owner: Any, runtime: Any) -> bool:
+    """Drop a session whose daemon acknowledged its close, took longer than the close waited, and has since exited.
+
+    One still exiting is left as it is: its files go one by one, so only its process is read (#2351).
+    """
+    if (runtime.record.terminal_state != "resetting" or not runtime.close_acknowledged
+            or not await asyncio.to_thread(_exited, runtime.record.binding)):
+        return False
+    async with runtime.command_lock:
+        if owner._sessions.get(runtime.record.thread_id) is runtime and runtime.record.terminal_state == "resetting":
+            from host_access.browser_session_commands import SESSION_RESTARTED
+            owner._restart_notices[runtime.record.thread_id] = SESSION_RESTARTED
+            await reap(owner, runtime)
+    return True
+
+
+async def reap_ended(owner: Any, runtime: Any) -> bool:
+    """Drop a session whose close failed, or finished late, so a fresh browser can start; True when there was one."""
+    return await reap_unverified(owner, runtime) or await _reap_finished(owner, runtime)
+
+
+async def free_profile(owner: Any, profile: str | None) -> None:
+    """Before a new session is given ``profile``: drop a holder that finished its close late, or the new one starts as
+    a copy of a browser that is gone."""
+    for holder in tuple(owner._sessions.values()):
+        if profile is not None and holder.record.profile == profile:
+            await _reap_finished(owner, holder)
+
+
+def _waits_to_copy(owner: Any, runtime: Any) -> bool:
+    return bool(runtime.record.copy_of and launch.not_started(runtime) and owner._sessions.get(runtime.record.thread_id) is runtime)
+
+
+async def _choose_again(owner: Any, runtime: Any) -> None:
+    """A command refused before its browser started leaves a session waiting to copy one that may have gone since:
+    decide again, as for a new session, whether it opens on the saved profile itself."""
+    if not _waits_to_copy(owner, runtime):
+        return
+    profile = runtime.record.site_profile
+    await free_profile(owner, profile)
+    async with owner._owner_lock:
+        if _waits_to_copy(owner, runtime):  # Another command of this thread may have decided meanwhile.
+            shared, copy_of = launch.assign(owner._sessions, profile, runtime.record.thread_id)
+            launch.drop_copy(runtime.record)
+            runtime.record = replace(runtime.record, profile=shared, copy_of=copy_of)
+
+
 async def admit(owner: Any, thread_id: str, **kwargs: Any) -> Any:
-    """The thread's runtime for its next action: a fresh one when a failed close left the old one unverified."""
+    """The thread's runtime for its next action: a fresh one when the old one's close failed or finished late."""
     runtime = await owner._admit(thread_id, **kwargs)
-    if await reap_unverified(owner, runtime):
+    if await reap_ended(owner, runtime):
         runtime = await owner._admit(thread_id, **kwargs)
+    await _choose_again(owner, runtime)
     return runtime
