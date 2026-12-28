@@ -56,12 +56,19 @@ const placeOf = async (page: Page, word: string) => (await canvasScroller(page))
 	return null;
 }, word);
 
-/** Scrolls until `word` is `down` of the way down the pane. Heights are estimates until drawn, so it repeats until the word holds there. */
+/**
+ * Scrolls, as a reader does, until `word` is `down` of the way down the pane. Heights are estimates until drawn, so it repeats until the
+ * word holds there. The wheel event is what tells the document a reader is scrolling: without it, the placement a comment box makes as it
+ * opens is still being checked and takes the page back.
+ */
 async function scrollWordTo(page: Page, word: string, down: number) {
 	const pane = await canvasScroller(page);
 	await expect(async () => {
 		const place = await placeOf(page, word);
-		await pane.evaluate((element, by) => { element.scrollTop += by === null ? 300 : by * element.getBoundingClientRect().height; }, place && place.down - down);
+		await pane.evaluate((element, by) => {
+			element.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+			element.scrollTop += by === null ? 300 : by * element.getBoundingClientRect().height;
+		}, place && place.down - down);
 		await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 		expect(Math.abs(((await placeOf(page, word))?.down ?? 9) - down)).toBeLessThan(0.01);
 	}).toPass({ timeout: 20_000, intervals: [0] });
