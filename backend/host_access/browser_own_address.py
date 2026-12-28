@@ -37,7 +37,10 @@ import psutil
 
 logger = logging.getLogger(__name__)
 # Read by the person in the browser pane and by the agent whose command is refused.
-REFUSAL = "This is CORSIA’s own address. Agents share this browser, so CORSIA doesn’t open in it."
+REFUSAL = (
+    "This address could lead to CORSIA itself. Agents share this browser, so it doesn’t open here. "
+    "Open it in a browser agents don’t use."
+)
 _WELL_KNOWN = frozenset({80, 443})  # a wildcard here would close the whole web; match machine names instead
 _SCHEME_PORT = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")

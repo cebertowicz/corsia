@@ -35,7 +35,8 @@ class BrowserOpenTool(Tool):
         "browser_person_step shares it automatically when you need their help.\n\n"
         "USE THIS to:\n"
         "- Open a web page for inspection or testing\n"
-        "- Check a CORSIA test or dev instance you started; this CORSIA's own address is refused\n\n"
+        "- Check a CORSIA test or dev instance you started; "
+        "an address that could lead to this CORSIA install is refused\n\n"
         "After opening, call browser_snapshot to see the page content."
     )
     parameters = {
