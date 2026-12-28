@@ -51,7 +51,7 @@ export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
  * An ask can end while its document is closed (withdrawn, or answered on another device). Its kept read is read again
  * when the asking agent's plan or the document changes, so the document never opens under a bar that then goes away.
  * Counted from the last change that touched this document, and longer than the 150 ms a bar on screen counts
- * (`ReviewBar`), so that bar reads first. Each document has its own wait: a change to another never puts it off.
+ * (`ReviewBar`), so that bar normally reads first. Each document has its own wait: a change to another never puts it off.
  */
 const REREAD_AFTER_MS = 400;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
