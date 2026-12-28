@@ -1390,7 +1390,7 @@ async def test_codex_durable_capture_and_exact_rollout_resume(tmp_path, monkeypa
         lambda _thread: RegisteredRollout(provider_id, rollout, "high", receipt),
     )
     source = await codex.capture_warm_source(
-        "thread-1", _boundary(), target=_target("codex"), binary="codex"
+        "thread-1", _boundary(), target=_target("codex")
     )
     assert source is not None
     assert receipt is not None and source.vendor_account_receipt == receipt
@@ -1473,7 +1473,7 @@ async def test_codex_warm_capture_yields_during_rollout_discovery(
     timer = threading.Timer(0.5, release.set)
     timer.start()
     capture = asyncio.create_task(codex.capture_warm_source(
-        "thread-1", _boundary(), target=_target("codex"), binary="codex",
+        "thread-1", _boundary(), target=_target("codex"),
     ))
     try:
         while not started.is_set():

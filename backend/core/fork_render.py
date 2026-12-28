@@ -39,12 +39,10 @@ async def capture_warm_fork_source(
     *,
     target,
     binary: str | None,
-    reasoning_effort: str | None,
     live: Any | None = None,
     prefix_bytes: int | None = None,
 ):
     """Capture one warm prefix through the selected fork harness adapter."""
-    del reasoning_effort
     if target is None:
         return None
     harness = target.harness
@@ -73,7 +71,7 @@ async def capture_warm_fork_source(
         if isinstance(prefix_bytes, str):
             return warm_capture_refused(thread_id, harness, prefix_bytes)
     return await capture_warm_source(
-        thread_id, boundary, target=target, binary=binary, prefix_bytes=prefix_bytes,
+        thread_id, boundary, target=target, prefix_bytes=prefix_bytes,
     )
 
 

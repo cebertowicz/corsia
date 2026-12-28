@@ -88,7 +88,6 @@ async def test_switch_capture_names_its_reason(harness, binary, reason) -> None:
             "thread-s", object(),
             target=SimpleNamespace(harness=harness),
             binary=binary,
-            reasoning_effort=None,
         )
 
     assert source is None
@@ -126,7 +125,7 @@ async def test_switch_capture_renders_durable_boundary_off_loop_and_preserves_re
 
         monkeypatch.setattr(cc_boundary, "capture_registered_boundary_warm_source", capture_claude)
         source = await fork_render.capture_warm_fork_source(
-            "thread-off-loop", boundary, target=target, binary="/bin/claude", reasoning_effort=None,
+            "thread-off-loop", boundary, target=target, binary="/bin/claude",
         )
     else:
         import core.fork_codex as codex
@@ -142,7 +141,7 @@ async def test_switch_capture_renders_durable_boundary_off_loop_and_preserves_re
         monkeypatch.setattr(codex, "warm_tool_boundary_prefix_bytes", prefix)
         monkeypatch.setattr(codex, "capture_warm_source", capture_codex)
         source = await fork_render.capture_warm_fork_source(
-            "thread-off-loop", boundary, target=target, binary="/bin/codex", reasoning_effort=None,
+            "thread-off-loop", boundary, target=target, binary="/bin/codex",
         )
 
     assert source is expected_source
@@ -154,7 +153,7 @@ async def test_switch_capture_renders_durable_boundary_off_loop_and_preserves_re
         assert observed["prefix_args"] == ("thread-off-loop", durable_boundary)
         assert observed["capture_args"] == (
             "thread-off-loop", boundary,
-            {"target": target, "binary": "/bin/codex", "prefix_bytes": 123},
+            {"target": target, "prefix_bytes": 123},
         )
 
 
@@ -197,7 +196,7 @@ async def test_codex_capture_names_one_reason(
     with _info_lines() as lines:
         source = await fork.capture_warm_source(
             "thread-x", HistoryBoundary(boundary_thread, 1, 9, "row-9"),
-            target=SimpleNamespace(harness=harness), binary="/bin/codex",
+            target=SimpleNamespace(harness=harness),
         )
 
     assert source is None
