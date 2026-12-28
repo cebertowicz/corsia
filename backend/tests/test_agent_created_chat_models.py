@@ -10,6 +10,7 @@ import json
 import pytest
 
 import infra.local_only as local_only
+from prompts.cloud_off import local_only_text
 from tests.test_artifact_tools_project_fence import _write, two_projects, workspace  # noqa: F401
 from tests.test_document_calls_project_fence import _call, _corsia_agent, _rows
 from tools.projects import CreateProjectTool
@@ -30,7 +31,7 @@ _LIMITS = pytest.mark.parametrize("caller, limit", [
 def root(two_projects, monkeypatch):  # noqa: F811
     monkeypatch.setattr(local_only, "_is_cloud", lambda selector, **_kwargs: selector == CLOUD)
     monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: (LOCAL,))
-    monkeypatch.setattr("llm.delegation_model.eligible_delegation_model", lambda selector: (selector, None))
+    monkeypatch.setattr("llm.delegation_model.eligible_delegation_model", lambda selector, **_kwargs: (selector, None))
     _corsia_agent()
     return two_projects
 
@@ -178,6 +179,40 @@ async def test_a_project_whose_lead_has_no_allowed_account_is_refused_and_leaves
         result = json.loads(await _call("beta-lead", "POST", "/api/projects", body={"name": "Garden"}))
         assert result["status"] == 400
     assert _made(root) == before
+
+
+# --- what a refused agent is told ----------------------------------------------------------------
+
+
+_GENERAL = "API request failed; check the route schema, target and current state"
+
+
+@pytest.mark.parametrize("path, body, spawn", [
+    ("/api/threads", {"title": "Started here", "model": CLOUD}, True),
+    ("/api/projects", {"name": "Garden"}, True),
+    ("/api/delegation/threads", {"title": "Started here", "model": CLOUD}, True),
+    ("/api/delegation/threads/beta-agent/set-model", {"model": CLOUD}, False),
+])
+async def test_an_agent_refused_a_model_is_told_which_limit_and_which_models_are_ready(
+    root, monkeypatch, path, body, spawn,
+):
+    ready = (LOCAL, "omlx@local/qw\u00e9n 100%\nline two")
+    monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ready)
+    _write("UPDATE threads SET local_only=1, model=? WHERE id='corsia-agent'", CLOUD)
+    _write("UPDATE threads SET local_only=1, model=? WHERE id='beta-agent'", LOCAL)
+
+    result = json.loads(await _call("corsia-agent", "POST", path, body=body))
+
+    assert result == {"status": 409, "error": _GENERAL, "remedy": local_only_text(
+        CLOUD, list(ready), cause="thread_local_only", spawn=spawn)}
+
+
+async def test_an_agent_refused_for_another_reason_still_gets_only_the_general_line(root):
+    assert await _start_project("corsia-agent", "route")
+
+    result = json.loads(await _call("corsia-agent", "POST", "/api/projects", body={"name": "Garden"}))
+
+    assert result == {"status": 409, "error": _GENERAL}
 
 
 async def test_a_persons_project_still_starts_on_the_corsia_agents_model(root, monkeypatch):
