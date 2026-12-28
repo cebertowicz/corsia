@@ -7,7 +7,7 @@ Declarations are transcribed from package metadata where available; unspecified 
 
 ## Package counts
 
-- Python: 255
+- Python: 254
 - Rust: 580
 - bundled tool: 5
 - npm: 228
@@ -31,7 +31,7 @@ Each identifier in a compound expression is counted; totals can exceed package c
 - LGPL-2.1-only: 1
 - LGPL-2.1-or-later: 2
 - LGPL-3.0: 1
-- MIT: 817
+- MIT: 816
 - MIT-0: 3
 - MIT-CMU: 1
 - MPL-2.0: 11
@@ -38745,16 +38745,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### primp 2.0.1 (Python)
-
-- Declared licence: MIT
-- Declaration source: Resources/python314t/backend-packages/primp-2.0.1.dist-info/METADATA
-- licence text not bundled; see declaration source above.
-
 ### primp 2.0.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/omlx-packages/primp-2.0.2.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/primp-2.0.2.dist-info/METADATA; Resources/python314t/backend-packages/primp-2.0.2.dist-info/METADATA
 - licence text not bundled; see declaration source above.
 
 ### priority 2.0.0 (Python)
