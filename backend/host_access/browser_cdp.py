@@ -362,13 +362,15 @@ async def _visible(cdp: browser_cdp_frames.Session, node: int) -> bool:
     """Whether a node has a box with room in it. One this check found itself must still be in the page, or the check fails.
 
     Chrome says "no box" both of a hidden node and of one that has left. One known only from an earlier check may have left.
-    A node that had left before Chrome handed it back still answers by its nodeId, but something it left with has parent 0.
+    A node that had left before Chrome handed it back still answers by its nodeId, but Chrome then names a parent 0. That isn't
+    always above the node itself (a shadow root's host), so any parent 0 fails the check, an unrelated element's included.
     """
     rect = await border_rect(cdp, strict=node in cdp.found, backendNodeId=node)
     if rect is None and node in cdp.found:
         if 0 in cdp.parents.values():
             raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
-        await cdp.call("DOM.describeNode", nodeId=protocol_int(cdp.found[node]), depth=0)  # Fails for a node that has left.
+        # Fails for a node that has left, and for one whose frame shows another document (DOM.describeNode answers for that one).
+        await cdp.call("DOM.resolveNode", nodeId=protocol_int(cdp.found[node]))
     return rect is not None and rect["width"] > 0 and rect["height"] > 0
 
 

@@ -38,12 +38,15 @@ class FramedPage:
     child frames [(session, frame element backendNodeId, element shown)]. Node ids restart in every document. As in Chrome,
     a node's nodeId is not its backendNodeId (here it is NODE_ID more), and stops naming it once the node leaves the page.
     ``no_box`` holds the (session, backendNodeId) that render no box, and ``gone`` those that left after they were found.
+    ``reloaded`` holds those in a same-site frame that has loaded another document since: their nodeId can still be
+    described, but not resolved.
     ``late`` holds those that left between the search and its results: their nodeId still answers, and Chrome names parent 0
     for the topmost node that left with them, the field itself or, here for a field in a shadow root, only its host.
     """
 
-    def __init__(self, documents, *, no_box=(), gone=(), late=(), late_host=()):
-        self.documents, self.no_box, self.gone = documents, {*no_box, *gone, *late, *late_host}, set(gone)
+    def __init__(self, documents, *, no_box=(), gone=(), reloaded=(), late=(), late_host=()):
+        self.documents, self.no_box = documents, {*no_box, *gone, *reloaded, *late, *late_host}
+        self.gone, self.reloaded = set(gone), set(reloaded)
         self.late = [(session, node + NODE_ID) for session, node in late] + [(session, 1) for session, _ in late_host]
         self.session_id, self.parents, self.attached, self.found = None, {}, [], {}
         self.boxes_read = set()
@@ -81,10 +84,14 @@ class FramedPage:
                 if session == session_id:
                     (self.parents if session is None else self.session_parents(session))[node_id] = 0
             return {"nodeIds": [node + NODE_ID for node in doc.get("passwords", {})]}
-        if method == "DOM.describeNode":
+        if method in {"DOM.describeNode", "DOM.resolveNode"}:
             node = params["nodeId"] - NODE_ID
             if params["nodeId"] == 0 or (session_id, node) in self.gone & self.boxes_read:
                 raise CdpCallError(browser_cdp_frames.PAGE_CHECK_FAILED, "Could not find node with given id")
+            if method == "DOM.resolveNode":
+                if (session_id, node) in self.reloaded:
+                    raise CdpCallError(browser_cdp_frames.PAGE_CHECK_FAILED, "Node with given id does not belong to the document")
+                return {"object": {"type": "object", "subtype": "node"}}
             return {"node": {"nodeName": "INPUT", "nodeId": params["nodeId"], "backendNodeId": node,
                              "attributes": ["type", "password"]}}
         if method == "DOM.getBoxModel":
@@ -154,6 +161,14 @@ async def test_a_node_that_leaves_the_page_during_the_check_fails_it(monkeypatch
     """It has no box because it isn't in the page, which isn't the same as hidden."""
     with pytest.raises(BrowserSessionError, match="couldn't be checked"):
         await _probe(monkeypatch, IN_FRAME, gone=[left])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", [(None, 5), ("outer", 6)], ids=["field", "field in a frame"])
+async def test_a_field_whose_same_site_frame_loads_another_document_during_the_check_fails_it(monkeypatch, left):
+    """The frame has no session of its own, and Chrome goes on describing the field of the document it showed before."""
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await _probe(monkeypatch, IN_FRAME, reloaded=[left])
 
 
 @pytest.mark.asyncio
