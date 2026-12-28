@@ -112,7 +112,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `PATH` | — | Provides executable search paths. | `backend/cli_github.py`, `backend/tools/mcp_local_transport.py`, `backend/tools/shell_sandbox.py` |
 | `PYTHONPATH` | — | Provides Python import paths; helper processes keep it after the backend directory. | `backend/infra/agent_pool_worker.py` |
 | `SHELL` | — | Selects the user's shell. | `backend/cli_location.py` |
-| `SSL_CERT_DIR` | — | Selects a folder of certificate authorities to trust in place of the default folder, which is `/etc/ssl/certs` on a Mac. Some connections, such as those to Google and Microsoft, then trust only this folder, unless `SSL_CERT_FILE` is set too. | `backend/infra/https_context.py` |
+| `SSL_CERT_DIR` | — | Selects a folder of certificate authorities to trust in place of the default folder, which is `/etc/ssl/certs` on a Mac. Some connections, such as those to Microsoft, then trust only this folder, unless `SSL_CERT_FILE` is set too. | `backend/infra/https_context.py` |
 | `SSL_CERT_FILE` | — | Selects a file of certificate authorities to trust in place of the default list. | `backend/infra/https_context.py` |
 | `TIKTOKEN_CACHE_DIR` | — | Selects the tokenization cache directory. | `backend/core/token_estimation.py` |
 | `TZ` | — | Provides the timezone for provider usage limits. | `backend/subagents/provider_usage_limits.py` |
