@@ -64,7 +64,10 @@ def archived(reason, **fields):
 
 
 def demote(db, text="Keeps the books"):
-    """As a demotion leaves an agent: off the roster and inactive, with its responsibility text unless since cleared."""
+    """As a demotion leaves an agent: off the roster and inactive, with its responsibility text unless since cleared.
+
+    The roster writer stores a responsibility given to a thread left disabled as the same row.
+    """
     db.execute(
         "UPDATE threads SET agent_enabled=0, agent_responsibility=?, agent_status='inactive' WHERE id=?", (text, HELPER),
     )

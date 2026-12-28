@@ -6,10 +6,13 @@ from typing import Any
 
 
 def never_standing_sql(alias: str = "") -> str:
-    """The one test, on a row of ``threads``, for a thread never made a standing agent.
+    """The one test, on a row of ``threads``, for a thread never made a standing agent
+    and never given a responsibility on the roster.
 
     A demotion does not undo it: the row keeps its responsibility text, or an
-    inactive roster state once that text is cleared.
+    inactive roster state once that text is cleared. A thread given a
+    responsibility while left disabled is stored exactly as a demoted agent is,
+    so it fails this test too: no stored field tells the two apart.
     """
     row = f"{alias}." if alias else ""
     return (
