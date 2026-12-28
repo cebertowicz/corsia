@@ -40,15 +40,16 @@ Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, 
 
 On Linux the sandbox has no network namespace, so the same is true there.
 
-**Certificate authorities.** On a Mac, CORSIA checks some servers' certificates against Mozilla's list of authorities, which ships with CORSIA, plus any you add to `/etc/ssl/certs`. Among them are mail and calendar hosts other than Google and Microsoft, its update check, the skill library, and the Git servers it fetches from itself (`backend/infra/https_context.py`). It doesn't read your keychain or `/etc/ssl/cert.pem` for these. Git is the exception: if you chose a certificate list or the keychain in Git's own settings, that still applies. On Linux, CORSIA uses the list your distribution maintains.
+**Certificate authorities.** On a Mac, CORSIA checks some servers' certificates against Mozilla's list of authorities, which ships with CORSIA, plus any you add to `/etc/ssl/certs`. Among them are mail and calendar hosts other than Google and Microsoft, its update check, the skill library, and the Git servers it fetches from itself (`backend/infra/https_context.py`). It doesn't read your keychain or `/etc/ssl/cert.pem` for these. Git is the exception: if you chose a certificate list or the keychain in Git's own settings, that still applies. On Linux, the same connections use the list your distribution maintains.
 
-To add an authority of your own on a Mac, such as the one that signs your company's mail server, save its certificate in PEM format in `/etc/ssl/certs`, with a name ending in `.pem`. Then run this in Terminal; until you do, CORSIA doesn't find the certificate:
+To add an authority of your own on a Mac, such as the one that signs your company's mail server, you need an administrator account and the authority's certificate in PEM format, in a file whose name ends in `.pem`. Run both commands in Terminal, with your file in place of `~/Downloads/company-ca.pem`. The first copies the certificate into the folder; until you run the second, CORSIA doesn't find it:
 
 ```bash
+sudo /usr/bin/install -m 644 ~/Downloads/company-ca.pem /etc/ssl/certs/
 sudo /usr/bin/openssl certhash /etc/ssl/certs
 ```
 
-Not every connection reads that folder. Those to Google and Microsoft accounts don't, and neither does CORSIA's check of an API provider you add. When the desktop app downloads an update of itself, macOS checks the certificate instead. If your network uses its own authority, that authority must also be trusted in your Mac's keychain, or the update can't download.
+Some connections use neither that folder nor a Linux distribution's list. Those to Google and Microsoft accounts, and CORSIA's check of an API provider you add, trust only the list that ships with CORSIA, unless you [name another](../reference/configuration.md) in `SSL_CERT_FILE` or `SSL_CERT_DIR`. When the desktop app downloads an update of itself, macOS checks the certificate instead. If your network uses its own authority, that authority must also be trusted in your Mac's keychain, or the update can't download.
 
 CORSIA itself can hold one connection open to a measurement relay, only if one was set up through its API. Measurements for one agent come in over that connection, and it opens no port (`backend/infra/relay_client.py`). See [Data and privacy](data-and-privacy.md) for what it sends.
 
