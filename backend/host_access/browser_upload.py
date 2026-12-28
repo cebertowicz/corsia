@@ -223,15 +223,7 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
             await _refused(thread_id, "page_changed", PAGE_CHANGED)
         if field is None:
             await _refused(thread_id, "not_top_document", NOT_TOP_DOCUMENT)
-        try:
-            async with asyncio.timeout_at(attach_by):
-                await cdp.call("DOM.setFileInputFiles", files=list(files), objectId=field)
-        except TimeoutError:
-            raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
-        except PageCrashed:
-            raise BrowserSessionError(browser_cdp_frames.CRASHED_MEANWHILE) from None
-        except BrowserSessionError:  # the checked document went away with its field
-            await _refused(thread_id, "page_changed", PAGE_CHANGED)
+        await _attach_to(cdp, field, files, attach_by, thread_id)
         try:
             now = _landing(await cdp.call("Page.getFrameTree"))
         except _UNREADABLE:
@@ -239,6 +231,18 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
     if now.loader and now.loader == checked.loader:
         return json.dumps({"url": checked.url})
     return json.dumps({"url": checked.url, "now": now.url})
+
+
+async def _attach_to(cdp: CdpClient, field: str, files: Sequence[str], attach_by: float, thread_id: str) -> None:
+    try:
+        async with asyncio.timeout_at(attach_by):
+            await cdp.call("DOM.setFileInputFiles", files=list(files), objectId=field)
+    except TimeoutError:
+        raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
+    except PageCrashed:
+        raise BrowserSessionError(browser_cdp_frames.CRASHED_MEANWHILE) from None
+    except BrowserSessionError:  # the checked document went away with its field
+        await _refused(thread_id, "page_changed", PAGE_CHANGED)
 
 
 async def _refused(thread_id: str, reason: str, reply: str) -> NoReturn:
