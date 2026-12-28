@@ -171,7 +171,7 @@ async def _admitted(request):
 
 def _exchange(process, request, stop):
     boundary = fork_cc_io._ToolBoundary(process, SimpleNamespace(observe=lambda _record: None), stop)
-    return fork_cc_io._exchange(process, request, stop, None, boundary, bytearray(), bytearray(), 0.0)
+    return fork_cc_io._exchange(process, request, stop, None, boundary, bytearray(), 0.0)
 
 
 async def _settle() -> None:

@@ -301,14 +301,14 @@ def initialize_project(
     repo_path_str: str | None = None,
     accent_color: str | None = None,
     user_id: str,
-    conductor_model: str | None,
+    conductor_model: str | None, actor_thread_id: str | None = None,
 ) -> dict:
     """Create a project row, workspace scaffold, repo link, and doc roots.
 
     ``user_id`` is the account the project's conductor thread belongs to; a
     project is created with its conductor, so there is no caller without one.
     ``conductor_model`` is that thread's selector; each caller states it
-    (``infra.conductor.ensure_project_conductor``).
+    (``infra.conductor.ensure_project_conductor``, with ``actor_thread_id``).
     """
     transition = (
         repo_policy_transition(active_process_count=_active_owned_process_count)
@@ -323,7 +323,7 @@ def initialize_project(
             repo_path_str=repo_path_str,
             accent_color=accent_color,
             user_id=user_id,
-            conductor_model=conductor_model,
+            conductor_model=conductor_model, actor_thread_id=actor_thread_id,
         )
 
 
@@ -347,7 +347,7 @@ def _initialize_project(
     repo_path_str: str | None,
     accent_color: str | None,
     user_id: str,
-    conductor_model: str | None,
+    conductor_model: str | None, actor_thread_id: str | None = None,
 ) -> dict:
     """Perform project creation inside any required policy transition."""
     if db.in_transaction:
@@ -407,7 +407,7 @@ def _initialize_project(
                 register_prepared_repo_policy(policy, db=db)
             _write_doc_roots(db, project_id, doc_roots)
             from infra.conductor import ensure_project_conductor
-            ensure_project_conductor(project_id, user_id, model=conductor_model, db=db)
+            ensure_project_conductor(project_id, user_id, model=conductor_model, actor_thread_id=actor_thread_id, db=db)
             enforce_scaffold_ownership(config.WORKSPACE, project_id, db=db)
             if linked_identity is not None:
                 require_source_entry(linked_identity)

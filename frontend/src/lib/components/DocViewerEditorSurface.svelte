@@ -5,6 +5,7 @@
 	import type { SuggestionHistoryEntry } from '$lib/cm/suggestionHistory';
 	import type { CommentRange, ScrollOrigin } from '$lib/cm/comment-marks';
 	import type { CommentSelection } from '$lib/stores/commentSelection';
+	import { parseStored, storedText } from '$lib/cm/stored-text';
 	import type { PresenceRange } from '$lib/cm/presence-marks';
 	import type { PreviewFrameSource } from '$lib/stores/livePreviewFeed';
 	import type { OpenImageRequest } from '$lib/cm/markdown-image';
@@ -146,7 +147,8 @@
 	const rereads = $derived(!!liveText);
 	let refused = $state<string[]>([]);
 	$effect(() => {
-		const recipients = currentRecipients(draft?.header, headerLayout(value.split('\n')).text);
+		// The server reads the header with plain line breaks, as the editor draws it; `value` is the file's own text.
+		const recipients = currentRecipients(draft?.header, headerLayout(parseStored(value).text.split('\n')).text);
 		refused = draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [];
 	});
 	const loudLines = $derived(email ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
@@ -225,7 +227,7 @@
 <div class="doc-main" class:email-mode={email} class:touch-reading={touchReading} bind:this={column}>
 	{#if docState === 'ready' && draft && artifactId}
 		{#key artifactId}
-			<EmailSendBar {artifactId} draftId={draft.id} text={() => editor?.editorView()?.state.doc.toString() ?? value} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={() => readEmailDraftState(artifactId!)} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
+			<EmailSendBar {artifactId} draftId={draft.id} text={() => { const view = editor?.editorView(); return view ? storedText(view.state) : value; }} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={() => readEmailDraftState(artifactId!)} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
 		{/key}
 	{/if}
 	{#if docState === 'loading' || docState === 'error'}

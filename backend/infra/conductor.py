@@ -149,6 +149,7 @@ def ensure_project_conductor(
     user_id: str,
     *,
     model: str | None,
+    actor_thread_id: str | None = None,
     db=None,
 ) -> str | None:
     """Create and designate a project's conductor when it lacks one.
@@ -161,7 +162,8 @@ def ensure_project_conductor(
     state to skip. ``model`` is the created thread's selector. Every caller
     states it: a thread created with ``None`` holds its first input until the
     user chooses a model, so only a caller with no one waiting on it passes
-    ``None``.
+    ``None``. ``actor_thread_id`` is the agent creating the project, if one is:
+    its limits on models pass to the created thread.
     """
     if project_id == WORKSPACE_SCOPE:
         raise ValueError("workspace scope has a CORSIA agent, not a project conductor")
@@ -184,6 +186,7 @@ def ensure_project_conductor(
                 title=conductor_title(row["name"]),
                 model=model,
                 project_id=row["id"],
+                actor_thread_id=actor_thread_id,
                 db=conn,
             )
             if not set_project_conductor(project_id, thread["id"], db=conn):

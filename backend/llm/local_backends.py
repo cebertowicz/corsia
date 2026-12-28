@@ -107,6 +107,7 @@ class OmlxBackend(LocalModelBackend):
         from llm.providers.omlx import (
             OmlxLoadedStateError,
             OmlxModelNotLoadedError,
+            OmlxNoAnswerError,
             check_server,
             require_loaded_model,
         )
@@ -128,6 +129,9 @@ class OmlxBackend(LocalModelBackend):
         except OmlxModelNotLoadedError:
             name = server.get("instance_name", server_id)
             return False, f"Model not loaded on '{name}'. Load it on the server and try again."
+        except OmlxNoAnswerError:
+            name = server.get("instance_name", server_id)
+            return False, f"oMLX server '{name}' is not reachable"
         except OmlxLoadedStateError as error:
             return False, str(error)
         return True, ""

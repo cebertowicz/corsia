@@ -15,6 +15,17 @@ PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
 MP4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 16
 MOV = b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  " + b"\x00" * 16
 WEBM = b"\x1a\x45\xdf\xa3" + b"\x00" * 32
+# MP4-family labels that phones, cameras, Apple's apps and streaming tools write, beyond the ones an agent reads as video.
+PLAYED_LABELS = (
+    "iso7 iso8 iso9 isoa isob isoc isod avc3 hvc1 hev1 av01 dby1 mmp4 mp71 cmf2 cmfc "
+    "3gp4 3gp5 3gp6 3gp7 3gp8 3gp9 3g2a 3g2b 3g2c "
+    "M4V_ M4VH M4VP F4V_ f4v_ CAEP caqv LCAG MFSM MSNV NDSC XAVC XFVC niko pana senv"
+).split()
+
+
+def _labelled(label: bytes) -> bytes:
+    """The start of an MP4-family file carrying this label."""
+    return b"\x00\x00\x00\x18ftyp" + label + b"\x00\x00\x02\x00isommp42" + b"\x00" * 16
 
 
 def _picture(kind: str) -> bytes:
@@ -79,6 +90,14 @@ def serve(request, main_db, monkeypatch, tmp_path):
         ("drawing.png", DRAWING),
         ("notes.txt", b"plain words"),
         ("data.zip", b"PK\x03\x04rest"),
+        # A PDF starts with its header; one further in is text about a PDF, or a file with something in front of it.
+        ("exported.pdf", b"\xef\xbb\xbf\r\n" + PDF),
+        ("page.html", b"<!-- %PDF-1.4 -->" + PAGE),
+        ("notes.md", b"A PDF starts with %PDF-1.4 in its first line."),
+        # The same container as MP4, holding sound, a camera's raw picture or a label nobody registered.
+        ("song.m4a", _labelled(b"M4A ")),
+        ("raw.cr3", _labelled(b"crx ")),
+        ("unknown.mp4", _labelled(b"zzzz")),
         ("empty.png", b""),
     ],
 )
@@ -125,10 +144,6 @@ def test_a_picture_or_video_is_shown_in_place_under_the_type_of_its_bytes(serve,
     [
         ("report.pdf", PDF),
         ("report.html", PDF),
-        # A PDF may carry a few bytes before its header; viewers accept it within the first 1024.
-        ("exported.pdf", b"\xef\xbb\xbf\r\n" + PDF),
-        # A page that carries the header is handed to the PDF viewer, never shown as a page.
-        ("page.html", b"<!-- %PDF-1.4 -->" + PAGE),
     ],
 )
 def test_a_pdf_is_shown_in_place_without_the_policy_that_stops_it_drawing(serve, name, content):
@@ -138,6 +153,29 @@ def test_a_pdf_is_shown_in_place_without_the_policy_that_stops_it_drawing(serve,
     assert "content-disposition" not in answer.headers
     assert answer.headers["x-content-type-options"] == "nosniff"
     assert "content-security-policy" not in answer.headers
+
+
+@pytest.mark.parametrize("label", PLAYED_LABELS)
+def test_a_video_is_shown_in_place_under_each_label_a_browser_plays(serve, label):
+    answer = serve("clip.bin", _labelled(label.replace("_", " ").encode()))
+
+    assert answer.headers["content-type"] == "video/mp4"
+    assert "content-disposition" not in answer.headers
+    assert answer.headers["x-content-type-options"] == "nosniff"
+    assert answer.headers["content-security-policy"].endswith("sandbox; media-src 'self'")
+
+
+@pytest.mark.parametrize("label", [b"heic", b"mif1", b"avif", b"avis"])
+def test_a_picture_in_the_same_container_is_never_sent_as_a_video(serve, label):
+    assert not serve("photo.mp4", _labelled(label)).headers["content-type"].startswith("video/")
+
+
+def test_a_label_only_a_browser_plays_changes_neither_the_upload_limit_nor_what_agents_read():
+    from pathlib import Path
+
+    from core.media_reads import detect_media
+
+    assert detect_media(_labelled(b"M4V "), Path("clip.mp4")) is None
 
 
 def test_a_picture_that_mentions_a_pdf_header_is_still_a_picture(serve):

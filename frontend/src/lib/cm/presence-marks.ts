@@ -1,6 +1,7 @@
-import { Facet, StateEffect, StateField } from '@codemirror/state';
+import { Facet, StateEffect, StateField, type EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { DocActivityKind, DocSpan } from '$lib/docPresence';
+import { spanToShown } from './stored-text';
 
 /** The name label fades this long after the agent's last visible change. */
 export const LABEL_FADE_MS = 2_000;
@@ -19,6 +20,18 @@ export interface PresenceRange {
 }
 
 export const setPresenceRanges = StateEffect.define<PresenceRange[]>();
+
+/**
+ * Other agents' carets as the editor draws them: their places are the document's own, and the editor shows every line
+ * break as one character, so a range is read against the text on screen before it is painted.
+ */
+export function presenceRangesOnShown(state: EditorState, ranges: readonly PresenceRange[]): PresenceRange[] {
+	return ranges.map((range) => ({
+		...range,
+		span: { ...spanToShown(state, range.span) },
+		highlightSpan: range.highlightSpan ? { ...spanToShown(state, range.highlightSpan) } : null,
+	}));
+}
 
 /** Threads whose caret and arrival highlight a typed reveal draws instead. */
 export const revealingThreads = Facet.define<ReadonlySet<string>, ReadonlySet<string>>({
