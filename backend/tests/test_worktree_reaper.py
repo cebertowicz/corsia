@@ -576,17 +576,15 @@ def test_local_commits_after_the_pr_head_are_kept(repo):
     assert _reasons(report) == {"mine": "ahead_of_pr"} and mine.is_dir()
 
 
-def test_merged_pr_worktree_is_removed_at_merge_despite_scratch_and_tool_caches(
-    repo, monkeypatch,
-):
+def test_merged_pr_worktree_is_removed_at_merge_despite_ignored_files(repo, monkeypatch):
     # The owner merges seconds after its last edit, leaving tool caches and a
-    # PR-body draft behind: none of that keeps an idle owner's worktree.
+    # seeded database behind: Git ignores both, so neither keeps the worktree.
     (repo / ".git" / "info" / "exclude").write_text("*.db\n")
     mine = _add(repo, f"{UUID}-feature", "feature")
     (mine / ".mypy_cache").mkdir()
+    (mine / ".mypy_cache" / ".gitignore").write_text("*\n")  # mypy writes this itself
     (mine / ".mypy_cache" / "x.json").write_text("x")
     (mine / "seeded.db").write_text("local\n")
-    (mine / ".pr-body.md").write_text("draft\n")
     monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
     sha = _git(mine, "rev-parse", "HEAD")
 
@@ -595,6 +593,28 @@ def test_merged_pr_worktree_is_removed_at_merge_despite_scratch_and_tool_caches(
     )
 
     assert report.removed == 1 and report.skips == [] and not mine.exists()
+    assert worktree_reaper_store.pr_terminal_heads() == {}
+
+
+@pytest.mark.parametrize("left", ["notes.md", "new/deep/draft.py"])
+def test_merged_worktree_keeps_a_file_never_added_to_git_for_seven_days(repo, monkeypatch, left):
+    # The merge doesn't hold the file, so removing the worktree would lose it.
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    mine = _add(repo, "mine", "feature")
+    (mine / left).parent.mkdir(parents=True, exist_ok=True)
+    (mine / left).write_text("hand written\n")
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    sha = _git(mine, "rev-parse", "HEAD")
+
+    report = worktree_reaper_pr.reap_merged_pr(
+        _merged(repo, "feature", sha), policies=[_policy(repo)],
+    )
+    assert _reasons(report) == {"mine": "untracked"} and (mine / left).is_file()
+
+    _age_all(repo, mine, 6 * DAY)
+    assert _reasons(_run(repo)) == {"mine": "untracked"} and (mine / left).is_file()
+    _age_all(repo, mine, 8 * DAY)
+    assert _run(repo).removed == 1 and not mine.exists()
     assert worktree_reaper_store.pr_terminal_heads() == {}
 
 

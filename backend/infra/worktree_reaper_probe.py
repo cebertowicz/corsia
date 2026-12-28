@@ -288,18 +288,18 @@ def _inside_generated_tree(directories: list[str], generated: frozenset[str]) ->
 
 
 def status_skip_reason(
-    worktree: Path, git_env: dict[str, str], *, tracked_only: bool = False,
+    worktree: Path, git_env: dict[str, str], *, merged: bool = False,
     generated: frozenset[str] = frozenset(),
 ) -> str | None:
     """Return ``submodule``, ``dirty``, ``untracked`` or ``ignored_data``, or None when clean.
 
-    ``tracked_only`` reports only uncommitted edits to tracked files: a merged
-    worktree's untracked and ignored files are scratch, not unshipped work.
+    ``merged`` leaves ignored files out: in a merged worktree they are scratch.
+    A file never added to Git still counts, since the merge doesn't hold it.
     ``generated`` is the repository's ``generated_trees``.
     """
-    files = ["--untracked-files=no"] if tracked_only else [
-        "--untracked-files=all", "--ignored=matching",
-    ]
+    files = ["--untracked-files=all"]
+    if not merged:
+        files.append("--ignored=matching")
     index = git(worktree, ["ls-files", "--stage", "-z"], git_env=git_env)
     if index.returncode != 0:
         raise ReaperGitError(f"index failed: {git_detail(index)}")
