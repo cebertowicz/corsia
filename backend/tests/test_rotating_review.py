@@ -639,6 +639,22 @@ def test_every_skip_has_its_own_logged_reason(setup, monkeypatch) -> None:
     assert fact
 
 
+def test_a_standing_agent_that_began_as_a_subagent_is_reviewed(setup) -> None:
+    """It keeps its spawner when it joins the roster; only a temporary worker is skipped (#5366)."""
+    from core.placement_review import review_block
+
+    _, db = setup
+    fact = _add(db, "facts", _lesson("a fact"))
+    _seed_thread(db, "parent")
+    db.execute("UPDATE threads SET spawned_by='parent', agent_enabled=0 WHERE id='thread-1'")
+    _open(db)
+    assert review_block("cp-1", "thread-1", 20_000, db=db) is None
+
+    db.execute("UPDATE threads SET agent_enabled=1 WHERE id='thread-1'")
+
+    assert [item["entry_id"] for item in _offered(review_block("cp-1", "thread-1", 20_000, db=db))] == [fact]
+
+
 @pytest.mark.asyncio
 async def test_a_window_that_is_not_known_skips_the_review_and_says_so(
     setup, monkeypatch
