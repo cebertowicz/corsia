@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
-from core.stop_causes import clear_user_stop, terminal_cause
+from core.stop_causes import clear_stop, terminal_cause
 from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
@@ -176,7 +176,7 @@ def _end_turn_process_state(turn_id: str, outcome: str) -> None:
 
     turn_ended(turn_id, {"completed": "turn_ended", "cancelled": "stopped"}.get(outcome, "failed"))
     end_memory_fit(turn_id)
-    clear_user_stop(turn_id)
+    clear_stop(turn_id)
 
 
 def finish_turn(

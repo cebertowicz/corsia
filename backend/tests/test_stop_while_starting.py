@@ -1,0 +1,192 @@
+"""A Stop that lands while a chat is still starting, before its first message reaches the provider.
+
+The message has one ending that every reader agrees on: a plan limit puts it back in the queue, a
+person's Stop cancels it, and whoever sent it is told which. The sends, the start, the Stop and the
+settlement are real; the provider process is a stand-in and each start is held at one point.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from cc_runtime_fixtures import fake_claude  # noqa: F401 - shared process fixture
+from test_feed_account_check_off_event_loop import (  # noqa: F401 - shared check fixture
+    HANG_GUARD,
+    _until,
+    check,
+)
+from test_stop_during_first_check_by_sender import (  # noqa: F401 - shared send fixtures
+    NOT_DELIVERED,
+    _send_as_agent,
+    first_check,
+)
+
+POINTS = ["prepare", "fenced", "start", "bind", "fit"]
+# A Stop gives the runtime a bounded time to end the Turn, then saves the end itself.
+FIRST = ["stop saves first", "start goes on first"]
+
+
+def _account_used(percent: int) -> None:
+    """Save the account's usage, as the app does before a plan limit stops its Turns and when it lifts."""
+    from connections import claude_usage
+    from vendor_account_fixtures import default_id, receipt_of
+
+    reset = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    claude_usage.apply_usage_response(
+        {"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": percent, "resets_at": reset}}},
+        receipt=receipt_of("claude-code", default_id("claude-code")),
+    )
+
+
+def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the first Claude Code start that reaches ``point`` until the second event is set."""
+    from infra import thread_execution
+    from subagents import cc_accept, cc_feed, cc_stream
+
+    owner, name = {
+        "prepare": (thread_execution, "_prepare_batch"),
+        "fenced": (thread_execution, "_dispatch_prepared"),
+        "start": (cc_stream.CCStreamSession, "start"),
+        "bind": (cc_accept, "_admit_turn"),
+        "fit": (cc_feed, "_maintain_initial_boundary"),
+    }[point]
+    real, entered, release = getattr(owner, name), asyncio.Event(), asyncio.Event()
+
+    async def held(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, held)
+    return entered, release
+
+
+async def _person_stop(turn_id: str):
+    from ws.stop_control import do_stop
+
+    return await do_stop({"id": "steve"}, "main-1", None, None, turn_id, owns_thread_fn=AsyncMock(return_value=True))
+
+
+async def _limit_stop(turn_id: str):
+    from ws.stop_control import stop_turn_for_cause
+
+    return await stop_turn_for_cause("main-1", turn_id)
+
+
+def _hello(db):
+    return db.execute(
+        "SELECT delivery_state,seq,target_model FROM messages "
+        "WHERE thread_id='main-1' AND content LIKE '%hello%'").fetchone()
+
+
+def _turn_ended(db, turn_id: str) -> bool:
+    return db.execute("SELECT status FROM active_turns WHERE id=?", (turn_id,)).fetchone()[0] != "running"
+
+
+@pytest.fixture
+def starting(main_db, first_check, monkeypatch):  # noqa: F811
+    """Start a send, hold it at a point, stop its Turn, and let the start go on before or after the Stop saves."""
+    async def run(
+        point: str, *stops, first: str = FIRST[0], before_stop=lambda: None, before_release=lambda: True,
+    ) -> str:
+        from core import stop_causes
+        from infra import app_loop
+        from subagents import live_registry
+
+        monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())  # the app sets this at startup
+        first_check.held = False
+        first_check.release.set()
+        entered, release = _hold(monkeypatch, point)
+        call = _send_as_agent(main_db)
+        await asyncio.wait_for(entered.wait(), HANG_GUARD)
+        turn_id = main_db.execute("SELECT id FROM active_turns WHERE thread_id='main-1'").fetchone()["id"]
+        before_stop()
+        if first == FIRST[0]:
+            monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
+        asked = []
+        for stop in stops:  # each is asked before the one ahead of it has finished
+            asked.append(asyncio.create_task(stop(turn_id)))
+            await _until(lambda: stop_causes.being_stopped(turn_id) or _turn_ended(main_db, turn_id))
+        if first == FIRST[0]:
+            await _until(lambda: _turn_ended(main_db, turn_id) and before_release())
+        release.set()
+        await asyncio.wait({call, *asked}, timeout=HANG_GUARD)
+        assert call.done() and not call.cancelled()
+        return call.result()
+
+    return run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", FIRST)
+@pytest.mark.parametrize("point", POINTS)
+async def test_a_plan_limit_returns_the_message_to_the_queue_and_it_runs_once_the_limit_lifts(
+    main_db, starting, point, first,
+):
+    answer = await starting(point, _limit_stop, first=first, before_stop=lambda: _account_used(100))
+
+    assert not answer.startswith("Error"), answer
+    assert _hello(main_db)["delivery_state"] == "queued"
+    _account_used(10)
+    await _until(lambda: _hello(main_db)["delivery_state"] == "delivered")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stops", [(_person_stop,), (_limit_stop, _person_stop), (_person_stop, _limit_stop)])
+@pytest.mark.parametrize("first", FIRST)
+@pytest.mark.parametrize("point", POINTS)
+async def test_a_persons_stop_cancels_the_message_and_says_so(main_db, starting, point, first, stops):
+    answer = await starting(point, *stops, first=first)
+
+    assert answer.startswith(NOT_DELIVERED), answer
+    assert _hello(main_db)["delivery_state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", POINTS[1:])  # before the write is fenced, the message itself holds the switch back
+async def test_a_message_returned_after_a_model_switch_took_effect_runs_on_the_new_model(main_db, starting, point):
+    """A switch waiting for the Turn takes effect once the Stop ends it, before the start gives its message back."""
+    from infra.input_admission import accept_thread_input
+    from infra.model_switches import request_switch
+
+    accept_thread_input("main-1", role="system", content="note", intent="queue_after_turn", message_id="note",
+                        metadata={"type": "context_event", "event_type": "note", "event_disposition": "passive"},
+                        db=main_db)
+
+    def limit_with_a_switch_waiting():
+        _account_used(100)
+        request_switch("main-1", "claude-code/sonnet", operation_id="switch-1", requested_at="t2", db=main_db)
+
+    def switched():
+        thread = main_db.execute("SELECT model,switch_status FROM threads WHERE id='main-1'").fetchone()
+        return tuple(thread) == ("claude-code/sonnet", None)
+
+    answer = await starting(point, _limit_stop, before_stop=limit_with_a_switch_waiting, before_release=switched)
+
+    assert not answer.startswith("Error"), answer
+    returned = main_db.execute(
+        "SELECT delivery_state,seq,target_model FROM messages WHERE thread_id='main-1' "
+        "AND (id='note' OR content LIKE '%hello%')")
+    assert [tuple(row) for row in returned] == [("queued", None, "claude-code/sonnet")] * 2
+    _account_used(10)
+    await _until(lambda: _hello(main_db)["delivery_state"] == "delivered")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", POINTS)
+async def test_a_start_that_looks_just_after_the_stop_saved_still_returns_the_message(
+    main_db, starting, monkeypatch, point,
+):
+    """The Turn's end is saved a moment before the Stop's mark is cleared; here the start looks in between."""
+    from infra import thread_driver
+
+    monkeypatch.setattr(thread_driver, "clear_stop", lambda _turn_id: None)
+    answer = await starting(point, _limit_stop, before_stop=lambda: _account_used(100))
+
+    assert not answer.startswith("Error"), answer
+    assert _hello(main_db)["delivery_state"] == "queued"

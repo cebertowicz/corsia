@@ -13,16 +13,17 @@ from infra.app_loop import shutting_down
 from infra.db_async import run_in_db
 from infra.failed_wake_surface import drive_failed_wake_owners
 from infra.input_render import PreparedBatch
-from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, lift_batch_fence, settle_batch_write
+from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, settle_batch_write
 from infra.plan_dispatch_events import report_terminal_unknown
 from infra.queries import message_transcript_seq
 from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batch, broadcast_newest_error
 from infra.send_types import InboxQueuedInput, InputReceipt, SendResult, StoppedBeforeWrite
-from infra.shutdown_claims import shutdown_cancelled, stopped_before_write
+from infra.shutdown_claims import keeps_unwritten_input
 from infra.thread_input_types import ClaimedBatch, batch_option
 from infra.time import utc_now_iso
 from infra.turn_effort import turn_effort as _turn_effort
 from infra.turn_admission_driver import drive_turn_admission
+from infra.write_fence_undo import lift_batch_fence
 
 
 async def _prepare_batch(batch: ClaimedBatch, *, thread_row: dict, target) -> PreparedBatch:
@@ -129,9 +130,11 @@ async def _dispatch_prepared(
         if evidence.accepted or evidence.ambiguous or evidence.proved_no_write:
             return
         evidence.mark_proved_no_write()
-        if shutdown_cancelled(outcome, error):
-            await run_in_db(lift_batch_fence, batch, attempt_id=attempt_id)
-            return
+        if outcome == "cancelled":
+            keep = keeps_unwritten_input(batch.turn_id)
+            evidence.requeued = await run_in_db(lift_batch_fence, batch, attempt_id=attempt_id, keep=keep)
+            if evidence.requeued:
+                return
         detail = error
         if outcome == "completed" and detail is None:
             detail = "Native Turn completed without provider-write acceptance"
@@ -200,11 +203,9 @@ async def execute_claimed_batch(
             after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
     except BaseException as error:
-        if not (evidence.turn_owned or isinstance(error, GeneratorExit)):  # discarded: startup recovery ends it
-            from infra.failed_child_admission import settle_failed_batch
+        from infra.failed_child_admission import end_failed_start
 
-            await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
-        if stopped_before_write(error, evidence):
+        if await end_failed_start(batch, error, evidence):
             raise StoppedBeforeWrite from error
         raise
     finally:

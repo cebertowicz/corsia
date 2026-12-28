@@ -1,0 +1,140 @@
+"""A Stop that lands while CORSIA's own runtime is still starting a Turn.
+
+The harness starts are covered in ``test_stop_while_starting.py``; here the runtime is bound inside this
+process, so a start that outlives its Turn could also take the place of the Turn that followed it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from test_feed_account_check_off_event_loop import HANG_GUARD, _until
+from test_native_predispatch_ownership import _capture_frames, _render_matching_prefix
+
+CHAT = "warm-thread"
+
+
+@pytest.fixture
+async def native(isolated_db, monkeypatch, tmp_path):
+    """A chat on a native model whose provider answers at once, or waits to be stopped while ``hold`` is set."""
+    from core import native_turn_runtime
+    from infra import app_loop, thread_execution
+    from infra.database import get_db
+    from infra.input_render import PreparedBatch
+    from infra.send_service import send_thread_input
+    from llm.resolution import resolve_execution_target
+
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())  # the app sets this at startup
+    db = get_db()
+    db.execute("INSERT INTO threads (id,user_id,model,created_at,updated_at) "
+               "VALUES (?,'user-1','anthropic/claude-3-5-sonnet','t0','t0')", (CHAT,))
+    db.commit()
+    thread = dict(db.execute("SELECT * FROM threads WHERE id=?", (CHAT,)).fetchone())
+    target = resolve_execution_target(thread["model"])
+    context = await _render_matching_prefix(monkeypatch, tmp_path, target)
+    _capture_frames(monkeypatch, target)
+    chat = SimpleNamespace(db=db, hold=False, running=asyncio.Event())
+
+    async def prepare(batch, **_kwargs):
+        return PreparedBatch(thread, target, "native", False, "hello", None, [], None, context, None, {}, batch=batch)
+
+    async def provider(**kwargs):
+        if not kwargs["cancel_event"].is_set():
+            await kwargs["on_provider_response"]()
+            if not chat.hold:
+                await kwargs["on_step"]("turn_complete", {})
+                return
+            chat.running.set()
+            await kwargs["cancel_event"].wait()
+        await kwargs["on_step"]("turn_cancelled", {})
+
+    monkeypatch.setattr(thread_execution, "persist_prepared_installed_context", lambda *_a: None)
+    monkeypatch.setattr(thread_execution, "record_dispatch_manifest", lambda *_a: None)
+    monkeypatch.setattr(thread_execution, "_prepare_batch", prepare)
+    monkeypatch.setattr(native_turn_runtime, "run_turn_with_steps", provider)
+
+    chat.send = lambda key: asyncio.create_task(send_thread_input(
+        CHAT, thread, "hello", input_id=key, native_mode="ws", ws=object(), user={"id": "user-1"}))
+    chat.state = lambda key: db.execute("SELECT delivery_state FROM messages WHERE id=?", (key,)).fetchone()[0]
+    chat.open_turn = lambda: db.execute("SELECT id FROM active_turns WHERE status='running'").fetchone()
+    yield chat
+    db.close()
+
+
+def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the first start that reaches ``point`` until the second event is set."""
+    from infra import thread_execution
+    from ws import turn
+
+    owner, name = {"fenced": (thread_execution, "_dispatch_prepared"), "bind": (turn, "bind_preadmitted_turn")}[point]
+    real, entered, release = getattr(owner, name), asyncio.Event(), asyncio.Event()
+
+    async def held(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, held)
+    return entered, release
+
+
+async def _person_stop(turn_id: str):
+    from infra import state
+    from ws.stop_control import do_stop
+
+    return await do_stop({"id": "user-1"}, CHAT, state._active_turns.get(CHAT), state._active_llm_tasks.get(CHAT),
+                         turn_id, owns_thread_fn=AsyncMock(return_value=True))
+
+
+async def _limit_stop(turn_id: str):
+    from ws.stop_control import stop_turn_for_cause
+
+    return await stop_turn_for_cause(CHAT, turn_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop, ends", [(_person_stop, "cancelled"), (_limit_stop, "delivered")])
+@pytest.mark.parametrize("point", ["fenced", "bind"])
+async def test_the_message_ends_as_its_stop_says(native, monkeypatch, point, stop, ends):
+    """No limit is in force here, so a message returned to the queue runs at once."""
+    from infra.send_types import StoppedBeforeWrite
+
+    entered, release = _hold(monkeypatch, point)
+    send = native.send("first")
+    await asyncio.wait_for(entered.wait(), HANG_GUARD)
+    await stop(native.open_turn()["id"])
+    release.set()
+    await asyncio.wait({send}, timeout=HANG_GUARD)
+
+    assert isinstance(send.exception(), StoppedBeforeWrite if ends == "cancelled" else type(None))
+    await _until(lambda: native.state("first") == ends)
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(native, monkeypatch):
+    """The next message is already running when the stopped start wakes; that Turn must stay stoppable."""
+    from infra import state
+
+    entered, release = _hold(monkeypatch, "bind")
+    native.hold = True
+    first = native.send("first")
+    await asyncio.wait_for(entered.wait(), HANG_GUARD)
+    stopped = native.open_turn()["id"]
+    second = native.send("second")
+    await _until(lambda: native.db.execute("SELECT 1 FROM messages WHERE id='second'").fetchone() is not None)
+    await _person_stop(stopped)
+    await asyncio.wait_for(native.running.wait(), HANG_GUARD)
+    running = native.open_turn()["id"]
+    release.set()
+    await asyncio.wait({first}, timeout=HANG_GUARD)
+
+    assert running != stopped
+    assert state._active_turns[CHAT].turn_identity.turn_id == running
+    await _person_stop(running)
+    await asyncio.wait({second}, timeout=HANG_GUARD)
+    assert native.open_turn() is None

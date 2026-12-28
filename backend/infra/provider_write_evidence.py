@@ -12,6 +12,7 @@ class ProviderWriteEvidence:
     ambiguous: bool = False
     proved_no_write: bool = False
     turn_owned: bool = False
+    requeued: bool = False  # the unwritten input is back in the queue, whatever the start raises next
 
     def mark_accepted(self) -> None:
         if self.ambiguous or self.proved_no_write:

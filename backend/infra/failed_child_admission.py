@@ -87,6 +87,7 @@ async def drive_failed_child(result):
 
 
 async def settle_failed_batch(batch, error, *, notify=True):
+    """End the Turn whose start failed; the result says if something else had already ended it."""
     from core.turn_core import settle_turn_terminal, terminal_error_detail
 
     outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
@@ -94,4 +95,20 @@ async def settle_failed_batch(batch, error, *, notify=True):
     hook = None
     if notify and outcome == "error":
         hook = failed_child_hook(detail, message_ids=tuple(item.message_id for item in batch.items))
-    await settle_turn_terminal(batch.turn_id, outcome, detail, admission_failure_hook=hook)
+    return await settle_turn_terminal(batch.turn_id, outcome, detail, admission_failure_hook=hook)
+
+
+async def end_failed_start(batch, error, evidence) -> bool:
+    """End the Turn of a start that raised; whether a Stop had ended it with nothing written."""
+    from core.turn_core import TurnTerminalOwnershipError
+    from infra.shutdown_claims import stopped_before_write
+    from infra.thread_driver_types import TerminalResult
+
+    unwritten = not (evidence.ambiguous or evidence.accepted)
+    ended_first = isinstance(error, TurnTerminalOwnershipError)  # its own runtime found it already ended
+    if not (evidence.turn_owned or isinstance(error, GeneratorExit)):  # discarded: startup recovery ends it
+        result = await settle_failed_batch(batch, error, notify=unwritten)
+        # A start that outlived its stopped Turn can fail on what came after it.
+        ended_first = result is TerminalResult.CONFLICTING_TERMINAL
+    ended_first = ended_first or (evidence.requeued and not isinstance(error, asyncio.CancelledError))
+    return (unwritten and ended_first) or stopped_before_write(error, evidence)
