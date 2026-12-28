@@ -5,18 +5,14 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from core.placement_proposal import is_local_only
-
-if TYPE_CHECKING:
-    from tools.project_fence import Fence
 
 
 class LocalOnly:
     """What must not leave the server in one reply; each chat and file is judged once.
 
-    The projects' folders are read once too, however many files a page names.
+    The projects' folders are read and resolved once too, however many files a page names.
     """
 
     def __init__(self, db: sqlite3.Connection) -> None:
@@ -26,7 +22,7 @@ class LocalOnly:
         self._projects = cloud_off_project_ids(db=db)
         self._threads: dict[str, bool] = {}
         self._files: dict[str, bool] = {}
-        self._folders: tuple[Fence, list[tuple[Path, str]]] | None = None
+        self._folders: tuple[list[Path], list[tuple[Path, str]]] | None = None
 
     def correction(self, agent_id: str, document_path: str | None) -> bool:
         """Whether a correction is protected: by its agent's chat, or by the document it was made on."""
@@ -53,13 +49,15 @@ class LocalOnly:
             from tools.project_fence import fence_for_project
 
             if self._folders is None:
+                # Resolved here, not per file: each read of a fenced folder's forms goes to disk.
                 self._folders = (
-                    fence_for_project(WORKSPACE, self._db, None), project_roots(workspace=WORKSPACE, db=self._db))
-            fence, stored = self._folders
+                    [form for root in fence_for_project(WORKSPACE, self._db, None).roots for form in root.forms],
+                    project_roots(workspace=WORKSPACE, db=self._db))
+            fenced, stored = self._folders
             holding = project_holding(WORKSPACE / path, stored)
             # As written and as it resolves. By realpath: before Python 3.13 the fence's own lookup raises
             # on a link that loops, and one such file would fail the whole list.
             places = (Path(os.path.abspath(WORKSPACE / path)), system_name(Path(os.path.realpath(WORKSPACE / path))))
             self._files[path] = (holding is not None and holding[1] in self._projects) or any(
-                contains(form, place) for root in fence.roots for form in root.forms for place in places)
+                contains(form, place) for form in fenced for place in places)
         return self._files[path]

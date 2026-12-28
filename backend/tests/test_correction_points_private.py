@@ -186,8 +186,16 @@ def test_an_ordinary_chat_outside_local_only_work_is_named(db):
     assert (item["private"], item["agent_name"]) == (False, "agent title")
 
 
-def test_the_projects_are_read_once_however_many_files_a_page_names(db, tmp_path):
-    def project_reads(names: range) -> int:
+def test_the_projects_are_read_and_resolved_once_however_many_files_a_page_names(db, tmp_path, monkeypatch):
+    from tools import project_fence
+
+    resolved: list = []
+    real = project_fence.canonical
+    monkeypatch.setattr(project_fence, "canonical", lambda path: resolved.append(path) or real(path))
+    (tmp_path / "projects" / "sealed").mkdir(parents=True)
+
+    def project_reads(names: range) -> tuple[int, int]:
+        resolved.clear()
         for number in names:
             letter = seed.document(db, "agent", tmp_path / "projects" / "home" / f"letter-{number}.md")
             seed.doc_comment(db, f"d{number}", "agent", letter)
@@ -197,7 +205,9 @@ def test_the_projects_are_read_once_however_many_files_a_page_names(db, tmp_path
             assert len(listed(db, "waiting")["items"]) == names.stop
         finally:
             db.set_trace_callback(None)
-        return sum("FROM projects" in statement and "WHERE" not in statement for statement in statements)
+        return sum("FROM projects" in statement and "WHERE" not in statement for statement in statements), len(resolved)
 
-    # Once for the project fence and once for the stored folders.
-    assert project_reads(range(1)) == project_reads(range(1, 6)) == 2
+    one_file, more_files = project_reads(range(1)), project_reads(range(1, 6))
+    assert one_file == more_files
+    # The projects once for the project fence and once for the stored folders; the sealed folder was resolved.
+    assert one_file[0] == 2 and one_file[1] > 0
