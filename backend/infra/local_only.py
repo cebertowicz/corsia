@@ -132,6 +132,38 @@ def inherited_cause(ids: tuple[str | None, ...], *, project_id: str | None, db: 
     return locality_cause(thread_local_only=bool(row[0]), cloud_off=bool(row[1]))
 
 
+def start_cause(
+    started_by: tuple[str | None, ...], *, project_id: str | None, db: sqlite3.Connection, local_only: bool = False,
+) -> str | None:
+    """Why an agent can't start a cloud model in ``project_id``: a chat's Local only setting or a project's policy."""
+    inherited = inherited_cause(started_by, project_id=project_id, db=db)
+    return locality_cause(thread_local_only=local_only or inherited == "thread_local_only",
+                          cloud_off=inherited is not None or project_cloud_models_off(project_id, db=db))
+
+
+@names_ready_models
+def require_startable_model(
+    model: str, *, project_id: str | None, started_by: tuple[str | None, ...], spawn: bool = True,
+) -> None:
+    """Raise ``LocalityRefused`` when an agent can't start a chat on ``model`` in ``project_id``.
+
+    With ``spawn`` off, the chat is ``started_by`` itself, moving to ``model`` in its own project.
+
+    The agent route's check, with the answer the agent tools give. ``create_fresh_thread`` leaves out the
+    new chat's own project: a person's chat may open on a cloud model there, and its turns are held.
+    """
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        cause = start_cause(started_by, project_id=project_id, db=db)
+        require_local_only_model(
+            model, thread_local_only=cause == "thread_local_only", cloud_off=cause == "project_cloud_off",
+            db=db, spawn=spawn, thread_id=next(filter(None, started_by), None))
+    finally:
+        db.close()
+
+
 def local_only_sources(
     thread_ids: list[str], *, db: sqlite3.Connection,
 ) -> dict[str, tuple[str, str | None]]:

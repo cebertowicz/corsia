@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Awaitable, Callable
 
-from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_file_chooser, browser_login_capture, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
+from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_file_chooser, browser_login_capture, browser_page_metadata, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
 from host_access.browser_cdp_targets import is_settings_page
 from host_access.processes import PROCESS_OWNER
 
-__all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_page_endpoint", "clipboard_undo", "clipboard_paste", "clipboard_selection", "go", "is_open", "key_event", "match_pane", "mouse_event", "open_url", "page_info", "password_probe", "screencast", "session_identity", "watch_file_chooser", "watch_page_metadata"]
+__all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_page_endpoint", "clipboard_undo", "clipboard_paste", "clipboard_selection", "go", "is_open", "key_event", "match_pane", "mouse_event", "open_url", "page_info", "page_target", "password_probe", "screencast", "session_identity", "watch_file_chooser", "watch_page_metadata"]
 
 HISTORY_ACTIONS = frozenset({"back", "forward", "reload"})
 log = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ async def watch_page_metadata(thread_id: str, connection_token: str, report: Cal
         await browser_grant_records.observe_session(PROCESS_OWNER.browser_sessions().site_profile(thread_id), message.get("url"))
         await report(message)
 
-    await browser_cdp.watch_page_metadata(await _page_endpoint(thread_id, connection_token, "This page couldn't be checked"), report_metadata)
+    await browser_page_metadata.watch_page_metadata(await _page_endpoint(thread_id, connection_token, "This page couldn't be checked"), report_metadata)
 
 
 async def watch_file_chooser(thread_id: str, connection_token: str, report: Callable[[dict], None]) -> None:
@@ -127,6 +127,11 @@ async def password_probe(thread_id: str, connection_token: str,
     return await browser_cdp.page_password_probe(endpoint, known)
 
 
+def page_target(thread_id: str, connection_token: str) -> str | None:
+    """The page target this pane shows and sends input to, None until it has found it."""
+    return _page_endpoints.get((thread_id, connection_token))
+
+
 async def text_fields(thread_id: str, connection_token: str, width: float, height: float,
                       reveal: browser_text_fields.Reveal = None) -> tuple[list[dict], tuple[object, object] | None]:
     endpoint = await _page_endpoint(thread_id, connection_token, "This page couldn't be checked")
@@ -148,7 +153,9 @@ async def _page_endpoint(thread_id: str, connection_token: str, error: str) -> s
 
 
 async def before_person_input(thread_id: str, kind: object, event: dict, connection_token: str) -> None:
-    """Hand the login the person is submitting to the offer holder before their input reaches the page."""
+    """Before their input reaches the page: look for a password field as they type, and hand a submitted login to its holder."""
+    if kind == "clipboard_paste" or kind == "input_keyboard" and event.get("eventType") in {"keyDown", "rawKeyDown"}:
+        browser_control.person_typing(thread_id, pasting=kind == "clipboard_paste")
     if not browser_login_capture.is_submit(kind, event):
         return
     try:

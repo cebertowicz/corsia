@@ -23,7 +23,7 @@
 	import { docSaveDrafts } from '$lib/stores/docSaveQueue';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import {
-		threadWorkspaces, emptyWorkspace, getActiveTab, isTabChanged, type ArtifactTab,
+		threadWorkspaces, shownWorkspace, getActiveTab, isTabChanged, type ArtifactTab,
 		setActiveTab, setActiveSurface, setLeafVisible, applyTabLoadSignal, consumeTabLanding, markTabSaved,
 	} from '$lib/stores/artifactWorkspace';
 	import {
@@ -34,13 +34,13 @@
 	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
 	let {
-		threadId, targetThreadId = null, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
+		threadId, strip, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
 	}: ArtifactLeafProps = $props();
 
-	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
+	const workspace = $derived(shownWorkspace($threadWorkspaces, threadId));
 	const activeTab = $derived(getActiveTab(workspace));
 
-	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, targetThreadId ?? threadId);
+	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, threadId);
 
 	// Every tab opens in the document viewer. A file the backend says is an image
 	// is switched to the image viewer for as long as this leaf is mounted; nothing
@@ -48,7 +48,7 @@
 	// is shown by whichever viewer the next load finds it needs.
 	let imageTabs = $state<string[]>([]);
 	const imageKey = (instanceId: string) => `${threadId}\u0000${instanceId}`;
-	const imageTabIds = $derived(new Set(workspace.tabs.filter((t) => imageTabs.includes(imageKey(t.instanceId))).map((t) => t.instanceId)));
+	const imageTabIds = $derived(new Set(imageTabs.map((key) => key.split('\u0000')[1])));
 	const showable = $derived<DocViewerTarget | null>(
 		activeTab?.kind === 'document' && !activeTab.link && threadId && activeTab.status !== 'unavailable' ? viewerTarget(activeTab) : null
 	);
@@ -252,11 +252,11 @@
 		{#if mode === 'expanded'}
 			<div class="canvas-header-strip">
 				<ArtifactTabStrip
-					tabs={workspace.tabs}
+					tabs={strip?.tabs ?? workspace.tabs}
 					activeKey={workspace.activeTabId}
 					{imageTabIds}
-					onSelect={selectTab}
-					onClose={requestCloseTab}
+					onSelect={strip?.onSelect ?? selectTab}
+					onClose={strip?.onClose ?? requestCloseTab}
 					onCollapse={collapsible ? collapse : undefined}
 				/>
 			</div>

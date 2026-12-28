@@ -40,10 +40,15 @@ _SPAWNED_ROOTS = """, spawned_roots AS (
 
 
 def _rejection_periods(grain: Grain | None) -> str:
+    """Count the range's send-backs per period.
+
+    ``CROSS JOIN`` starts the read from the range's own send-backs, which have an index by time. Left to choose,
+    SQLite starts from the plans and looks up the events of every task in them.
+    """
     return f""", rejection_periods AS (
           SELECT {grain.bucket('e.created_at') if grain else 'NULL'} AS period, COUNT(*) AS rejections
-          FROM plan_node_events e JOIN plan_nodes n ON n.id=e.node_id
-          JOIN plans rp ON rp.id=n.plan_id
+          FROM plan_node_events e CROSS JOIN plan_nodes n ON n.id=e.node_id
+          CROSS JOIN plans rp ON rp.id=n.plan_id
           WHERE e.event='review_rejected' AND n.plan_id IN (SELECT id FROM top_plans)
             AND rp.owner_id NOT IN (SELECT id FROM spawned_roots)
             AND {range_filter("e.created_at")} GROUP BY period
@@ -59,6 +64,14 @@ def rejection_ctes(grain: Grain | None = None) -> str:
     return _SPAWNED_ROOTS + _rejection_periods(grain)
 
 
+def _reworked(node: str, *, may_have_failed: bool) -> str:
+    """Whether ``node`` was sent back, released bad or (when it can be) failed, looked up for that node alone."""
+    failed = f" OR EXISTS (SELECT 1 FROM plan_nodes w WHERE w.id={node} AND w.state='failed')" if may_have_failed else ""
+    return (f"(EXISTS (SELECT 1 FROM plan_node_events w WHERE w.node_id={node} AND w.event='review_rejected')"
+            f" OR EXISTS (SELECT 1 FROM plan_node_attempts w WHERE w.node_id={node}"
+            f" AND w.release_reason IN ({RESTART_REASONS_SQL})){failed})")
+
+
 def outcome_ctes(grain: Grain | None = None, *, limited_to_range: bool = True) -> str:
     """Return the canonical accepted-task CTEs for the scope's ``top_plans``.
 
@@ -67,11 +80,13 @@ def outcome_ctes(grain: Grain | None = None, *, limited_to_range: bool = True) -
     kept; with no grain every accepted task is kept and ``period`` is NULL.
 
     ``first_try`` is 1 only when the settled node *and* the node it revises
-    (``follow_up_of``) are outside the reworked set: sent back
+    (``follow_up_of``) were never reworked: sent back
     (``review_rejected``), released bad (``failed``/``requirements_changed``),
     or failed. An accepted revision of a sent-back task is therefore not a
     first try. Each send-back marks the node it rejects, so the immediate
     predecessor already carries the mark at every depth and one hop is enough.
+    Each task is looked up on its own, so the read never scans every node and attempt.
+    A settled node's own state is accepted, so only its predecessor can be failed.
     """
     return f"""
         , settle AS (
@@ -80,21 +95,11 @@ def outcome_ctes(grain: Grain | None = None, *, limited_to_range: bool = True) -
           {f"HAVING {grain.bucket('MIN(created_at)')} IS NOT NULL" if grain and limited_to_range else ""}
         ), corrections AS (
           SELECT node_id FROM plan_node_events WHERE event='correction_created' GROUP BY node_id
-        ), rejected AS (
-          SELECT node_id FROM plan_node_events WHERE event='review_rejected' GROUP BY node_id
-        ), released_bad AS (
-          SELECT node_id FROM plan_node_attempts
-          WHERE release_reason IN ({RESTART_REASONS_SQL}) GROUP BY node_id
-        ), reworked AS (
-          SELECT node_id FROM rejected
-          UNION SELECT node_id FROM released_bad
-          UNION SELECT id FROM plan_nodes WHERE state='failed'
         ){_SPAWNED_ROOTS}, outcome_rows AS (
           SELECT n.id,n.commitment_id,p.owner_id AS root_id,n.difficulty,s.settled_at,
             {grain.bucket('s.settled_at') if grain else 'NULL'} AS period,
-            CASE WHEN n.id IN (SELECT node_id FROM reworked)
-              OR (n.follow_up_of IS NOT NULL AND n.follow_up_of IN (SELECT node_id FROM reworked)
-              ) THEN 0 ELSE 1 END AS first_try
+            CASE WHEN {_reworked("n.id", may_have_failed=False)}
+              OR {_reworked("n.follow_up_of", may_have_failed=True)} THEN 0 ELSE 1 END AS first_try
           FROM plan_nodes n JOIN settle s ON s.node_id=n.id
           LEFT JOIN plans p ON p.id=n.plan_id
           WHERE n.kind='task' AND n.state IN ('accepted','accepted_with_followup')

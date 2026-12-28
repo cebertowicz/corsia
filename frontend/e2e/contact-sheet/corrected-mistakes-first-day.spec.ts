@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, listBody, listItems, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -19,7 +19,7 @@ const TALL: Record<number, number> = { 1440: 3200, 393: 5200 };
 const AMONG = ['ideal', 'sorted', 'loading', 'error', 'empty', 'kinds', 'stale', 'returned'];
 
 async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference', recorded = false) {
-	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, baseURL: test.info().project.use.baseURL, hasTouch: true, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
+	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, isMobile: size.width < 768, hasTouch: size.width < 768, baseURL: test.info().project.use.baseURL, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
 	const page = await context.newPage();
 	return { page, done: () => context.close() };
 }
@@ -61,6 +61,38 @@ async function readBelow(page: Page, last?: Locator) {
 	const before = await drawn(page);
 	expect(before.selected, 'nothing was selected under the section').not.toBe('');
 	return before;
+}
+/** Reads a height on every frame while `press` runs and for a while after, and gives the different ones in order. */
+async function heightsOver(page: Page, selector: string, press: () => Promise<void>) {
+	await page.evaluate((target) => {
+		const el = document.querySelector<HTMLElement>(target)!;
+		const seen = window as unknown as { heights: number[]; looking: boolean };
+		seen.heights = []; seen.looking = true;
+		const look = () => { seen.heights.push(Math.round(el.getBoundingClientRect().height)); if (seen.looking) requestAnimationFrame(look); };
+		requestAnimationFrame(look);
+	}, selector);
+	await press();
+	await page.waitForTimeout(700);
+	return await page.evaluate(() => {
+		const seen = window as unknown as { heights: number[]; looking: boolean };
+		seen.looking = false;
+		return seen.heights.filter((value, index, all) => value !== all[index - 1]);
+	});
+}
+/** Notes where the row whose first link is `opener` is drawn on every frame. The returned function stops and gives the different places in order. */
+async function follow(page: Page, opener: string) {
+	await page.evaluate((name) => {
+		const el = document.querySelector(`[data-opener="${name}"]`)!;
+		const seen = window as unknown as { tops: number[]; looking: boolean };
+		seen.tops = []; seen.looking = true;
+		const look = () => { seen.tops.push(Math.round(el.getBoundingClientRect().top)); if (seen.looking) requestAnimationFrame(look); };
+		requestAnimationFrame(look);
+	}, opener);
+	return () => page.evaluate(() => {
+		const seen = window as unknown as { tops: number[]; looking: boolean };
+		seen.looking = false;
+		return seen.tops.filter((value, index, all) => value !== all[index - 1]);
+	});
 }
 /** How far up and down from its middle a button takes a tap, and how tall it is drawn. */
 const tapArea = (button: Locator) => button.evaluate((el) => {
@@ -166,7 +198,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.unroute(reads, fail);
 		};
 		const top = async (target: Locator) => Math.round((await target.boundingBox())!.y);
-		const link = (page: Page, index: number) => listItems(page, 'sorted').nth(index).locator('button.link');
+		const link = (page: Page, index: number) => madeLink(listItems(page, 'sorted').nth(index));
 		/** A button that took a failed line's place: all of its height takes a tap, and nothing is drawn past the section's edges. */
 		const takesTap = async (page: Page, button: Locator, seen: string[]) => {
 			await button.evaluate((el) => el.scrollIntoView({ block: 'center' }));
@@ -181,7 +213,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		await step('1. A count opens and closes by click, tap and key, and does not move', 'ideal', async (page, seen) => {
 			const count = countButton(page, 'sorted');
 			const at = await top(count);
-			for (const by of ['click', 'tap', 'key'] as const) {
+			for (const by of narrow(page) ? ['click', 'tap', 'key'] as const : ['click', 'key'] as const) {
 				const press = async () => {
 					if (by === 'click') await count.click();
 					else if (by === 'tap') await count.tap();
@@ -461,7 +493,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			const hidden = await page.locator('.app, .app .main').evaluateAll((frames) => Math.max(...frames.map((el) => el.scrollHeight - el.clientHeight)));
 			expect(hidden, "the app's frame has hidden height, so it can be scrolled out of place").toBe(0);
 			seen.push("the app's frame has no hidden height to scroll into");
-			const opener = listItems(page, 'waiting').first().locator('button.link');
+			const opener = madeLink(listItems(page, 'waiting').first());
 			await opener.scrollIntoViewIfNeeded();
 			await page.waitForTimeout(200);
 			const at = await top(opener);
@@ -497,7 +529,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			if (narrow(page)) await leaveDocument(page);
 			await openSidebarLink(page);
 			// The same document kind with no comment to land on.
-			await listItems(page, 'sorted').filter({ hasText: 'on “Quote comparison”' }).locator('button.link').first().click();
+			await madeLink(listItems(page, 'sorted').filter({ hasText: 'on “Quote comparison”' }).first()).click();
 			await expect(scroller(page)).toHaveCount(0);
 			await expect(page.getByText('Three quotes for the autumn order').first()).toBeVisible({ timeout: 20_000 });
 			await page.waitForTimeout(1000);
@@ -506,7 +538,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		});
 		await step('5c. A correction from a Local only chat opens at its message', 'ideal', async (page, seen) => {
 			await openList(page, 'sorted');
-			await listItems(page, 'sorted').filter({ hasText: 'Open it to read it.' }).locator('button.link').click();
+			await madeLink(listItems(page, 'sorted').filter({ hasText: 'Open it to read it.' })).click();
 			await expect(scroller(page)).toHaveCount(0);
 			const landed = page.locator('.chat-message-landed');
 			await expect(landed).toContainText(RESEARCH_CORRECTING, { timeout: 20_000 });
@@ -555,7 +587,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		await step('5d2. A chat whose messages cannot be loaded is not said to have lost the message, and its Retry goes to it', 'ideal', async (page, seen) => {
 			await openList(page, 'waiting');
 			await page.route('**/api/threads/*/messages?**', (route) => route.fulfill({ status: 500, json: FAILURE }));
-			await listItems(page, 'waiting').first().locator('button.link').click();
+			await madeLink(listItems(page, 'waiting').first()).click();
 			const retry = page.getByRole('button', { name: 'Retry loading this chat' });
 			await expect(retry).toBeVisible({ timeout: 20_000 });
 			await page.waitForTimeout(800);
@@ -624,7 +656,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await openList(page, id);
 			await settle(page);
 			const drawn = await listItems(page, id).count();
-			const pressed = listItems(page, id).nth(now === 'gone' ? 2 : drawn - 1).locator('button.link').first();
+			const pressed = madeLink(listItems(page, id).nth(now === 'gone' ? 2 : drawn - 1));
 			pressedKey = (await pressed.getAttribute('data-opener'))!;
 			await pressed.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 			await settle(page);
@@ -684,7 +716,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), set_aside: 0 } });
 				return route.fulfill({ json: url.searchParams.get('list') === 'set_aside' ? { items: [], next_offset: null } : listBody('ideal', seeded, url) });
 			});
-			await listItems(page, 'set_aside').first().locator('button.link').click();
+			await madeLink(listItems(page, 'set_aside').first()).click();
 			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
 			await expect(countButton(page, 'set_aside')).toHaveCount(0);
 			await holdsFocus(page, section(page).locator('#corrected-title'), 'after the list left');
@@ -693,28 +725,16 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('the row left with its line, the other list stayed open, and the heading took the focus');
 		});
 		await step('7. Nothing pops: heights over time as a list opens and closes, a row says why it failed, and the mark leaves', 'ideal', async (page, seen) => {
-			// Reads a height on every frame, and gives the different ones. A busy computer can draw no frame for as long as a move
-			// takes (180 ms), so one jump proves nothing: a move is done up to five times, and one that really pops never shows a height between.
-			const over = async (selector: string, press: () => Promise<void>) => {
-				await page.evaluate((target) => {
-					const el = document.querySelector<HTMLElement>(target)!;
-					const heights: number[] = [];
-					(window as unknown as { heights: number[] }).heights = heights;
-					const look = () => { heights.push(Math.round(el.getBoundingClientRect().height)); if (heights.length < 240) requestAnimationFrame(look); };
-					requestAnimationFrame(look);
-				}, selector);
-				await press();
-				await page.waitForTimeout(700);
-				return await page.evaluate(() => (window as unknown as { heights: number[] }).heights.filter((value, index, all) => value !== all[index - 1]));
-			};
-			const group = '[data-list="sorted"]';
-			const press = () => over(group, () => countButton(page, 'sorted').click());
+			// A busy computer can draw no frame for as long as a move takes (180 ms), so one jump proves nothing: a move is done up
+			// to five times, and one that really pops never shows a height between.
+			const over = (press: () => Promise<void>) => heightsOver(page, '[data-list="sorted"]', press);
+			const press = () => over(() => countButton(page, 'sorted').click());
 			const moves: Record<string, number[][]> = { 'list opening': [], 'list closing': [], 'error line arriving': [] };
 			const shown = (what: string) => moves[what].some((heights) => heights.length > 2);
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
 			for (let turn = 0; turn < 5 && !Object.keys(moves).every(shown); turn++) {
 				moves['list opening'].push(await press());
-				moves['error line arriving'].push(await over(group, () => link(page, 1).click()));
+				moves['error line arriving'].push(await over(() => link(page, 1).click()));
 				await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toBeVisible();
 				moves['list closing'].push(await press());
 			}
@@ -722,19 +742,262 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			for (const [what, turns] of Object.entries(moves)) seen.push(`${what}, heights drawn: ${turns.map((heights) => heights.join(', ')).join(' / again: ')}`);
 			for (const what of Object.keys(moves)) expect(shown(what), `${what} was drawn in one jump every time`).toBe(true);
 		});
+		await step('11a. After coming back, a scroll with no press or wheel stays where it was put', 'ideal', async (page, seen) => {
+			await openList(page, 'waiting');
+			await openList(page, 'sorted');
+			await settle(page);
+			await openAndReturn(page, 'sorted', 2);
+			await holdsFocus(page, link(page, 2), 'back');
+			await settle(page);
+			const change = () => page.evaluate(async () => {
+				document.querySelector('.measurement-page')!.append(document.createComment('a change on the page'));
+				await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+			});
+			const back = await top(link(page, 2));
+			await change();
+			expect(await top(link(page, 2)), 'a change on the page moved the pressed row').toBe(back);
+			// A scroll that comes with no wheel, touch, press or key, as from find in page or a screen reader.
+			await scroller(page).evaluate((box) => { box.scrollTop -= 120; });
+			await settle(page);
+			const put = await top(link(page, 2));
+			expect(put - back, 'the page did not scroll').toBe(120);
+			await change();
+			const after = await top(link(page, 2));
+			seen.push(`the pressed row was at ${back}, the scroll put it at ${put}, and the next change on the page left it at ${after}`);
+			expect(after, 'the scroll was undone').toBe(put);
+		});
+		for (const [part, which, reduced] of [['b', 0, false], ['c', 0, true], ['d', 4, false], ['e', 4, true]] as const) await step(`11${part}. A deleted chat’s row closes as the next one opens, so the list never grows and shrinks back: ${which ? 'the last row shown' : 'the first row'}${reduced ? ', with reduced motion' : ''}`, 'many', async (page, seen) => {
+			await settle(page);
+			const gone = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=6')).items[which];
+			const before = await listItems(page, 'sorted').allInnerTexts();
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: 999 } });
+				const limit = Number(url.searchParams.get('limit'));
+				url.searchParams.set('limit', String(limit + 1));
+				const body = listBody('many', seeded, url);
+				return route.fulfill({ json: { ...body, items: body.items.filter((item) => item.subject_key !== gone.subject_key || item.point !== gone.point).slice(0, limit) } });
+			});
+			const heights = await heightsOver(page, '[data-list="sorted"]', async () => {
+				await link(page, which).click();
+				await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			});
+			await expect(listItems(page, 'sorted')).toHaveCount(before.length);
+			expect((await listItems(page, 'sorted').allInnerTexts()).slice(0, -1), 'the rows left are not the ones there were without the deleted one').toEqual(before.filter((_, index) => index !== which));
+			const ends = [heights[0], heights[heights.length - 1]];
+			seen.push(`${before.length} rows before and after; heights drawn: ${heights.join(', ')}`);
+			expect(Math.max(...heights) - Math.max(...ends), 'the list grew taller than it started and ended').toBeLessThanOrEqual(2);
+			expect(Math.min(...ends) - Math.min(...heights), 'the list shrank below where it started and ended').toBeLessThanOrEqual(2);
+		}, reduced);
+		await step('11f. A correction that arrives above as a deleted chat’s row leaves does not move the rows being read', 'many', async (page, seen) => {
+			// Chromium keeps the reading place by itself; the desktop app's engine does not.
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const twelve = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=12')).items;
+			let served = twelve;
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.length } });
+				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit'));
+				return route.fulfill({ json: { items: served.slice(from, to), next_offset: to < served.length ? to : null } });
+			});
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await settle(page);
+			await listItems(page, 'sorted').nth(3).evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 10; });
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			served = [{ ...twelve[0], subject_key: 'arrived' }, ...twelve.filter((_, index) => index !== 5)];
+			// The row being read, found again by its own name: its place in the list changes.
+			const places = await follow(page, (await link(page, 3).getAttribute('data-opener'))!);
+			await link(page, 5).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await expect(section(page).locator('[data-opener^="sorted:arrived#"]'), 'the new correction is not in the list').toHaveCount(1);
+			const tops = await places();
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
+		});
+		await step('11g. A correction that arrives at the end of an open list does not move the rows being read in the next list, as a deleted chat’s row leaves there', 'many', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const first = (list: string, limit: number) => listBody('many', seeded, new URL(`http://x/corrected-mistakes/list?list=${list}&offset=0&limit=${limit}`)).items;
+			const served: Record<string, ReturnType<typeof first>> = { waiting: [], sorted: first('sorted', 8), set_aside: first('set_aside', 12) };
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.sorted.length, set_aside: served.set_aside.length } });
+				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit')), all = served[url.searchParams.get('list')!];
+				return route.fulfill({ json: { items: all.slice(from, to), next_offset: to < all.length ? to : null } });
+			});
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(8);
+			await openList(page, 'set_aside');
+			await settle(page);
+			await listItems(page, 'set_aside').nth(1).evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 10; });
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			served.sorted = [...served.sorted, { ...served.sorted[0], subject_key: 'arrived' }];
+			served.set_aside = served.set_aside.filter((_, index) => index !== 2);
+			const places = await follow(page, (await madeLink(listItems(page, 'set_aside').nth(1)).getAttribute('data-opener'))!);
+			await madeLink(listItems(page, 'set_aside').nth(2)).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			await expect(listItems(page, 'sorted'), 'the new correction is not in the list above').toHaveCount(9);
+			const tops = await places();
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
+		});
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
 			await settle(page);
-			const gaps = await section(page).evaluate((el) => {
+			const more = section(page).locator('dd').getByRole('button', { name: /^Show all/ });
+			while (await more.count()) await more.first().click();
+			// The names slide open after the press; measured on the way, they are closer together than they end up.
+			await page.waitForTimeout(400);
+			await settle(page);
+			// A finger gets a whole tap area on every link. With a mouse, links on lines one below the other keep to their line.
+			const { finger, small, gaps } = await section(page).evaluate((el) => {
 				const areas = [...el.querySelectorAll<HTMLElement>('button.link')].map((button) => {
 					const box = button.getBoundingClientRect();
-					const wide = Math.max(box.width, 44); const middle = box.top + box.height / 2; const across = box.left + box.width / 2;
-					return { top: middle - 22, bottom: middle + 22, left: across - wide / 2, right: across + wide / 2, name: button.textContent!.trim() };
+					const drawn = getComputedStyle(button, '::after');
+					const wide = parseFloat(drawn.width); const high = Math.max(parseFloat(drawn.height), box.height);
+					const middle = box.top + box.height / 2; const across = box.left + box.width / 2;
+					return { top: middle - high / 2, bottom: middle + high / 2, left: across - wide / 2, right: across + wide / 2, name: button.textContent!.trim() };
 				}).sort((a, b) => a.top - b.top);
-				return areas.flatMap((area, index) => areas.slice(index + 1).filter((next) => next.top < area.bottom - 0.5 && next.left < area.right && next.right > area.left).map((next) => `${area.name} / ${next.name}: ${(area.bottom - next.top).toFixed(1)} px`));
+				return {
+					finger: matchMedia('(pointer: coarse)').matches,
+					small: areas.filter((area) => area.bottom - area.top < 43.5 || area.right - area.left < 43.5).map((area) => `${area.name}: ${(area.bottom - area.top).toFixed(1)} px`),
+					gaps: areas.flatMap((area, index) => areas.slice(index + 1).filter((next) => next.top < area.bottom - 0.5 && next.left < area.right && next.right > area.left).map((next) => `${area.name} / ${next.name}: ${(area.bottom - next.top).toFixed(1)} px`)),
+				};
 			});
-			seen.push(gaps.length ? `overlaps: ${gaps.join('; ')}` : 'no two tap areas overlap, with every list open');
+			expect(finger, 'a phone is pressed with a finger').toBe(narrow(page));
+			seen.push(gaps.length ? `overlaps: ${gaps.join('; ')}` : 'no two tap areas overlap, with every list and every name open');
+			if (finger) expect(small, 'a tap area is smaller than a finger needs').toEqual([]);
+			else seen.push(`with a mouse, ${small.length} links are as tall as their line`);
 			expect(gaps).toEqual([]);
+		});
+		/** Rows made for one step, around the finished work and the file that are really there. */
+		const serveRow = (page: Page, about: object[], file: string | null, outside = false, agent = seeded.writerThreadId) => page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { next_offset: null, items: [{
+			subject_key: 'made', point: 1, points: 1, made_at: '2026-12-15T17:20:00+00:00', agent_id: agent, agent_name: 'Correspondence agent', private: false,
+			source: { kind: 'message', thread_id: agent, message_id: seeded.said[seeded.writerThreadId].id, seq: seeded.said[seeded.writerThreadId].seq },
+			went_wrong: 'I opened with the name on the account.', about, instruction_file: file ? { path: file, name: path.basename(file), private: false, outside_project: outside } : null, outcome: 'fixed',
+		}] } }));
+		const named = (title: string, target: object | null) => ({ task_id: title, title, step_id: null, step_title: null, private: false, plan_target: target });
+		const planRow = (page: Page, node: string | null) => page.locator(`[id="plan-row-${node}"]`);
+		/** Presses a name, checks where it went, then comes back by the buttons a person has. */
+		const goAndReturn = async (page: Page, name: string, arrived: () => Promise<void>, leave: () => Promise<void>, by: 'click' | 'key' = 'click') => {
+			const opener = section(page).locator(`button[data-opener="${await nameLink(page, name).getAttribute('data-opener')}"]`);
+			await opener.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+			await settle(page);
+			const at = await top(opener);
+			if (by === 'click') await opener.click();
+			else { await opener.focus(); await page.keyboard.press('Enter'); }
+			await expect(scroller(page)).toHaveCount(0, { timeout: 20_000 });
+			await arrived();
+			await leave();
+			await openSidebarLink(page);
+			await expect(opener).toBeVisible({ timeout: 20_000 });
+			await page.waitForTimeout(1200);
+			await holdsFocus(page, opener, 'back');
+			expect(Math.abs((await top(opener)) - at), 'the pressed link moved').toBeLessThanOrEqual(1);
+		};
+		const leavePlan = async (page: Page) => { if (narrow(page)) await page.keyboard.press('Escape'); };
+		for (const [id, name, key, what] of [
+			['9a', 'Q3 supplier letter', 'Q3 supplier letter', 'a finished task'],
+			['9b', 'Q3 reminder letter (Draft)', 'Q3 reminder letter/Draft', 'a step of a finished run'],
+			['9c', 'Delivery times research, under “Check the sources”', 'Delivery times research', 'a subagent’s finished task'],
+		] as const) await step(`${id}. The name of ${what} opens it in its plan, and coming back keeps the place`, 'ideal', async (page, seen) => {
+			const target = seeded.tasks[key];
+			await openList(page, 'sorted');
+			await settle(page);
+			await goAndReturn(page, name, async () => {
+				await expect(planRow(page, target.node_id).or(planRow(page, target.step_id)).first()).toBeInViewport({ timeout: 20_000 });
+				await page.waitForTimeout(800);
+				const focused = await page.evaluate(() => document.activeElement?.closest('.tree-row')?.id ?? null);
+				await shot(page, `plan-${id}`);
+				seen.push(`the plan opened with the focus on ${focused === `plan-row-${target.node_id}` ? 'its row' : focused === `plan-row-${target.step_id}` ? 'the step it was done under' : focused}`);
+				expect([`plan-row-${target.node_id}`, `plan-row-${target.step_id}`]).toContain(focused);
+			}, () => leavePlan(page), id === '9b' ? 'key' : 'click');
+			seen.push('back: the pressed name at the same height with the focus');
+		});
+		await step('9d. The name of the instruction file opens the file, and coming back keeps the place', 'ideal', async (page, seen) => {
+			await openList(page, 'sorted');
+			await settle(page);
+			await goAndReturn(page, path.basename(seeded.standard), async () => {
+				await expect(page.getByText('Use the name the person signs with.').first()).toBeVisible({ timeout: 20_000 });
+				await page.waitForTimeout(1000);
+				await shot(page, 'instruction-file');
+			}, async () => { if (narrow(page)) await leaveDocument(page); });
+			seen.push('the file opened beside the chat of the agent that wrote in it; back: the pressed name at the same height with the focus');
+		});
+		await step('9e. A name brought in by "Show all" is there, with the others, on the way back', 'ideal', async (page, seen) => {
+			const letter = seeded.tasks['Q3 supplier letter'];
+			await serveRow(page, Array.from({ length: 9 }, (_, index) => named(`Supplier letter, part ${index + 1}`, letter)), null);
+			await openList(page, 'sorted');
+			await listItems(page, 'sorted').first().getByRole('button', { name: 'Show all 9' }).click();
+			await settle(page);
+			await goAndReturn(page, 'part 8', () => expect(planRow(page, letter.node_id)).toBeInViewport({ timeout: 20_000 }), () => leavePlan(page));
+			await expect(section(page).locator('.name').filter({ hasText: 'part' })).toHaveCount(9);
+			seen.push('all nine names still shown, the eighth with the focus at the same height');
+		});
+		await step('9f. A task that was deleted since the list was read: its plan opens and says so', 'ideal', async (page, seen) => {
+			await serveRow(page, [named('Old letter', { thread_id: seeded.writerThreadId, node_id: 'not-there', step_id: null })], null);
+			await openList(page, 'sorted');
+			await nameLink(page, 'Old letter').click();
+			await expect(page.getByText('That task isn’t in this plan.')).toBeVisible({ timeout: 20_000 });
+			await page.waitForTimeout(800);
+			await shot(page, 'plan-without-it');
+			seen.push('the plan said the task is not in it');
+		});
+		const subagentsFile = async (page: Page, seen: string[], name: string) => {
+			await serveRow(page, [], seeded.standard, false, seeded.subagentThreadId);
+			await openList(page, 'sorted');
+			await settle(page);
+			await goAndReturn(page, path.basename(seeded.standard), async () => {
+				await expect(page.getByText('Use the name the person signs with.').first()).toBeVisible({ timeout: 20_000 });
+				await page.waitForTimeout(1000);
+				await shot(page, name);
+			}, async () => { if (narrow(page)) await leaveDocument(page); });
+			seen.push('the file was on screen beside the parent’s chat; back: the pressed name at the same height with the focus');
+		};
+		await step('9g. The instruction file a subagent wrote in opens beside its parent’s chat, and coming back keeps the place', 'ideal', (page, seen) => subagentsFile(page, seen, 'instruction-file-subagent'));
+		await step('10. A name that cannot be opened says why beside itself, and the list stays', 'ideal', async (page, seen) => {
+			const status = '**/api/delegation/threads/*/status*';
+			for (const [name, file, answer, says] of [
+				['Letter', null, { status: 404, json: { detail: 'gone' } }, 'The chat that task was in was deleted. Its link leaves this list when it next loads.'],
+				['Letter', null, { status: 500, json: FAILURE }, `Couldn’t open it. Try again.Reference: ${FAILURE.reference}`],
+				// The server's own answer for a file that is not there.
+				['not-there.md', path.join(path.dirname(seeded.standard), 'not-there.md'), null, 'That file was moved or deleted. Ask this agent where it is.'],
+			] as const) {
+				await page.unroute('**/corrected-mistakes/list**');
+				await serveRow(page, [named('Letter', seeded.tasks['Q3 supplier letter'])], file);
+				if (await countButton(page, 'sorted').getAttribute('aria-expanded') === 'true') await countButton(page, 'sorted').click();
+				await expect(listItems(page, 'sorted')).toHaveCount(0);
+				await openList(page, 'sorted');
+				await expect(nameLink(page, name)).toBeVisible({ timeout: 20_000 });
+				await settle(page);
+				if (answer) await page.route(status, (route) => route.fulfill(answer));
+				await nameLink(page, name).click();
+				const line = section(page).locator('.name').filter({ hasText: name }).first();
+				await expect(line.getByRole('alert')).toBeVisible({ timeout: 20_000 });
+				await settle(page);
+				expect((await line.innerText()).replace(/\n+/g, '')).toContain(says);
+				await holdsFocus(page, nameLink(page, name), 'after a failed open');
+				await expect(section(page).getByRole('alert')).toHaveCount(1);
+				await shot(page, `name-failed-${answer ? answer.status : path.basename(name, '.md')}`);
+				if (answer) await page.unroute(status);
+				seen.push(`"${says}" under "${name}", the focus on it`);
+			}
+		});
+		await step('10b. A file this agent’s chat may not show is no link, and its line says why', 'ideal', async (page, seen) => {
+			await serveRow(page, [named('Letter', seeded.tasks['Q3 supplier letter'])], seeded.outside, true);
+			await openList(page, 'sorted');
+			const line = section(page).locator('.name').filter({ hasText: path.basename(seeded.outside) });
+			await expect(line).toHaveText(`${seeded.outside}, which this agent’s chat can’t open`);
+			await expect(line.getByRole('button')).toHaveCount(0);
+			await settle(page);
+			await shot(page, 'file-outside');
+			seen.push(`"${await line.innerText()}", with nothing to press`);
 		});
 		await step('6a. A chat that cannot be reached', 'ideal', async (page, seen) => {
 			const says = 'Couldn’t open it. Try again.';
@@ -749,6 +1012,11 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await link(page, 1).click();
 			await expect(scroller(page)).toHaveCount(0);
 			seen.push(`"${says}" on its own row, with the focus; pressed again once reachable, it opened`);
+		});
+		// Last, because the project it adds stays in the sidebar.
+		await step('9h. It opens there too when the subagent is in another project than its parent', 'ideal', async (page, seen) => {
+			await leaveSubagentBehind(page.request, seeded);
+			await subagentsFile(page, seen, 'instruction-file-subagent-elsewhere');
 		});
 		expect(failed, failed.join(' | ')).toEqual([]);
 	});

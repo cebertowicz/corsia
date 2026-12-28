@@ -32,7 +32,7 @@ async def test_only_field_geometry_and_kind_reaches_touch_pane(monkeypatch):
                 return {'searchId': 'search', 'resultCount': int('type=email' in params['query'])}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': [2], 'nodes': [{'attributes': ['value', secret, 'name', 'private-name', 'id', 'private-id', 'placeholder', 'private-placeholder', 'aria-label', 'private-label']}]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'DOM.getBoxModel':
                 return {'model': {'border': [10, 20, 110, 20, 110, 40, 10, 40]}}
@@ -66,7 +66,7 @@ async def test_only_field_geometry_and_kind_reaches_touch_pane(monkeypatch):
     assert reports == [{'type': 'text_fields', 'fields': [{'x': 10, 'y': 20, 'width': 100, 'height': 20, 'kind': 'email'}]}]
     encoded = json.dumps(reports)
     assert all(private not in encoded for private in (secret, 'private-name', 'private-id', 'private-placeholder', 'private-label'))
-    assert set(calls) == {'DOM.getDocument', 'DOM.performSearch', 'DOM.getSearchResults', 'DOM.discardSearchResults', 'Page.getLayoutMetrics',
+    assert set(calls) == {'Inspector.enable', 'DOM.getDocument', 'DOM.performSearch', 'DOM.getSearchResults', 'DOM.discardSearchResults', 'Page.getLayoutMetrics',
                           'DOM.getBoxModel', 'DOM.getNodeForLocation'}
 
 
@@ -247,7 +247,7 @@ async def test_an_editable_field_survives_a_hit_on_its_child(monkeypatch):
                 return {'searchId': 'search', 'resultCount': int('contenteditable' in params['query'])}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': [7]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'DOM.getBoxModel':
                 return {'model': {'border': [10, 20, 110, 20, 110, 40, 10, 40]}}
@@ -264,7 +264,7 @@ async def test_an_editable_field_survives_a_hit_on_its_child(monkeypatch):
     fields, focused = await browser_text_fields.probe_fields('test', 200, 100)
     assert fields == [{'x': 10, 'y': 20, 'width': 100, 'height': 20, 'kind': 'editable'}]
     assert focused is None
-    assert [method for method, _node in calls if method not in {'DOM.performSearch', 'DOM.getSearchResults', 'DOM.discardSearchResults'}] == [
+    assert [method for method, _node in calls if method not in {'Inspector.enable', 'DOM.performSearch', 'DOM.getSearchResults', 'DOM.discardSearchResults'}] == [
         'DOM.getDocument', 'Page.getLayoutMetrics', 'DOM.getBoxModel', 'DOM.getNodeForLocation']
 
 
@@ -294,7 +294,7 @@ async def test_in_view_fields_get_boxes_behind_many_off_screen_fields(monkeypatc
                 return {'searchId': params['query'], 'resultCount': len(results.get(params['query'], []))}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': results[params['searchId']]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'DOM.getBoxModel':
                 node = params['nodeId']
@@ -370,7 +370,7 @@ async def test_a_plain_field_hit_on_another_node_is_still_dropped(monkeypatch):
                 return {'searchId': 'search', 'resultCount': int('type=email' in params['query'])}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': [7]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'DOM.getBoxModel':
                 return {'model': {'border': [10, 20, 110, 20, 110, 40, 10, 40]}}

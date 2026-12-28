@@ -40,10 +40,10 @@ _SEED_OWNER = "seed-owner"
 
 def _init_schema_db(db_path: Path, *, with_account: bool = True) -> None:
     """Create the current schema, with the account a sanctioned caller provisions."""
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
+    new_database(db_path)
     db = sqlite3.connect(db_path)
-    db.executescript(SCHEMA_SQL)
     if with_account:
         db.execute(
             "INSERT INTO users (id, password_hash, created_at, password_changed_at)"

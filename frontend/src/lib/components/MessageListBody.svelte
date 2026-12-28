@@ -5,6 +5,7 @@
 	import type { PlanLimitPauseDescriptor } from './planLimitPause';
 	import type { RunLoad, RunStub } from '$lib/focusRuns';
 	import type { WorkBlockLive } from './workBlockLive';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	let {
 		transcriptEntries,
@@ -35,7 +36,7 @@
 		onToggleToolBlock: (id: string) => void;
 		onToggleReasoning: (id: string) => void;
 		onLoadToolResult?: (messageId: string, toolCallId: string) => void;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		threadId?: string | null;
 		renderedStreaming: boolean;
 		liveRollup?: WorkBlockLive;

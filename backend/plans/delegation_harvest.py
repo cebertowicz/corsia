@@ -343,13 +343,14 @@ def harvest_ready_children(
     drives: list[str],
     changed_plan_ids: list[str],
     worker_thread_id: str | None = None,
+    plan_ids: list[str] | None = None,
 ) -> list[str]:
     """Move freshly terminal child epochs and collect their post-commit effects.
 
-    The periodic recovery sweep omits ``worker_thread_id`` and considers every
-    live attachment. The hot Turn-end path supplies the worker that just ended,
-    so its indexed direct attachment is the only candidate. Both routes use the
-    same readiness and harvest implementation.
+    The periodic recovery sweep names nothing and considers every live attachment.
+    The hot Turn-end path supplies the worker that just ended, so its indexed direct
+    attachment is the only candidate. A resume supplies the plans it brought back
+    (``plan_ids``). Every route uses the same readiness and harvest implementation.
 
     This function only writes and collects. Its caller owns the outer commit,
     then delivers ``changed_plan_ids`` and starts ``drives`` after that commit.
@@ -361,7 +362,7 @@ def harvest_ready_children(
     """
     reader, _ = claim_connection(db, "plan_service")
     ready = []
-    for node in _harvest_candidates(reader, worker_thread_id):
+    for node in _harvest_candidates(reader, worker_thread_id, plan_ids=plan_ids):
         try:
             is_ready = _ready_return(node, reader) is not None
         except Exception:

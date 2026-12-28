@@ -20,6 +20,7 @@ is gone once it is delivered. Nothing here is shown to the person; the agent's b
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from doceditor.feedback_batch_core import utc_now
@@ -57,6 +58,18 @@ def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
     ).rowcount
     health_records.answered(db, rows, actor_id, now)
     return changed
+
+
+def begun(db, node_ids: list[str]) -> set[str]:
+    """The page tasks among ``node_ids`` on which any run of the agent has answered a comment or checked an edit.
+
+    One query for any number of tasks, none included, through the delivered-node index.
+    """
+    return {str(row[0]) for row in db.execute(
+        """SELECT DISTINCT b.delivered_node_id FROM doc_feedback_batches b
+           WHERE b.delivered_node_id IN (SELECT value FROM json_each(?)) AND (b.edit_checked_at IS NOT NULL
+             OR EXISTS(SELECT 1 FROM doc_feedback_batch_items i WHERE i.batch_id=b.id AND i.answered_at IS NOT NULL))""",
+        (json.dumps(node_ids),))}
 
 
 # The agent's main run, whichever of its turns is running.

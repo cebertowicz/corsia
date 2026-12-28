@@ -32,7 +32,7 @@ from typing import AsyncIterator, Callable, Sequence
 
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cdp, browser_page_watch
+from host_access import browser_cdp, browser_cdp_frames, browser_page_watch
 from host_access.browser_saved_fills import same_session
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -157,6 +157,7 @@ async def _page(endpoint: str) -> tuple[str, str] | None:
     try:
         if endpoint:
             async with browser_cdp.CdpClient(endpoint) as cdp:
+                await browser_cdp_frames.hear_crash(cdp)
                 tree = await cdp.call("Page.getFrameTree")
             loader, host = browser_cdp.loader_id(tree), browser_cdp.main_host(tree)
             if loader and host:

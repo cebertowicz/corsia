@@ -14,10 +14,11 @@
  import MeasurementCorrectedPoint from './MeasurementCorrectedPoint.svelte';
  import MeasurementReadFailed, { type Failed } from './MeasurementReadFailed.svelte';
  import Spinner from './ui/Spinner.svelte';
- import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
- import { countLines, keyOf, num, type Counts, type ListId, type Page, type Point } from './correctedPoints';
+ import { FAILED, find, isGone, LEFT, openFound, type Failure, type Gone } from './correctedPointOpen';
+ import { countLines, keyOf, num, type Counts, type ListId, type Opens, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
  import { dropReturn, backToLine, holdPlace, keepFocus, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, retryIn, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
+ import { rowMotion } from './correctedRowMotion';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -70,10 +71,7 @@
  /** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
  let still = false;
  const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
- /** Set while rows or counts leave because of a press: they close up, and otherwise just go. All that leave one list in one
-  * change must do the same: Svelte never removes any of them when some go at once and others take time. */
- let leaving = false;
- const goes = (node: HTMLElement) => leaving ? clipFade(node) : { duration: 0 };
+ const { goes, comes, removing } = rowMotion(() => [...root?.querySelectorAll('li.point') ?? []]);
  /** A list on its way back to its first rows, cut to those in view. */
  let cut = $state<{ id: ListId; rows: number } | null>(null);
 
@@ -246,7 +244,7 @@
   apply();
   rowOf(opener)?.focus({ preventScroll: true });
   // What is above can still change height as it is read again: the row, or the section once the row is gone, keeps its place until the person moves.
-  stopHolding = holdPlace(page, apply, () => { stopHolding = null; });
+  stopHolding = holdPlace(page, box, apply, () => { stopHolding = null; });
  }
  // Drawn from the last read, a return takes its place before the first paint.
  onMount(() => { if (shown) restore(); });
@@ -272,29 +270,23 @@
   // A list can lose a thousand rows here. Those below the window go first, unseen; then those in view close up.
   cut = { id, rows: Math.max(FIRST, await backToLine(scroller(), listOf(id))) };
   await tick();
-  leaving = true;
-  full[id] = false; cut = null;
-  await tick();
-  leaving = false;
+  await removing(() => { full[id] = false; cut = null; });
   countOf(id)?.focus({ preventScroll: true });
  }
  /** Reads the counts and lists again, so a row whose chat or document is gone leaves with its count. */
  async function letGo(id: ListId, item: Point, why: Gone): Promise<boolean> {
-  leaving = true;
-  await load('press');
-  await tick();
-  leaving = false;
+  await removing(() => load('press'));
   if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
   toasts.show(LEFT[why]);
   standIn(id)?.focus({ preventScroll: true });
   return true;
  }
 
- async function openPoint(event: MouseEvent, id: ListId, item: Point) {
+ async function openPoint(event: MouseEvent, id: ListId, item: Point, opens?: Opens) {
   if (opening) return;
   const pressed = event.currentTarget as HTMLElement;
-  const row = `${id}:${keyOf(item)}`;
-  const tell = (outcome: 'succeeded' | 'failed', why?: Failure) => emitProductEvent('measurement', 'corrected_point_opened', { list: id, outcome, why });
+  const row = pressed.dataset.opener!;
+  const tell = (outcome: 'succeeded' | 'failed', why?: Failure) => emitProductEvent('measurement', 'corrected_point_opened', { list: id, opened: opens?.kind ?? 'correction', outcome, why });
   const stay = async (why: Failure, reference?: string) => {
    dropReturn();
    opening = null; failure = { row, why, reference };
@@ -302,17 +294,17 @@
    pressed.focus({ preventScroll: true });
   };
   opening = row; failure = null;
-  const found = await find(item);
+  const found = await find(item, opens);
   const why = found.why;
   // The person closed the list, or left, while this was asking.
   if (!pressed.isConnected) { opening = null; return; }
   if (why) tell('failed', why);
-  if (why && why !== 'unreachable' && await letGo(id, item, why)) { opening = null; return; }
+  if (why && isGone(why) && await letGo(id, item, why)) { opening = null; return; }
   if (why) return stay(why, found.reference);
   const box = scroller();
   keepReturn({ scope: get(measurementScope), opener: row, top: box ? topOf(box, pressed) : 0, sectionTop: box ? topOf(box) : 0, open, full, names });
   try {
-   await openWhereMade(item, found.document);
+   await openFound(item, opens, found.document);
    tell('succeeded');
   } catch (problem) {
    console.warn('[corrected-mistakes] open failed', problem);
@@ -351,7 +343,7 @@
         {#if problem && !rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load this list." show="Show this list" of={line.count} again={!!busy[line.id]} onpress={() => void reveal(line.id, false)} /></div>{/if}
         {#if open[line.id] && page}
          <div transition:unfold>
-         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? { why: FAILED[failure.why], reference: failure.reference } : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
+         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {comes} {goes} bind:all={names[row]} opener={row} {opening} failed={failure && { at: failure.row, why: FAILED[failure.why], reference: failure.reference }} onopen={(event, opens) => void openPoint(event, line.id, item, opens)} />{/each}</ul>
          {#if folds && !rest}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all' && !problem}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
          </div>
         {/if}
@@ -359,7 +351,7 @@
        </div>
       </div>
      {/each}
-     <p class="note">This counts the corrections CORSIA recognized. A point is one thing you said was wrong, so one correction can make several. Each one opens the chat, document or decision you made it in.</p>
+     <p class="note">This counts the corrections CORSIA recognized. A point is one thing you said was wrong, so one correction can make several. The link on each point’s first line opens the chat, document or decision you made it in.</p>
     {/if}
    </div>
   {/if}

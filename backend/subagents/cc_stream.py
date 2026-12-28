@@ -346,8 +346,8 @@ class CCStreamSession:
             try:
                 await asyncio.wait_for(self._drain_reader(), timeout=timeout)
             except asyncio.TimeoutError:
-                log.warning("cc_stream: reader did not drain in %ss; killing", timeout)
-                self._proc.kill()
+                log.warning("cc_stream: reader did not drain in %ss; %s", timeout, "killing" if self._proc.returncode is None else "process already exited")
+                self._kill_if_running()
                 await self._drain_reader()
             if self._reader.cancelled() and self._proc.returncode is None:
                 self._proc.kill()
@@ -362,20 +362,21 @@ class CCStreamSession:
                 log.warning("cc_stream: claude stderr (exit ok): %s", msg)
         return self._proc.returncode
 
-    def _request_terminate(self) -> None:
-        # Destructive ownership is durable even before the spawn await returns.
-        self._closing = True
-        self._context_changed.set()
-        if self._proc is None:
-            return
-        # Destructive ownership closes a not-yet-delivered natural-exit
-        # callback even when the OS has already published the return code.
-        if self._proc.returncode is not None:
+    def _kill_if_running(self) -> None:
+        """Kill the process unless it has already exited, which its reader can outlast."""
+        if self._proc is None or self._proc.returncode is not None:
             return
         try:
             self._proc.kill()
         except ProcessLookupError:
             pass
+
+    def _request_terminate(self) -> None:
+        # Destructive ownership is durable even before the spawn await returns. It closes a
+        # not-yet-delivered natural-exit callback even when the OS has published the return code.
+        self._closing = True
+        self._context_changed.set()
+        self._kill_if_running()
 
     async def terminate(self) -> None:
         """Force-kill and drain so no buffered output can land after return."""

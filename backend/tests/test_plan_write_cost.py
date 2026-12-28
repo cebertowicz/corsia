@@ -32,7 +32,6 @@ from plans import (
 from infra import write_admission
 from infra.database import write_transaction
 from infra.turn_usage_remainder import pending_measurement_counts
-from infra.schema import SCHEMA_SQL
 from llm.api_equivalent import api_equivalent
 from plans.boundary import mutate
 from tests.plan_scene import (  # noqa: F401 - shared plan fixtures
@@ -138,8 +137,10 @@ def _file_backed_connection(path):
 
 
 def _file_backed_plans(path):
+    from tests.schema_template import new_database
+
+    new_database(path)
     setup = _file_backed_connection(path)
-    setup.executescript(SCHEMA_SQL)
     _seed(setup)
     plan_a = service.ensure_plan("thread", "root", db=setup)
     plan_b = service.ensure_plan("thread", "other-root", db=setup)

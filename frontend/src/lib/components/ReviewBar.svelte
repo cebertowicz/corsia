@@ -5,6 +5,7 @@
 	import { on } from '$lib/ws';
 	import PersonStepReviewBar from './PersonStepReviewBar.svelte';
 	import ReviewBarShell from './ReviewBarShell.svelte';
+	import { forgetReviewRead } from '$lib/keptReviewRead';
 	import { createReviewBarState, DRAFT_OPEN, REVIEW_ANSWERED, REVIEW_REPLIES, type ReviewBarState } from '$lib/reviewBarState.svelte';
 	import { answerSubmissionFailed, answerSubmitted } from '$lib/stores/cardAnswers';
 	import { ACTIVITY_EMAIL_REVIEW, type ActivityEmailReview } from '$lib/activityEmailReview';
@@ -13,8 +14,10 @@
 	 * The in-view review bar (DCOL-FR12.4): when an agent has asked for a review of this artifact, the
 	 * answer is one click from the reading. `draftOpen` is the comment composer's unsaved text.
 	 */
-	let { artifactId, bar = createReviewBarState(), draftOpen = false, suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), onAnswered, pendingSuggestions = 0, onAcceptAll }: {
+	let { artifactId, bar = createReviewBarState(), draftOpen = false, reading = true, suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), onAnswered, pendingSuggestions = 0, onAcceptAll }: {
 		artifactId: string | null; bar?: ReviewBarState; draftOpen?: boolean; suppressed?: boolean; emailReview?: boolean;
+		/** The document itself is on screen. A bar that comes before it takes its room at once, so the document is drawn in its place. */
+		reading?: boolean;
 		/** Answered from the card docked to the document canvas's bottom edge. The caller docks only on a phone or a short touch screen; without it the ask keeps its row in the header (also an image's). */
 		docked?: boolean;
 		/** Open suggestions the bar's own accept applies before it approves; with `onAcceptAll`, the approve button says so. */
@@ -27,11 +30,11 @@
 	} = $props();
 
 	const emailActions = getContext<ActivityEmailReview | undefined>(ACTIVITY_EMAIL_REVIEW);
-	const activityAnswered = getContext<(() => void) | undefined>(REVIEW_ANSWERED);
-	const activityReplies = getContext<(() => string) | undefined>(REVIEW_REPLIES);
-	function answered() { onAnswered?.(); activityAnswered?.(); }
+	const activityAnswered = getContext<((artifactId: string | null) => void) | undefined>(REVIEW_ANSWERED);
+	const activityReplies = getContext<((artifactId: string | null) => string) | undefined>(REVIEW_REPLIES);
+	const grows = $derived(reading && !bar.kept);
+	function answered() { if (artifactId) forgetReviewRead(artifactId); onAnswered?.(); activityAnswered?.(artifactId); }
 
-	const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
 	let noteInput = $state<HTMLTextAreaElement>();
 	let requestButton = $state<HTMLButtonElement>();
 	/** The two answers: Approve, and Send back, which asks for another review (named for what it does with the document, so it is never read as the suggestion Reject). */
@@ -43,8 +46,7 @@
 
 	const read = $derived(bar.read);
 	const asker = $derived(read?.asker?.name ?? 'An agent');
-	const ask = $derived([read?.ask_reason ?? '', activityReplies?.() ?? ''].filter(Boolean).join(' · '));
-	const holdIds = $derived(read?.hold_ids ?? []);
+	const ask = $derived([read?.ask_reason ?? '', activityReplies?.(artifactId) ?? ''].filter(Boolean).join(' · '));
 	const others = $derived(read?.other_askers ?? []);
 	const round = $derived(read?.round_feedback_count ?? 0);
 	const pending = $derived(`${round} comment${round === 1 ? '' : 's'}`);
@@ -79,6 +81,10 @@
 	$effect(() => {
 		if (bar.setTarget(artifactId)) void bar.load();
 	});
+	/** The review ask is drawn: a document whose ask can't be read, or that has none, shows no bar. */
+	const drawn = $derived(!personStep && !personReceipt && !commentTaskAlone && bar.visible);
+	// Said only where its status line can be read; until then the page keeps it.
+	$effect(() => { if (drawn && view === 'ask' && !busy && !suppressed) bar.sayFailure(); });
 	$effect(() => {
 		void artifactId;
 		personReceipt = null;
@@ -121,21 +127,23 @@
 		return true;
 	}
 	/** The answer closes the user's feedback batch on the server; the viewer's pending-batch state re-reads it. */
-	async function settle(verdict: 'approved' | 'changes_requested') {
-		const targetId = artifactId;
-		if (!targetId) return;
-		const targetHoldIds = [...holdIds];
+	async function settle(verdict: 'approved' | 'changes_requested', pressed = bar.pressed()) {
+		if (!pressed) return;
+		/** The asks the send names: one pressed on may have ended since, and its card must not say it was answered. */
+		let named: string[] = [];
 		const outcome = await bar.answer(
 			verdict,
-			() => answerSubmitted(targetHoldIds, { state: verdict, feedback: bar.read?.round_feedback_counts }),
-			(sent) => answerSubmitted(targetHoldIds, { state: sent.verdict, feedback: sent.feedback_counts }),
+			(ask) => { named = ask.holdIds; answerSubmitted(named, { state: verdict, feedback: pressed.feedback }); },
+			(sent) => answerSubmitted(named, { state: sent.verdict, feedback: sent.feedback_counts }),
+			pressed,
 		);
+		const shown = bar.artifactId === pressed.artifactId;
 		if (outcome === 'sent') {
-			if (bar.artifactId === targetId) answered();
+			if (shown) answered();
 			return;
 		}
-		if (outcome === 'failed') answerSubmissionFailed(targetHoldIds);
-		if (outcome === 'ignored') return;
+		if (outcome === 'failed') answerSubmissionFailed(named);
+		if (outcome === 'ignored' || !shown) return;
 		// A failed send that came back without a receipt leaves focus on the control that sent it.
 		await tick();
 		if (bar.phase === 'noting') noteInput?.focus();
@@ -147,13 +155,16 @@
 	const approveDescription = $derived(acceptFirst ? `Accepts the ${pendingSuggestions} suggestion${pendingSuggestions === 1 ? '' : 's'}, then approves` : approveSends);
 	async function approve() {
 		if (round > 0 && blocked()) return;
+		// The bar may show another document by the time the accept answers: the approval stays with the ask it was pressed on.
+		const pressed = bar.pressed();
 		// The count belongs to the receipt this approve produces, so every approve starts it at zero.
 		acceptedCount = 0;
-		if (acceptFirst) {
-			bar.accepting = true; bar.failure = '';
-			try { acceptedCount = (await onAcceptAll?.()) ?? 0; } catch { bar.failure = ACCEPT_FAILED; return; } finally { bar.accepting = false; }
+		if (pressed && acceptFirst && onAcceptAll) {
+			const accepted = await bar.acceptBefore(pressed, onAcceptAll);
+			if (accepted === null) return;
+			if (bar.artifactId === pressed.artifactId) acceptedCount = accepted;
 		}
-		void settle('approved');
+		void settle('approved', pressed);
 	}
 	export async function requestChanges() {
 		if (blocked()) return;
@@ -178,10 +189,10 @@
 </script>
 
 {#if personStep || personReceipt}
-	<PersonStepReviewBar {personStep} bind:receipt={personReceipt} {suppressed} {docked} bind:capsuleClearance onAnswered={answered} onConflict={() => void bar.load()} />
-{:else if !commentTaskAlone && bar.visible}
+	<PersonStepReviewBar {personStep} bind:receipt={personReceipt} {suppressed} {docked} {grows} bind:capsuleClearance onAnswered={answered} onConflict={() => void bar.load()} />
+{:else if drawn}
 	<ReviewBarShell
-		{view} who={{ name: asker, id: read?.asker?.id ?? asker }} plus={others.length} {ask} full={ask} lineLabel={label}
+		{view} {grows} who={{ name: asker, id: read?.asker?.id ?? asker }} plus={others.length} {ask} full={ask} lineLabel={label}
 		others={read?.other_asks ?? []} askLabel="Review request" {noting} {busy} status={busy ? 'Sending your review…' : bar.failure}
 		{suppressed} {docked} {emailReview} bind:capsuleClearance
 		receipt={{ icon: bar.receipt?.verdict === 'changes_requested' ? 'changes' : 'check', label: 'Review answered', segments: receiptText }}

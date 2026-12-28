@@ -6,7 +6,7 @@ import threading
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from api import delegation_docs, doc_comments
 from auth_fixtures import OWNER_TOKEN
@@ -347,28 +347,32 @@ async def test_agent_patch_advances_anchor_and_snapshot_together(ownership_scope
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['http', 'agent'])
-async def test_invalid_patch_preserves_fields_and_drops_snapshot(ownership_scope, tmp_path, monkeypatch, kind):
+async def test_a_move_to_words_the_document_lacks_is_refused_and_changes_nothing(ownership_scope, tmp_path, monkeypatch, kind):
     scope = ownership_scope
     manager, entry, _ = await opened(scope, tmp_path, monkeypatch)
     app_loop.capture(asyncio.get_running_loop())
     try:
         await invoke(kind, scope, entry, 'invalid-patch')
+        def stored():
+            return tuple(scope['db'].execute(
+                'SELECT from_off,to_off,anchor_text,snapshot_id FROM doc_comments WHERE id=?', ('invalid-patch',),
+            ).fetchone())
+        before = stored()
+        assert before[2] != 'wrong' and before[3] is not None
         fields = {'from_off': 0, 'to_off': 1, 'anchor_text': 'wrong'}
         if kind == 'agent':
-            result = await delegation_docs.patch_agent_comment(
-                'invalid-patch', OWNER_TOKEN, delegation_docs.AgentCommentPatch(as_session_id=scope['owner'], **fields))
-            assert result['comment']['anchor_text'] == 'wrong'
+            with pytest.raises(HTTPException) as refused:
+                await delegation_docs.patch_agent_comment(
+                    'invalid-patch', OWNER_TOKEN, delegation_docs.AgentCommentPatch(as_session_id=scope['owner'], **fields))
+            assert refused.value.status_code == 409
         else:
             app = FastAPI()
             app.include_router(doc_comments.router)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 response = await client.patch('/api/comments/invalid-patch', params={'token': OWNER_TOKEN}, json=fields)
-                assert response.status_code == 200, response.text
-        row = scope['db'].execute(
-            'SELECT from_off,to_off,anchor_text,snapshot_id FROM doc_comments WHERE id=?', ('invalid-patch',),
-        ).fetchone()
-        assert tuple(row) == (0, 1, 'wrong', None)
-        assert scope['db'].execute('SELECT COUNT(*) FROM doc_comment_snapshots').fetchone()[0] == 0
+                assert response.status_code == 409, response.text
+        assert stored() == before
+        assert scope['db'].execute('SELECT COUNT(*) FROM doc_comment_snapshots').fetchone()[0] == 1
     finally:
         await manager.close()
         app_loop.clear()

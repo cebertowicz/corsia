@@ -29,9 +29,9 @@ def install_pinned(vendor: str, *, should_stop: Callable[[], bool] | None = None
     Raises ``ManagedRuntimeError`` (``ManagedRuntimeCancelled`` once ``should_stop`` says
     so); the caller turns it into its own failure state.
     """
-    from tools.managed_runtime import ensure_runtime, machine_key
+    from tools.managed_runtime import ensure_runtime
 
-    return ensure_runtime(vendor, arch=machine_key(), should_stop=should_stop)
+    return ensure_runtime(vendor, should_stop=should_stop)
 
 
 def vendor_in_use(vendor: str, *, db=None) -> bool:

@@ -67,7 +67,8 @@ def test_a_writer_turn_names_a_call_that_reads_the_rest_of_the_thread(page):
     root, _ = add_comment(db, artifact_id, author_id="other")
     replies = [add_comment(db, artifact_id, author_id="other", parent_id=root["id"])[0]["id"]
                for _ in range(SINCE_LIMIT + 1)]
-    saved = {"root_id": root["id"], "artifact_id": artifact_id, "saved_at": root["created_at"], "ops": "[]"}
+    saved = {"root_id": root["id"], "artifact_id": artifact_id, "saved_at": root["created_at"], "ops": "[]",
+             "agent_thread_id": "owner"}
 
     [thread] = _threads_read(wake_text(db, saved))
 

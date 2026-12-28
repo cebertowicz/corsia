@@ -374,6 +374,8 @@ class FramePage:
                 self.attached.append({"sessionId": "S1", "parentSessionId": None,
                                       "targetInfo": {"type": "iframe", "targetId": "T1"}})
             return {}
+        if method == "Inspector.enable":
+            return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 5}
         if method == "Page.getFrameTree":
