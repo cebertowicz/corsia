@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createReviewBarState, documentAskOf } from './reviewBarState.svelte';
+import { createReviewBarState, documentAskOf, resetReviewBarForTests } from './reviewBarState.svelte';
 import { answerSubmitted, submittedAnswers } from './stores/cardAnswers';
 import { ReviewRefusal, type ReviewBarRead } from './api/reviewBar';
 
@@ -26,6 +26,7 @@ beforeEach(() => {
 	api.fetchReviewBar.mockReset();
 	api.answerReview.mockReset();
 	submittedAnswers.set({});
+	resetReviewBarForTests();
 });
 
 describe('review-bar submission outcomes', () => {

@@ -99,6 +99,19 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
             connection.close()
 
 
+def _roots_not_moved_since(db, artifact_id: str, publication: Publication) -> dict[str, tuple]:
+    """The document's own comments this save may still place, each with its stored place.
+
+    A comment moved after the save took its places keeps the place the move gave it, and the next save places it.
+    Called under the registration's write lock, so no move can land between this read and the writes.
+    """
+    shown = publication.moves or {}
+    return {row[0]: tuple(row[2:]) for row in db.execute(
+        f"SELECT id, anchor_moves, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
+        'WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,),
+    ) if row[1] <= shown.get(row[0], 0)}
+
+
 def register_publication(publication: Publication, text: str, result_hash: str, *,
                          stamp: dict | None, db, state: bytes | None = None) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
@@ -139,10 +152,7 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
                 actor_thread_id=publication.actor,
                 metadata={"last_written_sha256": result_hash, **({_STAMP: stamp} if stamp else {})},
             )
-            current_rows = {row[0]: tuple(row[1:]) for row in db.execute(
-                f"SELECT id, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
-                'WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact['id'],),
-            )}
+            current_rows = _roots_not_moved_since(db, artifact['id'], publication)
             eligible = {identifier for identifier, state in expected.items() if current_rows.get(identifier) == state}
             preserved = unplaced & eligible
             comment_snapshots.adopt_legacy(db, artifact["id"], before.decode("utf-8"), eligible=eligible)

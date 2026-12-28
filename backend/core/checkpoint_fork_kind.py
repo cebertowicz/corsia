@@ -59,4 +59,5 @@ CHECKPOINT_KIND = ForkKind(
     usage_binder=bind_usage,
     shutdown_handler=shutdown_checkpoint,
     provider_failure=provider_failure,
+    holds_vendor_results=True,
 )

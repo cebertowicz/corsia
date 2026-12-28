@@ -37,6 +37,8 @@ class Publication:
     decision: dict
     ranges: dict[str, tuple[int, int]] | None = None
     suggestion_accept: bool = False
+    #: For each moved comment, the last move ``ranges`` shows (``LiveDocument.moves``), so a later one is not undone.
+    moves: dict[str, int] | None = None
     #: The write saves what people typed in the open page, so ``ranges`` followed each edit as it was made.
     typed: bool = False
 
@@ -68,6 +70,8 @@ class Publication:
         """Encode evidence without consulting files or the application database."""
         data = asdict(self)
         data["prior_mirror"] = base64.b64encode(self.prior_mirror).decode("ascii")
+        if not data["moves"]:
+            del data["moves"]  # A build from before this field can't read a record that names it.
         return json.dumps(data)
 
     @classmethod
