@@ -297,9 +297,12 @@ def status_skip_reason(
     A file never added to Git still counts, since the merge doesn't hold it.
     ``generated`` is the repository's ``generated_trees``.
     """
-    files = ["--untracked-files=all"]
-    if not merged:
-        files.append("--ignored=matching")
+    # One untracked entry decides a merged worktree, so ask for a new folder as one
+    # record: its files are neither listed nor held in memory.
+    files = (
+        ["--untracked-files=normal"] if merged
+        else ["--untracked-files=all", "--ignored=matching"]
+    )
     index = git(worktree, ["ls-files", "--stage", "-z"], git_env=git_env)
     if index.returncode != 0:
         raise ReaperGitError(f"index failed: {git_detail(index)}")
@@ -308,7 +311,9 @@ def status_skip_reason(
     result = git(
         worktree, ["status", "--porcelain=v2", "--ignore-submodules=all", *files], git_env=git_env,
     )
-    if result.returncode != 0:
+    # Git exits 0 with only a warning when it can't read a folder, and leaves what is
+    # in it out of the answer.
+    if result.returncode != 0 or result.stderr.strip():
         raise ReaperGitError(f"status failed: {git_detail(result)}")
     reasons: set[str] = set()
     for line in result.stdout.splitlines():
