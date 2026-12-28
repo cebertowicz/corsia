@@ -105,3 +105,14 @@ it('leaves a press outside to the sheet while it is fading out', () => {
 	press(document.body);
 	expect(sheet()).toBeNull();
 });
+
+it('keeps the keys from the sheet until it has faded out', () => {
+	press(backdrop());
+	(document.activeElement as HTMLElement | null)?.blur();
+	for (const key of ['Tab', 'Escape']) {
+		document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+		flushSync();
+		expect(document.activeElement, `focus after ${key}`).toBe(document.body);
+		expect(sheet(), `the sheet after ${key}`).not.toBeNull();
+	}
+});

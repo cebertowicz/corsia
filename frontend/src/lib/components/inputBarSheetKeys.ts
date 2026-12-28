@@ -18,10 +18,10 @@ function stepThrough(sheet: HTMLElement, backwards: boolean): boolean {
 }
 
 /**
- * A dialog is the layer on top, one opened from the sheet above all: while it is open, presses and keys are not the sheet's.
- * One that is closing is inert: it stays on the page while it fades, but presses already go through it.
+ * A press while a dialog is open is not the sheet's, wherever it lands. One that is closing is inert: it stays on the
+ * page while it fades, but presses already go through it. Keys stay the dialog's until it has gone (`answer` below).
  */
-const dialogOnTop = () => [...document.querySelectorAll<HTMLElement>('.modal-layer [aria-modal="true"]')].some((dialog) => !dialog.inert);
+const dialogTakesPresses = () => [...document.querySelectorAll<HTMLElement>('.modal-layer [aria-modal="true"]')].some((dialog) => !dialog.inert);
 
 /**
  * How a sheet open above a composer is left and walked: a press outside it or Escape closes it, and Tab goes round its
@@ -38,7 +38,7 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 		target === document.body || (target instanceof Node && !!composer()?.contains(target));
 	const onPointerDown = (event: PointerEvent) => {
 		const target = event.target;
-		if (!(target instanceof Element) || dialogOnTop()) return;
+		if (!(target instanceof Element) || dialogTakesPresses()) return;
 		// Another composer's chip is outside: opening its sheet closes this one, so one sheet at a time answers the keys.
 		if (composer()?.contains(target) && target.closest('.action-sheet, [data-sheet-trigger]')) return;
 		close();
@@ -48,7 +48,9 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 		if (event.defaultPrevented || event.isComposing) return;
 		const root = composer();
 		const sheet = root?.querySelector<HTMLElement>('.action-sheet');
-		if (!root || !sheet || dialogOnTop()) return;
+		if (!root || !sheet) return;
+		// A dialog opened from the sheet is the layer on top.
+		if (document.querySelector('.modal-layer')) return;
 		if (event.key === 'Tab') {
 			if (stepThrough(sheet, event.shiftKey)) event.preventDefault();
 			return;

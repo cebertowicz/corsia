@@ -200,7 +200,7 @@ describe('a sheet above the composer, by keyboard', () => {
 		expect(sheet()).not.toBeNull();
 
 		const dialog = document.body.appendChild(document.createElement('div'));
-		dialog.innerHTML = '<div class="modal-layer"><div aria-modal="true"></div></div>';
+		dialog.className = 'modal-layer';
 		press('Escape', document.body);
 		expect(press('Tab', document.body).defaultPrevented).toBe(false);
 		expect(sheet()).not.toBeNull();
