@@ -14,6 +14,10 @@ CORSIA keeps its sign-in in the page origin's ``localStorage``, never in a cooki
 the stored data of each origin that serves its pages; origins are scheme, name and port, so no other port
 is touched.
 
+``infra.own_sites`` answers a wider question, whether a login may be saved or filled for a site: there any CORSIA
+on this computer counts. Here only the instance this backend belongs to does, so that an agent can still open a
+test instance it started.
+
 ``serving_ports`` can scan every process on the machine, so async callers run these checks in a thread.
 """
 from __future__ import annotations
@@ -32,7 +36,8 @@ from urllib.parse import urlsplit
 import psutil
 
 logger = logging.getLogger(__name__)
-REFUSAL = "This address is the person's own CORSIA, and the agents' browser does not open it."
+# Read by the person in the browser pane and by the agent whose command is refused.
+REFUSAL = "This is CORSIA’s own address. Agents share this browser, so CORSIA doesn’t open in it."
 _WELL_KNOWN = frozenset({80, 443})  # a wildcard here would close the whole web; match machine names instead
 _SCHEME_PORT = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
