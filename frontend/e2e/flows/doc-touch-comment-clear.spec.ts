@@ -144,6 +144,9 @@ for (const [kind, folderOf] of Object.entries(FOLDERS)) {
 				await page.screenshot({ path: info.outputPath(`save-error-${kind}-${width}.png`) });
 				expect((await coveredPoints(page, '.save-error, [data-ask-card] button')).covered).toEqual([]);
 				expect((await coveredPoints(page, '.touch-comment-bar .sel-comment', '.save-error')).covered).toEqual([]);
+				// The same air the button keeps above the ask card: it never touches the box.
+				const gap = await page.evaluate(() => document.querySelector('.save-error')!.getBoundingClientRect().top - document.querySelector('.touch-comment-bar .sel-comment')!.getBoundingClientRect().bottom);
+				expect(gap).toBeGreaterThanOrEqual(7.5);
 			} finally {
 				fs.chmodSync(folder, 0o755); fs.chmodSync(doc.docPath, 0o644);
 			}
