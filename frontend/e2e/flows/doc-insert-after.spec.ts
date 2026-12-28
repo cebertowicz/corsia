@@ -122,7 +122,7 @@ for (const [width, height, project] of layouts) {
 			await frame('drawn');
 			await openComments(page);
 			await showAllThreads(drawer);
-			await expect(row(ids[0])).toContainText('After “Alpha”, splitting the table');
+			await expect(row(ids[0])).toContainText('After “Alpha”, rows below leave the table');
 			await frame('listed');
 			// Accepting does what was drawn: the table ends after Alpha.
 			await accept(ids[0]).click();

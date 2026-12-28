@@ -150,7 +150,7 @@ function addedLinesLabel(state: EditorState, at: number, insert: string): string
 	const first = tableCells(src).find((span) => span.row === lines.after && span.col === 0);
 	const name = first ? snippet(clean(plainQuote(src.slice(first.from, first.to)))) : '';
 	const place = name ? `After “${name}”` : lines.after ? `After row ${lines.after}` : 'After the header row';
-	return lines.splits ? `${place}, splitting the table` : place;
+	return lines.splits ? `${place}, rows below leave the table` : place;
 }
 
 /**
