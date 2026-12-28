@@ -10,7 +10,7 @@ from typing import Callable
 
 from infra.db_async import run_in_db
 from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected, StoppedBeforeWrite
-from infra.thread_input_types import HeldAdmission
+from infra.thread_input_types import ClaimedBatch, HeldAdmission
 from infra.thread_driver import InputAdmission
 from llm.resolution import ExecutionTarget
 
@@ -140,6 +140,24 @@ async def fail_unrun_claim(admission: InputAdmission, error: BaseException) -> N
         metadata={"cause": "input_delivery_failed", "message_ids": (message_id,)},
         input_undeliverable=True,
     ) from error
+
+
+async def drive_earlier_inputs(batch: ClaimedBatch, sent_id: str) -> bool:
+    """Run a send's claimed Turn when it holds only inputs queued before the sent one; False when it is the send's own.
+
+    A pending model switch or a held input can end the claim before the sent input. The Turn runs on
+    the model its own inputs were queued for, and settles its own failure: that is logged here and
+    never raised, because it is not the answer to this send.
+    """
+    if any(item.message_id == sent_id for item in batch.items):
+        return False
+    from infra.turn_admission_driver import drive_turn_admission
+
+    try:
+        await drive_turn_admission(batch)
+    except Exception:
+        log.exception("the Turn of the inputs queued before input %s failed", sent_id[:8])
+    return True
 
 
 async def resolve_claimed_target(

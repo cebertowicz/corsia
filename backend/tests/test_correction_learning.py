@@ -224,6 +224,30 @@ def test_serious_effect_with_no_earlier_person_message_scans_from_the_thread_sta
     assert serious_proposed(db, THREAD, SUBJECT) is True
 
 
+@pytest.mark.parametrize("tool, proposed", [
+    ("microsoft_mail_send", True),
+    ("microsoft_calendar_create", True),
+    ("microsoft_calendar_update", True),
+    ("microsoft_mail_draft", False),
+    ("microsoft_mail_search", False),
+    ("microsoft_mail_read", False),
+    ("microsoft_calendar_draft", False),
+    ("microsoft_calendar_list", False),
+    ("microsoft_files_list", False),
+    ("microsoft_files_read", False),
+])
+def test_only_the_microsoft_tools_that_send_propose_serious(tool, proposed) -> None:
+    from infra.queries import insert_message
+
+    db = _db()
+    insert_message(
+        THREAD, "tool", "done", {"turn_id": "first-turn", "name": f"mcp__corsia__{tool}"},
+        msg_id="tool-first", db=db, created_at="2026-10-19T21:00:00+00:00",
+    )
+
+    assert serious_proposed(db, THREAD, SUBJECT) is proposed
+
+
 @pytest.mark.asyncio
 async def test_prefixed_serious_effect_from_native_result_writer_is_detected() -> None:
     from core.native_tool_result import handle_native_tool_complete

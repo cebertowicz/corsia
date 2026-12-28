@@ -54,14 +54,15 @@ service_file_port=""
 config_notes=""
 config_error=""
 if [ -f "$app_dir/service.json" ]; then
-  config_notes="$(PYTHONNOUSERSITE=1 "$resources/python314t/bin/python3" -I -B -c '
+  if ! config_notes="$(PYTHONNOUSERSITE=1 "$resources/python314t/bin/python3" -I -B -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from infra.service_file import service_file_lines
 print("\n".join(service_file_lines(Path(sys.argv[2]))))
-' "$resources/backend" "$app_dir/service.json" 2>/dev/null || true)"
-  if [ -z "$config_notes" ]; then config_notes="note=service.json: could not be read"; fi
+' "$resources/backend" "$app_dir/service.json" 2>/dev/null)"; then
+    config_notes="error=service.json could not be read"
+  fi
   file_workspace=""
   parsed_notes=""
   while IFS= read -r line; do

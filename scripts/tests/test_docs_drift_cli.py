@@ -86,6 +86,40 @@ def test_owner_identity_file_overrides_git_identity(tmp_path, monkeypatch, capsy
     assert "Alice Anderson" not in out
 
 
+def test_a_run_given_no_owner_names_git_config_as_the_source(tmp_path, monkeypatch, capsys):
+    repo = _minimal_repo(tmp_path, monkeypatch)
+    (repo / "README.md").write_text("Built by Alice Anderson.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+
+    assert cli.main([]) == 1
+
+    out = capsys.readouterr().out
+    assert "OWNER IDENTITY: README.md: ['Alice Anderson']" in out
+    source = out.index("owner-identity source: git config user.name and user.email, because no owner was given")
+    assert source < out.index("OWNER IDENTITY: README.md")
+
+
+@pytest.mark.parametrize("given", ["name", "file", "profile"])
+def test_a_run_given_an_owner_names_no_git_source(tmp_path, monkeypatch, capsys, given):
+    repo = _minimal_repo(tmp_path, monkeypatch)
+    owner = repo / "fake-home" / "owner"
+    if given == "profile":
+        _profile(owner)
+    else:
+        owner.write_text("Bea Brown\n", encoding="utf-8")
+    args = {
+        "name": ["--owner-name", "Bea Brown"],
+        "file": ["--owner-identity-file", str(owner)],
+        "profile": ["--owner-profile", str(owner)],
+    }[given]
+
+    assert cli.main(args) == 0
+
+    out = capsys.readouterr().out
+    assert "owner-identity kinds scanned" in out
+    assert "owner-identity source" not in out
+
+
 def test_empty_owner_identity_file_fails_when_identity_is_required(tmp_path, monkeypatch, capsys):
     args = _owner_identity_case(tmp_path, monkeypatch, "\n")
 

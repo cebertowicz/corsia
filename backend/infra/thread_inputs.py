@@ -15,7 +15,7 @@ from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
 from infra.idle_checkpoints import cancel_timer_and_record
 from infra.queries import thread_unavailable_reason
-from infra.queued_input_settlement import still_claimable, fail_queued
+from infra.queued_input_settlement import fail_queued, head_notice_after_claim, still_claimable
 from infra.send_types import SendRejected
 from infra.thread_input_rows import starts_turn
 from infra.turn_errors import last_turn_error_id
@@ -273,7 +273,7 @@ def start_idle_turn(
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
     # No memo if the caller holds one on db, or under a probe: claim_probe rewrites the row get_account returns.
     memo = fact_reads() if connection_limit_probe is None and not caller_fact_reads else nullcontext()
-    with write_transaction(db, scope="start_idle_turn") as connection, memo:
+    with write_transaction(db, scope="start_idle_turn") as connection, memo, head_notice_after_claim(connection, thread_id):
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None

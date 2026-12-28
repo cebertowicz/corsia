@@ -105,7 +105,7 @@ async def test_the_tool_reports_the_account_it_moved_the_thread_to(accounts, mon
         return func(*args, **kwargs)
 
     monkeypatch.setattr(delegation, '_require_context', lambda _kwargs: ('actor', {'user_id': 'user'}))
-    monkeypatch.setattr(delegation, 'eligible_delegation_model', lambda model, **_kwargs: (model, None))
+    monkeypatch.setattr('llm.delegation_model.eligible_switch_model', lambda model, **_kwargs: (model, None))
     monkeypatch.setattr('tools.delegation_model.run_in_db', in_db)
     monkeypatch.setattr('infra.db_async.run_in_db', in_db)
     result = await DelegateSetModelTool().execute('destination', 'codex/test', account_id=second['id'], _thread_id='actor')

@@ -29,6 +29,8 @@ class Session(Protocol):
 
     session_id: str | None
     parents: dict[int, int]
+    # The fields and frame elements looked up on this session: backendNodeId to nodeId, which ends once the node leaves.
+    found: dict[int, object]
 
     async def call(self, method: str, **params: object) -> dict: ...
 
@@ -58,6 +60,7 @@ class FrameSession:
         self.client = client
         self.session_id: str | None = session_id
         self.parents = client.session_parents(session_id)
+        self.found: dict[int, object] = {}
 
     async def call(self, method: str, **params: object) -> dict:
         return await self.client.call_in(self.session_id, method, **params)
@@ -197,10 +200,12 @@ async def child_frames(client: Attaching, session: Session, *, limit: float | No
         child = target.get("sessionId")
         if not isinstance(child, str) or not child:
             raise BrowserSessionError(PAGE_CHECK_FAILED)
-        owner = (await session.call("DOM.getFrameOwner", frameId=info.get("targetId"))).get("backendNodeId")
+        element = await session.call("DOM.getFrameOwner", frameId=info.get("targetId"))
+        owner = node_key(None, element.get("backendNodeId"))
+        session.found[owner] = element.get("nodeId")
         frame = FrameSession(client, child)
         await hear_crash(frame)
         tree = await frame.call("Page.getFrameTree")
         loader = ((tree.get("frameTree") or {}).get("frame") or {}).get("loaderId")
-        frames.append((frame, node_key(None, owner), loader))
+        frames.append((frame, owner, loader))
     return frames

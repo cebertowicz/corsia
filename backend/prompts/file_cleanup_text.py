@@ -11,13 +11,14 @@ from typing import NamedTuple
 
 from infra.passive_digest import NOTE_LINE_LIMIT
 
-#: Approved file keep and cleanup design, project owner's decision 2026-12-01: a note names at most 5 and counts the rest.
+#: Approved file keep and cleanup design, project owner's decision 2026-12-01: the note on files about to leave names
+#: at most 5 and counts the rest. The CORSIA agent's report names as many as fit in one line of its digest.
+#: That design says nothing of project names; naming at most 5 of those is this code's own choice.
 NAMED_MAX = 5
 KEEP_ACTION = (
     "Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "
     "Let the rest go; the person doesn't need to hear about it."
 )
-REPOSITORY = " (holds a Git repository; not checked for unsaved work)"
 AGENT_NAME_MAX = 80  # characters of another agent's name, as quoted
 
 
@@ -26,7 +27,6 @@ class Leaving(NamedTuple):
 
     path: str
     when: datetime
-    repository: bool  # it holds a Git repository, so it may hold unsaved work
     folder: str  # the folder of the agent whose entry it is
     agent: str | None  # that agent's name when it is not active; None for the reader's own entry
 
@@ -51,7 +51,7 @@ def _not_named(projects: Counter[str | None]) -> str:
 
 def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None) -> str:
     """One agent's note about all it is warned of."""
-    ordered = sorted(items, key=lambda item: (not item.repository, item.when, item.path))
+    ordered = sorted(items, key=lambda item: (item.when, item.path))
 
     def note(named: int, folder: bool) -> str:
         return f"File cleanup, night of {night}: {_leaving(ordered, named, zone, folder)}"
@@ -87,8 +87,7 @@ def _leaving(ordered: Sequence[Leaving], named: int, zone: tzinfo | None, folder
 
 
 def _dated(item: Leaving, zone: tzinfo | None) -> str:
-    holds = REPOSITORY if item.repository else ""
-    return f"{quoted(item.path)}{holds} on or after {item.when.astimezone(zone).date().isoformat()}"
+    return f"{quoted(item.path)} on or after {item.when.astimezone(zone).date().isoformat()}"
 
 
 def _from(agent: str | None) -> str:
@@ -149,14 +148,29 @@ def _was(count: int) -> str:
     return "was" if count == 1 else "were"
 
 
+def _still_needed(count: int, where: str) -> str:
+    """Entries moved aside that did not go back, or that may not have left: never to be taken for leftovers."""
+    them, are = ("it", "It is") if count == 1 else ("them", "They are")
+    return (f"It moved {_entries(count)} aside and could not put {them} back, for example because something new has "
+            f"the same name. Treat {them} as still needed: don't delete {them}. {are} {where}.")
+
+
 def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     lines = []
     for earlier, reason in names["failures"]:
-        if earlier == night:
-            lines.append(f"It failed and its one retry did not finish: {quoted(reason)}.")
-        else:
-            lines.append(f"The cleanup of {earlier} did not finish: {quoted(reason)}.")
-    stuck, undeclared = names["stuck"], names["undeclared"]
+        failed = ("It failed and its one retry did not finish. It runs again the next night." if earlier == night
+                  else f"The cleanup of {earlier} did not finish.")
+        lines.append(f"{failed} Cause, for a problem report: {quoted(reason)}.")
+    wanted, stuck, undeclared = names["wanted"], names["stuck"], names["undeclared"]
+    if wanted:
+        places = ", ".join(quoted(path) for path, _ in wanted)
+        lines.append(_still_needed(len(wanted), f"at {places}, and can be moved back under another name"))
+    if count := withheld["wanted"].total():
+        lines.append(_still_needed(count, _not_named(withheld["wanted"])))
+    if count := counted["wanted"]:
+        are, them = ("is", "it") if count == 1 else ("are", "them")
+        lines.append(f"{_entries(count)} it moved aside on earlier nights, already named, "
+                     f"{are} still there and still needed: don't delete {them}.")
     if stuck:
         lines.append(f"It could not remove {_entries(len(stuck))}: "
                      f"{', '.join(quoted(path) for path, _ in stuck)}.")
@@ -177,8 +191,12 @@ def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     if count := unchecked.get("unread"):
         lines.append(f"It could not check {_entries(count)} in the work areas.")
     if count := unchecked.get("unwarned"):
-        lines.append(f"It left {_entries(count)} in place that {_was(count)} due to leave, because it found no agent to warn.")
-    if reason := unchecked.get("cleanup"):
+        stay = "It stays" if count == 1 else "They stay"
+        lines.append(f"It left {_entries(count)} in place that {_was(count)} due to leave, "
+                     f"because it found no agent to warn. {stay} until it finds one, and it looks again each night. "
+                     "There is nothing for you to do, and the person doesn't need to hear about it.")
+    # Its cause is already in the note when the failure of this night is.
+    if (reason := unchecked.get("cleanup")) and (night, reason) not in names["failures"]:
         lines.append(f"It could not complete the work-area check: {quoted(reason)}.")
     if reason := unchecked.get("workspace"):
         lines.append(f"It could not check the workspace's top folder: {quoted(reason)}.")
