@@ -5,6 +5,7 @@
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessOwnerLine from './HostAccessOwnerLine.svelte';
 	import { text, duration, policyLabel, approvalReady, casReady, owner } from '$lib/hostAccess/leaseFormat';
+	import { sameDetails } from '$lib/hostAccess/decisionFailure';
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
 		lease,
@@ -24,12 +25,31 @@
 		approveDisabled: boolean;
 		/** The server's line when it refused this request's last decision. */
 		notice?: string | null;
-		/** A fill approval passes the duration the person picked; nothing else does. */
-		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
-		onReject: (event: MouseEvent) => void;
+		/** Each decides `seen`, the request the person saw. A fill approval passes the duration they picked; nothing else does. */
+		onApprove: (event: MouseEvent, durationSeconds: FillChoice | undefined, seen: HostAccessItem) => void;
+		onReject: (event: MouseEvent, seen: HostAccessItem) => void;
 		/** Passed to the fill sheet: whether it opens as the body of Activity's pane rather than in a drawer. Only the pane sets it, and the fill sheet then draws its own head; in a drawer, AdaptiveDrawer's head carries the kind and Done. */
 		inPane?: boolean;
 	} = $props();
+
+	/** The request on screen when the last press began (a held key is one press), and the same until that press decides. */
+	let began: HostAccessItem | null = null;
+	let pressing: HostAccessItem | null = null;
+	function pressBegins(event: Event): void {
+		if (!(event instanceof KeyboardEvent && event.repeat)) began = lease;
+		pressing = began;
+	}
+	/**
+	 * The list can change while a press is under way. A press on details that have changed since it began sends the ones
+	 * the person saw, so the server refuses it and the sheet asks for a review.
+	 */
+	function seen(): HostAccessItem {
+		const item = pressing?.id === lease.id && !sameDetails(pressing, lease) ? pressing : lease;
+		pressing = null;
+		return item;
+	}
+	const approve = (event: MouseEvent, durationSeconds?: FillChoice) => onApprove(event, durationSeconds, seen());
+	const reject = (event: MouseEvent) => onReject(event, seen());
 
 	const ready = $derived(approvalReady(lease));
 	const exceptions = $derived(lease.kind !== 'script' && lease.kind !== 'fill' && Array.isArray(lease.requested_policy_exceptions)
@@ -78,10 +98,12 @@
 	<p class="explainer">This agent is asking for temporary access to parts of this computer it can’t normally reach. It cannot use that access unless you approve, and you can revoke it at any time.</p>
 {/snippet}
 
+<svelte:window onpointerdowncapture={pressBegins} onkeydowncapture={pressBegins} />
+
 {#if lease.kind === 'script'}
-	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} />
+	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} onApprove={approve} onReject={reject} />
 {:else if lease.kind === 'fill'}
-	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {inPane} />
+	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} onApprove={approve} onReject={reject} {inPane} />
 {:else}
 <div class="pending-drawer">
 	<div class="decision-body">
@@ -185,8 +207,8 @@
 		<!-- Approve is always there, disabled when it can't be used, so Reject never moves. -->
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
-			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Reject</Button>
-			<Button variant="primary" loading={deciding} disabled={approveDisabled || !ready} onclick={onApprove}>Approve</Button>
+			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={reject}>Reject</Button>
+			<Button variant="primary" loading={deciding} disabled={approveDisabled || !ready} onclick={(event: MouseEvent) => approve(event)}>Approve</Button>
 		</div>
 	</footer>
 </div>

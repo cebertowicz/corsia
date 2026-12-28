@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import HostAccessPendingRequestDrawer from '$lib/components/HostAccessPendingRequestDrawer.svelte';
+	import type { HostAccessFill } from '$lib/api/hostAccess';
 	import { casReady } from '$lib/hostAccess/leaseFormat';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
 	import { approvalOf, titleBreaks } from './activityItems';
@@ -38,8 +39,8 @@
 					rejectDisabled={sending || settled || offline || !casReady(approval)}
 					approveDisabled={sending || settled || offline}
 					notice={failure ?? (offline ? 'Approving and rejecting are paused until this reconnects.' : null)}
-					onApprove={(_event, choice) => void press('approve', 'approve this request', () => decideFillPress(approval, 'approve', choice))}
-					onReject={() => void press('reject', 'reject this request', () => decideFillPress(approval, 'reject'))}
+					onApprove={(_event, choice, seen) => void press('approve', 'approve this request', () => decideFillPress(seen as HostAccessFill, 'approve', choice))}
+					onReject={(_event, seen) => void press('reject', 'reject this request', () => decideFillPress(seen as HostAccessFill, 'reject'))}
 					inPane
 				/>
 			</div>

@@ -198,6 +198,30 @@ describe('a fill approval in Activity', () => {
 		await vi.waitFor(() => expect(queueHeaders.length).toBeGreaterThan(reads));
 	});
 
+	it.each(['Approve', 'Reject'])('sends the details the person saw when they change during a press on %s', async (button) => {
+		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+		await settle();
+		rows().find((r) => r.textContent?.includes('sign in as'))!.click();
+		await settle();
+		const begins = () => buttonNamed(button)!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+		begins();
+		served = [activityFillApproval({ revision: 2, username: 'other@example.com', decision_capability: 'cap-2' })];
+		listeners.get('host_access_changed')!();
+		await vi.waitFor(() => expect(pane().textContent).toContain('other@example.com'));
+
+		refuseFill = 409;
+		buttonNamed(button)!.click();
+		await vi.waitFor(() => expect(pane().querySelector('.decision-notice')?.textContent)
+			.toBe('This request has new details. Review them, then approve or reject it.'));
+		expect(posts.map((post) => post.body.revision)).toEqual([1]);
+
+		refuseFill = null;
+		await vi.waitFor(() => expect(buttonNamed(button)!.disabled).toBe(false));
+		begins();
+		buttonNamed(button)!.click();
+		await vi.waitFor(() => expect(posts.map((post) => post.body.revision)).toEqual([1, 2]));
+	});
+
 	it('names Approve and Reject in the paused line while offline, and disables both, as the Decision pane names Answer', async () => {
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 		await settle();

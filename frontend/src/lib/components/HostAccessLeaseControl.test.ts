@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import HostAccessLeaseControl from './HostAccessLeaseControl.svelte';
 import { claimDecision, isCurrentDecision, releaseDecision } from './hostAccessDecisionAttempts';
+import { pendingLabel } from '$lib/hostAccess/leaseFormat';
 import { token } from '$lib/stores/auth';
 import { emit } from '$lib/ws/events';
 import type { HostAccessFill, HostAccessItem, HostAccessLease, HostAccessScript } from '$lib/api/hostAccess';
@@ -1432,7 +1433,6 @@ describe('HostAccessLeaseControl', () => {
 	const SCRIPT_TRIGGER = 'Script approval';
 	const press = (dialog: Element, name: string) => Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 		.find((button) => button.textContent?.trim() === name)!;
-	const FILL_TRIGGER = 'Review a request to sign in with a saved login';
 	const fillRequest: HostAccessFill = {
 		id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
 		agent: 'Bookkeeper', root_agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null, choice_unset: false,
@@ -1440,11 +1440,14 @@ describe('HostAccessLeaseControl', () => {
 		max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
 	};
+	const itemRequest: HostAccessFill = { ...fillRequest, fill_kind: 'item', username: '', item_label: 'Member number' };
+	const activeFill: HostAccessFill = {
+		...fillRequest, state: 'active', revision: 2, duration_seconds: 900, expires_at: '2099-07-18T16:06:00.000Z',
+	};
 	async function openDrawerFor(item: HostAccessItem): Promise<HTMLElement> {
-		if (item.state === 'active') return openActiveDrawer();
-		const label = item.kind === 'script' ? SCRIPT_TRIGGER : item.kind === 'fill' ? FILL_TRIGGER : 'Review temporary host access';
-		await vi.waitFor(() => expect(host.querySelector(`[aria-label="${label}"]`)).toBeTruthy());
-		host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+		const trigger = item.state === 'active' ? '.active-chip-trigger' : `[aria-label="${pendingLabel(item)}"]`;
+		await vi.waitFor(() => expect(host.querySelector(trigger)).toBeTruthy());
+		host.querySelector<HTMLButtonElement>(trigger)!.click();
 		flushSync();
 		await tick();
 		return host.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -1534,7 +1537,13 @@ describe('HostAccessLeaseControl', () => {
 		['Approve', waitingLease, 'Couldn’t approve the request. Try again.'],
 		['Reject', waitingLease, 'Couldn’t reject the request. Try again.'],
 		['Deny', waitingScript, 'Couldn’t deny the request. Try again.'],
+		['Approve', waitingScript, 'Couldn’t approve the request. Try again.'],
+		['Approve', fillRequest, 'Couldn’t approve the request. Try again.'],
+		['Reject', fillRequest, 'Couldn’t reject the request. Try again.'],
+		['Approve', itemRequest, 'Couldn’t approve the request. Try again.'],
+		['Reject', itemRequest, 'Couldn’t reject the request. Try again.'],
 		['Revoke host access', activeLease(), 'Couldn’t revoke the approval. Try again.'],
+		['Revoke approval', activeFill, 'Couldn’t revoke the approval. Try again.'],
 	] as const;
 	const failures = [
 		['a 500', 'Internal Server Error', () => response({ detail: 'Internal Server Error' }, false, 500)],
@@ -1610,15 +1619,96 @@ describe('HostAccessLeaseControl', () => {
 		['Approve', waitingScript, { rules_hash: 'rules-2' }, 'This request has new details. Review them, then approve or deny it.'],
 		['Deny', waitingScript, { application_hash: 'script-hash-2' }, 'This request has new details. Review them, then approve or deny it.'],
 		['Approve', fillRequest, { revision: fillRequest.revision + 1 }, 'This request has new details. Review them, then approve or reject it.'],
+		['Reject', itemRequest, { revision: 2 }, 'This request has new details. Review them, then approve or reject it.'],
+		['Revoke approval', activeFill, { revision: 3 }, 'This approval has changed. Check it, then revoke it if you still need to.'],
 		['Revoke host access', activeLease(), { revision: 6 }, 'This approval has changed. Check it, then revoke it if you still need to.'],
 	] as [string, HostAccessItem, Partial<HostAccessItem>, string][])('says what changed when %s is refused with 403 and the list has other details (%#)', async (
 		button, item, patch, line,
 	) => {
-		refuseOnce(item, [{ ...item, ...patch, decision_capability: 'decision-after-restart' } as HostAccessItem]);
+		const calls = refuseOnce(item, [{ ...item, ...patch, decision_capability: 'decision-after-restart' } as HostAccessItem]);
 		const dialog = await pressRefused(item, button);
 
 		await vi.waitFor(() => expect(lines(dialog)).toEqual([line]));
-		expect(press(dialog, button).disabled).toBe(false);
+		await vi.waitFor(() => expect(press(dialog, button).disabled).toBe(false));
+
+		press(dialog, button).click();
+		await vi.waitFor(() => expect(calls()).toEqual(['GET', 'POST', 'GET', 'POST', 'GET']));
+		await vi.waitFor(() => expect(lines(dialog)).toEqual([]));
+		expect(sent().at(-1)).toMatchObject('rules_hash' in patch || 'revision' in patch ? patch : { application_hash: patch.application_hash });
+	});
+
+	/** Long enough for a list that was answered to be on screen. */
+	const landed = () => new Promise((resolve) => setTimeout(resolve, 20));
+	/** The body of each decision sent, oldest first. */
+	const sent = () => vi.mocked(fetch).mock.calls.filter((call) => call[1]?.method === 'POST')
+		.map((call) => JSON.parse(call[1]!.body as string));
+	const begins = (button: HTMLElement, how: string) => button.dispatchEvent(how === 'key' || how === 'held key'
+		? new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat: how === 'held key' }) : new MouseEvent('pointerdown', { bubbles: true }));
+
+	const REVIEW = 'This request has new details. Review them, then approve or reject it.';
+	it.each([
+		['Approve', waitingLease, { revision: 5 }, REVIEW, 'pointer'],
+		['Approve', waitingLease, { revision: 5 }, REVIEW, 'key'],
+		['Reject', waitingLease, { revision: 5 }, REVIEW, 'pointer'],
+		['Approve', fillRequest, { revision: 2, username: 'other@example.com' }, REVIEW, 'pointer'],
+		['Approve', waitingScript, { rules_hash: 'rules-2' }, 'This request has new details. Review them, then approve or deny it.', 'pointer'],
+	] as [string, HostAccessItem, Partial<HostAccessItem>, string, string][])(
+		'sends the details the person saw when they change during a press on %s, and asks for a review (%#)', async (button, item, patch, line, how) => {
+			let listed = item;
+			vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+				if (init?.method !== 'POST') return response({ leases: [listed] });
+				const body = JSON.parse(init.body as string);
+				const current = Object.entries(patch).every(([key, value]) => !(key in body) || body[key] === value);
+				return current ? response({ ...listed, state: 'active' }) : response({ detail: 'no longer current' }, false, 409);
+			}));
+			component = mountControl();
+			flushSync();
+			const dialog = await openDrawerFor(item);
+			begins(press(dialog, button), how);
+			listed = { ...item, ...patch } as HostAccessItem;
+			emit('host_access_changed', { lease_id: item.id });
+			await vi.waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2));
+			await landed();
+			press(dialog, button).click();
+
+			await vi.waitFor(() => expect(lines(dialog)).toEqual([line]));
+			await vi.waitFor(() => expect(press(dialog, button).disabled).toBe(false));
+			const [key] = Object.keys(patch);
+			expect(sent()).toHaveLength(1);
+			expect(sent()[0][key]).toBe((item as unknown as Record<string, unknown>)[key]);
+
+			// The key is still down: the same press, so it can't approve what replaced the details either.
+			if (how === 'key') {
+				begins(press(dialog, button), 'held key');
+				press(dialog, button).click();
+				await vi.waitFor(() => expect(sent()).toHaveLength(2));
+				expect(sent()[1][key]).toBe((item as unknown as Record<string, unknown>)[key]);
+				await vi.waitFor(() => expect(press(dialog, button).disabled).toBe(false));
+			}
+			// A press that begins on the new details decides them.
+			begins(press(dialog, button), how);
+			press(dialog, button).click();
+			await vi.waitFor(() => expect(sent().at(-1)[key]).toBe((patch as unknown as Record<string, unknown>)[key]));
+		});
+
+	it('still goes through when only the key changed during the press, as after a reconnect', async () => {
+		let listed: HostAccessItem = waitingLease;
+		const keys: string[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method !== 'POST') return response({ leases: [listed] });
+			keys.push((init.headers as Record<string, string>)['X-CORSIA-User-Decision']);
+			return response({ ...listed, state: 'active' });
+		}));
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(waitingLease);
+		begins(press(dialog, 'Approve'), 'pointer');
+		listed = { ...waitingLease, decision_capability: 'decision-after-restart' };
+		emit('connected', {});
+		await vi.waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2));
+		await landed();
+		press(dialog, 'Approve').click();
+		await vi.waitFor(() => expect(keys).toEqual(['decision-after-restart']));
 	});
 
 	it('lets a request that ended leave when a press is refused with 403', async () => {
@@ -1676,6 +1766,73 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(press(dialog, 'Approve').disabled).toBe(false));
 		await vi.waitFor(() => expect(lines(dialog)).toEqual([line]));
 		expect(cutOff).toBe(how === 'is cut off by another');
+	});
+
+	/** Reads that answer only when told to; a press is refused until it sends the new key. */
+	function heldReads() {
+		const reads: Array<{ answer: (item: HostAccessItem) => void; aborted: boolean }> = [];
+		let posts = 0;
+		vi.stubGlobal('fetch', vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === 'POST') {
+				posts += 1;
+				const fresh = (init.headers as Record<string, string>)['X-CORSIA-User-Decision'] === NEW_KEY.decision_capability;
+				return Promise.resolve(fresh ? response({ ...waitingLease, state: 'active' })
+					: response({ detail: 'A current interactive user decision is required' }, false, 403));
+			}
+			return new Promise((resolve, reject) => {
+				const read = { answer: (item: HostAccessItem) => resolve(response({ leases: [item] })), aborted: false };
+				reads.push(read);
+				init?.signal?.addEventListener('abort', () => { read.aborted = true; reject(new DOMException('Aborted', 'AbortError')); });
+			});
+		}));
+		return { reads, posts: () => posts };
+	}
+
+	it('keeps the buttons off after a 403 until the read that replaced its own is back', async () => {
+		const { reads, posts } = heldReads();
+		component = mountControl();
+		flushSync();
+		await vi.waitFor(() => expect(reads).toHaveLength(1));
+		reads[0].answer(waitingLease);
+		const dialog = await openDrawerFor(waitingLease);
+		press(dialog, 'Approve').click();
+		await vi.waitFor(() => expect(reads).toHaveLength(2));
+
+		emit('connected', {});
+		await vi.waitFor(() => expect(reads).toHaveLength(3));
+		expect(reads[1].aborted).toBe(true);
+		await landed();
+		expect(press(dialog, 'Approve').disabled).toBe(true);
+		press(dialog, 'Approve').click();
+		expect(posts()).toBe(1);
+
+		reads[2].answer({ ...waitingLease, ...NEW_KEY });
+		await vi.waitFor(() => expect(press(dialog, 'Approve').disabled).toBe(false));
+		press(dialog, 'Approve').click();
+		await vi.waitFor(() => expect(posts()).toBe(2));
+		await vi.waitFor(() => expect(lines(dialog)).toEqual([]));
+	});
+
+	it('uses a read that is already running after a 403, and starts no second one beside it', async () => {
+		const { reads, posts } = heldReads();
+		component = mountControl();
+		flushSync();
+		await vi.waitFor(() => expect(reads).toHaveLength(1));
+		reads[0].answer(waitingLease);
+		const dialog = await openDrawerFor(waitingLease);
+		emit('connected', {});
+		await vi.waitFor(() => expect(reads).toHaveLength(2));
+		press(dialog, 'Approve').click();
+		await vi.waitFor(() => expect(lines(dialog)).toEqual(['Couldn’t approve the request. Try again.']));
+		await landed();
+		expect(reads).toHaveLength(2);
+		expect(reads[1].aborted).toBe(false);
+		expect(press(dialog, 'Approve').disabled).toBe(true);
+
+		reads[1].answer({ ...waitingLease, ...NEW_KEY });
+		await vi.waitFor(() => expect(press(dialog, 'Approve').disabled).toBe(false));
+		press(dialog, 'Approve').click();
+		await vi.waitFor(() => expect(posts()).toBe(2));
 	});
 
 	it('drops the failed line once the request turns out to be approved after all', async () => {

@@ -31,7 +31,7 @@ describe('decisionFailure', () => {
 		for (const [decision, kind, line] of cases) {
 			for (const caught of [refused(500), refused(503, 'Host access request failed (503)'), restarted, refused(400), offline()]) {
 				const failure = decisionFailure(caught, decision, kind);
-				expect(failure).toEqual({ notice: line, refresh: caught === restarted, changed: false, gone: false });
+				expect(failure).toEqual({ notice: line, refresh: caught === restarted && 'running', changed: false, gone: false });
 				expect(failure.notice).not.toContain(caught.message);
 			}
 		}

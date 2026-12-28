@@ -26,8 +26,8 @@ export interface DecisionNotice {
 export interface DecisionFailure {
 	/** The one line the drawer shows for the failed press. */
 	notice: string;
-	/** Read the request list again. */
-	refresh: boolean;
+	/** Read the request list again: always with a new read, or, for `running`, with one that is already under way if there is one. */
+	refresh: boolean | 'running';
 	/** The request changed since it was read (409), so the same press can't go through. */
 	changed: boolean;
 	/** The request or approval was already gone (404). */
@@ -71,13 +71,19 @@ export function decisionFailure(
 		return { notice: serverLine, refresh: true, changed: false, gone: true };
 	}
 	// Any other refusal, a server error or no connection: the button stays on to try again. A 403 mostly means that
-	// CORSIA restarted since the list was read, so only a press on the list read again can go through.
-	return { notice: failedLine(decision, kind), refresh: status === 403, changed: false, gone: false };
+	// CORSIA restarted since the list was read, so only a press on the list read again can go through. The restart also
+	// makes the chat read the list as it reconnects, and that read serves as well.
+	return { notice: failedLine(decision, kind), refresh: status === 403 && 'running', changed: false, gone: false };
 }
 
 /** Every value a decision sends back to say which details the person saw. */
 function details(item: HostAccessItem): string {
 	return JSON.stringify([item.application_hash, item.kind === 'script' ? item.rules_hash : item.revision]);
+}
+
+/** Whether two reads of a request show the person the same details, whatever else about it differs. */
+export function sameDetails(one: HostAccessItem, other: HostAccessItem): boolean {
+	return details(one) === details(other);
 }
 
 /**
@@ -87,5 +93,5 @@ function details(item: HostAccessItem): string {
  */
 export function noticeLine(notice: DecisionNotice | null, item: HostAccessItem): string | null {
 	if (notice?.pressed.id !== item.id || notice.pressed.state !== item.state) return null;
-	return details(notice.pressed) === details(item) ? notice.message : changedLine(notice.decision, item.kind);
+	return sameDetails(notice.pressed, item) ? notice.message : changedLine(notice.decision, item.kind);
 }

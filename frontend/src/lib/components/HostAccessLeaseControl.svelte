@@ -57,6 +57,8 @@
 	let nowMs = $state(Date.now());
 	let generation = 0;
 	let activeRequest: AbortController | null = null;
+	/** The newest list read while it runs; it replaces any earlier one. */
+	let newestRead: Promise<void> | null = null;
 	const expiryRefreshes = new Map<string, { attempts: number; nextAttemptAt: number }>();
 	let expiryRefreshAttempt: symbol | null = null;
 	let focusRestoreIntent: FocusRestoreIntent | null = null;
@@ -134,7 +136,12 @@
 		);
 	}
 
-	async function refresh(requestedThreadId = threadId): Promise<void> {
+	function refresh(requestedThreadId = threadId): Promise<void> {
+		const run = readLeases(requestedThreadId).finally(() => { if (newestRead === run) newestRead = null; });
+		return (newestRead = run);
+	}
+
+	async function readLeases(requestedThreadId: string | null): Promise<void> {
 		// No chat, or signed out: nothing to show.
 		if (!text(requestedThreadId) || !get(token)) {
 			generation += 1;
@@ -149,13 +156,7 @@
 		const controller = new AbortController();
 		activeRequest = controller;
 		try {
-			const response = await fetchHostAccessLeases(
-				controller.signal,
-				{
-					rootThreadId: requestedThreadId,
-					nonterminalOnly: true,
-				},
-			);
+			const response = await fetchHostAccessLeases(controller.signal, { rootThreadId: requestedThreadId, nonterminalOnly: true });
 			if (requestGeneration !== generation || threadId !== requestedThreadId) return;
 			const nextLeases = Array.isArray(response.leases) ? response.leases : [];
 			await reconcileAuthoritativeLeases(nextLeases, requestedThreadId);
@@ -165,9 +166,7 @@
 			if (leases.length === 0) return;
 			console.warn('Could not refresh host access', caught); // the raw error goes to the log, never the screen
 		} finally {
-			if (requestGeneration === generation && threadId === requestedThreadId) {
-				if (activeRequest === controller) activeRequest = null;
-			}
+			if (activeRequest === controller) activeRequest = null;
 		}
 	}
 
@@ -185,7 +184,7 @@
 		focusRestoreIntent = focusRestoreIntentForDecision(decision, lease.id, decisionThreadId, control);
 		decisionNotice = null;
 		activationFailure = '';
-		let refreshTruth = true, failed = false;
+		let refreshTruth: boolean | 'running' = true, failed = false;
 		try {
 			const result = await decideHostAccessLease(lease, decision, durationSeconds);
 			if (decision === 'approve' && result.state === 'blocked'
@@ -207,7 +206,8 @@
 			if (!refreshTruth && focusRestoreIntent?.leaseId === lease.id) focusRestoreIntent = null;
 		} finally {
 			if (refreshTruth && isCurrentDecision(lease.id, decisionAttempt) && threadId === decisionThreadId) {
-				await refresh(decisionThreadId);
+				if (refreshTruth !== 'running' || !newestRead) void refresh(decisionThreadId);
+				while (newestRead) await newestRead; // a later read can replace this one: the buttons stay off until the newest ends
 			}
 			releaseDecision(lease.id, decisionAttempt);
 			// Still listed, so its drawer stays open: give focus back to what the person pressed.
@@ -348,8 +348,8 @@
 						rejectDisabled={decisionBlocked(currentPending, decidingLeaseId)}
 						approveDisabled={decidingLeaseId !== null}
 						notice={noticeLine(decisionNotice, currentPending)}
-						onApprove={(event, durationSeconds) => { void decide(currentPending, 'approve', event, durationSeconds); }}
-						onReject={(event) => { void decide(currentPending, 'reject', event); }}
+						onApprove={(event, durationSeconds, seen) => { void decide(seen, 'approve', event, durationSeconds); }}
+						onReject={(event, seen) => { void decide(seen, 'reject', event); }}
 					/>
 				</AdaptiveDrawer>
 			{/key}
