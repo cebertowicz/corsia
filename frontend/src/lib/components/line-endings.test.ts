@@ -8,7 +8,7 @@ vi.mock('$lib/api/docs', () => ({ fetchComments: vi.fn(), postComment: vi.fn(), 
 import MarkdownEditor from './MarkdownEditor.svelte';
 import { StateEffect } from '@codemirror/state';
 import { emailHeader } from '$lib/cm/email-header';
-import { undo as cmUndo } from '@codemirror/commands';
+import { historyField, undo as cmUndo } from '@codemirror/commands';
 import { acceptSuggestion as accept } from '$lib/cm/suggestionAcceptance';
 import { trackOverlaySheet } from '$lib/cm/visible-region';
 
@@ -620,6 +620,7 @@ describe('a lone `\\r` that an edit puts right before a `\\n`', () => {
 		['Enter at the start of the line after it', 'a\rb\nc\n', (v) => { caret(v, 2, 0); press(v, 'Enter'); }, 'a\n\nb\nc\n'],
 		['deleting the only words between them', 'a\rb\nc\nd\n', (v) => { caret(v, 2, 1); press(v, 'Backspace'); }, 'a\n\nc\nd\n'],
 		['deleting the lines between them', 'a\rb\nc\nd\n', (v) => { caret(v, 2, 0, 3, 1); press(v, 'Backspace'); }, 'a\n\nd\n'],
+		['typing between them, then deleting it all', 'a\rb\nc\nd\n', (v) => { caret(v, 2, 1); type(v, 'x'); press(v, 'Backspace'); press(v, 'Backspace'); }, 'a\n\nc\nd\n'],
 	];
 	describe.each([['live', true], ['plain', false]] as [string, boolean][])('%s', (_kind, live) => {
 		it.each(EDITS)('%s keeps every line, and undo puts the file back', (_name, raw, run, shown) => {
@@ -634,6 +635,13 @@ describe('a lone `\\r` that an edit puts right before a `\\n`', () => {
 			expect(stored()).toBe(after);
 			expect(shownAs(open(after, live).view.state.doc.toString())).toBe(shown);
 		});
+	});
+	it('typing that changes no ending leaves no copy of the endings in the undo history', () => {
+		const { view } = open(`a\rb\n${'line\r\n'.repeat(50)}`, false);
+		caret(view, 2, 1);
+		for (let n = 0; n < 40; n++) type(view, 'x');
+		const { done } = view.state.field(historyField) as { done: { effects: readonly unknown[] }[] };
+		expect(done.flatMap(({ effects }) => effects)).toEqual([]);
 	});
 	it('later typing is stored where the reader typed it, after someone else edits too', () => {
 		const { view, text } = open('a\rb\nc\nd\n', true);

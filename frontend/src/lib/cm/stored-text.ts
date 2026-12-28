@@ -59,12 +59,12 @@ const endingsField = StateField.define<Endings>({
 			// A new line ends as the line it was made in does; on the last line, as the one above.
 			const line = doc.lineAt(fromA);
 			const like = line.number < doc.lines ? line.to : line.from - 1;
-			const ending = value[after(value, like)];
-			if (ending?.at !== like) return;
+			const text = endingAt(value, like);
+			if (text === '\n') return;
 			let at = fromB;
 			for (let n = 1; n < inserted.lines; n++) {
 				at += inserted.line(n).length;
-				next.push({ at, text: ending.text });
+				next.push({ at, text });
 				at += 1;
 			}
 		});
@@ -81,6 +81,12 @@ function after(endings: Endings, pos: number): number {
 		else high = mid;
 	}
 	return low;
+}
+
+/** How the line break at an editor position is stored. */
+function endingAt(endings: Endings, pos: number): string {
+	const ending = endings[after(endings, pos)];
+	return ending?.at === pos ? ending.text : '\n';
 }
 
 /** The endings this editor state holds. */
@@ -193,12 +199,18 @@ export function shownChanges(state: EditorState, delta: { insert?: unknown; dele
 	return { changes, effects: endingsEffect(parsed) };
 }
 
-/** Undo brings back a deleted line break as it was stored, and a lone `\r` that an edit may have stored as `\r\n` (`apart`). */
+/**
+ * Undo brings back a deleted line break as it was stored, and a lone `\r` that the edit made `\r\n` (`apart`): only the
+ * one right before the edit can be. Any other edit keeps no copy, since undo history joins typing and keeps every copy.
+ */
 const undoEndings = invertedEffects.of((tr) => {
-	if (!of(tr.startState).length && !of(tr.state).length) return [];
-	let lost = tr.effects.some((effect) => effect.is(setEndings)) || of(tr.startState).some(({ text }) => text === '\r');
-	tr.changes.iterChangedRanges((from, to) => { lost ||= tr.startState.doc.lineAt(from).to < to; });
-	return lost ? [setEndings.of(of(tr.startState))] : [];
+	const old = of(tr.startState), next = of(tr.state);
+	if (!old.length && !next.length) return [];
+	let lost = tr.effects.some((effect) => effect.is(setEndings));
+	tr.changes.iterChangedRanges((fromA, toA, fromB) => {
+		lost ||= tr.startState.doc.lineAt(fromA).to < toA || endingAt(old, fromA - 1) !== endingAt(next, fromB - 1);
+	});
+	return lost ? [setEndings.of(old)] : [];
 });
 
 /** The extensions that hold a stored text's line breaks with an editor opened on it. */
