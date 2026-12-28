@@ -239,7 +239,7 @@ async def test_a_shared_write_the_page_did_not_apply_is_refused_with_its_reason(
         await browser_dom_write.shared_action(_run, "ws://page.test", ("select", "@e2", "Missing"),
                                         lambda field, label: marked.append((field, label)))
     assert refused.value.reason == reason and "Nothing was sent as real input" in str(refused.value)
-    assert marked == []
+    assert marked == [] and refused.value.may_have_run  # the page's own handlers had their turn
 
 
 @pytest.mark.asyncio

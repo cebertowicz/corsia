@@ -280,6 +280,7 @@ class TestCreateThread:
         assert body["code"] == "local_only_requires_local_model"
         assert body["message"].startswith("local_only_requires_local_model: claude-code/sonnet")
         assert "omlx@local/qwen" in body["message"]
+        assert "X-Corsia-Agent-Remedy" not in response.headers  # over HTTP the body already says it
         assert deleg_db.execute("SELECT COUNT(*) FROM threads WHERE title = 'Escape'").fetchone()[0] == 0
 
     @pytest.mark.parametrize("start", [

@@ -208,6 +208,15 @@ def _proposal_expired(state: str, state_since: str) -> bool:
     return utc_now() > proposed_at + PROPOSAL_EXPIRY
 
 
+def _has_approved_config(state: object, pending_config: object) -> bool:
+    """Whether a row holds a config the person approved, the only kind that may launch.
+
+    A waiting row holds one only when a change waits beside it, in or past its review window.
+    A new app waiting for approval holds only what was asked for.
+    """
+    return state not in {PENDING_STATE, "expired"} or pending_config is not None
+
+
 def get_app(app_id: str, *, db: sqlite3.Connection) -> dict[str, object]:
     """Read one stable app record without interpreting its opaque config."""
     row = db.execute(
@@ -254,7 +263,7 @@ def list_apps(*, db: sqlite3.Connection) -> list[dict[str, object]]:
 def runtime_app_config(app_id: str, *, db: sqlite3.Connection) -> tuple[str, dict[str, object]]:
     """Build one launch config keyed by its stable app id without reading any key value."""
     app = get_app(app_id, db=db)
-    if app["state"] in {PENDING_STATE, "expired"}:
+    if not _has_approved_config(app["state"], app["pending_config"]):
         raise AppPendingApprovalError("no approved connected app is available to start")
     config = app["config"]
     if not isinstance(config, dict):
@@ -280,10 +289,10 @@ def runtime_app_config(app_id: str, *, db: sqlite3.Connection) -> tuple[str, dic
 
 
 def runtime_app_ids(*, db: sqlite3.Connection) -> list[str]:
-    """Return approved app ids eligible for runtime startup."""
+    """Return the ids of apps with an approved config, for runtime startup; a change may be waiting."""
     return [row["id"] for row in db.execute(
-        "SELECT id FROM connected_apps WHERE state<>? ORDER BY id", (PENDING_STATE,)
-    )]
+        "SELECT id,state,pending_config_json FROM connected_apps ORDER BY id"
+    ) if _has_approved_config(row["state"], row["pending_config_json"])]
 
 
 def load_runtime_app_config(app_id: str) -> tuple[str, dict[str, object]]:
@@ -325,8 +334,8 @@ def runtime_app_id_for_key_entry(entry: str) -> str | None:
 
     db = get_db()
     try:
-        for row in db.execute("SELECT id,config_json,state,state_since FROM connected_apps"):
-            if row["state"] == PENDING_STATE or _proposal_expired(row["state"], row["state_since"]):
+        for row in db.execute("SELECT id,config_json,state,pending_config_json FROM connected_apps"):
+            if not _has_approved_config(row["state"], row["pending_config_json"]):
                 continue
             if entry in key_entry_names(row["id"], json.loads(row["config_json"])):
                 return row["id"]

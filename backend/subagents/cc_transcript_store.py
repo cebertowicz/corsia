@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -124,6 +125,29 @@ def _ensure_history_entry(
         stream.write(json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n")
 
 
+def _claude_folder_name(working_dir: str) -> str:
+    """Name the folder Claude Code keeps a working folder's chats in (its own rule, seen in 2.1.358).
+
+    It resolves links and joins split accents, then turns every UTF-16 unit but an ASCII letter or
+    digit into "-". A name over 200 is cut there and ends in a base-36 hash of that path.
+    """
+    path = unicodedata.normalize("NFC", os.path.realpath(working_dir))
+    raw = path.encode("utf-16-le", "surrogatepass")
+    units = [low | high << 8 for low, high in zip(raw[::2], raw[1::2])]
+    name = "".join(chr(unit) if unit < 128 and chr(unit).isalnum() else "-" for unit in units)
+    if len(name) <= 200:
+        return name
+    total = 0
+    for unit in units:
+        total = (total * 31 + unit) & 0xFFFFFFFF
+    total = min(total, (1 << 32) - total)  # the size of the signed 32-bit value
+    digits = ""
+    while total or not digits:
+        total, digit = divmod(total, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + digits
+    return f"{name[:200]}-{digits}"
+
+
 def _transcript_path_for_cwd(
     *, claude_dir: str, working_dir: str | None, cc_session_id: str
 ) -> str:
@@ -134,8 +158,8 @@ def _transcript_path_for_cwd(
         # strands the transcript where an added account's launch cannot see it.
         raise ValueError("Claude Code transcript requires its thread's Claude root")
     root = Path(resolve_claude_dir(claude_dir))
-    cwd = os.path.abspath(working_dir or os.getcwd())
-    return str(root / "projects" / cwd.replace(os.sep, "-") / f"{cc_session_id}.jsonl")
+    folder = _claude_folder_name(working_dir or os.getcwd())
+    return str(root / "projects" / folder / f"{cc_session_id}.jsonl")
 
 
 def _closing_row(last: dict[str, Any]) -> dict[str, Any]:

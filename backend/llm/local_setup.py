@@ -76,10 +76,11 @@ def _claim_operation(kind: str, model: LocalModel | None = None, *, onboarding: 
 
 
 def _record_model(model: LocalModel) -> None:
-    """Persist the pick before any request to download it."""
+    """Persist the pick before any request to download it. A resumed record already has it, with its download's id."""
     operation = local_setup_operation.read()
-    picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
-    local_setup_operation.write(replace(picked, flight_id=operation.flight_id) if operation else picked)
+    if operation is None or operation.repository != model.repository:
+        picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
+        local_setup_operation.write(replace(picked, flight_id=operation.flight_id) if operation else picked)
     _flight.model = model
 
 
@@ -152,12 +153,12 @@ def record_resume_failure(ref: str) -> None:
 
 
 def finish_flight(result: dict) -> dict:
-    """Publish a terminal result and release ownership, keeping unfinished downloads resumable."""
+    """Publish a terminal result and release ownership."""
     _flight.result, _flight.stage = result, None
     operation = local_setup_operation.read()
     if operation is not None:  # a new terminal result has not reached the first chat yet
         local_setup_operation.write(replace(operation, result=result, downloaded=_flight.downloaded, notified=False))
-    _flight.downloading = bool(result.get("downloading"))
+    _flight.downloading = False
     _release_operation_lock()
     from infra.state.ws import schedule_models_changed
 
@@ -209,7 +210,6 @@ async def _wait_for_download(server_id: str, report: Callable[[str], None], mode
     await local_setup_download.wait_for_download(
         server_id, report, model, record_task=_record_download_task, on_progress=_download_progress,
         wait_seconds=local_setup_download.DOWNLOAD_WAIT_SECONDS,
-        follow_seconds=local_setup_download.DOWNLOAD_FOLLOW_SECONDS,
         poll_seconds=local_setup_download.DOWNLOAD_POLL_SECONDS,
         background_poll_seconds=local_setup_download.DOWNLOAD_BACKGROUND_POLL_SECONDS,
     )
@@ -267,8 +267,6 @@ def terminal_outcome(result: dict | None, *, downloaded: bool = False) -> str:
         return "stopped"
     if "state" in result:
         return result["state"] if result["state"] in STATES else "stopped"
-    if result.get("downloading"):
-        return "downloading"
     if result.get("ok"):
         return "ready"
     if result.get("pre_download"):
@@ -333,7 +331,7 @@ def _notify_models_changed() -> None:
 
 async def _notify_terminal_setup_download(result: dict) -> None:
     """Wake onboarding only for a flight explicitly begun by onboarding."""
-    if not _flight.onboarding or _flight.kind != "setup" or result.get("downloading"):
+    if not _flight.onboarding or _flight.kind != "setup":
         return
     if terminal_outcome(result, downloaded=_flight.downloaded) == "stopped":
         return
@@ -343,13 +341,6 @@ async def _notify_terminal_setup_download(result: dict) -> None:
         await flush_pending_local_download()
     except Exception:
         log.exception("Couldn't notify first-run chat of terminal local setup download")
-
-
-def _stopped_following(model: LocalModel | None, events: list[str]) -> dict:
-    _emit("downloading_stopped", model=model.repository if model else None)
-    name = model.display_name if model else "The local model"
-    return {"ok": True, "downloading": True,
-            "message": f"{name} is still downloading in oMLX; CORSIA stopped following it.", "progress": events}
 
 
 async def cancel_local_setup() -> dict:

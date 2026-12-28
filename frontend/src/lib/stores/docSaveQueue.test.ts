@@ -230,6 +230,25 @@ describe('docSaveQueue', () => {
 		clearDraft(doc);
 	});
 
+	it('asks again once the save is in, and leaves a tab the person came back to as it is', async () => {
+		const doc = target({ path: '/project/back-again.md', artifactId: 'back-again' });
+		const save = deferred();
+		mocks.writeContent.mockImplementationOnce(() => save.promise);
+		seedDraft(doc, 'server text');
+		setDraftText(doc, 'typed before leaving');
+		let leaving = true;
+		const onClose = vi.fn(), onBringIntoView = vi.fn();
+		const closing = closeTabWithSaveGate(doc, { onClose, onBringIntoView, stillCloses: () => leaving });
+		await vi.waitFor(() => expect(mocks.writeContent).toHaveBeenCalledTimes(1));
+		leaving = false;
+		save.resolve({ ok: true, revision: 'r1' });
+		expect(await closing).toEqual({ closed: false });
+		expect(onClose).not.toHaveBeenCalled();
+		expect(onBringIntoView).not.toHaveBeenCalled();
+		expect(existingDraft(doc)?.editText).toBe('typed before leaving');
+		clearDraft(doc);
+	});
+
 	it('refuses a failed close and retains the exact tab draft for recovery', async () => {
 		const doc = target({ path: '/project/failing.md', artifactId: 'failing' });
 		mocks.writeContent.mockRejectedValue(new Error('network failed'));
