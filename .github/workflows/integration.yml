@@ -3,6 +3,9 @@ name: Integration tests (L3)
 on:
   pull_request:
     branches: [main, dev]
+    # Starts only when the pull request is marked ready: a skipped job counts
+    # as passed for a required check, so the job must not be created on a push.
+    types: [ready_for_review]
   workflow_dispatch:
     inputs:
       live_reviewer:

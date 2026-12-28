@@ -19,6 +19,7 @@ import infra.saved_items as saved_items  # mypy resolves a new submodule only th
 from infra import key_store, key_store_values, saved_item_fills, saved_login_results, saved_logins
 from infra.database import get_db
 from infra.saved_fill_identity import FillApprovalError, FillDurationError
+from infra.settings import set_devices_outside_address
 
 THREAD = "item-thread"
 OTHER_THREAD = "other-item-thread"
@@ -131,6 +132,48 @@ def test_an_item_request_is_refused_off_https_unset_or_for_ever(world):
         with pytest.raises(FillDurationError):
             saved_item_fills.request_item_fill(THREAD, "member-number", SITE, requested_seconds=asked)
     assert fills.listed(PERSON) == []
+
+
+def test_an_item_for_corsia_itself_is_refused_before_the_person_is_asked(world):
+    set_devices_outside_address("portal.example.org")
+    with pytest.raises(FillApprovalError) as refused:
+        saved_item_fills.request_item_fill(THREAD, "member-number", SITE)
+    assert str(refused.value) == ("Member number wasn't filled: this page is CORSIA itself, where only the person enters "
+                                  "saved items.")
+    # An item with no value yet gets the same answer: setting one wouldn't help here.
+    with pytest.raises(FillApprovalError, match="this page is CORSIA itself"):
+        saved_item_fills.request_item_fill(THREAD, "github-webhook", SITE)
+    assert fills.listed(PERSON) == []
+    # Another site is asked for as before.
+    elsewhere = saved_item_fills.request_item_fill(THREAD, "member-number", "https://elsewhere.example")
+    assert elsewhere["state"] == "awaiting_user"
+
+
+@pytest.mark.parametrize("standing", [False, True])
+def test_an_approval_does_not_fill_an_item_into_corsia_itself(world, standing):
+    elsewhere = "https://elsewhere.example"
+    for site in (SITE, elsewhere):
+        row = saved_item_fills.request_item_fill(THREAD, "member-number", site)
+        length = {"until_revoked": True} if standing else {"duration_seconds": 600}
+        fills.approve_fill(row["id"], user_id=PERSON, revision=row["revision"], application_hash=row["application_hash"],
+                           **length)
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) == SITE
+    set_devices_outside_address("portal.example.org")
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) is None
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=elsewhere) == elsewhere
+    with pytest.raises(FillApprovalError):
+        saved_item_fills.request_item_fill(THREAD, "member-number", SITE)
+    # The approval stays as the person gave it, and counts again once the address is no longer CORSIA's.
+    set_devices_outside_address(None)
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) == SITE
+
+
+def test_an_outside_address_that_cannot_be_read_refuses_the_item(world):
+    _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
+    set_devices_outside_address("not a site")
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) is None
+    with pytest.raises(FillApprovalError):
+        saved_item_fills.request_item_fill(THREAD, "member-number", SITE)
 
 
 def test_only_the_person_makes_an_item_grant_standing(world):

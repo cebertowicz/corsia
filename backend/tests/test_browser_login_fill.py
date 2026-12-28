@@ -23,6 +23,7 @@ from host_access.browser_session_state import BrowserSessionError
 from host_access.browser_shown import SHOWN
 from infra import key_store_values, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
+from infra.settings import set_devices_outside_address
 
 THREAD = "thread-fill"
 SITE = "https://example.com"
@@ -228,6 +229,18 @@ async def test_an_out_of_date_login_gives_the_person_its_sign_in_with_the_approv
     refusal = f"The saved login for {SITE} ({USER}) is out of date. The person has a step to sign in to {SITE} themselves."
     assert text == f"{refusal} {browser_control.PERSON_STEP}{browser_control.seen_by_person(THREAD)}"
     assert world.owner.declared == ["Sign in to example.com yourself."] and not world.typed
+    _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
+async def test_a_login_for_corsia_itself_is_refused_and_gives_the_person_no_step(world, caplog):
+    world.grants = [False]
+    _out_of_date_for_own_agent(world)
+    await asyncio.to_thread(set_devices_outside_address, "example.com")
+    text = await fill.fill_saved_login(THREAD, world.login_id)
+    assert text == f"The saved login for {SITE} wasn't used: that's CORSIA itself, and the person signs in to CORSIA themselves."
+    assert text.failed and world.owner.declared == [] and not world.typed
+    assert saved_login_fills.listed("person") == []
     _never_shown(world, caplog, text)
 
 

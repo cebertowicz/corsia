@@ -6,6 +6,8 @@ import os
 import stat
 from pathlib import Path
 
+from infra.fs_durability import stage_beside
+
 # Appended to a file's last commit when its working copy differs: two drafts can share it.
 LOCAL_EDIT_MARK = "·dirty"
 
@@ -26,6 +28,19 @@ def write_bytes(path: Path, data: bytes) -> None:
     from doceditor.comment_snapshots import adopt_before_write
     adopt_before_write(path)
     path.write_bytes(data)
+
+
+def keep_copy(path: Path) -> Path | None:
+    """Copy a file, with its permissions, beside itself so a write to it can be undone; the copy is on disk.
+
+    None when there is no file, or when its folder takes no new file."""
+    data = read_regular(path)
+    if data is None:
+        return None
+    try:
+        return stage_beside(path, data, mode=stat.S_IMODE(path.stat().st_mode))
+    except PermissionError:
+        return None
 
 
 def read_regular(path: Path) -> bytes | None:

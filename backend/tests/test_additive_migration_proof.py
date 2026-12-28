@@ -206,6 +206,12 @@ _PINNED_BODIES = {
             return
         conn.execute(CREATE_NOTE_INDEX)
     ''',
+    239: '''
+    def step(conn):
+        columns = {column[1] for column in conn.execute("PRAGMA table_info(doc_comments)")}
+        if columns and "anchor_moves" not in columns:
+            conn.execute("ALTER TABLE doc_comments ADD COLUMN anchor_moves INTEGER NOT NULL DEFAULT 0")
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is

@@ -1,8 +1,9 @@
-"""Withhold Local only words from what ``corsia_api``'s attention, plan and Measurement reads return.
+"""Withhold Local only words from what ``corsia_api``'s attention, plan, Measurement and comment reads return.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This runs on
 the agent's copy after the route answered: the rows, ids, states, counts and order stay, and each
-withheld text says why it is missing. It holds no rule of its own (``plans.withheld_projection``).
+withheld text says why it is missing. A comment read leaves out what the agent's own comment list leaves
+out. It holds no rule of its own (``plans.withheld_projection``, ``doceditor.comment_visibility``).
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from doceditor.comment_visibility import NOT_SHOWN, visible_comment_threads, withheld_authors
 from infra.database import get_db
 from plans.public import (
     Withheld, asks_plan_owners, project_withheld, withhold_for_activity, withheld_envelope, withheld_plan_part,
@@ -25,10 +27,10 @@ _RAISED_FACTS = ("integration", "type", "attention_state", "owner_thread", "leve
 
 
 class _Reader:
-    """The calling agent, for one answer."""
+    """The calling agent, for one answer. ``run`` is the model a side run names for itself."""
 
-    def __init__(self, actor: str, params: dict[str, str], db):
-        self.actor, self.params, self.db = actor, params, db
+    def __init__(self, actor: str, params: dict[str, str], db, run: dict | None = None):
+        self.actor, self.params, self.db, self.run = actor, params, db, run
         self.documents = document_words(actor, db=db)
 
     def _rows(self, rows: list[dict]) -> list[dict]:
@@ -115,6 +117,19 @@ class _Reader:
         return {**answer, "fresh_context": {
             **context, "artifact_snapshot": project_withheld(context["artifact_snapshot"], words=words)}}
 
+    def comments(self, answer: dict) -> dict:
+        return {**answer, "comments": visible_comment_threads(
+            self.db, answer["comments"], self.actor, reader=self.run)}
+
+    def review_requests(self, answer: dict) -> dict:
+        """A document's review requests; only the note is the requester's own words."""
+        withheld = withheld_authors(self.db, [
+            {"author_kind": row["requester_kind"], "author_thread_id": row["requester_id"]}
+            for row in answer["reviews"]], self.actor, reader=self.run)
+        return {**answer, "reviews": [
+            {**row, "note": NOT_SHOWN} if row["note"] and row["requester_id"] in withheld else row
+            for row in answer["reviews"]]}
+
     def envelope(self, answer: dict) -> dict:
         return withheld_envelope(answer, recipient=self.actor, documents=self.documents, db=self.db)
 
@@ -144,8 +159,8 @@ class _Reader:
         return measurement.lessons(Withheld(self.actor, db=self.db), answer, documents=self.documents)
 
 
-#: Every open read that returns attention, plan or Measurement words, by path template
-#: (``test_conductor_api_words.py`` fails when a new one is missing here).
+#: Every open read that returns attention, plan, Measurement or comment words, by path template
+#: (the ``test_conductor_api_*words.py`` files fail when a new one is missing here).
 READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/attention/queue": _Reader.queue,
     "/api/attention/raised": _Reader.raised,
@@ -167,10 +182,12 @@ READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/measurement/agent-kpis": _Reader.agent_kpis,
     "/api/measurement/workflows": _Reader.workflows,
     "/api/measurement/lessons": _Reader.lessons,
+    "/api/artifacts/{artifact_id}/comments": _Reader.comments,
+    "/api/artifacts/{artifact_id}/reviews": _Reader.review_requests,
 }
 
 
-def withhold_words(actor: str, route, scope: dict, answer: Any) -> Any:
+def withhold_words(actor: str, route, scope: dict, answer: Any, run: dict | None = None) -> Any:
     """``answer`` as this agent may read it. A failure here fails the call; the words are never sent instead."""
     read = READS.get(getattr(route, "path", "")) if scope["method"] == "GET" else None
     if read is None:
@@ -178,6 +195,6 @@ def withhold_words(actor: str, route, scope: dict, answer: Any) -> Any:
     _, matched = route.matches(scope)
     db = get_db()
     try:
-        return read(_Reader(actor, matched.get("path_params", {}), db), answer)
+        return read(_Reader(actor, matched.get("path_params", {}), db, run), answer)
     finally:
         db.close()

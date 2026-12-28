@@ -58,19 +58,18 @@ async def test_reconcile_releases_ingress_after_durable_fifo_claims(isolated_db,
 
 @pytest.mark.asyncio
 async def test_startup_broadcasts_committed_admission_failures(monkeypatch):
-    """A failed startup FIFO prefix is visible without a duplicate generic wake."""
+    """A failed startup FIFO prefix is visible first; then input saved since still gets its start."""
     from automation import restart_startup
     from infra import thread_execution, turn_admission_driver
     from infra.thread_input_types import FailedInputBatch
 
-    broadcasts: list[tuple[str, tuple[str, ...]]] = []
-    wakes: list[str] = []
+    order: list[tuple] = []
 
     async def drive(admission):
-        broadcasts.append((admission.thread_id, admission.message_ids))
+        order.append((admission.thread_id, admission.message_ids))
 
     async def wake(thread_id):
-        wakes.append(thread_id)
+        order.append(("start", thread_id))
 
     async def replay():
         return None
@@ -86,8 +85,51 @@ async def test_startup_broadcasts_committed_admission_failures(monkeypatch):
 
     await restart_startup.drive_startup_continuity(recovery, ("failed",), logger)
 
-    assert broadcasts == [("failed", ("input",))]
-    assert wakes == []
+    assert order == [("failed", ("input",)), ("start", "failed")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery_did, starts", [
+    ("only ended its Turn", 1),
+    ("claimed a successor", 0),
+    ("failed to claim a successor", 1),
+    ("holds it for a usage limit", 0),
+    ("is changing its model", 0),
+])
+async def test_a_wake_saved_after_recovery_starts_an_agent_recovery_did_not(monkeypatch, recovery_did, starts):
+    """Ending an agent's old Turn does not start it, so a wake saved since then still has to."""
+    from automation import restart_startup
+    from infra import thread_execution, turn_admission_driver
+    from infra.thread_driver_types import TerminalResult, TerminalSettlement
+    from infra.thread_input_types import FailedInputBatch, HeldAdmission
+
+    order: list[str] = []
+
+    async def record(name):
+        order.append(name)
+
+    monkeypatch.setattr(thread_execution, "drive_thread", record)
+    monkeypatch.setattr(thread_execution, "drive_terminal_settlement", lambda _item: record("settlement"))
+    monkeypatch.setattr(turn_admission_driver, "drive_turn_admission", lambda _item: record("admission"))
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", lambda: record("webhooks"))
+    held = HeldAdmission("claude-code", None, None, "agent", "claude-code/sonnet")
+    successors = {
+        "claimed a successor": object(),
+        "failed to claim a successor": FailedInputBatch("agent", ("input",), "plan admission failed"),
+    }
+    recovery = StartupRecovery(
+        settlements=(TerminalSettlement(
+            TerminalResult.APPLIED, "agent",
+            successor=successors.get(recovery_did),
+            switch_request=object() if recovery_did == "is changing its model" else None,
+        ),),
+        batches=(held,) if recovery_did == "holds it for a usage limit" else (),
+    )
+
+    await restart_startup.drive_startup_continuity(recovery, ("agent",), logger)
+
+    assert order.count("agent") == starts
+    assert not starts or order.index("settlement") < order.index("agent")
 
 
 @pytest.mark.asyncio
@@ -115,7 +157,7 @@ async def test_stalled_or_failed_recovery_does_not_block_sibling(monkeypatch, fa
 
     monkeypatch.setattr(thread_execution, "drive_claimed_batch", provider)
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
-    monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: None)
+    monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: ((), None))
     recovery = StartupRecovery(
         settlements=(),
         ended_turns=(),

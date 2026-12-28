@@ -234,7 +234,8 @@ async def test_registry_strips_forged_review_scope_and_injects_only_trusted_scop
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('comment_tool', ['doc_comments_list', 'doc_comment_create', 'doc_comment_update'])
+@pytest.mark.parametrize(
+    'comment_tool', ['doc_comments_list', 'doc_comment_create', 'doc_comment_update', 'corsia_api'])
 async def test_registry_uses_only_trusted_reader_model(review_env, comment_tool):
     from infra import state
     from test_tool_registry_identity import _CaptureTool

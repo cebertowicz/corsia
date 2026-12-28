@@ -18,7 +18,7 @@ def _thread_names(db, rows: list[dict]) -> dict[str, str]:
 
 
 def _requester_name(db, row, actor: reviews.ReviewActor) -> str:
-    if row["requester_kind"] == "user" and actor.kind == "user" and actor.id == row["requester_id"]:
+    if actor.display and row["requester_kind"] == "user" and actor.kind == "user" and actor.id == row["requester_id"]:
         return actor.display
     return reviews.requester_name(db, row) or row["requester_id"]
 
