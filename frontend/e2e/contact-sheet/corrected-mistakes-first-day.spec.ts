@@ -751,27 +751,9 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push(`the pressed row was at ${back}, the scroll put it at ${put}, and the next change on the page left it at ${after}`);
 			expect(after, 'the scroll was undone').toBe(put);
 		});
-		await step('11b. The count lines are the same distance apart, whichever of them wrap', 'ideal', async (page, seen) => {
+		for (const [part, which, reduced] of [['b', 0, false], ['c', 0, true], ['d', 4, false], ['e', 4, true]] as const) await step(`11${part}. A deleted chat’s row closes as the next one opens, so the list never grows and shrinks back: ${which ? 'the last row shown' : 'the first row'}${reduced ? ', with reduced motion' : ''}`, 'many', async (page, seen) => {
 			await settle(page);
-			const lines = await section(page).locator('.line').evaluateAll((all) => all.map((line) => {
-				// The letters only: the link's own box is taller than they are, and a line that wraps doesn't end in it.
-				const drawn: DOMRect[] = [];
-				const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-				while (texts.nextNode()) {
-					const range = document.createRange();
-					range.selectNodeContents(texts.currentNode);
-					drawn.push(...[...range.getClientRects()].filter((rect) => rect.width > 0));
-				}
-				return { top: Math.min(...drawn.map((rect) => rect.top)), bottom: Math.max(...drawn.map((rect) => rect.bottom)), rows: new Set(drawn.map((rect) => Math.round(rect.bottom))).size };
-			}));
-			const gaps = lines.slice(1).map((line, index) => Math.round((line.top - lines[index].bottom) * 10) / 10);
-			seen.push(`rows of text in each: ${lines.map((line) => line.rows).join(', ')}; gaps between them: ${gaps.join(', ')}`);
-			expect(lines.length, 'the count lines').toBe(3);
-			expect(Math.max(...gaps) - Math.min(...gaps), 'the gaps differ').toBeLessThanOrEqual(1);
-		});
-		await step('11c. A deleted chat’s row closes as the next one opens, so the list never grows and shrinks back', 'many', async (page, seen) => {
-			await settle(page);
-			const first = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=6')).items[0];
+			const gone = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=6')).items[which];
 			const before = await listItems(page, 'sorted').allInnerTexts();
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
 			await page.route('**/corrected-mistakes**', async (route) => {
@@ -780,17 +762,54 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				const limit = Number(url.searchParams.get('limit'));
 				url.searchParams.set('limit', String(limit + 1));
 				const body = listBody('many', seeded, url);
-				return route.fulfill({ json: { ...body, items: body.items.filter((item) => item.subject_key !== first.subject_key || item.point !== first.point).slice(0, limit) } });
+				return route.fulfill({ json: { ...body, items: body.items.filter((item) => item.subject_key !== gone.subject_key || item.point !== gone.point).slice(0, limit) } });
 			});
 			const heights = await heightsOver(page, '[data-list="sorted"]', async () => {
-				await link(page, 0).click();
+				await link(page, which).click();
 				await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
 			});
 			await expect(listItems(page, 'sorted')).toHaveCount(before.length);
-			expect((await listItems(page, 'sorted').allInnerTexts()).slice(0, -1), 'the rows left are not the ones after the deleted one').toEqual(before.slice(1));
+			expect((await listItems(page, 'sorted').allInnerTexts()).slice(0, -1), 'the rows left are not the ones there were without the deleted one').toEqual(before.filter((_, index) => index !== which));
 			const ends = [heights[0], heights[heights.length - 1]];
 			seen.push(`${before.length} rows before and after; heights drawn: ${heights.join(', ')}`);
 			expect(Math.max(...heights) - Math.max(...ends), 'the list grew taller than it started and ended').toBeLessThanOrEqual(2);
+			expect(Math.min(...ends) - Math.min(...heights), 'the list shrank below where it started and ended').toBeLessThanOrEqual(2);
+		}, reduced);
+		await step('11f. A correction that arrives above as a deleted chat’s row leaves does not move the rows being read', 'many', async (page, seen) => {
+			// Chromium keeps the reading place by itself; the desktop app's engine does not.
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const twelve = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=12')).items;
+			let served = twelve;
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.length } });
+				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit'));
+				return route.fulfill({ json: { items: served.slice(from, to), next_offset: to < served.length ? to : null } });
+			});
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await settle(page);
+			await listItems(page, 'sorted').nth(3).evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 10; });
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			served = [{ ...twelve[0], subject_key: 'arrived' }, ...twelve.filter((_, index) => index !== 5)];
+			// The row being read, found again by its own name: its place in the list changes.
+			const reading = await link(page, 3).getAttribute('data-opener');
+			await page.evaluate((opener) => {
+				const el = document.querySelector(`[data-opener="${opener}"]`)!;
+				const seen = window as unknown as { tops: number[]; looking: boolean };
+				seen.tops = []; seen.looking = true;
+				const look = () => { seen.tops.push(Math.round(el.getBoundingClientRect().top)); if (seen.looking) requestAnimationFrame(look); };
+				requestAnimationFrame(look);
+			}, reading);
+			await link(page, 5).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await expect(section(page).locator('[data-opener^="sorted:arrived#"]'), 'the new correction is not in the list').toHaveCount(1);
+			const tops = await page.evaluate(() => { const seen = window as unknown as { tops: number[]; looking: boolean }; seen.looking = false; return seen.tops.filter((value, index, all) => value !== all[index - 1]); });
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
 		});
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);

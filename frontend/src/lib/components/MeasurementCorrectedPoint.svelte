@@ -4,10 +4,10 @@
  import ErrorReference from './ui/ErrorReference.svelte';
  import { factsOf, num, placeOf, wentWrongText, type ListId, type Opens, type Point } from './correctedPoints';
 
- /** `all`: whether it shows every name. `opener`: its first link's own name, by which a return finds it; a link under it adds its place. `opening`, `failed`: the link, here or in another row, being opened or that did not open. `goes`: how the row leaves its list. */
- let { item, list, all = $bindable(), opener, opening, failed, goes, onopen }: {
+ /** `all`: whether it shows every name. `opener`: its first link's own name, by which a return finds it; a link under it adds its place. `opening`, `failed`: the link, here or in another row, being opened or that did not open. `comes`, `goes`: how the row enters and leaves its list. */
+ let { item, list, all = $bindable(), opener, opening, failed, comes, goes, onopen }: {
   item: Point; list: ListId; all: boolean | undefined; opener: string; opening: string | null; failed: { at: string; why: string; reference?: string } | null;
-  goes: (node: HTMLElement) => { duration?: number }; onopen: (event: MouseEvent, opens?: Opens) => void;
+  comes: (node: HTMLElement) => { duration?: number }; goes: (node: HTMLElement) => { duration?: number }; onopen: (event: MouseEvent, opens?: Opens) => void;
  } = $props();
 
  /** The lines a label shows first. One more is shown without a button, which would take its place. */
@@ -19,7 +19,7 @@
 {#snippet busy(link: string)}{#if opening === link}<span class="busy" role="status">{' '}· Opening…</span>{/if}{/snippet}
 {#snippet problem(link: string)}{#if failed?.at === link}<div transition:clipFade><p class="error-text" role="alert">{failed.why}</p>{#if failed.reference}<ErrorReference reference={failed.reference} />{/if}</div>{/if}{/snippet}
 
-<li class="point" tabindex="-1" in:goes out:goes>
+<li class="point" tabindex="-1" in:comes out:goes>
  <p class="made">{day}{item.agent_name ? ` · ${item.agent_name}` : ''} · <button class="link press-tint" type="button" data-opener={opener} aria-label={[place, item.agent_name, day].filter(Boolean).join(', ')} aria-disabled={opening !== null} onclick={(event) => onopen(event)}>{place}</button>{#if item.point !== null && (item.points ?? 1) > 1}{' '}· point {num(item.point)}{/if}{@render busy(opener)}</p>
  {@render problem(opener)}
  {#if item.private}<p class="muted">Open it to read it.</p>

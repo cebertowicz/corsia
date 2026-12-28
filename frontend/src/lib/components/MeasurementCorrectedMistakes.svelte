@@ -18,6 +18,7 @@
  import { countLines, keyOf, num, type Counts, type ListId, type Opens, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
  import { dropReturn, backToLine, holdPlace, keepFocus, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, retryIn, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
+ import { rowMotion } from './correctedRowMotion';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -70,10 +71,7 @@
  /** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
  let still = false;
  const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
- /** Set while rows or counts leave because of a press: they close up while any rows taking their place open, and otherwise just go. All that leave one list in one
-  * change must do the same: Svelte never removes any of them when some go at once and others take time. */
- let leaving = false;
- const goes = (node: HTMLElement) => leaving ? clipFade(node) : { duration: 0 };
+ const { goes, comes, removing } = rowMotion(() => [...root?.querySelectorAll('li.point') ?? []]);
  /** A list on its way back to its first rows, cut to those in view. */
  let cut = $state<{ id: ListId; rows: number } | null>(null);
 
@@ -272,18 +270,12 @@
   // A list can lose a thousand rows here. Those below the window go first, unseen; then those in view close up.
   cut = { id, rows: Math.max(FIRST, await backToLine(scroller(), listOf(id))) };
   await tick();
-  leaving = true;
-  full[id] = false; cut = null;
-  await tick();
-  leaving = false;
+  await removing(() => { full[id] = false; cut = null; });
   countOf(id)?.focus({ preventScroll: true });
  }
  /** Reads the counts and lists again, so a row whose chat or document is gone leaves with its count. */
  async function letGo(id: ListId, item: Point, why: Gone): Promise<boolean> {
-  leaving = true;
-  await load('press');
-  await tick();
-  leaving = false;
+  await removing(() => load('press'));
   if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
   toasts.show(LEFT[why]);
   standIn(id)?.focus({ preventScroll: true });
@@ -351,7 +343,7 @@
         {#if problem && !rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load this list." show="Show this list" of={line.count} again={!!busy[line.id]} onpress={() => void reveal(line.id, false)} /></div>{/if}
         {#if open[line.id] && page}
          <div transition:unfold>
-         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} {opening} failed={failure && { at: failure.row, why: FAILED[failure.why], reference: failure.reference }} onopen={(event, opens) => void openPoint(event, line.id, item, opens)} />{/each}</ul>
+         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {comes} {goes} bind:all={names[row]} opener={row} {opening} failed={failure && { at: failure.row, why: FAILED[failure.why], reference: failure.reference }} onopen={(event, opens) => void openPoint(event, line.id, item, opens)} />{/each}</ul>
          {#if folds && !rest}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all' && !problem}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
          </div>
         {/if}
@@ -386,7 +378,7 @@
  p.note{color:var(--text-secondary);font-size:var(--text-footnote)} .group + .note{margin-top:var(--space-3)}
  .sr-only{position:absolute;width:var(--space-px-2);height:var(--space-px-2);overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  /* The first line's middle sits half a touch target down, so the count's tap area stays in its own row however the line wraps. */
- .line{min-height:var(--touch-target);padding-block:calc((var(--touch-target) - 1lh) / 2)}
+ .line{min-height:var(--touch-target);padding-top:calc((var(--touch-target) - 1lh) / 2)}
  .mistakes :global(:where(button.link)){position:relative;font:inherit;color:var(--accent-text);text-decoration:underline;background:none;border:0;padding:0;text-align:start;cursor:pointer;overflow-wrap:anywhere} button.count{font-weight:var(--fw-semibold)}
  .mistakes :global(:where(button.link)::after){content:'';position:absolute;top:50%;left:50%;width:max(100%, var(--touch-target));height:var(--touch-target);transform:translate(-50%,-50%)}
  .mistakes :global(:where(button.link):focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}
