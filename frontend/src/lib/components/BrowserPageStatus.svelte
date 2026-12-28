@@ -5,11 +5,14 @@
 
 <script lang="ts">
 	import Button from '$lib/components/ui/Button.svelte';
+	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import Spinner from '$lib/components/ui/Spinner.svelte';
 
-	let { status, streaming, ended, onreconnect, onretry, onundo }: {
+	let { status, reference, streaming, ended, onreconnect, onretry, onundo }: {
 		/** What the pane has to say: no browser, opening, an error, or an ended stream; empty when the page is simply there. */
 		status: string;
+		/** What finds a failure of CORSIA's own in its log, when the status is one. */
+		reference?: string;
 		/** A live page is on the canvas, so the status sits over its edge instead of replacing it. */
 		streaming: boolean;
 		/** The stream stopped, leaving its last frame dimmed on the canvas; only an ended one offers Reconnect. */
@@ -36,7 +39,7 @@
 			{:else if noBrowser}
 				<p>Type an address above, or ask the agent to open a page.</p>
 			{:else}
-				<p>{status}</p>
+				<div><p>{status}</p><ErrorReference {reference} /></div>
 			{/if}
 			{#if streamEnded}<Button onclick={onreconnect}>Reconnect</Button>{/if}
 			{#if retryable}<Button onclick={unavailable ? onreconnect : onretry}>Retry</Button>{/if}
@@ -57,7 +60,8 @@
 	.page-status.over-page { align-items: flex-end; padding: var(--space-4); }
 	.surface.pill { padding: var(--space-2) var(--space-4); border: 1px solid color-mix(in srgb, var(--border) 72%, transparent); border-radius: var(--radius-lg); background: var(--glass-regular-thick); box-shadow: var(--glass-elevation-1), var(--glass-rim); backdrop-filter: var(--glass-blur); }
 	/* Long errors wrap to several lines; start-aligned reads better than centred. */
-	.surface.pill p { color: var(--text-primary); text-align: start; }
+	.surface.pill { text-align: start; }
+	.surface.pill p { color: var(--text-primary); }
 	@media (max-width: 768px) { .surface :global(.btn) { min-height: 44px; } }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 </style>
