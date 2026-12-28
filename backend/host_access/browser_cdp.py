@@ -318,16 +318,20 @@ async def dispatch_key_event(endpoint: str, event: dict) -> None:
         await browser_cdp_input.input_call(cdp, "Input.dispatchKeyEvent", **params)
 
 
-async def page_endpoint(run: RunCommand) -> str:
+async def page_endpoint(run: RunCommand, unmatched: Callable[[], None] | None = None) -> str:
     """The one resolver of a session's shared page target, for agent commands, probes and the pane.
 
     It picks the page matching agent-browser's active URL and title. Pages with the same
     URL and title remain indistinguishable because the native CLI exposes no target ID.
+    With no page at that URL, ``unmatched`` is called.
     """
     endpoint = await browser_endpoint(run, "This page couldn't be checked")
     current_url = data_field(await run(("get", "url"), 10), "url")
     current_title = data_field(await run(("get", "title"), 10), "title")
-    return await asyncio.to_thread(_page_endpoint, endpoint, current_url, current_title)
+    page, matched = await asyncio.to_thread(_page_endpoint, endpoint, current_url, current_title)
+    if not matched and unmatched is not None:
+        unmatched()
+    return page
 
 
 async def browser_endpoint(run: RunCommand, refusal: str) -> str:
@@ -344,15 +348,15 @@ def data_field(result: browser_cli.CommandResult, key: str) -> str | None:
     return value if not result.returncode and isinstance(value, str) else None
 
 
-def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expected_title: str | None = None) -> str:
-    """Resolve agent-browser's browser endpoint to the page its session currently displays."""
+def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expected_title: str | None = None) -> tuple[str, bool]:
+    """The page agent-browser's session currently displays, and whether it is at the URL agent-browser gave."""
     pages = page_targets(browser_endpoint)
     if expected_url:
         pages.sort(key=lambda page: (page.get("url") != expected_url, expected_title not in (None, page.get("title"))))
     for target in pages:
         endpoint = target.get("webSocketDebuggerUrl")
         if isinstance(endpoint, str) and endpoint.startswith("ws"):
-            return endpoint
+            return endpoint, bool(expected_url) and target.get("url") == expected_url
     raise BrowserSessionError("This page couldn't be checked")
 
 
