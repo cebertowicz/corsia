@@ -1,14 +1,14 @@
 # Changelog
 
 Shipped behavior, releases newest first. When a later entry changes an earlier
-design, the later entry describes the current behavior; under Unreleased, edit
-the earlier line instead of adding another. A repair of something that is not
-yet in a release adds no line of its own: it is folded into the line for the
-thing it repaired, or left out.
+design, the later entry describes the current behavior; for a change that is not
+yet in a release, edit its note instead of adding another. A repair of something
+that is not yet in a release adds no note of its own: it is folded into the note
+for the thing it repaired, or left out.
 
 ## Unreleased
 
-_Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
+_Changes merged since the last release. Newer ones are in `changelog.d/`, one file for each change, and join this list when a release is made. Each PR that changes what you see or do adds its file there, not a line here._
 
 - A calendar invite sent from a mail account other than Google or Microsoft now gives its start and end as an exact moment. Before, it named a time zone that calendar apps couldn't look up, so guests in another time zone, and your own calendar, could show the wrong hour.
 - A chat no longer stays stuck as working, with nothing running, when its agent stops while CORSIA is slow to save. Before, the chat showed as working until you stopped it or restarted CORSIA. That happened if Claude Code closed while one of the agent's tool calls was waiting on a save, if the start of a reply or of another agent was cut off during one, or if a tool call's result couldn't be saved as the agent stopped.

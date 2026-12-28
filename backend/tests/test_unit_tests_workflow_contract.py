@@ -619,9 +619,14 @@ def test_relevance_action_fails_closed_and_emits_only_successful_results(tmp_pat
         (("CHANGELOG.md", "README.md"), "true"),
         (("CHANGELOG.md", "backend/module.py"), "true"),
         (("docs/CHANGELOG.md",), "true"),
+        (("changelog.d/a-note.md",), "false"),
+        (("CHANGELOG.md", "changelog.d/a-note.md"), "false"),
+        (("changelog.d/a-note.md", "backend/module.py"), "true"),
+        (("docs/changelog.d/a-note.md",), "true"),
+        (("CHANGELOG.md", "pyproject.toml"), "false"),
     ],
 )
-def test_only_the_root_changelog_on_its_own_skips_the_unit_tests(
+def test_release_notes_do_not_start_the_unit_tests(
     tmp_path: Path, changed_paths: tuple[str, ...], relevant: str
 ) -> None:
     repo = _scratch_relevance_repo(tmp_path, changed_paths[0])
@@ -867,14 +872,14 @@ def test_the_test_dependency_set_has_exactly_one_owner() -> None:
     declared = requirement_names(TEST_REQUIREMENTS)
     assert declared, f"{TEST_REQUIREMENTS.name} declares no packages"
 
-    # requirements.txt is installed before this file in every workflow that
-    # uses it, so anything declared in both is a second owner that can only
-    # drift from the pinned runtime version.
+    # Each workflow that builds the shared .venv installs requirements.txt
+    # before this file, so anything declared in both is a second owner that can
+    # only drift from the pinned runtime version.
     also_runtime = declared & requirement_names(RUNTIME_REQUIREMENTS)
     assert not also_runtime, (
         f"{sorted(also_runtime)} are declared in both {TEST_REQUIREMENTS.name} "
         f"and {RUNTIME_REQUIREMENTS.name}. The runtime file is installed first "
-        "everywhere, so remove the test-file declaration."
+        "in the shared .venv, so remove the test-file declaration."
     )
 
     workflow_root = REPO_ROOT / ".github/workflows"

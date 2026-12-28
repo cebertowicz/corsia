@@ -13,9 +13,9 @@
 
 ## Release note
 
-<!-- A PR that changes what a person sees or does adds one plain line under ## Unreleased in CHANGELOG.md in this PR, in its alphabetical place, not simply at the top or the end. Internal-only PRs write none. -->
+<!-- A PR that changes what a person sees or does adds one plain line in its own new file, changelog.d/<branch name, with - for each />.md, not in CHANGELOG.md. Internal-only PRs write none. -->
 
-- Line added under Unreleased (or none):
+- Release note file added (or none):
 
 ## First-pass evidence
 

@@ -57,7 +57,7 @@ The same loop, with the project's rules around it:
 2. Branch from `dev` with the branch name `CONTRIBUTING.md` gives.
 3. Make the change. For a docs page, follow [Writing docs](writing-docs.md), including the line at the end of the page that says which commit you checked it against.
 4. Run the tests your change can affect, then `bash scripts/check-pr`.
-5. Open the pull request against `dev`. Whether it needs a `CHANGELOG.md` line or `none` under **Release note** is in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests).
+5. Open the pull request against `dev`. Whether it needs a release note file, or `none` under **Release note**, is in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests).
 6. Accept the Contributor License Agreement on your first pull request from a fork, and read the checks and the review as [Testing and review](testing.md#after-you-push) describes.
 
 Checked against the code at `ea522c7d6`.
