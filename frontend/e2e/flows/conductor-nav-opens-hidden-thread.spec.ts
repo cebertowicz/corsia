@@ -9,6 +9,7 @@ import {
 	TEST_TOKEN,
 	e2eModel,
 } from '../support/corsia';
+import { injectMessage } from '../support/mock';
 
 const tok = encodeURIComponent(TEST_TOKEN);
 const sessionTok = encodeURIComponent(TEST_SESSION_TOKEN);
@@ -37,7 +38,7 @@ test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the h
 		expect(condCreated.ok()).toBeTruthy();
 		const condId = ((await condCreated.json()).thread_id ?? '') as string;
 		expect(condId).not.toBe('');
-		expect((await request.post(`/api/threads/${condId}/system-message?token=${tok}`, { data: { content: marker } })).ok()).toBeTruthy();
+		await injectMessage(request, condId, { content: marker });
 
 		expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${proj.id}`, { data: { thread_id: condId } })).ok()).toBeTruthy();
 
