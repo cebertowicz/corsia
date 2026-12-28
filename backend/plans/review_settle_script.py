@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 
 import plans.service as service
+from infra.database import write_transaction
 from plans import review_settle, settle_notices
 
 PENDING = "review_settle_pending"
@@ -373,7 +374,7 @@ def settle_step_from_script(
         refused = None
         if verdict is not None:
             try:
-                with review_settle.undone_if_refused(connection):
+                with write_transaction(connection, scope="review_settle"):
                     outcome = _apply_verdict(
                         connection, node_id, pending, attempt_id=attempt_id, verdict=verdict,
                         findings=findings or "", version=version, verified_by=f"settle-script:{run_id}",

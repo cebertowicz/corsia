@@ -513,15 +513,42 @@ async def test_a_script_that_says_nothing_on_a_held_step_still_tells_the_author(
     assert "produced no result" in note, note
 
 
+@pytest.mark.parametrize("stdout", [line(), ""], ids=["refused", "no_result"])
+async def test_handing_a_held_step_to_another_reviewer_drops_the_notice_about_the_last(queued, monkeypatch, stdout):
+    """A notice still queued by then would start the author to hand over a review already running."""
+    from plans import wake_currency
+
+    db, step = queued["db"], queued["step"]
+    await drive(queued, monkeypatch, stdout=stdout, during=lambda: hold(db, step, "paused"))
+    (row,) = db.execute(
+        "SELECT continuation_condition FROM messages WHERE json_extract(metadata,'$.node_id')=? AND id LIKE ?",
+        (step, "plan-wake:child_returned:%"),
+    ).fetchall()
+    condition = json.loads(row["continuation_condition"])
+    assert wake_currency.is_current("parent", condition, db=db)
+
+    thread(db, "reviewer4")
+    replaced = act(
+        db, service._node_row(db, step)["plan_id"], "replace_spawned_thread", step,
+        spawned_thread_id="reviewer4", version="v1",
+    )
+    assert isinstance(replaced, dict), replaced
+
+    assert not wake_currency.is_current("parent", condition, db=db)
+
+
 async def test_a_refused_send_back_of_changed_work_ends_its_run_and_tells_the_author(queued, monkeypatch):
-    """The send-back is undone whole when the plan refuses it part-way, like a refused pass."""
+    """The send-back is undone whole when the plan refuses it part-way, what it left for after the commit included."""
+    from infra import write_effects
     from plans import rejection
 
     db, step = queued["db"], queued["step"]
     reject = rejection.reject_submission
+    ran = []
 
     def refuse_after_writing(*args, **kwargs):
         reject(*args, **kwargs)
+        write_effects.after_commit(kwargs["db"], lambda: ran.append("send-back"))
         raise service.PlanError("the plan is being rearranged")
 
     monkeypatch.setattr(rejection, "reject_submission", refuse_after_writing)
@@ -531,6 +558,7 @@ async def test_a_refused_send_back_of_changed_work_ends_its_run_and_tells_the_au
     assert run_ended(queued)
     assert service._node_row(db, step)["state"] == "review_requested"
     assert not wakes(db, "review_moved_on")
+    assert ran == []
     (note,) = author_notes(db, step)
     assert "but the plan refused it: the plan is being rearranged. " in note, note
 

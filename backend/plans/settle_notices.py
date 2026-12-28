@@ -1,4 +1,6 @@
-"""Who hears about a settle run that settled nothing: no verdict, or one on work that has moved on.
+"""Who hears about a settle run that settled nothing.
+
+It gave no verdict, gave one the plan refused, or gave one on work that has moved on.
 
 ``plans.review_settle_script`` records the outcome; this decides who can act on it and how
 often they hear it. A step's own cause stays its author's, with the two ways on and no
@@ -51,8 +53,8 @@ def report_no_result(
     """Tell whoever can act on a settle run that settled nothing: no verdict, or one the plan ``refused``.
 
     The author hears once per attempt - the wake's identity carries the attempt, so a
-    repeat report cannot tell them twice. The wake names the step as its open task, so a
-    hold on the step does not drop it.
+    repeat report cannot tell them twice. The wake names the step as its open task too, so
+    a hold on the step does not drop it; handing the step to another reviewer does.
     """
     from plans import plan_wake
 
