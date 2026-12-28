@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,8 @@ class LocalOnly:
         if path not in self._files:
             from infra.config import WORKSPACE
             from registry.shared_principals import project_holding, project_roots
+            from tools.host_path_resolution import contains
+            from tools.macos_path_names import system_name
             from tools.project_fence import fence_for_project
 
             if self._folders is None:
@@ -54,7 +57,9 @@ class LocalOnly:
                     fence_for_project(WORKSPACE, self._db, None), project_roots(workspace=WORKSPACE, db=self._db))
             fence, stored = self._folders
             holding = project_holding(WORKSPACE / path, stored)
-            self._files[path] = (
-                holding is not None and holding[1] in self._projects
-            ) or fence.matching_root(WORKSPACE / path) is not None
+            # As written and as it resolves. By realpath: before Python 3.13 the fence's own lookup raises
+            # on a link that loops, and one such file would fail the whole list.
+            places = (Path(os.path.abspath(WORKSPACE / path)), system_name(Path(os.path.realpath(WORKSPACE / path))))
+            self._files[path] = (holding is not None and holding[1] in self._projects) or any(
+                contains(form, place) for root in fence.roots for form in root.forms for place in places)
         return self._files[path]
