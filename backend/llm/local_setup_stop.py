@@ -43,8 +43,8 @@ def _aside(folder: Path) -> Path:
 def _holds_files(folder: Path) -> bool:
     """Whether anything is in ``folder`` but the small marker files Hugging Face keeps beside a download.
 
-    oMLX's cancel can miss a file it was about to begin, which brings a stopped download's folder back with only those.
-    Part of a file counts as a file.
+    oMLX's cancel can miss a file it was about to begin, which brings a stopped download's folder back, most often with
+    only those. Part of a file counts as a file, and so does a small one that came back whole.
     """
     def unreadable(error: OSError) -> None:
         raise error
