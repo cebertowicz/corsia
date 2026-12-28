@@ -116,7 +116,7 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
-    keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897).
+    keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897) and keeps the passkey dialog off.
     frames: FrameWatch | None = None  # Records the frames of sites recorded on the session's saved profile.
     saved_profile: str | None = None  # The saved profile it runs on; None for a throwaway one.
 
@@ -178,7 +178,7 @@ class ChromeProcess:
                 try:
                     await asyncio.to_thread(require_listener, child.pid, cdp_port)
                     owned.endpoint = await asyncio.to_thread(browser_endpoint, cdp_port)
-                    await owned._watch(ua if headless else None, site_profile)
+                    await owned._watch(ua if headless else None, site_profile, hidden=headless)
                     return owned
                 except (OSError, ValueError, RuntimeError, psutil.Error):
                     await asyncio.sleep(0.1)
@@ -197,15 +197,15 @@ class ChromeProcess:
             if copy_lock is not None:
                 os.close(copy_lock)
 
-    async def _watch(self, ua: str | None, site_profile: str | None) -> None:
+    async def _watch(self, ua: str | None, site_profile: str | None, *, hidden: bool) -> None:
         """Connect to every page before any agent does, so the first one is covered too."""
         if site_profile and self.frames is None:
             from host_access.browser_frame_watch import FrameWatch
             self.frames = FrameWatch(site_profile)
             await self.frames.start()
-        if ua or self.frames is not None:
+        if hidden or self.frames is not None:
             from host_access.browser_ua_hints import PageKeeper
-            self.keeper = await PageKeeper.start(self.endpoint, ua, self.frames)
+            self.keeper = await PageKeeper.start(self.endpoint, ua, self.frames, hidden=hidden)
 
     @property
     def exited(self) -> bool:

@@ -10,13 +10,18 @@ from infra.time import utc_now_iso
 from pathlib import Path
 from typing import Any
 
+import yaml
+from frontmatter import YAMLHandler
 from loguru import logger
 
 from infra.config import WORKSPACE
+from memory.knowledge_snippets import line_snippet, matching_lines, shown_lines, window_snippet
 
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
 KB_ROOT = WORKSPACE / "memory" / "kb"
 _SAVING = threading.Lock()  # one save at a time, so two of one entry can't mix
+# Reads every value as text. The C parser where PyYAML has it, as frontmatter does: same answer, about 7 times faster.
+_TEXT_LOADER = getattr(yaml, "CBaseLoader", yaml.BaseLoader)
 FOLDER_CLOSED = (
     "The knowledge folder is behind a link to a place these tools can't use, so no entry was read or saved. "
     "Move the folder itself back into the workspace, at memory/kb, and they will work again."
@@ -82,69 +87,54 @@ def _slugify(text: str) -> str:
     return slug[:80] or "entry"
 
 
-def _normalize_frontmatter_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    for key in ("created_at", "updated_at"):
-        if key in meta and not isinstance(meta[key], str):
-            meta[key] = str(meta[key])
-    tags = meta.get("tags", [])
-    if isinstance(tags, list):
-        meta["tags"] = [str(tag) for tag in tags]
-    elif tags:
-        meta["tags"] = [str(tags)]
-    else:
-        meta["tags"] = []
-    return meta
+class _HeaderDumper(yaml.SafeDumper):
+    """Puts text with U+0085 in double quotes, as an escape: YAML reads the character itself as a line break."""
+
+    def analyze_scalar(self, scalar):
+        analysis = super().analyze_scalar(scalar)
+        analysis.allow_single_quoted = analysis.allow_single_quoted and "\x85" not in scalar
+        return analysis
 
 
-def _parse_frontmatter_fallback(content: str) -> tuple[dict[str, Any], str]:
-    if not content.startswith("---\n"):
-        return {}, content
-    marker = "\n---\n"
-    end = content.find(marker, 4)
-    if end == -1:
-        return {}, content
-    meta: dict[str, Any] = {}
-    for line in content[4:end].splitlines():
-        if ":" not in line:
-            continue
-        key, raw = line.split(":", 1)
-        key = key.strip()
-        value = raw.strip()
-        if value.startswith("[") and value.endswith("]"):
-            meta[key] = [
-                part.strip().strip("\"'")
-                for part in value[1:-1].split(",")
-                if part.strip()
-            ]
-        else:
-            meta[key] = value.strip("\"'")
-    body = content[end + len(marker):]
-    return _normalize_frontmatter_meta(meta), body.strip()
+def entry_header(entry_id: str, category: str, tags: list[str], created_at: str, updated_at: str) -> str:
+    """An entry's header, its tags on one line. Every value reads back as the text given here."""
+    lines = yaml.dump(
+        {"id": entry_id, "category": category, "tags": tags, "created_at": created_at, "updated_at": updated_at},
+        Dumper=_HeaderDumper, sort_keys=False, allow_unicode=True, default_flow_style=None, width=float("inf"),
+    )
+    return f"---\n{lines}---\n"
 
 
 def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
-    """Parse YAML frontmatter from a knowledge entry."""
+    """An entry's header and body. Every value is text, as written: an id of digits or a tag like yes stays that."""
+    text, header = content.strip(), YAMLHandler()
+    if not header.detect(text):
+        return {"tags": []}, text
     try:
-        import frontmatter
-        post = frontmatter.loads(content)
-        return _normalize_frontmatter_meta(dict(post.metadata)), post.content.strip()
-    except ModuleNotFoundError:
-        return _parse_frontmatter_fallback(content)
-    except Exception:
+        block, body = header.split(text)
+        meta = yaml.load(block, Loader=_TEXT_LOADER) or {}
+        tags = meta.get("tags") or []
+        meta["tags"] = [str(tag) for tag in tags] if isinstance(tags, list) else [str(tags)]
+    except (ValueError, AttributeError, yaml.YAMLError):  # no end, not a list of names, or not YAML
         return {}, content
+    return meta, body.strip()
 
 
 def entry_target(title: str, category: str, thread_id: str | None) -> Path:
     """The file this entry is saved in, or a ValueError that says how else to save it. Creates nothing."""
     if category not in VALID_CATEGORIES:
         raise ValueError(f"Invalid category '{category}'. Must be one of: {', '.join(sorted(VALID_CATEGORIES))}")
-    folder = KB_ROOT / category
-    file_path = folder / f"{_slugify(title)}.md"
+    return save_target(KB_ROOT / category / f"{_slugify(title)}.md", thread_id)
+
+
+def save_target(file_path: Path, thread_id: str | None) -> Path:
+    """Where a save of the entry at ``file_path`` goes, or a ValueError when a link takes it elsewhere."""
+    folder = file_path.parent
     opened = _opened([KB_ROOT, folder, file_path], thread_id, for_write=True)
     root = _require_folder(opened)
     if folder not in opened or not opened[folder].is_relative_to(root):
         raise ValueError(
-            f"The '{category}' folder is a link that leads out of the knowledge folder, so nothing was saved. "
+            f"The '{folder.name}' folder is a link that leads out of the knowledge folder, so nothing was saved. "
             "Save under another category, or write the file where the link leads with the file tools."
         )
     target = opened.get(file_path)
@@ -198,22 +188,12 @@ def write_entry(
             pass
         else:
             existing_meta, _ = _parse_frontmatter(existing_content)
-            entry_id = existing_meta.get("id", entry_id)
-            created_at = existing_meta.get("created_at", now)
+            entry_id = existing_meta.get("id") or entry_id
+            created_at = existing_meta.get("created_at") or now
             action = "updated"
 
-        tag_str = ", ".join(tags) if tags else ""
-        frontmatter = (
-            f"---\n"
-            f"id: {entry_id}\n"
-            f"category: {category}\n"
-            f"tags: [{tag_str}]\n"
-            f"created_at: {created_at}\n"
-            f"updated_at: {now}\n"
-            f"---\n\n"
-        )
-
-        write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
+        header = entry_header(entry_id, category, tags, created_at, now)
+        write_bound_bytes(target, f"{header}\n# {title}\n\n{body}\n".encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {
@@ -262,33 +242,27 @@ def _search_ripgrep(
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)
             return None
 
-        file_matches: dict[str, list[str]] = {}
+        # ripgrep only says which files to read. What is shown comes from the judged file's own text.
+        matched: dict[str, None] = {}
         # A name or a line can hold any character, so only the NUL after a name and the newline after a line count.
         for line in proc.stdout.decode("utf-8", "surrogateescape").split("\n"):
             filepath, _, numbered = line.partition("\0")
             if not Path(filepath).is_relative_to(target):
                 continue
-            for text in numbered.partition(":")[2].splitlines():
-                stripped = text.strip()
-                if stripped in ("---",) or re.match(r"^(id|category|created_at|updated_at):", stripped):
-                    continue
-                file_matches.setdefault(filepath, []).append(stripped)
+            if shown_lines(numbered.partition(":")[2]):
+                matched[filepath] = None
 
         results = []
         # Judged by the path in the knowledge folder, which is the one that shows a linked folder.
-        found = {folder / Path(filepath).relative_to(target): lines for filepath, lines in file_matches.items()}
-        for path, file in _opened(list(found), thread_id).items():
+        found = [folder / Path(filepath).relative_to(target) for filepath in matched]
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        for path, file in _opened(found, thread_id).items():
             content = _read_entry(path, file)
-            if content is None:
-                continue
-            # ripgrep follows a link put there since, so only lines the judged file holds are shown.
-            held = {line.strip() for line in content.removeprefix("\ufeff").splitlines()}
-            lines = [line for line in found[path] if line in held]
-            if not lines:
+            # ripgrep may have read through a link put there since, so the judged file must match too.
+            if content is None or not matching_lines(content, pattern):
                 continue
             entry = _entry_meta(path, content)
-            clean = [s for s in lines if s and not s.startswith("#")]
-            entry["snippet"] = " … ".join(clean[:2]) if clean else ""
+            entry["snippet"] = line_snippet(content, pattern, path)
             results.append(entry)
             if len(results) >= limit:
                 break
@@ -308,14 +282,11 @@ def _search_python(
 
     for md_file, file in _entry_files(root, thread_id).items():
         content = _read_entry(md_file, file)
-        m = pattern.search(content) if content is not None else None
-        if content is None or m is None:
+        if content is None or pattern.search(content) is None:
             continue
 
         entry = _entry_meta(md_file, content)
-        start = max(0, m.start() - 60)
-        end = min(len(content), m.end() + 60)
-        entry["snippet"] = "…" + content[start:end].strip() + "…"
+        entry["snippet"] = window_snippet(content, pattern, md_file)
         results.append(entry)
         if len(results) >= limit:
             break

@@ -22,6 +22,11 @@ _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from tests import keep_chrome_hidden  # noqa: E402 - needs the path above
+from tests.chrome_start_report import pytest_terminal_summary  # noqa: E402, F401 - pytest finds the hook by its name here
+
+keep_chrome_hidden.install()
+
 
 _TEST_MODEL_WINDOWS = [
     ("anthropic/claude-3-5-sonnet", 200000),
@@ -512,6 +517,15 @@ def _no_held_usage_between_tests():
     held = sys.modules.get("infra.retained_usage")
     if held is not None:
         held._held.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_noted_password_pages_between_tests():
+    """The notes are process-wide and many browser tests reuse a thread and visit name; each test starts with none."""
+    shown = sys.modules.get("host_access.browser_shown_password")
+    if shown is not None:
+        shown._visits.clear()
     yield
 
 

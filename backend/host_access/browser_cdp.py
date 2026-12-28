@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_passkey_dialog, browser_shown
 from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
@@ -65,6 +65,7 @@ class CdpClient:
         self._session_parents: dict[str, dict[int, int]] = {}
         # Every Target.attachedToTarget seen, with the session it attached under (parentSessionId).
         self.attached: list[dict] = []
+        self.detached: set[object] = set()
 
     def session_parents(self, session_id: str) -> dict[int, int]:
         return self._session_parents.setdefault(session_id, {})
@@ -89,6 +90,7 @@ class CdpClient:
         """One command on the page's session (None) or a flattened child session on this connection."""
         request_id = await self.send(method, session_id=session_id, **params)
         while True:
+            self.require_attached(session_id)
             response = json.loads(await self.socket.recv())
             if response.get("id") != request_id:
                 self._event(response)
@@ -101,10 +103,20 @@ class CdpClient:
                 raise CdpCallError("This page couldn't be checked", str(error.get("message", "")))
             return result
 
+    def require_attached(self, session_id: str | None) -> None:
+        """Fail a frame search's question once its frame has gone: Chrome sends no answer to it.
+
+        Only a frame search reads `session_parents`. A caller that asks a session directly keeps its own time limit.
+        """
+        if session_id in self.detached and session_id in self._session_parents:
+            raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
+
     def _event(self, event: dict) -> None:
         params, origin = event.get("params", {}), event.get("sessionId")
         if event.get("method") == "Target.attachedToTarget" and isinstance(params, dict):
             self.attached.append({**params, "parentSessionId": origin})
+        elif event.get("method") == "Target.detachedFromTarget" and isinstance(params, dict):
+            self.detached.add(params.get("sessionId"))
         elif event.get("method") == "DOM.setChildNodes" and isinstance(params, dict):
             parents = self.parents if origin is None else self.session_parents(str(origin))
             parent = params.get("parentId")
@@ -119,7 +131,10 @@ class CdpClient:
         return self
 
     async def __aexit__(self, *_: object) -> None:
-        await self.socket.close()
+        try:
+            await self.socket.close()
+        finally:
+            browser_passkey_dialog.connection_closed(self.endpoint)
 
 
 async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]) -> PasswordProbe:

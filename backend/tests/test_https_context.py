@@ -30,7 +30,7 @@ from llm import local_setup_executable
 from tools import runtime_download
 
 BODY = b"#!/bin/sh\n"
-SETTINGS = ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
+SETTINGS = ("CURL_CA_BUNDLE", "CURL_SSL_BACKEND", "SSL_CERT_FILE", "SSL_CERT_DIR")
 # emSign ECC Root CA - G3, which Mozilla has withdrawn, by SHA-256.
 WITHDRAWN = "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b"
 
@@ -213,6 +213,12 @@ def test_a_list_the_person_names_for_curl_is_kept(trusts, serve, shipped, tmp_pa
     monkeypatch.setenv("CURL_CA_BUNDLE", str(own.ca_file))
     assert trusts(serve(own), tmp_path, monkeypatch)
     assert not trusts(serve(shipped), tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(("name", "value"), [("CURL_CA_BUNDLE", "/own.pem"), ("CURL_SSL_BACKEND", "secure-transport")])
+def test_what_the_person_chose_for_curl_is_all_it_gets(name, value, shipped, monkeypatch):
+    monkeypatch.setenv(name, value)
+    assert https_context.curl_settings() == {name: value}
 
 
 def test_off_a_mac_the_systems_own_list_stays_in_use(shipped, monkeypatch):

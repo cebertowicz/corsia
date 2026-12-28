@@ -67,6 +67,27 @@ def test_create_skill_rejects_duplicate_local_name(integration_client):
     assert "already exists" in duplicate.json()["detail"]
 
 
+def test_create_skill_keeps_a_file_that_appears_while_it_checks(integration_client, integration_workspace, monkeypatch):
+    name = f"raced-skill-{uuid.uuid4().hex[:8]}"
+    path = integration_workspace / "skills" / name / "SKILL.md"
+    make_folder = Path.mkdir
+
+    def another_request_wins(folder, *args, **kwargs):  # its file lands after every check, just before the write
+        make_folder(folder, *args, **kwargs)
+        if folder == path.parent:
+            path.write_text(_skill_text(name, "Use the first one."), encoding="utf-8")
+
+    monkeypatch.setattr(Path, "mkdir", another_request_wins)
+    second = integration_client.post(
+        f"/api/skills?token={_TOKEN}",
+        json={"scope": "workspace", "name": name, "description": "Use the second one."},
+    )
+
+    assert second.status_code == 409
+    assert "already exists" in second.json()["detail"]
+    assert path.read_text(encoding="utf-8") == _skill_text(name, "Use the first one.")
+
+
 def test_file_save_rejects_invalid_skill_without_writing(integration_client, integration_workspace):
     skill_dir = integration_workspace / "skills" / f"save-guard-{uuid.uuid4().hex[:8]}"
     skill_dir.mkdir(parents=True)

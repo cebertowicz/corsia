@@ -1,4 +1,4 @@
-"""Whether a site is CORSIA's own address, for which no login is ever saved (C8).
+"""Whether a site is CORSIA's own address: no login is saved or filled for it, and no saved item filled there (C8).
 
 A saved CORSIA sign-in in the agents' browser would let an agent pass the
 person's own controls, so a login for CORSIA itself is refused. CORSIA's own

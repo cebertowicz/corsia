@@ -2,6 +2,7 @@ import { history } from '@codemirror/commands';
 import type { Compartment } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { acceptedSuggestion } from './suggestionHistory';
+import { endingsEffect, parseStored } from './stored-text';
 
 /** Replace only the changed span so marks on untouched text retain their positions. */
 export function changedSpan(current: string, next: string) {
@@ -14,12 +15,14 @@ export function changedSpan(current: string, next: string) {
 
 /** A reload replaces the document's basis; old undo steps cannot safely apply to it. */
 export function replaceExternalDocument(view: EditorView, next: string, historyComp: Compartment): void {
-	view.dispatch({ changes: changedSpan(view.state.doc.toString(), next), effects: historyComp.reconfigure([]) });
+	const parsed = parseStored(next);
+	view.dispatch({ changes: changedSpan(view.state.doc.toString(), parsed.text), effects: [historyComp.reconfigure([]), endingsEffect(parsed)] });
 	view.dispatch({ effects: historyComp.reconfigure(history()) });
 }
 
 /** Record the accepted text and receipt as one isolated local history step. */
 export function acceptSuggestion(view: EditorView, text: string, eventId: string, ids: string[]): boolean {
-	view.dispatch({ changes: changedSpan(view.state.doc.toString(), text), ...acceptedSuggestion(eventId, ids) });
+	const parsed = parseStored(text), accepted = acceptedSuggestion(eventId, ids);
+	view.dispatch({ changes: changedSpan(view.state.doc.toString(), parsed.text), ...accepted, effects: [accepted.effects, endingsEffect(parsed)] });
 	return true;
 }

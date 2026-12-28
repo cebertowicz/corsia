@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -278,6 +279,7 @@ async def _run_app_server_fork(
     kind: ForkKind,
 ) -> ProviderForkResult:
     from core.fork_codex_context import CodexForkContext, frozen_context_tokens
+    from core.fork_tools import over_room_reply
     from core.token_estimation import measure_request
 
     if source is None:
@@ -299,7 +301,9 @@ async def _run_app_server_fork(
     async def tool_boundary(reply, usage=None):
         if usage is not None:
             context.record_receipt(usage)
-        fits = context.fits if reply is None else context.accept_tool_result(reply)
+        fits = context.fits if reply is None else context.release_tool_result(
+            reply, partial(over_room_reply, kind, request),
+        )
         if not fits:
             capture.truncate()
         return fits
@@ -323,7 +327,8 @@ async def _run_app_server_fork(
         if event.get("kind") != "call_usage" or event.get("turn_id") == session.active_turn_id:
             await capture.on_event(event)
 
-    session = _fork_session(
+    session = await run_in_db(
+        _fork_session,
         request,
         source,
         source_home=source_home,

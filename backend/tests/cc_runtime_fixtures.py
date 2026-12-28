@@ -240,12 +240,16 @@ class _TestNoOpClose:
 
 @pytest.fixture
 def child_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "test.db"
+    if not db_path.exists():
+        # A test that also requests signed_in_defaults gets this same file from
+        # isolated_db, already built with the schema; new_database refuses an
+        # existing file.
+        new_database(db_path)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA_SQL)
     _seed_test_model_catalog(conn)
     from vendor_account_fixtures import signed_in_default
 

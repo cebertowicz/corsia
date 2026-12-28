@@ -176,12 +176,13 @@ def _settle_delegated_work(
     nothing. Work the worker has not returned holds the verdict back only while
     the worker is still working on it; a worker that is idle or unreachable
     cannot settle it, so the verdict stands it down and those steps close
-    (#1866).
+    (#1866). A run the returned steps end as failed, and those closes settle,
+    tells what waits on it only that it closed (#5430).
     """
     child_plan_id = _worker_plan_id(connection, node)
     if child_plan_id is None:
         return
-    from plans import delegation_harvest, projections, worker_retirement
+    from plans import delegation_harvest, material_events, projections, worker_retirement
 
     need = _worker_need(connection, child_plan_id)
     if need is not None:
@@ -190,24 +191,25 @@ def _settle_delegated_work(
             f"Answer with delegate_send(thread_id={node['spawned_thread_id']}, "
             f"plan_node_id={node['id']}), or close this step to stop the worker"
         )
-    for leaf in delegation_harvest.returned_steps(connection, node):
-        service._transition(
-            connection, leaf["id"], "accepted", actor_id=actor_id,
-            provenance=provenance, verification_result="passed",
-            verified_by=verified_by,
-        )
-    if not projections.open_delegated_work(connection, child_plan_id):
-        return
-    if _worker_is_working(connection, node):
-        raise service.PlanError(
-            "acceptance requires all delegated child work to be settled: its "
-            "worker is still working on it. Wait for its return, or close this "
-            "step to stop the worker"
-        )
+    with material_events.telling_run_ends_last(connection, actor_id=actor_id, provenance=provenance):
+        for leaf in delegation_harvest.returned_steps(connection, node):
+            service._transition(
+                connection, leaf["id"], "accepted", actor_id=actor_id,
+                provenance=provenance, verification_result="passed",
+                verified_by=verified_by,
+            )
+        if not projections.open_delegated_work(connection, child_plan_id):
+            return
+        if _worker_is_working(connection, node):
+            raise service.PlanError(
+                "acceptance requires all delegated child work to be settled: its "
+                "worker is still working on it. Wait for its return, or close this "
+                "step to stop the worker"
+            )
 
-    worker_retirement.close_open_steps(
-        connection, child_plan_id, actor_id, reason=worker_retirement.STOOD_DOWN,
-    )
+        worker_retirement.close_open_steps(
+            connection, child_plan_id, actor_id, reason=worker_retirement.STOOD_DOWN,
+        )
 
 
 def _held_by_worker(connection, node) -> bool:
