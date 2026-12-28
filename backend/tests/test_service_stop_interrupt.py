@@ -21,7 +21,13 @@ ok() { echo stopped; }
 warn() { echo force-killed; }
 fail() { echo "failed: $1"; }
 _corsia_manual_restart_cleanup() { echo clean-up; }
-kill() { [ "$1" != -9 ] || echo "handler at the force-kill: $(trap -p INT)"; builtin kill "$@"; }
+# The test collects the killed server on a thread of its own; the stop looks for it only once that is done.
+kill() {
+  [ "$1" = -9 ] || { builtin kill "$@"; return; }
+  echo "handler at the force-kill: $(trap -p INT)"
+  builtin kill "$@"
+  while builtin kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done
+}
 """
 
 # Stands in for `sleep` and `seq`. The first one run gets a Ctrl-C with the rest of the
