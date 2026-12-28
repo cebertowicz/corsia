@@ -1,1 +1,1 @@
-- Pressing Ctrl-C while `corsia stop` waits for the server to exit ends the command. Before, the key press was now and then ignored: the command carried on and, if the server took more than 15 seconds, forced it to quit.
+- On a source install without the background service, pressing Ctrl-C while `corsia stop` waits for the server to exit is now much less likely to be ignored. Before, the command now and then carried on and, if the server took more than 15 seconds, forced it to quit. If a key press is ever ignored, press it again.

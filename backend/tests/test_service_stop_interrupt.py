@@ -24,7 +24,7 @@ _corsia_manual_restart_cleanup() { echo clean-up; }
 # The test collects the killed server on a thread of its own; the stop looks for it only once that is done.
 kill() {
   [ "$1" = -9 ] || { builtin kill "$@"; return; }
-  echo "handler at the force-kill: $(trap -p INT)"
+  echo "force-kill after $(grep -c '^1$' "$SENT") waits of 1 second, handler: $(trap -p INT)"
   builtin kill "$@"
   while builtin kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done
 }
@@ -32,14 +32,16 @@ kill() {
 
 # Stands in for `sleep` and `seq`. The first one run gets a Ctrl-C with the rest of the
 # process group and finishes normally all the same, as a program does that is already on
-# its way out. Any later one returns at once, so a stop that goes on is quick to say so.
+# its way out. It sends the Ctrl-C once the shell that started it sleeps, which it does only
+# to wait for it. Any later one notes its arguments and returns at once, so a stop that goes
+# on is quick to say so.
 _HELPER = """#!/bin/sh
 trap 'exit 0' INT
 case "$0" in */seq) echo 1; echo 2;; esac
-[ -e "$SENT" ] && exit 0
+[ -e "$SENT" ] && { echo "$*" >> "$SENT"; exit 0; }
 exec 1>&-
 touch "$SENT"
-/bin/sleep 0.3
+while ps -o stat= -p "$PPID" | grep -q '^[^S]'; do :; done
 kill -INT 0
 /bin/sleep 5
 """
@@ -96,7 +98,7 @@ def test_one_ctrl_c_ends_a_stop_that_waits_for_the_server(run_stop) -> None:
 
 @pytest.mark.parametrize(("server_ignores_term", "said"), [
     (False, "stopped\n"),
-    (True, "handler at the force-kill: \nforce-killed\n"),
+    (True, "force-kill after 15 waits of 1 second, handler: \nforce-killed\n"),
 ])
 def test_what_follows_the_wait_has_no_ctrl_c_handler(run_stop, server_ignores_term: bool, said: str) -> None:
     ended, _, _ = run_stop('stop_backend; echo "handler after: $(trap -p INT)"', server_ignores_term=server_ignores_term)
