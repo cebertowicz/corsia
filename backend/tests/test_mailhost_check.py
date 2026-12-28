@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import socket
+from datetime import datetime, timezone
 
 import pytest
 from mailhost_fakes import HOST_REPLY_MARKER
@@ -15,7 +16,8 @@ from mailhost_helpers import (  # noqa: F401  (fixtures)
     ADDRESS, PASSWORD, add_account, authority, conductor, env, row, run_check, servers,
 )
 
-from connections.mailhost import check, endpoints, imap, smtp, store, tls
+from connections.account_errors import AccountError
+from connections.mailhost import agenda, check, endpoints, imap, smtp, store, tls
 from infra import key_store
 from connections.mailhost.errors import PASSWORD_REFUSED, SERVER_UNREACHABLE, MailHostError
 
@@ -70,6 +72,20 @@ async def test_a_calendar_that_refuses_the_password_leaves_it_mail_only(conducto
 
 async def test_a_calendar_without_events_support_is_not_a_calendar(conductor, servers) -> None:
     account_id = add_account(servers(caldav={"supports": "VTODO"}), conductor)["account_id"]
+    assert await run_check(account_id) == store.MAIL_ONLY
+
+
+async def test_a_calendar_reply_with_a_document_type_is_unavailable_and_mail_still_connects(conductor, servers, monkeypatch) -> None:
+    window = (datetime(2026, 10, 22, tzinfo=timezone.utc), datetime(2026, 10, 28, tzinfo=timezone.utc))
+    built = servers()
+    account_id = add_account(built, conductor)["account_id"]
+    assert await run_check(account_id) == store.OK
+    assert [event["title"] for event in await agenda.list_events(account_id, *window)] == ["Standup", "Holiday", "Weekly sync"]
+
+    ordinary = built.caldav.body
+    monkeypatch.setattr(built.caldav, "body", lambda *asked: ordinary(*asked).replace("?>", "?><!DOCTYPE d>", 1))
+    with pytest.raises(AccountError, match=agenda.UNAVAILABLE):
+        await agenda.list_events(account_id, *window)
     assert await run_check(account_id) == store.MAIL_ONLY
 
 
