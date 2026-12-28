@@ -59,7 +59,7 @@ FIRST_PAGE = """<!doctype html><title>Sign in</title>
 <input id=user name=user type=email autocomplete=username>
 <button type=submit>Next</button>
 </form>"""
-# A page whose link loads the sign-in page: an agent batch can click it, then type on the page it loads.
+# A page whose link loads the sign-in page: an agent can click it, then type on the page it loads.
 LINKS = """<!doctype html><title>Start</title><a id=go href=/login.html>Sign in</a>"""
 SECOND_PAGE = """<!doctype html><title>Sign in</title>
 <form method=post action=/login>

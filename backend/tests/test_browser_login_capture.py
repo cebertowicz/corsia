@@ -688,7 +688,7 @@ async def test_rule7_session_end_clears_marks_and_an_unreadable_page_marks_every
 
 
 def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}"):
-    """The real agent command path; the run loads `loads` in turn, as a batch's clicks or opens would, and gives `answer`.
+    """The real agent command path; the run loads `loads` in turn, as a command whose page moves on would, and gives `answer`.
 
     `finished` records, when the held pane restarts, which documents were marked by then.
     """
@@ -771,6 +771,18 @@ async def test_rule7_a_command_that_loads_a_document_then_a_type_marks_the_new_d
     assert "doc-2" in finish[-1]
     assert not await person_offered_on(monkeypatch, holder, page, "doc-2")
     assert await person_offered_on(monkeypatch, holder, page, "doc-3")
+
+
+@pytest.mark.asyncio
+async def test_rule7_every_document_a_type_passes_through_is_marked_and_no_other(monkeypatch, holder):
+    page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
+    # The page moves on twice while the command types: its value can sit in doc-2, which back would restore from the cache.
+    agent, _finish = _agent_path(monkeypatch, page, "doc-2", "doc-3")
+    assert await agent(("fill", "@e2", "agent-value")) == "ok"
+    for loader in ("doc-1", "doc-2", "doc-3"):
+        assert not await person_offered_on(monkeypatch, holder, page, loader)
+    # The two-page sign-in: the person's password page after the agent's username page still offers.
+    assert await person_offered_on(monkeypatch, holder, page, "doc-4")
 
 
 @pytest.mark.asyncio
