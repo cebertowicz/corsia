@@ -12,10 +12,12 @@ stored, and only counts and token sums leave: no thread, name or id.
   formula: at 100% the hour breaks even, and below 50% an agent would have to pause
   more than twice as much before it did.
 * **Next call after an idle checkpoint.** Each idle checkpoint of a standing agent on
-  Claude Code, and the time from its install to that agent's next own Claude call. A
-  checkpoint is counted one hour after its install, so each has had its full hour and
-  back-to-back windows add up. Workers never get an idle checkpoint
-  (``infra.idle_checkpoints``).
+  Claude Code, and the time from its install to the first Claude usage recorded for that
+  agent within the hour. A whole-turn row counts here, measured or not: the gaps leave
+  it out because it is no single call, but it shows the agent was called, at the latest
+  by the time it was written. A checkpoint is counted one hour after its install, so
+  each has had its full hour and back-to-back windows add up. Workers never get an idle
+  checkpoint (``infra.idle_checkpoints``).
 """
 
 from __future__ import annotations
@@ -39,16 +41,16 @@ _AGENT_KINDS = ("top_level_agent", "worker")
 #: The window's idle checkpoints and each one's next call. ``checkpoint_sizes`` lists
 #: the installs by time, so only an agent's checkpoint is opened, by its key, and only
 #: for its trigger and harness, which sit before the row's large text. CROSS JOIN keeps that order:
-#: SQLite never reorders one. The next call is one seek on (thread_id, created_at): the
-#: unary ``+`` keeps SQLite off the source index, which would walk every Claude call
-#: after the checkpoint, whoever made it.
+#: SQLite never reorders one. The next call is a search of one agent's usage over one
+#: hour, on (thread_id, created_at): the unary ``+`` keeps SQLite off the source index,
+#: which would walk that hour's Claude calls, whoever made them.
 _NEXT_CALL_SQL = (
     "SELECT (julianday(next_at)-julianday(installed_at))*1440.0 AS minutes FROM (\n"
     "  SELECT s.installed_at, (\n"
     "    SELECT u.created_at FROM llm_usage u\n"
     "    WHERE u.thread_id=s.thread_id AND +u.source=:cc_source\n"
-    "      AND u.created_at>s.installed_at AND u.created_at<:until\n"
-    "      AND u.id NOT IN (SELECT value FROM json_each(:terminal_ids))\n"
+    "      AND u.created_at>s.installed_at\n"
+    "      AND u.created_at<=strftime('%Y-%m-%dT%H:%M:%f',s.installed_at,:hour)\n"
     "    ORDER BY u.created_at LIMIT 1) AS next_at\n"
     "  FROM checkpoint_sizes s\n"
     "  CROSS JOIN threads t ON t.id=s.thread_id AND t.user_id=:user_id\n"
@@ -82,14 +84,14 @@ def _earn_back(groups: list[dict]) -> dict[str, dict]:
 def _next_calls(db: sqlite3.Connection, params: dict, hour: timedelta) -> dict[str, int]:
     """Idle checkpoints by the time to the agent's next Claude call.
 
-    One that had no call within its hour, or has had none at all, is over 60 minutes.
+    One that had no call within its hour is over 60 minutes.
     """
     ended = min(datetime.fromisoformat(params["until"]), datetime.now(UTC).replace(tzinfo=None))
     counts = {name: 0 for name in _BIN_NAMES.values()}
     under, middle, over = _BIN_NAMES.values()
-    for (minutes,) in db.execute(_NEXT_CALL_SQL, {**params, "counted_until": (ended - hour).isoformat()}):
-        late = minutes is None or minutes > hour.total_seconds() / 60
-        counts[over if late else under if minutes < 5 else middle] += 1
+    bounds = {"counted_until": (ended - hour).isoformat(), "hour": f"+{hour.total_seconds()} seconds"}
+    for (minutes,) in db.execute(_NEXT_CALL_SQL, {**params, **bounds}):
+        counts[over if minutes is None else under if minutes < 5 else middle] += 1
     return counts
 
 

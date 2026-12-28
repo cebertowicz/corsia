@@ -110,16 +110,24 @@ def test_only_idle_checkpoints_of_the_users_claude_code_agents_count(cache_audit
     assert _next(read()) == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 0}
 
 
-def test_a_whole_turn_row_is_not_the_next_call(cache_audit):
+@pytest.mark.parametrize("measured", [True, False])
+def test_a_turn_recorded_only_as_a_whole_is_a_next_call(cache_audit, measured):
+    """It shows the agent was called, so its bin can't depend on whether its totals were known."""
     from infra.turn_usage_receipts import _receipt_id
 
     path, read = cache_audit
+    whole = _receipt_id("turn-w", "terminal")
     with _connect(path) as db:
         _idle(db, "caller", "2026-09-20T03:00:00")
-        _call(db, _receipt_id("turn-w", "terminal"), "caller", "2026-09-20T03:02:00",
-              prompt=1, write=0, read=0, turn="turn-w")
-        _call(db, "u-real", "caller", "2026-09-20T03:20:00", prompt=1, write=0, read=0)
-    assert _next(read()) == {"under_5_min": 0, "5_to_60_min": 1, "over_60_min": 0}
+        _call(db, whole, "caller", "2026-09-20T03:02:00", prompt=1, write=0, read=0, turn="turn-w")
+        if not measured:
+            db.execute("UPDATE llm_usage SET prompt_tokens=NULL,completion_tokens=NULL,total_tokens=NULL,"
+                       "cache_creation_tokens=NULL,cache_read_tokens=NULL WHERE id=?", (whole,))
+    result = read()
+    assert _next(result) == {"under_5_min": 1, "5_to_60_min": 0, "over_60_min": 0}
+    # It is still no call of its own in the gaps.
+    top = _row(result["rows"], "top_level_agent")
+    assert sum(top["calls"].values()) == 0 and top["whole_turn_rows"] == int(measured)
 
 
 def test_back_to_back_windows_count_each_idle_checkpoint_once(cache_audit):
@@ -167,7 +175,7 @@ def test_the_idle_read_opens_each_checkpoint_and_next_call_by_key(cache_audit):
 
     path, _read = cache_audit
     params = {"user_id": "owner", "lookback": "2026-09-19T23:00:00", "until": "2026-09-21T00:00:00",
-              "counted_until": "2026-09-20T23:00:00", "terminal_ids": "[]", **_CANDIDATE_SOURCES}
+              "counted_until": "2026-09-20T23:00:00", "hour": "+3600.0 seconds", **_CANDIDATE_SOURCES}
     with _connect(path) as db:
         plan = [str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + _NEXT_CALL_SQL, params)]
     joined = "\n".join(plan)

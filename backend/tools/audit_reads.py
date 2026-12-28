@@ -126,11 +126,14 @@ _CACHE_GAPS_HOW_TO_READ = (
     "the longest window that answers. "
     "next_call_after_idle_checkpoint (top_level_agent only: workers never get one) counts the "
     "idle checkpoints of agents on Claude Code by the time from the checkpoint's install until that "
-    "agent's own next Claude call is recorded; over_60_min includes no call since. "
+    "agent's own next Claude usage is recorded; over_60_min includes none since. A turn recorded "
+    "only as a whole-turn row counts from that row, written when the turn ends, so it can land a "
+    "bin high. "
     "It covers the checkpoints installed from an hour before the window's start to an hour "
     "before its end, so each has had its full hour, and back-to-back windows add up. It differs "
-    "from checkpoint_split_5_to_60, which counts checkpoints of every trigger and only gaps of 5 "
-    "to 60 minutes, measured from the last recorded call, often the checkpoint's own."
+    "from checkpoint_split_5_to_60, which counts calls, not checkpoints: those after a gap of 5 to "
+    "60 minutes since the last recorded call, often the checkpoint's own, with checkpoints of any "
+    "trigger."
 )
 
 _REVIEW_ROUNDS = (
