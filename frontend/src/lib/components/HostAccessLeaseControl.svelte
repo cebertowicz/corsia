@@ -8,7 +8,6 @@
 	 * its last value suppressing a live consumer with no way to clear it. It is
 	 * bound out per instance instead, and cleared on teardown.
 	 */
-
 </script>
 
 <script lang="ts">
@@ -31,7 +30,7 @@
 		type HostAccessLease, type HostAccessItem, type HostAccessTimed,
 		type HostAccessLeaseDecision, type FillChoice,
 	} from '$lib/api/hostAccess';
-	import { decisionFailure } from '$lib/hostAccess/decisionFailure';
+	import { decisionFailure, noticeAfterRead, type DecisionNotice } from '$lib/hostAccess/decisionFailure';
 	import { token } from '$lib/stores/auth';
 	import { on } from '$lib/ws/events';
 
@@ -51,7 +50,7 @@
 
 	let leases = $state<HostAccessItem[]>([]);
 	/** The one line for a failed decision, kept on that request's drawer after the re-read while it is listed. */
-	let decisionNotice = $state<{ leaseId: string; message: string } | null>(null);
+	let decisionNotice = $state<DecisionNotice | null>(null);
 	let activationFailure = $state('');
 	let failureIds = new Set<string>();
 	let inFlightDecisionIds = $state<Set<string>>(new Set());
@@ -209,6 +208,7 @@
 		} finally {
 			if (refreshTruth && isCurrentDecision(lease.id, decisionAttempt) && threadId === decisionThreadId) {
 				await refresh(decisionThreadId);
+				decisionNotice = noticeAfterRead(decisionNotice, lease, leases, decision);
 			}
 			releaseDecision(lease.id, decisionAttempt);
 			// Still listed, so its drawer stays open: give focus back to what the person pressed.

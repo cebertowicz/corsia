@@ -1538,8 +1538,6 @@ describe('HostAccessLeaseControl', () => {
 	] as const;
 	const failures = [
 		['a 500', 'Internal Server Error', () => response({ detail: 'Internal Server Error' }, false, 500)],
-		['a 403', 'A current interactive user decision is required',
-			() => response({ detail: 'A current interactive user decision is required' }, false, 403)],
 		['no connection', 'Failed to fetch', () => Promise.reject(new TypeError('Failed to fetch'))],
 	] as const;
 	for (const [button, item, line] of presses) {
@@ -1564,6 +1562,87 @@ describe('HostAccessLeaseControl', () => {
 			expect(fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['GET', 'POST']);
 		});
 	}
+
+	/** Serves `before`, then `after` once a press was refused with 403; a press that sends `after`'s capability goes through. */
+	function refuseOnce(before: HostAccessItem, after: HostAccessItem[] | null) {
+		let refused = false;
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === 'POST') {
+				const sent = (init.headers as Record<string, string>)['X-CORSIA-User-Decision'];
+				if (after?.some((item) => item.decision_capability === sent)) return response({ ...before, state: 'rejected' });
+				refused = true;
+				return response({ detail: 'A current interactive user decision is required' }, false, 403);
+			}
+			if (!refused) return response({ leases: [before] });
+			return after ? response({ leases: after }) : response({ detail: 'offline' }, false, 503);
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		return () => fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET');
+	}
+
+	async function pressRefused(item: HostAccessItem, button: string): Promise<HTMLElement> {
+		component = mountControl();
+		flushSync();
+		if (item.state === 'active') await vi.waitFor(() => expect(host.querySelector('.active-chip')).toBeTruthy());
+		const dialog = await openDrawerFor(item);
+		press(dialog, button).click();
+		return dialog;
+	}
+	const lines = (dialog: Element) => [...dialog.querySelectorAll('.blocked-line')].map((found) => found.textContent?.trim());
+
+	it.each(presses)('reads the list again after %s is refused with 403, so the next press goes through', async (button, item, line) => {
+		const calls = refuseOnce(item, [{ ...item, decision_capability: 'decision-after-restart' }]);
+		const dialog = await pressRefused(item, button);
+
+		await vi.waitFor(() => expect(calls()).toEqual(['GET', 'POST', 'GET']));
+		await vi.waitFor(() => expect(press(dialog, button).disabled).toBe(false));
+		expect(lines(dialog)).toEqual([line]);
+		expect(host.textContent).not.toContain('A current interactive user decision is required');
+
+		press(dialog, button).click();
+		await vi.waitFor(() => expect(calls()).toEqual(['GET', 'POST', 'GET', 'POST', 'GET']));
+		await vi.waitFor(() => expect(lines(dialog)).toEqual([]));
+	});
+
+	it.each([
+		['Approve', waitingLease, { revision: 5 }, 'This request has new details. Review them, then approve or reject it.'],
+		['Reject', waitingLease, { application_hash: 'hash-2' }, 'This request has new details. Review them, then approve or reject it.'],
+		['Approve', waitingScript, { rules_hash: 'rules-2' }, 'This request has new details. Review them, then approve or deny it.'],
+		['Deny', waitingScript, { application_hash: 'script-hash-2' }, 'This request has new details. Review them, then approve or deny it.'],
+		['Approve', fillRequest, { revision: fillRequest.revision + 1 }, 'This request has new details. Review them, then approve or reject it.'],
+		['Revoke host access', activeLease(), { revision: 6 }, 'This approval has changed. Check it, then revoke it if you still need to.'],
+	] as [string, HostAccessItem, Partial<HostAccessItem>, string][])('says what changed when %s is refused with 403 and the list has other details (%#)', async (
+		button, item, patch, line,
+	) => {
+		refuseOnce(item, [{ ...item, ...patch, decision_capability: 'decision-after-restart' } as HostAccessItem]);
+		const dialog = await pressRefused(item, button);
+
+		await vi.waitFor(() => expect(lines(dialog)).toEqual([line]));
+		expect(press(dialog, button).disabled).toBe(false);
+	});
+
+	it('lets a request that ended leave when a press is refused with 403', async () => {
+		const calls = refuseOnce(waitingLease, []);
+		await pressRefused(waitingLease, 'Approve');
+
+		await vi.waitFor(() => expect(calls()).toEqual(['GET', 'POST', 'GET']));
+		await vi.waitFor(() => expect(host.querySelector('[aria-label="Review temporary host access"]')).toBeNull());
+		expect(host.querySelector('.decision-notice')).toBeNull();
+	});
+
+	it('keeps the failed line and the button when the read after a 403 fails, and reads again on the next press', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const calls = refuseOnce(waitingLease, null);
+		const dialog = await pressRefused(waitingLease, 'Approve');
+
+		await vi.waitFor(() => expect(calls()).toEqual(['GET', 'POST', 'GET']));
+		await vi.waitFor(() => expect(press(dialog, 'Approve').disabled).toBe(false));
+		expect(lines(dialog)).toEqual(['Couldn’t approve the request. Try again.']);
+
+		press(dialog, 'Approve').click();
+		await vi.waitFor(() => expect(calls()).toEqual(['GET', 'POST', 'GET', 'POST', 'GET']));
+		await vi.waitFor(() => expect(lines(dialog)).toEqual(['Couldn’t approve the request. Try again.']));
+	});
 
 	it('says a script request has new details in its own words when Deny is refused (409)', async () => {
 		let getCount = 0;

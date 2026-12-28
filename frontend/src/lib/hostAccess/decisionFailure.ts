@@ -16,11 +16,19 @@ export const REJECT_CLOSED = 'This request is closed, so there’s nothing to re
 export const DENY_CLOSED = 'This request is closed, so there’s nothing to deny.';
 export const REVOKE_ENDED = 'This approval has ended, so there’s nothing to revoke.';
 
+/** A failed press's line, kept on that request's drawer while the request is listed. */
+export interface DecisionNotice {
+	leaseId: string;
+	message: string;
+}
+
 export interface DecisionFailure {
 	/** The one line the drawer shows for the failed press. */
 	notice: string;
 	/** Read the request list again. */
 	refresh: boolean;
+	/** The request changed since it was read (409), so the same press can't go through. */
+	changed: boolean;
 	/** The request or approval was already gone (404). */
 	gone: boolean;
 }
@@ -53,14 +61,29 @@ export function decisionFailure(
 ): DecisionFailure {
 	const status = caught instanceof HostAccessApiError ? caught.status : null;
 	// The request changed since it was read: say so and read it again.
-	if (status === 409) return { notice: changedLine(decision, kind), refresh: true, gone: false };
+	if (status === 409) return { notice: changedLine(decision, kind), refresh: true, changed: true, gone: false };
 	// Gone: one line saying so, then the list without it. On Approve a saved login keeps the server's line for
 	// its closed request and any other kind says Approve failed; Reject, Deny and Revoke never show server text.
 	if (status === 404) {
-		if (decision !== 'approve') return { notice: closedLine(decision, kind), refresh: true, gone: true };
+		if (decision !== 'approve') return { notice: closedLine(decision, kind), refresh: true, changed: false, gone: true };
 		const serverLine = kind === 'fill' && caught instanceof HostAccessApiError ? caught.message : APPROVE_FAILED;
-		return { notice: serverLine, refresh: true, gone: true };
+		return { notice: serverLine, refresh: true, changed: false, gone: true };
 	}
-	// Any other refusal, a server error or no connection: the button stays on to try again.
-	return { notice: failedLine(decision, kind), refresh: false, gone: false };
+	// Any other refusal, a server error or no connection: the button stays on to try again. A 403 mostly means that
+	// CORSIA restarted since the list was read, so only a press on the list read again can go through.
+	return { notice: failedLine(decision, kind), refresh: status === 403, changed: false, gone: false };
+}
+
+/** Every value a decision sends back to say which details the person saw. */
+function details(item: HostAccessItem): string {
+	return JSON.stringify([item.application_hash, item.kind === 'script' ? item.rules_hash : item.revision]);
+}
+
+/** The failed press's line once the list is read again: if the details changed, it says so instead of Try again. */
+export function noticeAfterRead(
+	notice: DecisionNotice | null, pressed: HostAccessItem, listed: HostAccessItem[], decision: HostAccessLeaseDecision,
+): DecisionNotice | null {
+	const now = listed.find((item) => item.id === pressed.id);
+	if (notice?.leaseId !== pressed.id || !now || details(now) === details(pressed)) return notice;
+	return { ...notice, message: changedLine(decision, pressed.kind) };
 }

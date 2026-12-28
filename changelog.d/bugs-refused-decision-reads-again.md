@@ -1,0 +1,1 @@
+- When you answer an agent's request in a chat just after CORSIA restarted and the answer is refused, CORSIA now reads the request again, so Try again can go through. If the request has new details, it asks you to review them first. Before, Try again could be refused again until the page caught up or you reloaded it.

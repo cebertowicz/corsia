@@ -13,25 +13,25 @@ describe('decisionFailure', () => {
 	it('names what changed on a 409 by decision and kind, never the server line, and reads it again', () => {
 		for (const kind of ['lease', 'fill', 'script'] as const) {
 			for (const decision of ['approve', 'reject'] as const) {
-				expect(decisionFailure(refused(409), decision, kind)).toEqual({ notice: kind === 'script' ? NEW_DETAILS_SCRIPT : NEW_DETAILS, refresh: true, gone: false });
+				expect(decisionFailure(refused(409), decision, kind)).toEqual({ notice: kind === 'script' ? NEW_DETAILS_SCRIPT : NEW_DETAILS, refresh: true, changed: true, gone: false });
 			}
 		}
 		for (const kind of ['lease', 'fill'] as const) {
-			expect(decisionFailure(refused(409), 'revoke', kind)).toEqual({ notice: APPROVAL_CHANGED, refresh: true, gone: false });
+			expect(decisionFailure(refused(409), 'revoke', kind)).toEqual({ notice: APPROVAL_CHANGED, refresh: true, changed: true, gone: false });
 		}
 	});
 
-	it('says which press failed on a 500, any other refusal or no connection, with no re-read', () => {
+	it('says which press failed on a 500, any other refusal or no connection, and reads again only after a 403', () => {
 		const cases = [
 			['approve', 'lease', APPROVE_FAILED], ['approve', 'script', APPROVE_FAILED], ['approve', 'fill', APPROVE_FAILED],
 			['reject', 'lease', REJECT_FAILED], ['reject', 'fill', REJECT_FAILED], ['reject', 'script', DENY_FAILED],
 			['revoke', 'lease', REVOKE_FAILED], ['revoke', 'fill', REVOKE_FAILED],
 		] as const;
+		const restarted = refused(403, 'A current interactive user decision is required');
 		for (const [decision, kind, line] of cases) {
-			for (const caught of [refused(500), refused(503, 'Host access request failed (503)'), refused(403,
-				'A current interactive user decision is required'), refused(400), offline()]) {
+			for (const caught of [refused(500), refused(503, 'Host access request failed (503)'), restarted, refused(400), offline()]) {
 				const failure = decisionFailure(caught, decision, kind);
-				expect(failure).toEqual({ notice: line, refresh: false, gone: false });
+				expect(failure).toEqual({ notice: line, refresh: caught === restarted, changed: false, gone: false });
 				expect(failure.notice).not.toContain(caught.message);
 			}
 		}
@@ -59,13 +59,13 @@ describe('decisionFailure', () => {
 	) => {
 		for (const serverText of [GONE_DETAIL[kind], NO_BODY]) {
 			const failure = decisionFailure(refused(404, serverText), decision, kind);
-			expect(failure).toEqual({ notice: line, refresh: true, gone: true });
+			expect(failure).toEqual({ notice: line, refresh: true, changed: false, gone: true });
 			expect(failure.notice).not.toContain(serverText);
 		}
 	});
 
 	it('keeps a saved login’s own closed-request line on Approve, the one 404 that passes server text through', () => {
 		expect(decisionFailure(refused(404, GONE_DETAIL.fill), 'approve', 'fill'))
-			.toEqual({ notice: GONE_DETAIL.fill, refresh: true, gone: true });
+			.toEqual({ notice: GONE_DETAIL.fill, refresh: true, changed: false, gone: true });
 	});
 });
