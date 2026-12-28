@@ -33,6 +33,7 @@ from host_access.credential_value_patterns import (
     LIST_START_RE,
     LONG_OPENING_RE,
     MARK_RE,
+    NESTED_GLUED_RE,
     OPENING_RE,
     QUOTED_TYPE_END_RE,
     STRING_RE,
@@ -228,7 +229,7 @@ class _Reader:
         that the label stands in. Only a double quote is escaped in JSON, so other kinds differ in depth.
         The opening quote decides before the string is read, so none is read again and again to be turned down.
         """
-        if glued := GLUED_RE.match(self.text, at):
+        if glued := (NESTED_GLUED_RE if depth else GLUED_RE).match(self.text, at):
             return glued.end()
         joined = JOINED_RE.match(self.text, at)
         between = joined or BETWEEN_RE.match(self.text, at)

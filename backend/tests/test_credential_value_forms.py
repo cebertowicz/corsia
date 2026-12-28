@@ -166,6 +166,33 @@ def test_strings_joined_with_other_quotes_are_hidden_together(value, name, depth
     assert _shown(safe) == [] and "user=ann" in safe
 
 
+@pytest.mark.parametrize("rest", [
+    *(f"{between}{Q}{TWO}{Q}" for between in ("+get(k=1)+", "+f(a==b)+", "+(a?b:c)+", "+a::b()+", "+p->f()+")),
+    *(f"{mark}{TWO}" for mark in "-/.@#:+%~^*!?=|"),
+])
+@pytest.mark.parametrize("name", [KEYS[0], COOKIE])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_in_a_json_string_what_follows_with_no_space_is_hidden_with_the_value(rest, name, depth):
+    text = f"export {name}={Q}{ONE}{Q}{rest}\nuser=ann\n"
+    for _ in range(depth):
+        text = json.dumps([text])
+    safe = sanitize_credential_text(text)
+
+    assert _shown(safe) == [] and "user=ann" in safe
+    for _ in range(depth):
+        safe = json.loads(safe)[0]
+
+
+@pytest.mark.parametrize("after", [f">{TWO}</a>", f"/>{TWO}", f":\n{TWO}", f"):\n{TWO}", f": {TWO}", f", b={Q}{TWO}{Q}"])
+@pytest.mark.parametrize("depth", [0, 1, 2, 3])
+def test_in_a_json_string_what_ends_a_tag_or_a_line_is_not_hidden_with_the_value(after, depth):
+    text = f"<a {KEYS[0]}={Q}{ONE}{Q}{after}\n"
+    for _ in range(depth):
+        text = json.dumps([text])
+
+    assert _shown(sanitize_credential_text(text)) == [TWO]
+
+
 @pytest.mark.parametrize(("before", "after"), [
     (f"f({S}", f"{S}, {S}b{S}, {S}c{S})\n"), (f"[{B}a{B}, {S}", f"{S},{S}b{S}]\n"), (f"Use {B}", f"{B} and {B}b{B} here\n"),
     ("f(", f")+{Q}b{Q}\n"), ("f(", f").g({Q}b{Q})\n"), ("", f" b={Q}c{Q}\n"), ("", f"|b={Q}c{Q}\n"), (f"{S}f(", f"){S}+{S}b{S}\n"),
@@ -336,6 +363,7 @@ REPEATED = [
     f"{KEYS[0]}=({Q3}", f"{KEYS[0]}=({B}\\", f"{KEYS[0]} == {Q}a", f"{KEYS[0]}=[\\{Q}", f"{KEYS[0]}=(, , ", "\\" * 40 + Q,
     f"{KEYS[0]}: !", f"&{KEYS[0]}: ", f"{KEYS[0]}: >\\r ", f"{KEYS[0]}: a[{Q}b{Q}, ", f"{KEYS[0]}: {Q}a{Q}|", f"{KEYS[0]}={S}a{S}{Q}b{Q}",
     f"{KEYS[0]}=\\{Q}{Q}, ", f"{KEYS[0]}: \\{S}{S}, ", f"{KEYS[0]}=(\\\\{S}{S}", f"{KEYS[0]}: [{{(",
+    f"{KEYS[0]}=\\{Q}a\\{Q}+f(k=1)+",
 ]
 OPENED = [f"{KEYS[0]}={B}", f"{KEYS[0]}=[{Q}a{Q}", f"{KEYS[0]}: a[", "- " * 40_000]
 

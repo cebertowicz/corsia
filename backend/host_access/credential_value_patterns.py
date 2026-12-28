@@ -44,6 +44,13 @@ _GAP = r"(?:\s|\\{1,7}[nrt])*+"
 JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
 # In a shell, 'abc'def and 'it'\''s' are one value.
 GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*|\\{1,8}'(?=')")
+# In a JSON string, whatever follows with no space is part of the value: name=\"abc\"-def, and the call in
+# name=\"abc\"+f(k=1)+\"def\". The end of a tag isn't, nor a : or ) that ends the line or stands before a space.
+NESTED_GLUED_RE = re.compile(
+    rf"(?!{_GAP}\+{_GAP}{_OPENING}|/?>|[:)]*+(?:\s|\\{{1,7}}[nr]|\Z))(?:[^\s,;&}}\]\"'`\\]|\\++(?![nrt\"'`]))++"
+    r"|\\{1,8}'(?=')",
+    re.IGNORECASE,
+)
 # What joins two strings with no space, as in "a"+name+"b" and "a".concat("b"). A = or : there names another value.
 BETWEEN_RE = re.compile(rf"[^\s,;&}}\]=:\"'`\\]++(?={_ESCAPE}[\"'`])")
 # A line end, a quote or a backtick. The apostrophe in "don't" and the three quotes of a long string open nothing.
