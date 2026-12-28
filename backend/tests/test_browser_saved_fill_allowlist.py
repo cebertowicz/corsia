@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import quote
 
 import pytest
@@ -67,7 +68,8 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
 
     `page` is what a snapshot the server takes for itself returns; `ran` collects every command run.
     """
-    runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=object()))
+    chrome: Any = SimpleNamespace(endpoint="ws://browser", exited=False)
+    runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=object()), chrome=chrome)
     ran = [] if ran is None else ran
 
     class Owner:

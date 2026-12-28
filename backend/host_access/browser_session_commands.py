@@ -204,9 +204,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
                                 properties={"command": args[0], "reason": "person_input"})
         raise BrowserSessionError(browser_agent_verbs.PANE_INPUT_REFUSAL)
+    agents = () if pane else args  # what the two watches below follow: a pane's command is the person's
     with nothing_sent():
-        # One page target per command: the probe, a read's target and a write all act on the same page.
-        endpoint = await browser_cdp.page_endpoint(command) if guarded or shared_write else ""
+        before, endpoint = await browser_login_capture.pick_page(runtime, command, agents, needed=guarded or shared_write)
         note, filled_field_visit, saved_fill = None, False, False
         if guarded:
             access = await browser_control.check_page_access(
@@ -220,8 +220,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
             await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
-    async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, () if pane else args, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
-                await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args, runtime.record.site_profile) as writes):
+    async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, agents, run=command, before=before, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
+                await browser_login_capture.agent_writes(thread_id, endpoint, agents, runtime.record.site_profile, before) as writes):
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
@@ -247,7 +247,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 else:
                     result, unfinished = await browser_wrapped_click.click_or_run(
                         owner, runtime, command, endpoint, args, lease_id=lease_id, timeout=timeout)
-                finished(not unfinished and not result.timed_out)
+                finished(not unfinished and not result.timed_out, result)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.
                 await writes.settle(then=partial(browser_pane_state.page_command_finished, thread_id, tuple(args)))
