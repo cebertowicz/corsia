@@ -10,6 +10,21 @@ CONTEXT_OVERFLOW_REASON = "context_overflow.continue"
 CLAUDE_LOGIN_RACE_REASON = "claude_login_race"
 #: A harness Turn CORSIA's own loopback or write path ended, not the provider or a tool.
 CORSIA_FAULT_REASON = "corsia_fault"
+#: A Turn a person, or a system caller acting as one, stopped: no plan reminder may restart its agent.
+USER_STOP_REASON = "stopped"
+
+# The running Turns a Stop has been asked to end; each matters only until its Turn ends.
+_USER_STOPS: set[str] = set()
+
+
+def mark_user_stop(turn_id: str) -> None:
+    """Record, before any runtime is asked, that a user's Stop is ending this Turn."""
+    _USER_STOPS.add(turn_id)
+
+
+def clear_user_stop(turn_id: str) -> None:
+    """Forget the Stop of a Turn that has ended."""
+    _USER_STOPS.discard(turn_id)
 
 
 class PlanLimitStop(Exception):
@@ -41,6 +56,17 @@ class CorsiaFaultEnd(Exception):
     """A harness Turn ended by a fault of CORSIA's own: it ends ``error`` and runs once more."""
 
     cause = CORSIA_FAULT_REASON
+
+
+def terminal_cause(turn_id: str, outcome: str, error):
+    """Whether a user's Stop ended this Turn, the error left to act on, and the reason to store.
+
+    The Stop wins whichever path commits the cancel: a plan limit that ends a
+    stopped Turn must not queue its input again.
+    """
+    if outcome == "cancelled" and turn_id in _USER_STOPS:
+        return True, None, USER_STOP_REASON
+    return False, error, str(error) if error is not None else None
 
 
 def is_corsia_fault(error: object, saved: tuple[object, ...] = ()) -> bool:

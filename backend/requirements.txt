@@ -32,7 +32,7 @@ certifi==2026.10.18
 ddgs==9.16.1
 cryptography==51.0.1
 # Opens PDFs for read_file: page text, form values and page pictures (PDFium).
-pypdfium2==5.14.0
+pypdfium2==5.16.0
 spake2==0.9
 packaging==26.2
 semver==3.0.4
