@@ -13,7 +13,7 @@ from typing import Any
 
 from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
-    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY,
+    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, WORD_START,
 )
 
 
@@ -28,30 +28,30 @@ _SENSITIVE_KEY_RE = re.compile(
 _TOKEN_SCHEME = r"token\s+(?=[A-Za-z0-9_.-]{20,})"
 # The header name and value may each be quoted, as in a headers dict or a JSON object.
 _AUTH_SCHEME_RE = re.compile(
-    r"(?P<prefix>\b(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
+    rf"(?P<prefix>{WORD_START}(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
     rf"(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]\\]+)",
     re.IGNORECASE,
 )
 _AUTH_SPACE_SCHEME_RE = re.compile(
-    rf"(?P<prefix>\bauthorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
+    rf"(?P<prefix>{WORD_START}authorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _NETRC_PASSWORD_RE = re.compile(
-    r"(?P<prefix>\b(?:machine\s+\S+|default)\s+"
+    rf"(?P<prefix>{WORD_START}(?:machine\s+\S+|default)\s+"
     r"(?:login\s+\S+\s+)?password\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _OAUTH_TOKEN_RE = re.compile(
-    r"(?P<prefix>(?<![A-Za-z0-9_-])oauth[-_]?token\s+)"
+    rf"(?P<prefix>{NAME_START}oauth[-_]?token\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _AUTH_VALUE_RE = re.compile(r"(?P<scheme>bearer|basic|token)(?:\s+(?P<value>[\s\S]*))?", re.IGNORECASE)
 _COOKIE_HEADER_RE = re.compile(
-    r"(?P<boundary>^|[^A-Za-z0-9_-]|\\[rn])"
+    r"(?P<boundary>^|[^A-Za-z0-9_-]|\\[nrt])"
     r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
     r"(?P<value>[^\r\n\"']*)",
     re.IGNORECASE,
@@ -204,14 +204,14 @@ def _redact_token_prefix(_match: re.Match[str]) -> str:
 
 
 _TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xoxe\.xox[a-z]-|xapp-|AIza|ya29\.|dop_v1_)"
-    r"[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
+    rf"{WORD_START}(?:(?:sk-(?:ant-)?|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xoxe\.xox[a-z]-|xapp-|AIza|ya29\.|dop_v1_)"
+    r"[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
     # A signed JWT, made of a base64url JSON header and payload (both open with eyJ) and a signature.
-    r"|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,})"
 )
 
 # Detect embedded shapes even where a preceding word character hides their boundary.
-_TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(r"\b", ""))
+_TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(WORD_START, "").replace(r"\b", ""))
 
 _Finder = Callable[[re.Pattern[str], str], Iterator[tuple[int, int]]]
 _Rewriter = Callable[[re.Match[str]], str]

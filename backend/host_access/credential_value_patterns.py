@@ -11,6 +11,10 @@ CREDENTIAL_KEY = (
     r"api[-_]?key|token|secret|password|passwd|credentials?|"
     r"private[-_]?key|secret[-_]access[-_]key))"
 )
+# Where a name or a key may start. In a JSON string the letter of an escaped line break or tab touches what follows.
+_AFTER_BREAK = r"(?<=\\[nrt])"
+WORD_START = rf"(?:\b|{_AFTER_BREAK})"
+NAME_START = rf"(?:(?<![A-Za-z0-9_-])|{_AFTER_BREAK})"
 # Text that is itself in a JSON string has its quotes escaped: \" one string deep, \\\" two, and
 # seven backslashes three deep. A quote inside the value stands one level deeper than the value's own.
 _ESCAPE = r"\\{0,7}"
@@ -44,13 +48,26 @@ _GAP = r"(?:\s|\\{1,7}[nrt])*+"
 JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
 # In a shell, 'abc'def and 'it'\''s' are one value.
 GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*|\\{1,8}'(?=')")
-# In a JSON string, whatever follows with no space is part of the value: name=\"abc\"-def, and the call in
-# name=\"abc\"+f(k=1)+\"def\". The end of a tag isn't, nor a : or ) that ends the line or stands before a space.
-NESTED_GLUED_RE = re.compile(
-    rf"(?!{_GAP}\+{_GAP}{_OPENING}|/?>|[:)]*+(?:\s|\\{{1,7}}[nr]|\Z))(?:[^\s,;&}}\]\"'`\\]|\\++(?![nrt\"'`]))++"
-    r"|\\{1,8}'(?=')",
-    re.IGNORECASE,
-)
+
+
+def _nested_glued(depth: int) -> re.Pattern[str]:
+    """What follows a string with no space, where ``depth`` backslashes stand before the string's quotes.
+
+    In a JSON string all of it is part of the value: name=\\"abc\\"-def, and the call in
+    name=\\"abc\\"+f(k=1)+\\"def\\". The end of a tag isn't, nor a : or ) that ends the line or stands before a space.
+    A backslash of the text itself is written as depth + 1 of them. An odd number of those makes the quote after
+    them a character of the value; after an even number the quote opens the next string.
+    """
+    quote, pairs = rf"(?:\\{{{depth}}}\"|['`])", rf"(?:\\{{{2 * depth + 2}}})"
+    return re.compile(
+        rf"(?!{_GAP}\+{_GAP}{_STRING_PREFIX}{quote}|/?>|[:)]*+(?:\s|\\{{1,7}}[nr]|\Z))"
+        rf"(?:[^\s,;&}}\]\"'`\\]|\\++(?![nrt\"'`])|{pairs}*+\\{{{depth + 1}}}{quote}|{pairs}++(?={quote}))++"
+        r"|\\{1,8}'(?=')|''(?='\w[^'\\\r\n]*')",
+        re.IGNORECASE,
+    )
+
+
+NESTED_GLUED = tuple(_nested_glued(depth) for depth in range(8))
 # What joins two strings with no space, as in "a"+name+"b" and "a".concat("b"). A = or : there names another value.
 BETWEEN_RE = re.compile(rf"[^\s,;&}}\]=:\"'`\\]++(?={_ESCAPE}[\"'`])")
 # A line end, a quote or a backtick. The apostrophe in "don't" and the three quotes of a long string open nothing.
@@ -111,7 +128,7 @@ _EQUALS = rf"(?:[:?+]=|={{2,3}}(?=\s*{_OPENING}[^\"'`\r\n]*[0-9\[])|=>(?=\s*{_OP
 
 def _label(name: str, quoted_name: str) -> re.Pattern[str]:
     return re.compile(
-        rf"(?:(?P<name_quote>{_ESCAPE}[\"'])(?:{quoted_name})(?P=name_quote)|(?<![A-Za-z0-9_-])(?:{name}))"
+        rf"(?:(?P<name_quote>{_ESCAPE}[\"'])(?:{quoted_name})(?P=name_quote)|{NAME_START}(?:{name}))"
         rf"\s*(?:{_EQUALS}|(?P<colon>:))\s*",
         re.IGNORECASE,
     )
