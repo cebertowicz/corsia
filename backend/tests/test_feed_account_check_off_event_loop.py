@@ -25,8 +25,9 @@ from cc_runtime_fixtures import (  # noqa: F401 - shared process fixtures
 )
 from connections import fact_memo
 from connections.account_policy import AccountAdmissionError
+from infra.send_types import StoppedBeforeWrite
 from subagents import vendor_write_admission as admission
-from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, CCStoppedBeforeWrite
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 from subagents.cc_runtime_state import _LIVE
 from test_cc_held_reply_steer import _accept_steer, _live, _row, cc_attach_execute
 from test_cc_tool_result_echo_binding import _seed_thread, _tool_use
@@ -292,7 +293,7 @@ async def test_stop_during_a_turns_first_check_settles_it_cancelled_and_unwritte
     await _until(lambda: turn.session._closing)
     check.release.set()
 
-    with pytest.raises(CCStoppedBeforeWrite):
+    with pytest.raises(StoppedBeforeWrite):
         await task
     assert turn.process.returncode is None, "the killed process was still unreaped when the check ended"
     assert (observation.write_observed, observation.accepted, settled) == (False, False, ["cancelled"])

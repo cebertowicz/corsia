@@ -28,9 +28,10 @@ def test_http_worker_churn_does_not_accumulate_database_handles(isolated_db, fai
     # database descriptor to preserve process-wide locks. Start with no keeper
     # so retirement must return the actual DB/WAL/SHM descriptor count to zero.
     database.close_thread_db()
+    # Slots are counted from here: the session's shared app may be running, and its idle
+    # threads keep connections to earlier tests' databases.
     baseline_slots = len(database._all_connections)
-    baseline_fds = _database_fds(isolated_db)
-    assert baseline_slots == baseline_fds == 0
+    assert _database_fds(isolated_db) == 0
     workers = queue.Queue()
     app = FastAPI()
 
@@ -54,7 +55,8 @@ def test_http_worker_churn_does_not_accumulate_database_handles(isolated_db, fai
         thread.join(timeout=5)
         assert not thread.is_alive()
         assert len(database._all_connections) == baseline_slots
-        assert _database_fds(isolated_db) == baseline_fds
+        assert raw not in database._all_connections
+        assert _database_fds(isolated_db) == 0
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             raw.execute("SELECT 1")
         connection = database.get_db()
