@@ -426,24 +426,29 @@ current_drain_url() {
         "$port" "to""ken" "$CORSIA_TOKEN"
 }
 
-# Bash drops a Ctrl-C when the command it is waiting for finishes normally
-# instead of dying of it, and the wait goes on. Two things stop that during the
-# wait: this handler, and `|| exit $?` inside each $(...) around a function whose
-# only command Bash 5 would otherwise run in place of the $(...) shell. A Ctrl-C
-# that lands just as such a shell exits can still be dropped. Neither may outlast
-# the wait: once teardown begins, ending the command would leave no server
-# running. The detached restart shell keeps the INT handler it already has.
-drain_and_wait() {
+# Run one wait that a single Ctrl-C ends. Bash drops a Ctrl-C when the command it
+# is waiting for finishes normally instead of dying of it, and the wait goes on.
+# The handler must not outlast the wait: later in a stop or restart, ending the
+# command could leave no server running. The detached restart shell keeps the INT
+# handler it already has. A Ctrl-C can still be dropped, rarely, when it lands
+# just as a command starts or exits.
+_end_wait_on_ctrl_c() {
     if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
-        _wait_for_drain "$@"
+        "$@"
         return $?
     fi
     local wait_status=0
     # `exit` and `)` are there for the reason given at the HUP handler.
     trap $'trap - INT; kill -INT $$; exit 130\n)' INT
-    _wait_for_drain "$@" || wait_status=$?
+    "$@" || wait_status=$?
     trap - INT
     return "$wait_status"
+}
+
+# The drain wait also needs `|| exit $?` inside each $(...) around a function
+# whose only command Bash 5 would otherwise run in place of the $(...) shell.
+drain_and_wait() {
+    _end_wait_on_ctrl_c _wait_for_drain "$@"
 }
 
 _wait_for_drain() {
@@ -915,20 +920,29 @@ stop_direct_backend() {
     fi
 }
 
+# Succeeds as soon as the process is gone, and fails if it is still there after 15
+# seconds. Counted without `seq`: a $(...) can drop a Ctrl-C whatever handler is set.
+_wait_for_exit() {
+    local waited
+    for ((waited = 0; waited < 15; waited++)); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 1
+    done
+    return 1
+}
+
 stop_backend() {
-    local PID=$(backend_pids | head -1) waited
+    local PID=$(backend_pids | head -1)
     if [ -n "$PID" ]; then
         backend_pid_serves_this_checkout "$PID" || {
             fail "Port :$BACKEND_PORT is served by a process from another checkout (PID $PID); refusing to stop it"
             return 1
         }
         kill "$PID" 2>/dev/null
-        # Counted here, not with `seq`: Bash drops a Ctrl-C that arrives while a
-        # helper is exiting normally, and the stop would go on to force the kill.
-        for ((waited = 0; waited < 15; waited++)); do
-            kill -0 "$PID" 2>/dev/null || { ok "Backend stopped (PID $PID)"; return 0; }
-            sleep 1
-        done
+        if _end_wait_on_ctrl_c _wait_for_exit "$PID"; then
+            ok "Backend stopped (PID $PID)"
+            return 0
+        fi
         # A non-zero kill here usually means the process exited during the TERM
         # wait above, so liveness - not kill's exit code - decides the outcome.
         kill -9 "$PID" 2>/dev/null || :

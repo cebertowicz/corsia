@@ -5,52 +5,102 @@ from __future__ import annotations
 from pathlib import Path
 import signal
 import subprocess
+import threading
 
+import pytest
+
+_BASH = "/bin/bash"
 _HANG_GUARD_SECONDS = 30
 
-
-def test_one_ctrl_c_ends_a_stop_that_waits_for_the_server(tmp_path: Path) -> None:
-    """Bash drops a Ctrl-C when the helper it is waiting for exits instead of dying of it.
-
-    The one signal goes to the first helper the wait runs. A `seq` exits normally,
-    as the real one does when it is already on its way out; a `sleep` dies of it.
-    """
-    script = tmp_path / "command.sh"
-    script.write_text("""
+_STOP = """
 source scripts/corsia.d/runtime.sh
-server=$1 sent=$2 main=$$ BACKEND_PORT=0
+server=$1 BACKEND_PORT=0
 backend_pids() { echo "$server"; }
 backend_pid_serves_this_checkout() { :; }
-ok() { echo "ok: $1"; }
-warn() { echo "went on: $1"; }
-fail() { echo "went on: $1"; }
-seq() { echo 1; echo 2; exec 1>&-; touch "$sent"; /bin/sleep 0.3; kill -INT "$main"; exit 0; }
-sleep() {
-    [ ! -e "$sent" ] || return 0
-    touch "$sent"
-    ( /bin/sleep 0.3; kill -INT 0 ) &
-    /bin/sleep 20
-}
-run_owned_restart_lifecycle stop_backend
-""")
-    # A server that does not exit on TERM, so the stop has to wait for it.
-    server = subprocess.Popen(
-        ["/bin/sh", "-c", "trap '' TERM; echo ready; exec sleep 60"],
-        stdout=subprocess.PIPE, start_new_session=True,
-    )
-    try:
-        assert server.stdout is not None and server.stdout.readline() == b"ready\n"
-        ended = subprocess.run(
-            ["/bin/bash", str(script), str(server.pid), str(tmp_path / "sent")],
-            cwd=Path(__file__).parents[2], capture_output=True, text=True,
-            timeout=_HANG_GUARD_SECONDS, start_new_session=True,
-        )
-        still_running = server.poll() is None
-    finally:
-        server.kill()
-        server.communicate()
+ok() { echo stopped; }
+warn() { echo force-killed; }
+fail() { echo "failed: $1"; }
+_corsia_manual_restart_cleanup() { echo clean-up; }
+kill() { [ "$1" != -9 ] || echo "handler at the force-kill: $(trap -p INT)"; builtin kill "$@"; }
+"""
 
-    assert (tmp_path / "sent").exists(), ended
+# Stands in for `sleep` and `seq`. The first one run gets a Ctrl-C with the rest of the
+# process group and finishes normally all the same, as a program does that is already on
+# its way out. Any later one returns at once, so a stop that goes on is quick to say so.
+_HELPER = """#!/bin/sh
+trap 'exit 0' INT
+case "$0" in */seq) echo 1; echo 2;; esac
+[ -e "$SENT" ] && exit 0
+exec 1>&-
+touch "$SENT"
+/bin/sleep 0.3
+kill -INT 0
+/bin/sleep 5
+"""
+
+
+@pytest.fixture
+def run_stop(tmp_path: Path):
+    """Run a script that has a real server to stop; say how it ended and if the server is still up."""
+
+    def run(script: str, *, server_ignores_term: bool, ctrl_c: bool = False):
+        helpers = tmp_path / "helpers"
+        helpers.mkdir()
+        for name in ("sleep", "seq"):
+            (helpers / name).write_text(_HELPER)
+            (helpers / name).chmod(0o755)
+        sent = tmp_path / "sent"
+        if not ctrl_c:
+            sent.touch()
+        path = f"{helpers}:/usr/bin:/bin" if ctrl_c or server_ignores_term else "/usr/bin:/bin"
+        command = tmp_path / "command.sh"
+        command.write_text(_STOP + script)
+        ignore = "trap '' TERM; " if server_ignores_term else ""
+        server = subprocess.Popen(
+            ["/bin/sh", "-c", f"{ignore}echo ready; exec /bin/sleep 60"],
+            stdout=subprocess.PIPE, start_new_session=True,
+        )
+        try:
+            assert server.stdout is not None and server.stdout.readline() == b"ready\n"
+            # Collect the server when it ends, or the stop would still find its process.
+            threading.Thread(target=server.wait).start()
+            ended = subprocess.run(
+                [_BASH, str(command), str(server.pid)],
+                cwd=Path(__file__).parents[2], capture_output=True, text=True,
+                env={"PATH": path, "SENT": str(sent)},
+                timeout=_HANG_GUARD_SECONDS, start_new_session=True,
+            )
+            return ended, server.returncode is None, sent.exists()
+        finally:
+            server.kill()
+            server.wait()
+
+    return run
+
+
+def test_one_ctrl_c_ends_a_stop_that_waits_for_the_server(run_stop) -> None:
+    ended, server_is_up, sent = run_stop(
+        "run_owned_restart_lifecycle stop_backend; echo went on", server_ignores_term=True, ctrl_c=True)
+
+    assert sent
     assert ended.returncode in {-signal.SIGINT, 128 + signal.SIGINT}, ended
-    assert ended.stdout == "", ended
-    assert still_running, "the interrupted stop force-killed the server"
+    assert ended.stdout == "clean-up\n", ended
+    assert server_is_up, "the interrupted stop force-killed the server"
+
+
+@pytest.mark.parametrize(("server_ignores_term", "said"), [
+    (False, "stopped\n"),
+    (True, "handler at the force-kill: \nforce-killed\n"),
+])
+def test_what_follows_the_wait_has_no_ctrl_c_handler(run_stop, server_ignores_term: bool, said: str) -> None:
+    ended, _, _ = run_stop('stop_backend; echo "handler after: $(trap -p INT)"', server_ignores_term=server_ignores_term)
+
+    assert ended.stdout == said + "handler after: \n", ended
+
+
+def test_the_detached_restart_shell_keeps_its_own_ctrl_c_handler(run_stop) -> None:
+    ended, _, _ = run_stop(
+        "trap 'exit 130' INT; _CORSIA_LIFECYCLE_ENVELOPE_ACTIVE=true; stop_backend; trap -p INT",
+        server_ignores_term=False)
+
+    assert ended.stdout == "stopped\ntrap -- 'exit 130' SIGINT\n", ended
