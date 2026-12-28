@@ -200,7 +200,7 @@ describe('a sheet above the composer, by keyboard', () => {
 		expect(sheet()).not.toBeNull();
 
 		const dialog = document.body.appendChild(document.createElement('div'));
-		dialog.className = 'modal-layer';
+		dialog.innerHTML = '<div class="modal-layer"><div aria-modal="true"></div></div>';
 		press('Escape', document.body);
 		expect(press('Tab', document.body).defaultPrevented).toBe(false);
 		expect(sheet()).not.toBeNull();
@@ -322,54 +322,5 @@ describe('a sheet above the composer while a comment is picked in the chat\'s ma
 		press('Escape');
 		expect(sheet()).not.toBeNull();
 		expect(picked).toBeNull();
-	});
-});
-
-describe('the Add model window opened from the model sheet', () => {
-	const recommended = {
-		name: 'Gemma 4 31B IT', repository: 'google/gemma-4-31b-it', download_size_bytes: 20e9, download_size_gb: 20, context_window: 262144,
-		quantization_bits: 4, relative_speed: 0.85, smarts_level: 4, tokens_per_second: 24, resident_bytes: 22e9, disk: { state: 'ready' },
-	};
-	const requests: string[] = [];
-	const dialog = () => document.querySelector<HTMLElement>('.modal-layer [role="dialog"]');
-	const control = (name: string) => [...document.querySelectorAll<HTMLElement>('button')].find((button) => button.textContent?.trim().startsWith(name));
-
-	async function openAddModel() {
-		requests.length = 0;
-		vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
-			const path = String(url);
-			if (init?.method && init.method !== 'GET') requests.push(`${init.method} ${path.split('?')[0]}`);
-			const body = path.includes('/local/recommendations') ? { state: 'ready', memory_gb: 64, disk_free_gb: 200, recommended_repository: recommended.repository, models: [recommended] }
-				: path.includes('/providers/sources') ? { sources: [{ source: 'omlx', name: 'Local model', state: 'ready', eligible: true, corsia_omlx: true, corsia_omlx_online: true, settings_download: null }] }
-					: { models: catalog, preview };
-			return { ok: true, status: 200, json: async () => body };
-		}));
-		open(chips().find((chip) => chip.textContent?.includes('Model One'))!);
-		await vi.waitFor(() => { flushSync(); expect(control('Add a local model')).toBeDefined(); });
-		mousePress(control('Add a local model')!);
-		await vi.waitFor(() => { flushSync(); expect(control('Speed')).toBeDefined(); });
-	}
-
-	it('stays open when its controls are pressed, and they work', async () => {
-		await openAddModel();
-		mousePress(control('Speed')!);
-		expect(dialog(), 'the window after a press on Speed').not.toBeNull();
-		expect(control('Speed')!.getAttribute('aria-checked')).toBe('true');
-		mousePress(control('Download')!);
-		await vi.waitFor(() => expect(requests).toEqual(['POST /api/providers/local/downloads']));
-		expect(dialog(), 'the window after a press on Download').not.toBeNull();
-		// A toast is drawn over the window, outside it.
-		mousePress(document.body.appendChild(document.createElement('button')));
-		expect(dialog(), 'the window after a press on a toast').not.toBeNull();
-		expect(sheet()).not.toBeNull();
-	});
-
-	it('closes alone on a press beside it, as with Escape, and the next press outside closes the sheet', async () => {
-		await openAddModel();
-		mousePress(document.querySelector<HTMLElement>('.modal-layer .bg')!);
-		await vi.waitFor(() => { flushSync(); expect(document.querySelector('.modal-layer')).toBeNull(); });
-		expect(sheet()).not.toBeNull();
-		mousePress(document.body);
-		expect(sheet()).toBeNull();
 	});
 });

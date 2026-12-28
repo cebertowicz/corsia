@@ -17,8 +17,11 @@ function stepThrough(sheet: HTMLElement, backwards: boolean): boolean {
 	return false;
 }
 
-/** A dialog is the layer on top, one opened from the sheet above all: until it is gone, presses and keys are not the sheet's. */
-const dialogOnTop = () => !!document.querySelector('.modal-layer');
+/**
+ * A dialog is the layer on top, one opened from the sheet above all: while it is open, presses and keys are not the sheet's.
+ * One that is closing is inert: it stays on the page while it fades, but presses already go through it.
+ */
+const dialogOnTop = () => [...document.querySelectorAll<HTMLElement>('.modal-layer [aria-modal="true"]')].some((dialog) => !dialog.inert);
 
 /**
  * How a sheet open above a composer is left and walked: a press outside it or Escape closes it, and Tab goes round its
