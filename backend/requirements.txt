@@ -30,7 +30,7 @@ httpx==0.28.1
 certifi==2026.10.18
 # Keyless web search (MIT).
 ddgs==9.16.1
-cryptography==48.0.1
+cryptography==51.0.1
 # Opens PDFs for read_file: page text, form values and page pictures (PDFium).
 pypdfium2==5.16.0
 spake2==0.9
