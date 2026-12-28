@@ -36,7 +36,7 @@
 	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[]; goneLines: string[]; goneLine: string | undefined; retryable: boolean;
 		pending: boolean; held: HeldDocument | null; recovery: DeviceRecovery[]; text: string; writable: boolean; refusal: DocOpenRefusal | null };
 	/** The connection line's wording, as a value a held copy can be compared with rather than an object rebuilt on every read. */
-	type ConnectionLine = 'disconnected-saved' | 'disconnected-unsaved' | 'reconnecting' | null;
+	type ConnectionLine = 'disconnected-saved' | 'disconnected-unsaved' | 'reconnecting' | 'refused-unsaved' | null;
 	let view = $state.raw<Snapshot | null>(null);
 	// Every save is unsettled for a moment, and the notice sits above the text, so showing it on each save moved the document down and back. Only a write that stays unsettled is worth saying so.
 	const pending = $derived(view?.pending ?? false);
@@ -77,8 +77,10 @@
 	// replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads as a line and not a flash.
 	const connectionLine = $derived<ConnectionLine>(!view ? null
 		: view.connection === 'disconnected' ? (view.deviceUnsaved ? 'disconnected-unsaved' : 'disconnected-saved')
-		: view.connection === 'reconnecting' ? 'reconnecting' : null);
+		: view.connection === 'reconnecting' ? 'reconnecting'
+		: view.connection === 'refused' && view.writable && view.deviceUnsaved ? 'refused-unsaved' : null);
 	// A refusal is the server's own answer with its own explanation beside it; a held Disconnected or Reconnecting above it would contradict it.
+	// The refusal's own unsaved wording doesn't, so it keeps the minimum too.
 	const refused = $derived(view?.connection === 'refused');
 	let shownLine = $state<ConnectionLine>(null);
 	let shownLineAt = 0;
@@ -86,7 +88,8 @@
 		const truth = connectionLine;
 		const current = shownLine;
 		if (current === truth) return;
-		const waited = current === null || refused || truth === 'disconnected-unsaved' ? CONNECTION_LINE_MIN_MS : Date.now() - shownLineAt;
+		const atOnce = current === null || truth === 'disconnected-unsaved' || truth === 'refused-unsaved' || (refused && current !== 'refused-unsaved');
+		const waited = atOnce ? CONNECTION_LINE_MIN_MS : Date.now() - shownLineAt;
 		if (waited >= CONNECTION_LINE_MIN_MS) { shownLine = truth; shownLineAt = Date.now(); return; }
 		const timer = setTimeout(() => { shownLine = truth; shownLineAt = Date.now(); }, CONNECTION_LINE_MIN_MS - waited);
 		return () => clearTimeout(timer);
@@ -152,7 +155,7 @@
 			{#if shownLine === 'disconnected-unsaved'}<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>{/if}
 		</div>
 	{:else if shownLine === 'reconnecting'}<div class="live-line" id={connectionStatusId} role="status">Reconnecting…</div>{/if}
-	{#if (view.connection === 'connected' && view.deviceError) || (refused && view.writable && view.deviceUnsaved)}
+	{#if (view.connection === 'connected' && view.deviceError) || shownLine === 'refused-unsaved'}
 		<div class="live-block" role="status">Changes aren't saved on this device; keep this tab open. <Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button></div>
 	{/if}
 	{#if settling}<div class="live-block" role="status">Still saving. If it doesn’t finish, open Details to reload the latest version.</div>{/if}
