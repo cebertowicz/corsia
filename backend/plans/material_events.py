@@ -119,7 +119,9 @@ def telling_run_ends_last(connection, *, actor_id: str | None, provenance: str) 
 
     The last step records the run's end, and settling the run then tells its own outcome (a close,
     a failure), so telling the end at that step would send news the next write replaces. Inside the
-    block no end is told; after it, each run still unsettled that ended in it is.
+    block no end is told; after it, each run still unsettled that ended in it is. A block inside another
+    leaves that to the outer one, whose later writes may still close the run (#5430). Never open one
+    around an archive: that tells nobody in the run's own plan, so a failure held back there is lost.
     """
     ended: dict[str, str] = {}
     outer = _ENDED.set(ended)
@@ -127,7 +129,11 @@ def telling_run_ends_last(connection, *, actor_id: str | None, provenance: str) 
         yield
     finally:
         _ENDED.reset(outer)
-    _tell_ended(connection, ended, actor_id=actor_id, provenance=provenance)
+    enclosing = _ENDED.get()
+    if enclosing is None:
+        _tell_ended(connection, ended, actor_id=actor_id, provenance=provenance)
+    else:
+        enclosing.update({phase_id: prior for phase_id, prior in ended.items() if phase_id not in enclosing})
 
 
 def completed_before(connection, node_id: str) -> bool:

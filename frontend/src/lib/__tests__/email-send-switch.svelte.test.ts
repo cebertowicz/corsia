@@ -3,7 +3,7 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import DocViewerEditorSurface from '$lib/components/DocViewerEditorSurface.svelte';
-import { headerLayout, type EmailDraftInfo } from '$lib/emailDraft';
+import { EMAIL_DRAFT_SETTLED, headerLayout, type EmailDraftInfo, type EmailDraftState } from '$lib/emailDraft';
 import { emailDraftHeaders, noteDocumentLoad, sendsUnderWay } from '$lib/stores/emailDraftHeaders';
 
 /**
@@ -33,13 +33,13 @@ const line = () => bar().querySelector('.bar-text')!.textContent!.trim();
 const load = (id: string, state: string) => { noteDocumentLoad(id, { ...get(emailDraftHeaders)[id], state } as EmailDraftInfo); flushSync(); };
 const states = () => { const all = get(emailDraftHeaders); return { a: all.a.state, b: all.b.state }; };
 
-async function openA(onFlush: () => Promise<boolean> = async () => true) {
-	emailDraftHeaders.set({ a: { id: 'd', state: 'open', header: header(TEXT_A) }, b: { id: 'e', state: 'open', header: header(TEXT_B) } });
+async function openA(onFlush: () => Promise<boolean> = async () => true, activity: { settled?: (id: string) => void; state?: EmailDraftState } = {}) {
+	emailDraftHeaders.set({ a: { id: 'd', state: activity.state ?? 'open', header: header(TEXT_A) }, b: { id: 'e', state: 'open', header: header(TEXT_B) } });
 	const props = $state({
 		docState: 'ready' as const, value: TEXT_A, typingAllowed: true, highlights: [], presence: [], scrollTo: null, readOnly: false, saveError: '', pendingSel: null, artifactId: 'a',
 		onFlush, onSave() {}, onSelect() {}, onAnchorFocus() {}, onEdit() {}, onLayout() {}, onStartComment() {}, onUseFile() {},
 	});
-	component = mount(DocViewerEditorSurface, { target: host, props });
+	component = mount(DocViewerEditorSurface, { target: host, props, context: new Map(activity.settled ? [[EMAIL_DRAFT_SETTLED, activity.settled]] : []) });
 	flushSync();
 	await settle();
 	const to = async (id: string, text: string) => { props.artifactId = id; props.value = text; flushSync(); await settle(); };
@@ -279,6 +279,21 @@ describe('an email draft action when another draft is opened before it finishes'
 		await settle();
 		expect(line()).toBe('Sent');
 		expect(states().a).toBe('sent');
+	});
+
+	it.each([
+		['Send now', ['Send now'], 'open', reply({ state: 'sent' })],
+		['Don\u2019t send', ['Don\u2019t send', 'Don\u2019t send'], 'open', reply({ state: 'discarded' })],
+		['Done', ['Done'], 'sending', reply(null, 204)],
+	] as const)('tells Activity which draft %s settled', async (_name, presses, state, response) => {
+		const settled = vi.fn();
+		const { toB } = await openA(undefined, { settled, state });
+		presses.forEach(press);
+		await settle();
+		await toB();
+		answer(response);
+		await settle();
+		expect(settled.mock.calls).toEqual([['a']]);
 	});
 
 	it('records Don\u2019t send on its own draft', async () => {

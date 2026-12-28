@@ -15,7 +15,7 @@
 		readState?: (artifactId: string) => Promise<EmailDraftState | null>;
 		onReread?: () => void; onRefused?: (reason: ConversationFailure) => void;
 	} = $props();
-	const onSettled = getContext<(() => void) | undefined>(EMAIL_DRAFT_SETTLED);
+	const onSettled = getContext<((artifactId: string) => void) | undefined>(EMAIL_DRAFT_SETTLED);
 	const review = getContext<ActivityEmailReview | undefined>(ACTIVITY_EMAIL_REVIEW);
 	let requestButton = $state<HTMLButtonElement>();
 	$effect(() => review?.registerRequest(() => requestButton?.focus()));
@@ -45,10 +45,11 @@
 	let acknowledged = $state(false);
 	async function acknowledge() {
 		if (!draftId || acknowledging || acknowledged) return;
+		const pressedOn = artifactId;
 		acknowledging = true; acknowledgeError = '';
 		try {
 			await acknowledgeEmailDraft(draftId);
-			acknowledged = true; onSettled?.();
+			acknowledged = true; onSettled?.(pressedOn);
 		} catch {
 			acknowledgeError = 'Couldn’t mark this done. Try again.';
 		} finally { acknowledging = false; }
@@ -73,9 +74,9 @@
 		switch (result.state) {
 			case 'sent':
 				settle('sent', on, 'sent', result.not_delivered_to);
-				if (!result.not_delivered_to?.length) onSettled?.();
+				if (!result.not_delivered_to?.length) onSettled?.(on.artifactId);
 				break;
-			case 'discarded': settle('discarded', on, 'declined'); onSettled?.(); break;
+			case 'discarded': settle('discarded', on, 'declined'); onSettled?.(on.artifactId); break;
 			// The server keeps a send it couldn't confirm as sending.
 			case 'sending': case 'unconfirmed': settle('sending', on, 'unconfirmed'); break;
 			// The email provably didn't leave, and the server has opened the draft again.
