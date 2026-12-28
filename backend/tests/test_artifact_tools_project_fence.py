@@ -12,7 +12,7 @@ import pytest
 from doceditor import live_runtime, review_requests as reviews
 from infra.database import get_db
 from registry.file_identity import external_identity_for_path
-from registry.shared_principals import shared_roots
+from registry.shared_principals import is_shared_document_path, shared_roots
 from tests.event_routing_helpers import mk_thread
 from tests.test_instruction_owners import _project, workspace  # noqa: F401 - setup helper and fixture
 from tools.artifacts import ArtifactRegisterTool, ArtifactRelocateTool
@@ -493,6 +493,30 @@ def test_the_shared_roots_take_one_read_however_many_projects_there_are(two_proj
 
     assert {two_projects.resolve() / "projects" / slug / "shared" for slug in ("alpha", "beta")} <= set(roots)
     assert len(statements) == 1
+
+
+@pytest.mark.parametrize("fault", ["folder is a link", "reference leaves projects/"])
+def test_a_project_whose_folder_does_not_resolve_leaves_the_other_shared_roots(two_projects, fault):
+    """Its own shared folder is left out; the workspace's and the other project's are still there."""
+    alpha = two_projects / "projects" / "alpha"
+    if fault == "folder is a link":
+        alpha.rename(two_projects / "moved")
+        alpha.symlink_to(two_projects / "moved", target_is_directory=True)
+    else:
+        _write("UPDATE projects SET path = replace(path, 'projects/', 'elsewhere/') WHERE id = 'alpha'")
+
+    db = get_db()
+    try:
+        roots = shared_roots(workspace=two_projects, db=db)
+        placed = [
+            is_shared_document_path(_file(two_projects, slug, "shared/doc.md"), workspace=two_projects, db=db)
+            for slug in ("alpha", "beta")
+        ]
+    finally:
+        db.close()
+
+    assert roots == [two_projects / "shared", two_projects / "projects" / "beta" / "shared"]
+    assert placed == [False, True]
 
 
 @pytest.mark.asyncio

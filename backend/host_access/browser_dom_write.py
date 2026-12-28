@@ -17,7 +17,7 @@ from host_access.browser_dom_hit import (
     node_for_box as _node_for_box,
     remote_object_id as _object_id, page_viewport as _viewport, read_box as _box,
 )
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, nothing_sent
 from infra.product_events import emit_product_event
 
 # Where an agent wrote: the field's border box and its first label's, in page CSS pixels.
@@ -74,12 +74,13 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
     to agent-browser's native input, which moves the person's focus, caret and pointer. After a fill or type, ``on_field`` receives the written field's place.
     """
     async with CdpClient(endpoint) as page:
-        try:
-            found, unresolved, cover = await _locate(run, page, args[1], by_line=args[0] == "click")
-        except BrowserSessionError as exc:
-            raise DomWriteRefused("page_error") from exc
-        if found is None:
-            raise DomWriteRefused(unresolved, cover)
+        with nothing_sent():
+            try:
+                found, unresolved, cover = await _locate(run, page, args[1], by_line=args[0] == "click")
+            except BrowserSessionError as exc:
+                raise DomWriteRefused("page_error") from exc
+            if found is None:
+                raise DomWriteRefused(unresolved, cover)
         return await write_to(found, args, on_field)
 
 

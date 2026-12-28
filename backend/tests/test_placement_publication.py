@@ -172,6 +172,26 @@ async def test_nothing_is_filed_in_a_repository_not_reported_private(
     assert "private" in _shown_at_next_review(db, entry)
 
 
+@pytest.mark.parametrize("target", [(None, "owner/repo"), ("lane:context", None)])
+async def test_a_lesson_with_no_backlog_to_go_to_stays_with_its_reason(
+    worker_env, github, target,
+) -> None:
+    """Neither the lead agent's label nor the repository can be guessed (#5365)."""
+    worker, db, _, _, select, monkeypatch = worker_env
+    sent, _ = github
+    monkeypatch.setattr("core.placement_proposal.backlog_target", lambda db, project_id: target)
+    entry = _select_proposal(select)
+
+    await _drain(worker)
+
+    assert sent == []
+    marked = _mark(db, entry)
+    assert (marked["state"], marked["placement_state"]) == ("active", "stays")
+    assert _shown_at_next_review(db, entry) == (
+        "Not proposed: this project has no backlog set up for lessons, so nothing was filed."
+    )
+
+
 async def test_an_unreadable_repository_gets_nothing_and_the_lesson_is_offered_again(
     worker_env, github,
 ) -> None:
