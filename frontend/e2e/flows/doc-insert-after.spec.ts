@@ -1,11 +1,19 @@
 import path from 'node:path';
-import { expect } from '@playwright/test';
+import { expect, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../support/test';
 import { openSuggestionDocument } from '../support/docSuggestions';
-import { inResolved, openComments, resolvedList, showAllThreads } from '../support/commentDrawer';
+import { closeComments, inResolved, openComments, resolvedList, showAllThreads } from '../support/commentDrawer';
 import { enterDocumentEdit } from '../support/documentReading';
 import { inEditorView } from '../support/liveDocument';
 import { layouts } from '../support/liveConcurrency';
+
+/** A frame of the page at rest: a panel still fading in shows the page through it. */
+async function settledFrame(page: Page, info: TestInfo, name: string) {
+	await page.evaluate(() => Promise.all(document.getAnimations()
+		.filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+		.map((animation) => animation.finished.catch(() => undefined))));
+	await page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES || info.outputPath(), `${name}.png`) });
+}
 
 const text = '# About you\n\n# Work\n\n# Preferences\n';
 const facts = [
@@ -29,13 +37,13 @@ for (const [width, height, project] of layouts) {
 		}
 		await openComments(page, /^\d+ comments?\b/);
 		await showAllThreads(drawer);
-		await page.screenshot({ path: process.env.CORSIA_INSERT_FRAMES ? path.join(process.env.CORSIA_INSERT_FRAMES, `insert-open-${width}.png`) : info.outputPath(`insert-open-${width}.png`) });
+		await settledFrame(page, info, `insert-open-${width}`);
 		await accept(ids[0]).click();
 		await accept(ids[1]).click();
 		await reject(ids[2]).click();
 		await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${ids[2]}"]`).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible());
 		await expect.poll(storedText).toBe('# About you\nFirst fact\nSecond fact\n\n# Work\n\n# Preferences\n');
-		await page.screenshot({ path: process.env.CORSIA_INSERT_FRAMES ? path.join(process.env.CORSIA_INSERT_FRAMES, `insert-decided-${width}.png`) : info.outputPath(`insert-decided-${width}.png`) });
+		await settledFrame(page, info, `insert-decided-${width}`);
 	});
 }
 
@@ -54,7 +62,7 @@ for (const [width, height, project] of layouts) {
 			test.setTimeout(90_000);
 			await page.setViewportSize({ width, height });
 			await page.emulateMedia({ colorScheme });
-			const frame = (name: string) => page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES || info.outputPath(), `table-row-${name}-${width}-${colorScheme}.png`) });
+			const frame = (name: string) => settledFrame(page, info, `table-row-${name}-${width}-${colorScheme}`);
 			const { drawer, ids, row, accept, reject, storedText } = await openSuggestionDocument(page, request, table, rowFacts);
 			const rows = page.locator('.cm-md-table tr');
 			const drawn = (id: string) => rows.locator(`.cm-suggestion-insert[data-suggestion-id="${id}"]`);
@@ -99,7 +107,7 @@ for (const [width, height, project] of layouts) {
 			test.setTimeout(90_000);
 			await page.setViewportSize({ width, height });
 			await page.emulateMedia({ colorScheme });
-			const frame = (name: string) => page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES || info.outputPath(), `table-split-${name}-${width}-${colorScheme}.png`) });
+			const frame = (name: string) => settledFrame(page, info, `table-split-${name}-${width}-${colorScheme}`);
 			const alpha = '| Alpha | Ana | Mon |';
 			const { drawer, ids, row, accept, storedText } = await openSuggestionDocument(page, request, table, [
 				{ quote: alpha, replacement: '\n\nA new paragraph.', body: 'Add a paragraph', insert_after: true },
@@ -120,6 +128,7 @@ for (const [width, height, project] of layouts) {
 			await accept(ids[0]).click();
 			await expect.poll(storedText).toBe(table.replace(alpha, `${alpha}\n\nA new paragraph.`));
 			await expect(page.locator('.cm-md-table tr')).toHaveCount(2);
+			await closeComments(page);
 			await frame('accepted');
 		});
 	}
@@ -129,13 +138,14 @@ const rowText = (n: number) => `| Row ${String(n).padStart(2, '0')} | Owner ${n}
 const longTable = `# Plan\n\nIntro line.\n\n| Item | Owner |\n| --- | --- |\n${Array.from({ length: 60 }, (_, i) => rowText(i + 1)).join('\n')}\n\nClosing line.\n`;
 
 for (const [width, height, project] of layouts) {
-	for (const typing of [true, false]) {
-		test(`the row being ${typing ? 'edited' : 'read'} stays put as rows are suggested and rejected around it at ${width}`, async ({ page, request }, info) => {
+	for (const place of ['read', 'edited in the middle', 'edited, cut by the top edge', 'edited, cut by the bottom edge']) {
+		const editing = place !== 'read';
+		test(`the row being ${place} stays put as rows are suggested and rejected around it at ${width}`, async ({ page, request }, info) => {
 			test.skip(info.project.name !== project);
 			test.setTimeout(120_000);
 			await page.setViewportSize({ width, height });
 			const { artifactId, params, reviewerId } = await openSuggestionDocument(page, request, longTable, []);
-			if (typing) await enterDocumentEdit(page);
+			if (editing) await enterDocumentEdit(page);
 			await inEditorView(page, (view, pos) => {
 				const line = view.lineBlockAt(pos);
 				view.scrollDOM.scrollTop = line.top + line.height * 0.5 - view.scrollDOM.clientHeight / 2;
@@ -144,14 +154,17 @@ for (const [width, height, project] of layouts) {
 			const box = (await page.locator('.cm-scroller').first().boundingBox())!;
 			const tops = () => page.locator('.cm-md-table tr:not(.cm-suggestion-added)').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().top));
 			const inView = (await tops()).map((top, row) => ({ top, row })).filter(({ top }) => top >= box.y - 0.5 && top < box.y + box.height);
-			// The row a reader's place is held on is the first whole one in view, to half a pixel; the row being edited is in the middle.
-			const held = inView[typing ? Math.floor(inView.length / 2) : 0].row, first = inView[0].row, last = inView.at(-1)!.row;
+			// The row a reader's place is held on is the first whole one in view, to half a pixel; a cell is opened in the middle.
+			const held = inView[editing ? Math.floor(inView.length / 2) : 0].row;
 			const cell = page.locator('.cm-md-table tr:not(.cm-suggestion-added)').nth(held).locator('td').nth(1);
-			if (typing) {
+			if (editing) {
 				if (project === 'chromium-mobile') await cell.tap(); else await cell.click();
 				await expect(page.locator('.cm-md-cell-editor .cm-content')).toBeFocused();
 				await page.keyboard.press('End');
 				// Nothing is typed yet: for a while after a keystroke the server holds back agents' suggestions for that section.
+				const top = (await tops())[held], cut = place.endsWith('top edge') ? box.y - 12 : place.endsWith('bottom edge') ? box.y + box.height - 12 : top;
+				await inEditorView(page, (view, by) => { view.scrollDOM.scrollTop += by; }, top - cut);
+				await expect.poll(async () => Math.abs((await tops())[held] - cut)).toBeLessThanOrEqual(1);
 			}
 			await page.waitForTimeout(300);
 			// Every painted position from here on: a frame's message runs after that frame is painted.
@@ -166,8 +179,7 @@ for (const [width, height, project] of layouts) {
 				const seen = (window as unknown as { rowTops: number[] }).rowTops;
 				return Math.max(...seen) - Math.min(...seen);
 			});
-			const places = { 'above the view': 2, 'just above it in view': held - 1, 'below it in view': Math.min(held + 1, last), 'below the view': 58 };
-			if (!typing) places['just above it in view'] = first - 1;
+			const places = { 'far above it': 2, 'just above it': held - 1, 'just below it': held, 'far below it': 58 };
 			for (const [where, row] of Object.entries(places)) {
 				const created = await request.post('/api/delegation/docs/comments', { params, data: {
 					artifact_id: artifactId, quote: rowText(row), replacement: `\n| Added ${where} | Mia |`, body: `Add ${where}`, insert_after: true, as_session_id: reviewerId,
@@ -177,14 +189,14 @@ for (const [width, height, project] of layouts) {
 				await expect(drawn).toHaveCount(2);
 				await page.waitForTimeout(200);
 				expect.soft(await moved(), `a row suggested ${where}`).toBeLessThanOrEqual(1);
-				if (process.env.CORSIA_INSERT_FRAMES && row === held - 1) await page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES, `table-editing-${width}.png`) });
+				if (place === 'edited in the middle' && row === held - 1) await settledFrame(page, info, `table-editing-${width}`);
 				const rejected = await request.post(`/api/comments/${id}/decision`, { params, data: { decision: 'reject' } });
 				expect(rejected.ok(), await rejected.text()).toBeTruthy();
 				await expect(drawn).toHaveCount(0);
 				await page.waitForTimeout(200);
 				expect.soft(await moved(), `that row rejected ${where}`).toBeLessThanOrEqual(1);
 			}
-			if (typing) {
+			if (editing) {
 				// The cell stayed open with its caret through every repaint.
 				await page.keyboard.type('xy');
 				await expect(cell).toContainText(/xy$/);

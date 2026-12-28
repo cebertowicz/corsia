@@ -112,14 +112,14 @@ export function holdPlace(view: EditorView, place: TextDocumentPlace, selectedSu
 }
 
 /**
- * Holds the line at `from` where it stands now, when it is in view: a person typing in a table's cell is reading that row, not the
- * line at the top edge, so what is drawn above the row next grows the text the other way. Call it before the drawing; the editor's
- * resize observation lays the place after it, before paint. Not the start of the document even at offset 0: the row is the place.
+ * Holds the drawn table row at `from` where it stands now, when any of it is in view: a person with a cell open is reading that row,
+ * not the line at the top edge, so what is drawn above the row next grows the text the other way. Call it before the drawing; the
+ * editor's resize observation lays the place after it, before paint. Not the start of the document even at offset 0: the row is the place.
  */
-export function holdLineInView(view: EditorView, from: number): void {
-	const top = placeTop(view, from), box = view.scrollDOM.getBoundingClientRect(), at = top + frameTop(view);
-	if (at < box.top || at >= box.bottom) return;
-	take(view, keeperOf(view), { from, top, scrollTop: Math.max(1, view.scrollDOM.scrollTop) });
+export function holdRowInView(view: EditorView, from: number): void {
+	const table = drawnTableAt(view, from), row = table && tableRowAt(view, table, from), box = view.scrollDOM.getBoundingClientRect();
+	if (!row || row.rect.bottom <= box.top || row.rect.top >= box.bottom) return;
+	take(view, keeperOf(view), { from, top: row.rect.top - frameTop(view), scrollTop: Math.max(1, view.scrollDOM.scrollTop) });
 }
 
 /** Makes `place` the keeper's, as it stands in the pane and the scroller now. */
