@@ -18,6 +18,9 @@ WORD_START = rf"(?:\b|{_AFTER_BREAK})"
 NAME_START = rf"(?:(?<![A-Za-z0-9_-])|{_AFTER_BREAK})"
 _BREAK_BEFORE_RE = re.compile(r"(?<!\\)(\\{1,7})[nrt]\Z")
 
+# A string held directly in another ends just before it: the outer quotes stand right after its own.
+_OUTER_CLOSINGS = r"(?:\\{0,6}[\"'`]){0,7}+"
+
 
 def _end_in_string(depth: int) -> re.Pattern[str]:
     """What ends an unquoted value in a string whose breaks have ``depth`` backslashes: a break, or the string's end.
@@ -25,7 +28,7 @@ def _end_in_string(depth: int) -> re.Pattern[str]:
     Fewer backslashes stand before the string's closing quote. Pairs before either are the value's own last
     backslashes. An apostrophe may be the value's own too, so it counts only where the value ends anyway.
     """
-    closing = r"(?P<closing>\"(?=[\s,;:)}\]\\]|\Z)|'(?=[\s,;}\]]|\Z))"
+    closing = rf"(?P<closing>\"(?=\\|{_OUTER_CLOSINGS}(?:[\s,;:)}}\]]|\Z))|'(?=[\s,;}}\]]|\Z))"
     return re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+(?:\\{{{depth}}}[nrt]|\\{{0,{depth - 1}}}{closing})")
 
 
@@ -70,7 +73,7 @@ LONG_OPENING_RE = re.compile(rf"{_STRING_PREFIX}{_ESCAPE}(?:\"\\*\"\\*\"|'\\*'\\
 _GAP = r"(?:\s|\\{1,7}[nrt])*+"
 JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
 # After the closing quote of a string that holds a value: what JSON or code writes next, or the line's end.
-STRING_CLOSED_RE = re.compile(rf"{_GAP}(?:[,;:)}}\]]|\Z)|[ \t]*[\r\n]")
+STRING_CLOSED_RE = re.compile(rf"{_OUTER_CLOSINGS}(?:{_GAP}(?:[,;:)}}\]]|\Z)|[ \t]*[\r\n])")
 # By what ends an unquoted value in a string: the string's own closing quote. Quotes in the string have more backslashes.
 CLOSING_QUOTE = {
     in_string: re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+\\{{0,{depth - 1}}}\"")

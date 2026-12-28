@@ -1,5 +1,6 @@
 """In JSON text a line break or tab is written with a letter, which touches the name or key after it. Made-up words only."""
 
+import itertools
 import json
 import time
 
@@ -120,6 +121,30 @@ def test_a_value_left_empty_or_open_ends_with_the_string_around_it(name, gap, de
             safe = outer["log"]
             assert outer["state"] == "fine", value
         assert safe.startswith(f"x{gap}{name}".rstrip())
+
+
+# Ways to hold a text in JSON, and to read it back. A string can also stand directly in another.
+HELD = {
+    "field": (lambda text: {"log": text, "state": "fine"}, lambda held: held["log"] if held["state"] == "fine" else None),
+    "list": (lambda text: ["fine", text], lambda held: held[1] if held[0] == "fine" else None),
+    "key": (lambda text: {text: "fine"}, lambda held: next(name for name, state in held.items() if state == "fine")),
+    "string": (lambda text: text, lambda held: held),
+}
+
+
+@pytest.mark.parametrize("name", [f"{WORD}=", f"{TOKEN}: ", f"{COOKIE.title()}: a=", f"{AUTH}: Bearer ", f"oauth_{TOKEN} "])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_every_string_around_a_value_stays_closed_however_they_nest(name, depth):
+    for ways, value in itertools.product(itertools.product(HELD, repeat=depth), [SHOWN, *UNFINISHED]):
+        text = f"x\n{name}{value}"
+        for way in ways:
+            text = json.dumps(HELD[way][0](text))
+        safe = sanitize_credential_text(text)
+
+        assert SHOWN not in safe
+        for way in reversed(ways):
+            safe = HELD[way][1](json.loads(safe))
+        assert safe.startswith("x\n" + name.split(":")[0].rstrip()), (ways, value)
 
 
 @pytest.mark.parametrize("value", [f'"{SHOWN}"', f'" {SHOWN}"', f'["a", "{SHOWN}"]', f'"a" + "{SHOWN}"', f"' {SHOWN}'"])
