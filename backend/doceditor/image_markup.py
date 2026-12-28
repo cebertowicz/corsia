@@ -321,8 +321,8 @@ def render_marked_image(data: bytes, marks: Sequence[Mark]) -> bytes:
     heif_supported()
     with Image.open(io.BytesIO(data)) as source:
         _check_budget(source)
-        # The budget is one slot's share of memory, so pixels are held only inside a slot. That covers
-        # ``draft`` too: for a HEIC it decodes the preview stored in the file, if one is large enough.
+        # The budget is one slot's share of memory, so the full frame is held only inside a slot. ``draft``
+        # is inside too: for a HEIC it decodes the preview stored in the file, if one is large enough.
         with decode_slot():
             source.draft("RGB", (MAX_RENDER_SIDE, MAX_RENDER_SIDE))
             source.load()
