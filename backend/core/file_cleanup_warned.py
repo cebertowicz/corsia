@@ -30,6 +30,7 @@ class _Agent(NamedTuple):
     id: str
     project: str | None
     title: str | None
+    local_only: bool
     above: str | None  # the agent that started it
     active: bool
 
@@ -52,8 +53,8 @@ class WarnedAgents:
         """The agent warned about the files in ``folder``, an agent's own ``.threads/<id>``.
 
         The first of these that is active and may open the folder: the agent itself, the nearest agent
-        above it, the conductor of the project that holds the folder, and the CORSIA agent. A folder that
-        is not where its agent's files are kept now, or whose agent has no row, has nobody above it. None
+        above it, the conductor of the project that holds the folder, and the CORSIA agent. Nobody above is
+        asked about a folder an active agent left in another project, or one whose agent has no row. None
         when there is no such agent: what is in the folder can then be kept by none of them.
         """
         agent = self._agent(folder.name)
@@ -69,7 +70,7 @@ class WarnedAgents:
 
         if agent is not None:
             yield agent
-            above = self._agent(agent.above) if self._is_home(agent, folder) else None
+            above = None if agent.active and not self._is_home(agent, folder) else self._agent(agent.above)
             passed = {agent.id}
             while above is not None and above.id not in passed:
                 yield above
@@ -82,12 +83,17 @@ class WarnedAgents:
             yield last
 
     def name_of(self, folder: Path) -> str:
-        """What to call the agent whose folder this is: its title, or only its id when it has none
-        or keeps its files somewhere else now."""
+        """What to call the agent whose folder this is: its title, or only its id when it has none, keeps
+        its files somewhere else now or is set to Local only. The model the reader is on doesn't matter: a
+        note is read later than it is written."""
         agent = self._agent(folder.name)
-        if agent is None or not self._is_home(agent, folder):
+        if agent is None or agent.local_only or not self._is_home(agent, folder):
             return folder.name
         return (agent.title or "").strip() or agent.id
+
+    def project_of(self, agent: str) -> str | None:
+        known = self._agent(agent)
+        return known.project if known is not None else None
 
     def fenced(self, agent: str, folder: Path) -> bool:
         """Whether this agent is kept out of the folder."""
@@ -119,10 +125,11 @@ class WarnedAgents:
     def _agent(self, agent: str | None) -> _Agent | None:
         if agent not in self._agents:
             row = self._db.execute(
-                "SELECT id, project_id, title, COALESCE(parent_thread_id, spawned_by), "
+                "SELECT id, project_id, title, local_only, COALESCE(parent_thread_id, spawned_by), "
                 "COALESCE(lifecycle_state,'active')='active' AND COALESCE(agent_status,'active')='active' "
                 "FROM threads WHERE id=?", (agent,)).fetchone()
-            self._agents[agent] = _Agent(row[0], row[1], row[2], row[3], bool(row[4])) if row else None
+            self._agents[agent] = _Agent(
+                row[0], row[1], row[2], bool(row[3]), row[4], bool(row[5])) if row else None
         return self._agents[agent]
 
     def _is_home(self, agent: _Agent, folder: Path) -> bool:
@@ -150,20 +157,24 @@ class Warnings:
 
     by_reader: dict[str, list[Leaving]] = field(default_factory=dict)
     unwarned: int = 0
+    readers: dict[str, str] = field(default_factory=dict)  # by the folder of the agent whose entries they are
+    projects: dict[str, str | None] = field(default_factory=dict)  # each reader's, as it was when chosen
 
 
-def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool]]]) -> Warnings:
+def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, str]]]) -> Warnings:
     """Sort one night's leaving entries, given by folder owner, by the agent warned.
 
     This reads folders and settings, so call it outside any write transaction.
     """
-    folders: dict[Path, list[tuple[str, datetime, bool]]] = {}
+    folders: dict[Path, list[tuple[str, datetime]]] = {}
     for owner, items in leaving.items():
-        for path, (when, repository) in items.items():
-            item = (path, datetime.fromisoformat(when), repository)
+        for path, (_leaves, told) in items.items():
+            item = (path, datetime.fromisoformat(told))
             folders.setdefault(_agent_folder(owner, Path(path)), []).append(item)
     agents = WarnedAgents(db)
     by_reader: dict[str, list[Leaving]] = {}
+    reader_of: dict[str, str] = {}
+    projects: dict[str, str | None] = {}
     unwarned: Counter[str] = Counter()
     for folder, found in folders.items():
         try:
@@ -175,10 +186,12 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool]]]) -> 
         if reader is None:
             unwarned["there is no agent that may open them"] += len(found)
             continue
+        reader_of[str(folder)] = reader
+        projects[reader] = agents.project_of(reader)
         by_reader.setdefault(reader, []).extend(Leaving(*item, str(folder), name) for item in found)
     for reason, count in (+unwarned).items():
         logger.warning("file cleanup warned no agent about {} entries: {}", count, reason)
-    return Warnings(by_reader, unwarned.total())
+    return Warnings(by_reader, unwarned.total(), reader_of, projects)
 
 
 def _agent_folder(owner: str, entry: Path) -> Path:

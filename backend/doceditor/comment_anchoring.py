@@ -183,14 +183,6 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
     was skipped. A failed offset/context write also leaves the computed response
     valid; the next read retries persistence.
     """
-    if db is None:
-        from infra.database import get_db
-        owned = get_db()
-        try:
-            return anchored_threads(artifact_id, path, owned, text=text, persist=persist)
-        finally:
-            owned.close()
-
     from doceditor import comment_snapshots, snapshot_reanchor, typed_places
 
     supplied_text = text

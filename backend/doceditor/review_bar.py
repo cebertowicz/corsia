@@ -67,7 +67,7 @@ def round_counts(db, artifact_id: str, since: str | None) -> dict:
     """The comments, suggestions and edits the user made on the artifact since ``since``.
 
     ``since`` is the ask's raise stamp. Plans and Documents both write UTC ISO-8601
-    (``plans.service._now``, ``doceditor.comments._now``), so the string comparison is exact.
+    (``plans.service._now``, ``doceditor.feedback_batch_core.utc_now``), so the string comparison is exact.
     """
     return round_feedback(db, artifact_id, since)[0]
 

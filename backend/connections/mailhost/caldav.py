@@ -9,6 +9,7 @@ it means the host offers no calendar to CORSIA, and the row says mail only.
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
@@ -22,6 +23,8 @@ TIMEOUT_SECONDS = 20.0
 MAX_RESPONSE_BYTES = 4_000_000
 MAX_CALENDARS = 5
 MAX_EVENTS = 250
+# UTF-16 puts a zero byte between these characters; every other encoding the parser reads has them as they are.
+_DOCUMENT_TYPE = re.compile(rb"<\0?!\0?D\0?O\0?C\0?T\0?Y\0?P\0?E")
 D, C = "{DAV:}", "{urn:ietf:params:xml:ns:caldav}"
 _PROPFIND = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>{props}</d:prop></d:propfind>'
 _REPORT = (
@@ -65,9 +68,35 @@ async def _request(client: httpx.AsyncClient, method: str, url: str, body: str, 
     return response.content
 
 
+class _ReplyTree(ET.TreeBuilder):
+    """Builds a reply's tree; ``started`` says whether its root element has opened."""
+
+    started = False
+
+    def start(self, tag: str, attrs: dict[str, str]) -> ET.Element:
+        self.started = True
+        return super().start(tag, attrs)
+
+
+def _parsed(content: bytes) -> ET.Element:
+    """The reply's root element. A reply that declares a document type is refused, and the parser is never given it.
+
+    A document type can only come before the root element; the same characters after it are an event's own text.
+    """
+    tree = _ReplyTree()
+    parser = ET.XMLParser(target=tree)
+    if found := _DOCUMENT_TYPE.search(content):
+        parser.feed(content[:found.start()])
+        if not tree.started:
+            raise ET.ParseError
+        content = content[found.start():]
+    parser.feed(content)
+    return parser.close()
+
+
 def _responses(content: bytes) -> list[tuple[str, dict[str, ET.Element]]]:
     try:
-        root = ET.fromstring(content)
+        root = _parsed(content)
     except ET.ParseError:
         raise CalendarUnavailable from None
     found = []
