@@ -21,7 +21,7 @@ from infra.fresh_threads import (
 )
 import infra.held_replies as held_replies
 from infra.held_reply_messages import announce_hold, hold_response
-from infra.local_only import LocalityRefused, send_needs_hold
+from infra.local_only import LocalityRefused, require_startable_model, send_needs_hold
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
 from infra.send_service import SendRejected, send_thread_input
@@ -173,17 +173,7 @@ async def create_thread(token: RequestToken, body: dict):
         # Re-home BYPASSES create_visible_fresh_thread's spawner-ownership guard
         # (which only checks spawned_by), so validate parent ownership here — a
         # visible thread must not point its lineage at a foreign-user thread.
-        def _parent_owned() -> bool:
-            db = get_db()
-            try:
-                return db.execute(
-                    "SELECT id FROM threads WHERE id = ? AND user_id = ?",
-                    (spawned_by, user["id"]),
-                ).fetchone() is not None
-            finally:
-                db.close()
-
-        if not await run_in_db(_parent_owned):
+        if not await run_in_db(owns_thread, spawned_by, user["id"]):
             raise HTTPException(
                 403,
                 "spawned_by: thread not found or not owned by the authenticated user",
@@ -215,6 +205,8 @@ async def create_thread(token: RequestToken, body: dict):
         project_id = inherited_project_id
 
     try:
+        await run_in_db(partial(require_startable_model, model, project_id=project_id,
+                                started_by=(from_thread_id, parent_for_scope)))
         thread_row = await create_visible_fresh_thread(
             user_id=user["id"],
             profile=body.get("profile", "personal"),

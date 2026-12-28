@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 from typing import Any
 
 from infra.backend_git import git_argv
+from infra.https_context import git_settings
 from infra.product_events import emit_product_event
 from infra.project_repo_policy import RepoPolicy, list_registered_repo_policies
 from tools.base import Tool
@@ -40,6 +42,7 @@ def _git(
             capture_output=True,
             text=True,
             timeout=timeout,
+            env={**os.environ, **git_settings(repo, args[-1])} if args[0] == "fetch" else None,
         )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise WorktreeCreateError(f"{operation} failed: {exc}") from exc
