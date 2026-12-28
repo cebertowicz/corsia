@@ -242,6 +242,19 @@ def _notify_project_update(user_id, renamed, updated_at):
         })
 
 
+def _checked_project_folder(raw: str) -> Path:
+    """The folder a project is pointed at; a 400 unless it is a real folder directly inside the projects folder."""
+    candidate = Path(raw).expanduser()
+    folder = candidate.resolve()
+    projects_root = (config.WORKSPACE / "projects").resolve(strict=False)
+    if candidate.is_symlink() or not folder.is_dir() or folder.parent != projects_root:
+        raise HTTPException(
+            400,
+            "Project path must be an existing folder directly inside the projects folder",
+        )
+    return folder
+
+
 @router.patch("/{project_id}")
 async def update_project(token: str, project_id: str, body: ProjectUpdate):
     """Update project fields."""
@@ -259,18 +272,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
         updates["accent_color"] = body.accent_color
     new_project_path = None
     if body.path is not None:
-        candidate_path = Path(body.path).expanduser()
-        projects_root = (config.WORKSPACE / "projects").resolve(strict=False)
-        new_project_path = candidate_path.resolve()
-        if (
-            candidate_path.is_symlink()
-            or not new_project_path.is_dir()
-            or new_project_path.parent != projects_root
-        ):
-            raise HTTPException(
-                400,
-                "Project path must be an existing folder directly inside the projects folder",
-            )
+        new_project_path = _checked_project_folder(body.path)
         updates["path"] = WorkspaceReference.from_path(
             new_project_path,
             config.WORKSPACE_SELECTION,
