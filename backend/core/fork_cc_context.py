@@ -121,12 +121,25 @@ class CCForkContext:
             elif kind == "message_stop":
                 self.finished = True
 
+    def release_tool_result(self, content: str, shorten) -> tuple[str, bool]:
+        """Count the reply that is sent, the result or ``shorten``'s text for it, and say if it fits."""
+        tokens = self._result_tokens(content)
+        short = shorten(str(content), self.tokens, tokens)
+        if short is not None:
+            content, tokens = short, self._result_tokens(short)
+        self.results += tokens
+        return content, self.fits
+
     def accept_tool_result(self, content: str) -> bool:
-        """Count one final projected tool reply, including its image allowance."""
+        """Count one final projected tool reply."""
+        self.results += self._result_tokens(content)
+        return self.fits
+
+    def _result_tokens(self, content: str) -> int:
+        """One projected tool reply's size, including its image allowance."""
         parts = [{"type": "text", "text": str(content)}]
         if getattr(getattr(content, "media", None), "image", None) is not None:
             parts.append({"type": "image_url"})
-        self.results += measure_request({
+        return measure_request({
             "messages": [{"role": "tool", "content": parts}],
         }, target=self.target).tokens
-        return self.fits

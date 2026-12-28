@@ -63,7 +63,7 @@ async def _run(cc, request, cancel=None):
 async def _warm(process, request):
     """The same exchange for a fork that continues a warm session."""
     warm = admit_fork(replace(request, warm_source=object()))
-    return await communicate_fork(process, warm, asyncio.Event(), spawned_at=time.monotonic())
+    return await communicate_fork(process, warm, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=time.monotonic())
 
 
 async def test_a_pending_server_that_connects_is_admitted(monkeypatch):

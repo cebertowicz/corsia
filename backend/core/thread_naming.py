@@ -30,27 +30,16 @@ _TITLE_SYSTEM_PROMPT = (
 
 
 def _clean_title(raw: str) -> str | None:
-    """Strip reasoning/thinking content, quotes, punctuation from raw LLM title."""
+    """The first line of a model's title, without thinking tags, quotes, a label or an end period."""
     from llm.think_tags import strip_think_tags
-    title = raw.strip()
 
-    title = strip_think_tags(title) or ""
-
-    lines = [l.strip() for l in title.splitlines() if l.strip()]
-    if len(lines) > 3:
-        title = lines[-1]
-    elif lines:
-        title = lines[0]
-
-    title = title.strip('"').strip("'").strip(".")
+    lines = [line.strip() for line in (strip_think_tags(raw) or "").splitlines() if line.strip()]
+    title = lines[0].strip('"').strip("'").strip(".") if lines else ""
     if title.lower().startswith("title:"):
         title = title[6:].strip()
     if title.lower().startswith("response:"):
         title = title[9:].strip()
-    reject_patterns = ["thinking process", "analyze the", "step 1", "let me", "i need to"]
-    if any(p in title.lower() for p in reject_patterns):
-        return None
-    return title[:THREAD_TITLE_MAX_CHARS] if title else None
+    return title[:THREAD_TITLE_MAX_CHARS] or None
 
 
 def _title_object(raw: object) -> object:

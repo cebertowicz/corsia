@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { token } from '$lib/stores/auth';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	/** The attachment strip inside a user bubble. Presentational only. */
 	let {
@@ -7,7 +8,7 @@
 		onOpenLightbox,
 	}: {
 		attachments: any[];
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 	} = $props();
 
 	let failedPreviewIds = $state<string[]>([]);
@@ -48,7 +49,7 @@
 		{#if att.is_image && !previewFailed(att)}
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="bubble-img-link" onclick={() => onOpenLightbox(att.url + '?token=' + $token)}>
+			<div class="bubble-img-link" onclick={() => onOpenLightbox({ url: att.url + '?token=' + $token, kind: 'image' })}>
 				<img src="{att.url}?token={$token}" alt={att.filename} class="bubble-img" onerror={() => markPreviewFailed(att)} />
 			</div>
 		{:else if att.is_image}
@@ -62,7 +63,7 @@
 		{:else if isPdf(att)}
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="bubble-file bubble-pdf" onclick={() => onOpenLightbox(att.url + '?token=' + $token)}>
+			<div class="bubble-file bubble-pdf" onclick={() => onOpenLightbox({ url: att.url + '?token=' + $token, kind: 'pdf' })}>
 				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="15" y2="17"/><polyline points="9 9 10 9 12 9"/></svg>
 				<span>{att.filename}</span>
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>

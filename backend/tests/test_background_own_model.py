@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -325,6 +326,29 @@ async def test_native_title_accepts_the_seam_raw_string(monkeypatch, raw):
 async def test_native_title_rejects_off_format_output(monkeypatch, raw):
     """Truncated or non-JSON output yields no title instead of being saved as one."""
     assert await _native_title(monkeypatch, raw) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Reviewing my thinking process",
+        "Analyze the March invoices",
+        "Step 1 of the garden plan",
+        "Let me out: escape room ideas",
+        "Things I need to pack",
+    ],
+)
+async def test_a_title_in_ordinary_words_is_kept(monkeypatch, title):
+    """The title is a checked JSON field, so words that also open a model's reasoning are the title's own."""
+    assert await _native_title(monkeypatch, json.dumps({"title": title})) == title
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("breaks", [1, 4])
+async def test_a_title_with_line_breaks_becomes_its_first_line(monkeypatch, breaks):
+    title = "\n".join(["", "Login Flow Debug", *(f"note {n}" for n in range(breaks))])
+    assert await _native_title(monkeypatch, json.dumps({"title": title})) == "Login Flow Debug"
 
 
 async def _native_title(monkeypatch, raw):

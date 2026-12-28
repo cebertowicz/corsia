@@ -9,7 +9,7 @@ from collections.abc import Awaitable
 from typing import Callable
 
 from infra.db_async import run_in_db
-from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected
+from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected, StoppedBeforeWrite
 from infra.thread_input_types import HeldAdmission
 from infra.thread_driver import InputAdmission
 from llm.resolution import ExecutionTarget
@@ -85,6 +85,27 @@ async def request_boundary_for_admission(
 
     target = await target_for(admission, supplied)
     await send_service.request_safe_boundary(admission.accepted.thread_id, target.harness)
+
+
+async def raise_if_undelivered(admission: InputAdmission) -> str:
+    """Raise the sender's answer if this input itself ended undelivered, whoever drove it; else return its state.
+
+    One taken back while queued also ends cancelled, but no Stop ended it: the caller answers for that.
+    """
+    from infra.input_admission import input_delivery, stopped_with_its_turn
+
+    message_id = admission.accepted.message_id
+    state, error = await run_in_db(input_delivery, message_id)
+    if state == "failed":
+        raise SendRejected(
+            409,
+            error or "The accepted input did not reach a Turn.",
+            metadata={"cause": "input_delivery_failed", "message_ids": (message_id,)},
+            input_undeliverable=True,
+        )
+    if state == "cancelled" and await run_in_db(stopped_with_its_turn, message_id):
+        raise StoppedBeforeWrite
+    return state
 
 
 async def fail_unrun_claim(admission: InputAdmission, error: BaseException) -> None:

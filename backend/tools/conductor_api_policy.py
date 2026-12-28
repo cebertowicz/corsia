@@ -45,6 +45,7 @@ OFF_LIMITS_ROWS = (
     ("B11", "POST", r"^/api/plans/[^/]+/mutations$", "records the person as actor"),
     ("B11", "PATCH|DELETE", r"^/api/threads/[^/]+$", "records the person as actor"),
     ("B11", "POST", r"^/api/artifacts/[^/]+/comments$", "records the person as actor"),
+    ("B11", "PATCH", r"^/api/comments/[^/]+$", "records the person as actor"),
     ("B11", "POST", r"^/api/doc-feedback(?:/|$)", "records the person as actor"),
     ("B11", "PATCH", r"^/api/artifacts/[^/]+/display$", "records the person as actor"),
     ("B11", "POST", r"^/api/attention/[^/]+/(?:clear|dispose)$", "records the person as actor"),

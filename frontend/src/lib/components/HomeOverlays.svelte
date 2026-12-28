@@ -11,11 +11,11 @@
 	import { continueHandedOverScreen, startUpdateScreen, updateScreenVisible } from '$lib/update/screenStore';
 	import { goto } from '$app/navigation';
 	import { routeToRestore, takeHandoffFromLocation } from '$lib/update/shellHandoff';
+	import type { LightboxFile } from '$lib/lightbox';
 	import type { ProjectPick } from '$lib/stores/projects';
 
 	let {
-		lightboxUrl = $bindable(''),
-		lightboxOpen = $bindable(false),
+		lightbox = $bindable(null),
 		deleteConfirmId,
 		onPickProject,
 		onPickConversation,
@@ -26,8 +26,7 @@
 		onCancelDeleteThread,
 		onUpdateFinished,
 	}: {
-		lightboxUrl: string;
-		lightboxOpen: boolean;
+		lightbox: LightboxFile | null;
 		deleteConfirmId: string | null;
 		onPickProject: (project: ProjectPick) => void;
 		onPickConversation: (id: string) => void;
@@ -53,7 +52,7 @@
 </script>
 
 <div inert={$updateScreenVisible} aria-hidden={$updateScreenVisible}>
-	<Lightbox bind:url={lightboxUrl} bind:open={lightboxOpen} />
+	<Lightbox bind:file={lightbox} />
 	<ToastContainer />
 	<VersionOverlay />
 	<UpdateProgressToast />

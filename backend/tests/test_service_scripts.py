@@ -3411,6 +3411,7 @@ handoff_redeploy_restart() {
     bounce_server
 }
 wait_for_backend_health() { return 0; }
+redeploy_git_settings() { return 0; }
 redeploy_sync_python_dependencies() { printf 'STEP:dependencies\\n' >> "$TRACE"; return "${DEPS_RC:-0}"; }
 redeploy_build() { printf 'STEP:build\\n' >> "$TRACE"; return "${BUILD_RC:-0}"; }
 """
