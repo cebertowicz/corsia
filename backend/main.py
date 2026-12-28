@@ -287,8 +287,10 @@ app.include_router(setup_router)
 
 app.include_router(webhooks_router)
 
-from eval.endpoint import router as eval_router  # noqa: E402
-app.include_router(eval_router)
+# The evaluation route is for a disposable backend, which is started with this setting.
+if os.environ.get("CORSIA_TEST_MODE") == "1":
+    from eval.endpoint import router as eval_router
+    app.include_router(eval_router)
 
 app.add_api_websocket_route("/ws", websocket_endpoint)
 app.add_api_websocket_route("/api/browser/{thread_id}/stream", browser_stream_endpoint)
