@@ -58,6 +58,8 @@ def test_current_subscription_identities_price_at_their_published_rates():
     # Each bucket at one million tokens, so the result is the sum of the four published rates.
     million = (1_000_000,) * 4
     assert api_equivalent("claude-code/claude-fable-5-2", *million) == pytest.approx(8 + 40 + 10 + 0.20)
+    assert api_equivalent("claude-code/claude-opus-5-6", *million) == pytest.approx(4 + 20 + 5 + 0.20)
+    assert api_equivalent("claude-code/claude-sonnet-5-6", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("claude-code/claude-sonnet-5-5", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("codex/gpt-6.1-terra", *million) == pytest.approx(1 + 5 + 1.25 + 0.05)
     assert api_equivalent("codex/gpt-6.1-terra", *million, long_context=True) == pytest.approx(2 + 7.5 + 2.5 + 0.10)
@@ -122,8 +124,13 @@ def test_api_equivalent_uses_the_public_per_call_input_tier_and_never_frees_an_a
     assert api_equivalent("codex/gpt-6.1-sol", 272_001, 0, 0, 0, long_context=True) == pytest.approx(
         272_001 * SOL.long_input_per_million / 1_000_000)
     assert api_equivalent("codex/gpt-5.4", 1, 0, 0, 0) is not None
-    assert api_equivalent("codex/gpt-5.4", 1, 0, 1, 0) is None
-    assert api_equivalent("codex/gpt-5.3-codex", 1, 0, 1, 0) is None
+    # Both predate OpenAI's separate cache-write charge: written tokens cost the input rate, short and long.
+    assert api_equivalent("codex/gpt-5.4", 1, 0, 1, 0) == pytest.approx(2 * 2.5 / 1_000_000)
+    assert api_equivalent("codex/gpt-5.4", 1, 0, 1, 0, long_context=True) == pytest.approx(2 * 5 / 1_000_000)
+    assert api_equivalent("codex/gpt-5.3-codex", 1, 0, 1, 0) == pytest.approx(2 * 1.75 / 1_000_000)
+    sg = ALIBABA_SINGAPORE
+    assert api_equivalent("external@ns/qwen3.8-flash", 1, 0, 0, 0, listing=sg) is not None
+    assert api_equivalent("external@ns/qwen3.8-flash", 1, 0, 1, 0, listing=sg) is None
 
 
 def _seed(db, rows):
@@ -186,19 +193,18 @@ def test_api_equivalent_prices_only_the_proven_short_context_bound_before_weekly
             # Together these exceed 272K, but each original row proves short.
             (model, CODEX, 200_000, 0, 0, 0, 200_000, None, "000000000000000000000003"),
             (model, CODEX, 200_000, 0, 0, 0, 200_000, None, "000000000000000000000004"),
-            # Cache-write price is absent for gpt-5.4, so positive usage is Unknown.
-            ("codex/gpt-5.4", CODEX, 1, 0, 1, 0, 2, None, "000000000000000000000005"),
+            # gpt-5.4 has no separate cache-write charge: its written tokens price at the input rate.
+            ("codex/gpt-5.4", CODEX, 100_000, 0, 100_000, 0, 200_000, None, "000000000000000000000005"),
         ])
         result = build_cost(db, PARAMS)
     finally:
         db.close()
     period = result["latest"]
     assert result["definition_version"] == 1
-    assert period["dollars"] == pytest.approx(10.544 + 0.8)
-    assert (period["priced_records"], period["usage_records"]) == (3, 5)
-    assert result["coverage"] == {"priced_records": 3, "usage_records": 5}
-    assert {item["kind"]: item["records"] for item in result["excluded"]} == {
-        "context_tier_unproven": 1, "cache_rate_unpublished": 1}
+    assert period["dollars"] == pytest.approx(10.544 + 0.8 + 0.5)
+    assert (period["priced_records"], period["usage_records"]) == (4, 5)
+    assert result["coverage"] == {"priced_records": 4, "usage_records": 5}
+    assert {item["kind"]: item["records"] for item in result["excluded"]} == {"context_tier_unproven": 1}
 
 
 def test_each_identity_prices_short_only_within_its_own_long_context_bound(isolated_db):

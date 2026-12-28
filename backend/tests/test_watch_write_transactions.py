@@ -10,7 +10,7 @@ from automation import watches
 from automation.continuation import settlement, triggers
 from automation.continuation.sources.watch_expiry import WatchExpirySource
 from infra.database import TransactionOwnershipError, get_db, write_transaction
-from tests.registry_helpers import make_session, seed_artifact
+from tests.registry_helpers import make_thread, seed_artifact
 
 
 NOW = "2026-09-14T00:00:00+00:00"
@@ -19,7 +19,7 @@ OPERATIONS = ("arm", "resolve", "expire", "sweep")
 
 
 def _seed(db):
-    owner = make_session(db, title="Original")
+    owner = make_thread(db, title="Original")
     seed_artifact(
         db, artifact_id="watch-artifact", integration="test", type="note",
         external_id="watch-item", parent_thread_id=owner,

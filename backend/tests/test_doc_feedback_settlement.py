@@ -9,8 +9,9 @@ import pytest
 from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_batch_edits, feedback_batches
 from infra.database import get_db, write_transaction
+from plan_execution_helpers import agent_watch, armed_watch
 from plans import admission, admission_attempts, holds, lifecycle, rejection, service
-from plans.feedback_nodes import settle_feedback_node
+from plans.feedback_nodes import STOPPED_NOTE, settle_feedback_node
 from tests.plan_review_helpers import submit_review_evidence
 
 
@@ -210,14 +211,45 @@ def test_a_stopped_task_keeps_its_state_gets_a_note_and_the_resolve_still_commit
         description, events = _description_and_events(db, node_id)
         assert _state(db, node_id) == state != "accepted"
         assert f"Comment {plain[0]['id']}: resolved" in description
-        assert "Mark it done once it resumes." in description and before.description in description
-        assert f"resolved\n\nThe user settled every item while this task was paused or held" in description
+        assert "Mark it done once that ends." in description and before.description in description
+        assert "resolved\n\nThe user settled every item while this task was paused, held or waiting on a watch" in description
         assert events.count("feedback_settled_while_stopped") == 1
         assert db.execute("SELECT resolved FROM doc_comments WHERE id=?", (plain[0]["id"],)).fetchone()[0] == 1
 
         comments.update(plain[0]["id"], {"resolved": True}, db=db)
 
         assert _description_and_events(db, node_id) == (description, events)
+    finally:
+        db.close()
+
+
+def test_an_armed_watch_keeps_the_task_open_with_its_note(isolated_db):
+    """The watch is its owner's to end: the resolve still commits, the task keeps its state and
+    gets the note once, and the watch is left as it was armed."""
+    db = get_db()
+    try:
+        _, _, plain, node_id, batch_id = _delivered(db, suggestions=0, comments_=1)
+        agent_watch(db, node_id)
+        armed = dict(armed_watch(db, node_id))
+        before = service.get_node(node_id, db=db)
+
+        comments.update(plain[0]["id"], {"resolved": True}, db=db)
+
+        assert _state(db, node_id) != "accepted"
+        description, events = _description_and_events(db, node_id)
+        assert before.description in description
+        assert f"Comment {plain[0]['id']}: resolved" in description
+        assert events.count("feedback_settled_while_stopped") == 1
+        assert db.execute("SELECT resolved FROM doc_comments WHERE id=?", (plain[0]["id"],)).fetchone()[0] == 1
+
+        settle_feedback_node(db, "owner", batch_id, evidence="Settled by hand")
+        settle_feedback_node(db, "owner", batch_id, evidence="Settled by hand")
+
+        description, events = _description_and_events(db, node_id)
+        assert _state(db, node_id) != "accepted"
+        assert description.count(STOPPED_NOTE.format(evidence="Settled by hand")) == 1
+        assert events.count("feedback_settled_while_stopped") == 2
+        assert dict(armed_watch(db, node_id)) == armed
     finally:
         db.close()
 

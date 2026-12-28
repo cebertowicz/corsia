@@ -36,7 +36,9 @@ def _owners(db) -> list[tuple[str, str, str | None]]:
     return [(row["id"], row["user_id"], row["project_id"]) for row in db.execute(
         """SELECT DISTINCT t.id, t.user_id, t.project_id FROM measure_definitions d
              JOIN threads t ON t.id = d.owner_thread_id
-            WHERE d.kind='kpi' AND d.removed=0 AND json_extract(d.spec_json, '$.alert') IN ('wake', 'digest')
+            WHERE d.kind='kpi' AND d.version=(SELECT MAX(v.version) FROM measure_definitions v
+                    WHERE v.owner_thread_id=d.owner_thread_id AND v.kind=d.kind AND v.name=d.name)
+              AND d.removed=0 AND json_extract(d.spec_json, '$.alert') IN ('wake', 'digest')
             ORDER BY t.id""")]
 
 

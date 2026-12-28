@@ -22,7 +22,7 @@ The email screen looks for five signs (`backend/core/injection_rules.py`):
 
 It reads the first 24,000 characters of the body and keeps its verdicts, never the mail, for 90 days (`backend/connections/mail/email_screen.py`). Attachments are not screened; the email tool's description tells the agent their content is untrusted like the body, but no markers are added.
 
-**How good is it?** No false-negative rate is published. The repository includes a synthetic test set (`backend/tests/fixtures/email_screen/v1.jsonl`) and a script that runs it through your own local model (`scripts/email_screen_eval.py`). The result depends on the model.
+**How good is it?** No false-negative rate is published. The repository includes a synthetic test set (`backend/tests/fixtures/email_screen/v1.jsonl`) and a script that runs it through your own local model (`scripts/email_screen_eval.py`). The script sends no key, so it needs an oMLX server that asks for none at all; the one CORSIA manages asks for its key. The result depends on the model.
 
 ## What isn't screened
 
@@ -48,14 +48,14 @@ The worker:
 - can't write, run commands, use the web, send anything, or use a lease; if confinement cannot be established, the start is refused
 - hands back only its final answer, labelled as an isolated result; its errors reach the parent only as fixed CORSIA text (`backend/infra/thread_confinement.py`)
 
-**Limits:** the worker's answer goes back to the parent agent, which reads it and decides what to do. An injection that convinces the worker to write a misleading summary can still mislead the parent. The Codex worker process itself isn't OS-sandboxed; CORSIA enforces its paths, and only Codex versions CORSIA has checked will start. Nothing forces an agent to use an isolated worker; the instructions agents receive tell them to.
+**Limits:** the worker's answer goes back to the parent agent, which reads it and decides what to do. An injection that convinces the worker to write a misleading summary can still mislead the parent. The Codex worker process itself isn't OS-sandboxed; CORSIA enforces its paths, and it starts only on Codex versions CORSIA has checked, when the features and settings CORSIA compares match that check. If an organization manages your ChatGPT account, its Codex settings can send what a Codex agent reads to an address the organization chose. That includes isolated workers. Nothing forces an agent to use an isolated worker; the instructions agents receive tell them to.
 
 ## What limits the damage when an injection works
 
 | Control | Stops | Doesn't stop |
 |---|---|---|
 | [Sandbox](agent-sandbox.md) | Reading most of your home folder; writing outside the workspace, apart from a few named exceptions such as temporary folders | Reading or changing anything in the workspace |
-| [Send gate](connected-apps.md#sending-email-and-invites) | Sending email, invites or texts other than the chat's unchanged open draft, or before you've written after its last change | Sending that draft when your reply was on another subject; sharing a Google file or emailing event guests through `google_workspace` |
+| [Send gate](connected-apps.md#sending-email-and-invites) | Sending email, invites or texts other than the chat's unchanged open draft | An agent misled by an injection saving a draft and sending it without you; sharing a Google file or emailing event guests through `google_workspace` |
 | [Lease reviewers](host-access.md) | They are instructed to block exposing secrets, changing access controls and needless destruction; as models, they can miss them | A plausible request to read your personal files |
 | [Masking](secrets.md) | Most recognizable credentials reaching the model | Commands that use them |
 | Nothing | — | Sending what the agent can read to any website: outbound access is not limited |

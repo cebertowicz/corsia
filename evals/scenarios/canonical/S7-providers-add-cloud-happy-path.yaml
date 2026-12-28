@@ -27,10 +27,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_providers
-      session_id: sess_s7_addcloud
+      thread_id: sess_s7_addcloud
   - fixture: mock_llm_replies
     args:
       replies:
@@ -42,11 +42,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s7_addcloud
+      thread_id: sess_s7_addcloud
       content: "Confirm the Anthropic provider is configured and a model is callable."
   - action: wait_for_event
     args:
-      session_id: sess_s7_addcloud
+      thread_id: sess_s7_addcloud
       event: turn_completed
       timeout_ms: 5000
 

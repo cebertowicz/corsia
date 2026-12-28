@@ -9,8 +9,6 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
-from loguru import logger
-
 from history.types import HistoryBoundary
 from infra.db_async import run_in_db
 from infra.runtime_truth import provider_boundary_snapshot

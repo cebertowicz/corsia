@@ -108,7 +108,7 @@
 
 <!-- The canvas ends above the review bar's floating capsule on a phone, so the capsule never covers its edge or focus ring. -->
 <div class="image-viewer" style:--capsule-clearance="{capsuleClearance}px">
-	<ReviewBar {artifactId} bar={reviewBarState} {draftOpen} suppressed={sheetUp} bind:capsuleClearance />
+	<ReviewBar {artifactId} bar={reviewBarState} reading={imageState === 'ready'} {draftOpen} suppressed={sheetUp} bind:capsuleClearance />
 	{#if stale && imageState === 'ready'}
 		<div class="stale-row" role="status">
 			<button type="button" class="stale-control" onclick={() => onReload?.()}>File changed · Reload</button>
@@ -118,7 +118,7 @@
 		<div class="loadbar"><span></span></div>
 	{:else if imageState === 'error'}
 		<div class="load-error" role="alert">
-			<p>Couldn't load this image.</p>
+			<p>Couldn’t load this image.</p>
 			<button type="button" class="stale-control" onclick={reload}>Retry</button>
 		</div>
 	{/if}

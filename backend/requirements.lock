@@ -19,7 +19,7 @@ cffi==2.0.0
 chardet==7.4.3
 charset-normalizer==3.4.7
 click==8.2.1
-cryptography==48.0.1
+cryptography==51.0.1
 cssselect==1.4.0
 ddgs==9.16.1
 debugpy==1.8.20
@@ -69,7 +69,7 @@ lxml_html_clean==0.4.5
 markdown-it-py==4.2.0
 markdownify==1.2.2
 MarkupSafe==3.0.3
-mcp==1.27.2
+mcp==1.30.0
 mdit-py-plugins==0.6.1
 mdurl==0.1.2
 mmh3==5.2.1
@@ -85,10 +85,10 @@ opentelemetry-semantic-conventions==0.63b1
 packaging==26.2
 pathlib_abc==0.5.2
 pillow==13.0.0
-pillow-heif==1.7.0
+pillow-heif==1.9.0
 platformdirs==4.10.0
 pluggy==1.6.0
-primp==2.0.1
+primp==2.0.2
 priority==2.0.0
 propcache==0.5.2
 protobuf==7.36.2
@@ -101,8 +101,7 @@ pydantic-settings==2.14.1
 pydantic_core==2.46.4
 Pygments==2.20.0
 PyJWT==2.13.0
-pypdf==6.21.4
-pypdfium2==5.14.0
+pypdfium2==5.16.0
 pytest==9.0.3
 pytest-asyncio==1.4.0
 python-dateutil==2.9.0.post0

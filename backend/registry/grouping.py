@@ -88,11 +88,6 @@ class GitWorktreeGroupingProvider:
 _PROVIDERS: list[GroupingProvider] = [GitWorktreeGroupingProvider()]
 
 
-def registered_providers() -> list[GroupingProvider]:
-    """Return the ordered active grouping providers (Git built-in first)."""
-    return list(_PROVIDERS)
-
-
 def register_provider(provider: GroupingProvider) -> None:
     """Register an additional grouping provider (e.g. a future connector)."""
     _PROVIDERS.append(provider)

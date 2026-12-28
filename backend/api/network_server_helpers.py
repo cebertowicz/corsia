@@ -7,8 +7,9 @@ import logging
 import httpx
 from fastapi import HTTPException
 
+from infra.background_tasks import track_background_task
 from infra.db_async import run_in_db
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.key_store import KeyStoreError
 from infra.key_store_servers import (
     clean_key, remove_server_key, resolve_server, set_server_key,
@@ -94,7 +95,8 @@ async def _add_omlx_server(body) -> dict:
         return sid
 
     sid = await run_in_db(_persist_registration)
-    asyncio.create_task(nd.discover_and_notify(sid))
+    track_background_task(asyncio.create_task(
+        nd.discover_and_notify(sid), name=f"network_servers:discover_and_notify:{sid}"))
     return {"ok": True, "server_id": sid, "status": "online"}
 
 
@@ -307,7 +309,8 @@ async def update_external_server(server_id: str, body) -> dict:
             nd.set_server_metadata(server_id, db=db, clear=cleared, **fields)
 
     await run_in_db(_persist_update)
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(
+        nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
     emit_product_event(
         "external_endpoint", "edited",
         properties={"dialect": dialect, "models": len(observed), "moved": moved,
@@ -368,7 +371,8 @@ async def add_external_server(body) -> dict:
         return sid
 
     sid = await run_in_db(_persist_registration)
-    asyncio.create_task(nd.discover_and_notify(sid))
+    track_background_task(asyncio.create_task(
+        nd.discover_and_notify(sid), name=f"network_servers:discover_and_notify:{sid}"))
     from infra.product_events import emit_product_event
 
     emit_product_event(

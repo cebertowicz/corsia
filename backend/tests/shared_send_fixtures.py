@@ -17,8 +17,8 @@ def _insert_native_model(model_id: str = "native/test") -> None:
 
     A thread's selected model has to BE in the catalog for anything to be
     delivered to it — an event wake records the resolved catalog identity the
-    same way an ordinary send does, so a session pointing at a model the
-    catalog has never heard of cannot be woken. Tests that seed a session by
+    same way an ordinary send does, so a thread pointing at a model the
+    catalog has never heard of cannot be woken. Tests that seed a thread by
     hand have to seed its model too, or they are testing a thread that could
     not exist.
     """
@@ -39,7 +39,7 @@ def _insert_native_model(model_id: str = "native/test") -> None:
         db.close()
 
 
-def _insert_session(
+def _insert_thread(
     thread_id: str,
     *,
     user_id: str = "u-test",
@@ -84,11 +84,10 @@ def delegation_client(
 ):
     import api.delegation as delegation
 
-    monkeypatch.setattr(
-        delegation,
-        "authenticate",
-        lambda token: {"id": "u-test"} if token == _TOKEN else None,
-    )
+    async def _auth(token):
+        return {"id": "u-test"} if token == _TOKEN else None
+
+    monkeypatch.setattr(delegation, "authenticate_async", _auth)
     monkeypatch.setattr(delegation, "emit_product_event", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(delegation.router)

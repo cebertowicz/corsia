@@ -23,7 +23,8 @@ from infra.workspace_paths import (
 class LoadedProjectContextFile:
     filename: str
     path: Path
-    content: str
+    #: None when the file is a link the reading agent can't open.
+    content: str | None
 
 
 REQUIRED_PROJECT_CONTEXT_FILES = (
@@ -81,7 +82,7 @@ def load_project_context(
     if file_parts is None:
         project_name, workspace_dir, files = (
             _loaded_project_context_files(workspace, project_id, db=db))
-        file_parts = [f"## {f.filename}\n\n{f.content}" for f in files]
+        file_parts = [f"## {f.filename}\n\n{f.content}" for f in files if f.content is not None]
     else:
         project_name, workspace_dir = resolve_project_paths(
             workspace, project_id, db=db)
@@ -99,10 +100,18 @@ def load_project_context(
 
 
 def _source_entries_from_loaded(project_id: str, project_name: str, loaded_files: list):
+    from core.context_links import left_out_source
     from core.effective_context import ContextSourceEntry
 
     entries: list[ContextSourceEntry] = []
     for loaded in loaded_files:
+        if loaded.content is None:
+            entries.append(left_out_source(
+                loaded.path, source_id=f"project-bootloader:{project_id}:{loaded.filename}",
+                origin_section="project", label=f"Project bootloader: {loaded.filename}",
+                metadata={"project_id": project_id, "project_name": project_name, "relative_path": loaded.filename},
+            ))
+            continue
         resolved = loaded.path.resolve()
         entries.append(
             ContextSourceEntry(
@@ -138,12 +147,15 @@ def project_context_source_entries(workspace: Path, project_id: str, *, db=None)
     return _source_entries_from_loaded(project_id, project_name, loaded_files)
 
 
-def project_context_source_entries_and_cwd(workspace: Path, project_id: str, *, db=None):
-    """Return project source rows and provider cwd from one project-path lookup."""
+def project_context_source_entries_and_cwd(
+    workspace: Path, project_id: str, *, db=None, thread_id: str | None = None,
+):
+    """Return project source rows, as ``thread_id`` may read them, and provider cwd from one lookup."""
     project_name, workspace_dir, loaded_files = _loaded_project_context_files(
         workspace,
         project_id,
         db=db,
+        thread_id=thread_id,
     )
     if not project_name:
         return [], None
@@ -313,7 +325,10 @@ def _loaded_project_context_files(
     project_id: str,
     *,
     db=None,
+    thread_id: str | None = None,
 ) -> tuple[str | None, Path | None, list[LoadedProjectContextFile]]:
+    from core.context_links import closed_links
+
     project_name, workspace_dir = resolve_project_paths(
         workspace,
         project_id,
@@ -330,7 +345,11 @@ def _loaded_project_context_files(
     for search_dir in [workspace_dir]:
         if not search_dir:
             continue
-        for filename in project_context_filenames(search_dir):
+        filenames = project_context_filenames(search_dir)
+        closed = closed_links(
+            [search_dir / filename for filename in filenames], root=search_dir, thread_id=thread_id, db=db,
+        )
+        for filename in filenames:
             if filename in loaded_names:
                 continue
             path = Path(filename)
@@ -339,7 +358,7 @@ def _loaded_project_context_files(
                 continue
             file_path = search_dir / filename
             try:
-                content = file_path.read_text(encoding="utf-8")
+                content = None if file_path in closed else file_path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as error:
                 raise RuntimeError(
                     f"failed to read required project context {file_path}: {error}"

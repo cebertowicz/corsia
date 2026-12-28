@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from './support/test';
 import { commentedMessage, QUOTE } from './support/chatCommentedMessage';
-import { createSession, sidebarThread } from './support/corsia';
+import { createThread, sidebarThread } from './support/corsia';
 import { commentEditor, openCommentThread, settleHighlight } from './support/chatComments';
 
 /**
@@ -33,7 +33,7 @@ for (const width of [1440, 1920]) for (const way of ['panel', 'escape-then-panel
 		test.skip(info.project.name !== 'chromium-desktop');
 		test.setTimeout(120_000);
 		const other = `Other chat ${crypto.randomUUID()}`;
-		await createSession(request, other);
+		await createThread(request, other);
 		const { row, title } = await commentedMessage(page, request, width);
 		const id = await row.getAttribute('data-message-id');
 		await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));

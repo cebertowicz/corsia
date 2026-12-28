@@ -157,7 +157,7 @@ describe('SettingsUpdate', () => {
 		toggle?.click();
 		await vi.waitFor(() => expect(toggle?.disabled).toBe(false));
 
-		expect(get(toasts).some((toast) => toast.message === "Couldn't save the schedule")).toBe(true);
+		expect(get(toasts).some((toast) => toast.message === "Couldn’t save the schedule")).toBe(true);
 	});
 
 	it('carries the failure itself in the Last update row, with Details for the raw reason and a retry', () => {

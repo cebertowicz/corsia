@@ -949,7 +949,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 
 		markTabStatus(THREAD, id, 'error');
 		flushSync();
-		expect(host.querySelector('.load-error')?.textContent).toContain("Couldn't open linked.md.");
+		expect(host.querySelector('.load-error')?.textContent).toContain("Couldn’t open linked.md.");
 		[...host.querySelectorAll<HTMLButtonElement>('.load-error button')].find((b) => b.textContent?.includes('Retry'))!.click();
 		flushSync();
 		expect(tabsOf()).toEqual([expect.objectContaining({ instanceId: id, status: 'loading', link })]);
@@ -1021,7 +1021,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 
 		host.getElementsByClassName('tab-close')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		await vi.waitFor(() => expect(tabsOf()).toHaveLength(0));
-		expect(show).toHaveBeenCalledWith("Couldn't send your comments. Reopen the document to send them.", 'error');
+		expect(show).toHaveBeenCalledWith("Couldn’t send your comments. Reopen the document to send them.", 'error');
 		show.mockRestore();
 	});
 
@@ -1038,7 +1038,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 
 		host.getElementsByClassName('tab-close')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		await vi.waitFor(() => expect(tabsOf()).toHaveLength(0));
-		expect(show).not.toHaveBeenCalledWith(expect.stringContaining("Couldn't send"), 'error');
+		expect(show).not.toHaveBeenCalledWith(expect.stringContaining("Couldn’t send"), 'error');
 		show.mockRestore();
 	});
 
@@ -1047,7 +1047,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 			text: '# doc', revision: 'r1', writable: true, artifact: { id: 'art-leave' },
 		});
 		mocks.loadComments.mockResolvedValue({
-			open_count: 1, owner_label: 'Documents & Artifacts', undelivered_batches: [],
+			open_count: 1, owner_label: 'Drawings & Archivists', undelivered_batches: [],
 		});
 		openArtifactTab(THREAD, { artifactId: 'art-leave', path: '/leave.md', title: 'leave.md' });
 		openArtifactTab(THREAD, { artifactId: 'art-other', path: '/other.md', title: 'other.md' });

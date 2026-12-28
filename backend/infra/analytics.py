@@ -40,7 +40,7 @@ def _filters_to_sql(filters: dict[str, Any] | None) -> tuple[str, list[Any]]:
     """Translate a flat filters dict into a SQL fragment + bind values."""
     if not filters:
         return "", []
-    columns = {"category", "action", "session_id", "project_id"}
+    columns = {"category", "action", "thread_id", "project_id"}
     fragments: list[str] = []
     binds: list[Any] = []
     for key, val in filters.items():
@@ -58,7 +58,7 @@ def funnel(
     since: timedelta | None = timedelta(days=30),
     filters: dict[str, Any] | None = None,
 ) -> dict[str, int]:
-    """Count distinct sessions reaching ordered ``category.action`` steps."""
+    """Count distinct threads reaching ordered ``category.action`` steps."""
     if not steps:
         return {}
     where_extra, extra_binds = _filters_to_sql(filters)
@@ -91,7 +91,7 @@ def _funnel_per_step_min_ts(
     where_extra: str,
     extra_binds: list[Any],
 ) -> dict[str, dict[str, datetime]]:
-    """Return ``{step -> {session_id -> min_ts}}`` for each step."""
+    """Return ``{step -> {thread_id -> min_ts}}`` for each step."""
     out: dict[str, dict[str, datetime]] = {}
     for step in steps:
         try:
@@ -100,7 +100,7 @@ def _funnel_per_step_min_ts(
             log.warning("malformed funnel step %r (expected 'category.action')", step)
             out[step] = {}
             continue
-        where = ["category = ?", "action = ?", "session_id IS NOT NULL"]
+        where = ["category = ?", "action = ?", "thread_id IS NOT NULL"]
         binds: list[Any] = [category, action]
         if since_ts is not None:
             where.append("ts >= ?")
@@ -109,10 +109,10 @@ def _funnel_per_step_min_ts(
             where.append(where_extra)
             binds.extend(extra_binds)
         sql = (
-            "SELECT session_id, MIN(ts) "
+            "SELECT thread_id, MIN(ts) "
             "FROM product_events "
             "WHERE " + " AND ".join(where) + " "
-            "GROUP BY session_id"
+            "GROUP BY thread_id"
         )
         with analytics_db.connection() as conn:
             rows = conn.execute(sql, binds).fetchall()
@@ -186,77 +186,6 @@ def before_after(
         "before": stats_for_values(before).as_dict(),
         "after": stats_for_values(after).as_dict(),
         "ttest": ttest_summary(after, before),
-    }
-
-
-def time_series(
-    metric: str,
-    bucket: Literal["hour", "day", "week"] = "day",
-    since: timedelta | None = timedelta(days=30),
-    filters: dict[str, Any] | None = None,
-    agg: Literal["count", "sum", "avg", "p95"] = "count",
-) -> list[tuple[datetime, float | None]]:
-    """Return a sparse bucketed time series."""
-    metric = _normalize_json_path(metric)
-    where_extra, extra_binds = _filters_to_sql(filters)
-    since_ts = _cutoff_param(since)
-    where = ["1=1"]
-    binds: list[Any] = []
-    if since_ts is not None:
-        where.append("ts >= ?")
-        binds.append(since_ts)
-    if where_extra:
-        where.append(where_extra)
-        binds.extend(extra_binds)
-    if agg == "count":
-        agg_expr = "COUNT(*)"
-    elif agg == "sum":
-        agg_expr = f"SUM(TRY_CAST({metric} AS DOUBLE))"
-    elif agg == "avg":
-        agg_expr = f"AVG(TRY_CAST({metric} AS DOUBLE))"
-    elif agg == "p95":
-        agg_expr = f"QUANTILE_CONT(TRY_CAST({metric} AS DOUBLE), 0.95)"
-    else:  # pragma: no cover — Literal type guards this
-        raise ValueError(f"unsupported agg: {agg}")
-    sql = (
-        f"SELECT date_trunc('{bucket}', ts) AS b, {agg_expr} AS v "
-        "FROM product_events "
-        f"WHERE {' AND '.join(where)} "
-        "GROUP BY b ORDER BY b"
-    )
-    with analytics_db.connection() as conn:
-        rows = conn.execute(sql, binds).fetchall()
-    return [(b, (float(v) if v is not None else None)) for b, v in rows]
-
-
-def distribution_compare(
-    filter_a: dict[str, Any],
-    filter_b: dict[str, Any],
-    metric: str,
-) -> dict[str, Any]:
-    """Compare a metric's distribution between two arbitrary event filters."""
-    metric = _normalize_json_path(metric)
-
-    def _sample(filt: dict[str, Any]) -> list[float]:
-        where_frag, binds = _filters_to_sql(filt)
-        clauses = ["1=1"]
-        if where_frag:
-            clauses.append(where_frag)
-        sql = (
-            f"SELECT TRY_CAST({metric} AS DOUBLE) "
-            "FROM product_events "
-            f"WHERE {' AND '.join(clauses)}"
-        )
-        with analytics_db.connection() as conn:
-            rows = conn.execute(sql, binds).fetchall()
-        return [float(row[0]) for row in rows if row[0] is not None]
-
-    a = _sample(filter_a)
-    b = _sample(filter_b)
-    return {
-        "a": stats_for_values(a).as_dict(),
-        "b": stats_for_values(b).as_dict(),
-        "ttest": ttest_summary(a, b),
     }
 
 

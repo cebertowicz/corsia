@@ -1,6 +1,6 @@
 """browser_upload on the native browser: the page's own file field receives the agent's files, by ref and by CSS
 selector; a file field inside another site's frame is refused with nothing attached; and a page that moves to
-another site between the check and the upload is never named as the one that received the files.
+another site, or a popup it opens, between the check and the attach never receives the files.
 
 Run through the isolated host browser environment (as test_browser_login_fill_e2e):
 CORSIA_BROWSER_E2E=1 ... python -m pytest tests/test_browser_upload_e2e.py -m integration
@@ -48,7 +48,6 @@ COMPONENT = """<!doctype html><title>Component</title><upload-box></upload-box>
 FRAME = """<!doctype html><title>Frame</title><input type=file id=inner aria-label="Frame upload">
 <script>document.querySelector('#inner').addEventListener('change', () => { parent.postMessage('frame-picked', '*'); });
 </script>"""
-
 
 @contextmanager
 def _site():
@@ -179,17 +178,33 @@ async def test_a_field_in_another_sites_frame_is_refused_and_gets_nothing(agent)
         assert not [path for path in (socket_dir / browser_upload.STAGING_FOLDER).rglob("*") if path.is_file()]
 
 
-async def test_a_page_that_moves_to_another_site_after_the_check_is_not_named_as_the_receiver(agent, monkeypatch):
+async def _race(monkeypatch, then) -> dict:
+    """Run ``then(cdp, endpoint)`` on the checked page's connection after its field is taken, before the attach."""
+    seen: dict = {}
+    attach, field = browser_upload.attach, browser_upload._field
+
+    async def attach_seen(run_command, endpoint, *args):
+        seen["endpoint"] = endpoint
+        return await attach(run_command, endpoint, *args)
+
+    async def field_then(cdp, context, mark):
+        found = await field(cdp, context, mark)
+        await then(cdp, seen["endpoint"])
+        return found
+
+    monkeypatch.setattr(browser_upload, "attach", attach_seen)
+    monkeypatch.setattr(browser_upload, "_field", field_then)
+    return seen
+
+
+async def test_a_page_that_moves_to_another_site_after_the_check_gives_that_site_nothing(agent, monkeypatch):
     workspace, upload, run, _socket_dir = agent
     (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
-    checked = browser_upload.require_top_document_field
     with _site() as origin:
         elsewhere = origin.replace("127.0.0.1", "localhost") + "/upload.html"
 
-        async def check_then_move(run_command, endpoint, selector, timeout, thread_id):
-            # The race the reply must survive: the check passes on one site, then the page loads another site
-            # that has a matching field, before the upload command runs.
-            landing = await checked(run_command, endpoint, selector, timeout, thread_id)
+        async def move(_cdp, endpoint):
+            # The race: the check passed on one site, then the page loads another site with a matching field.
             async with CdpClient(endpoint) as cdp:
                 await cdp.call("Page.navigate", url=elsewhere)
                 for _ in range(100):
@@ -201,32 +216,29 @@ async def test_a_page_that_moves_to_another_site_after_the_check_is_not_named_as
                     await asyncio.sleep(0.05)
                 else:
                     raise AssertionError("the page never moved to the other site")
-            return landing
 
         assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
-        monkeypatch.setattr(browser_upload, "require_top_document_field", check_then_move)
+        await _race(monkeypatch, move)
         reply = await upload("#top", "proof.pdf")
-        assert not reply.startswith("Attached to"), reply
-        assert "the page changed around the upload (127.0.0.1 when checked; it now shows localhost)" in reply, reply
+        await asyncio.sleep(0.3)
+        print(f"\nmove proof: reply={reply!r}")
+        # The files were bound to the checked document's field, so the site the page moved to never gets them.
+        assert "localhost" in await run("get", "url")
+        assert "picked:" not in await _title(run)
+        assert reply == browser_upload.PAGE_CHANGED, reply
 
 
-async def test_a_popup_opened_after_the_check_is_never_named_as_the_checked_site(agent, monkeypatch):
+async def test_a_popup_opened_after_the_check_gets_nothing_and_the_checked_page_gets_the_files(agent, monkeypatch):
     workspace, upload, run, _socket_dir = agent
     (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
-    checked = browser_upload.require_top_document_field
     with _site() as origin:
         elsewhere = origin.replace("127.0.0.1", "localhost") + "/upload.html"
-        browser = ""
 
-        async def check_then_popup(run_command, endpoint, selector, timeout, thread_id):
-            # The race the reply must survive: the check passes on one site, then the page opens a popup on another
-            # site that has a field the same selector matches, before the upload command runs.
-            nonlocal browser
-            browser = endpoint
-            landing = await checked(run_command, endpoint, selector, timeout, thread_id)
-            async with CdpClient(endpoint) as cdp:
-                await cdp.call("Runtime.evaluate", expression=f"window.open({elsewhere!r}, '_blank'); 'ok'",
-                               userGesture=True, returnByValue=True)
+        async def popup(cdp, endpoint):
+            # The race #3849 is about: the page opens a popup on another site with a field the same selector
+            # matches, and agent-browser moves to it; the attach still goes to the checked page's field.
+            await cdp.call("Runtime.evaluate", expression=f"window.open({elsewhere!r}, '_blank'); 'ok'",
+                           userGesture=True, returnByValue=True)
             for _ in range(100):
                 if any(page.get("url") == elsewhere for page in page_targets(endpoint)):
                     break
@@ -234,23 +246,17 @@ async def test_a_popup_opened_after_the_check_is_never_named_as_the_checked_site
             else:
                 raise AssertionError("the page never opened the popup")
             await asyncio.sleep(0.5)  # the popup's document and field load
-            return landing
 
         assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
-        monkeypatch.setattr(browser_upload, "require_top_document_field", check_then_popup)
+        seen = await _race(monkeypatch, popup)
         reply = await upload("#top", "proof.pdf")
         await asyncio.sleep(0.3)
-        titles = {page.get("url"): page.get("title", "") for page in page_targets(browser)}
-        checked_got = titles.get(f"{origin}/upload.html", "").startswith("picked:")
-        popup_got = titles.get(elsewhere, "").startswith("picked:")
-        print(f"\npopup proof: reply={reply!r} checked_got={checked_got} popup_got={popup_got} titles={titles}")
-        # A page received the file, so the race was really run; otherwise the test proves nothing.
-        assert checked_got or popup_got, (reply, titles)
-        if reply.startswith("Attached to 127.0.0.1"):
-            # Naming the checked site is true only if its page, and no other, received the files.
-            assert checked_got and not popup_got, (reply, titles)
-        else:
-            assert "the page changed around the upload" in reply, reply
+        titles = {page.get("url"): page.get("title", "") for page in page_targets(seen["endpoint"])}
+        print(f"\npopup proof: reply={reply!r} titles={titles}")
+        assert elsewhere in titles, titles  # the popup really opened, so the race was run
+        assert titles[f"{origin}/upload.html"].startswith("picked:proof.pdf=14"), titles
+        assert not titles[elsewhere].startswith("picked:"), titles
+        assert reply == "Attached to 127.0.0.1: proof.pdf (14 bytes).", reply
 
 
 async def test_a_page_with_no_website_is_refused(agent):

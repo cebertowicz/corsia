@@ -23,13 +23,13 @@ log = logging.getLogger(__name__)
 
 
 async def steer_restart_pending(
-    session_id: str,
+    thread_id: str,
     expected_turn_id: str,
     message: str,
 ) -> bool:
     """Steer one exact live Claude turn with restart control."""
-    async with _LIVE.lock(session_id):
-        live = _LIVE.get(session_id)
+    async with _LIVE.lock(thread_id):
+        live = _LIVE.get(thread_id)
         if (
             live is None or live.corsia_turn is None
             or live.corsia_turn.turn_id != expected_turn_id
@@ -43,7 +43,7 @@ async def steer_restart_pending(
 
 
 def live_handle_fingerprint(
-    session_id: str,
+    thread_id: str,
     live: _Live,
 ) -> CCLiveHandleFingerprint:
     session = live.session
@@ -53,7 +53,7 @@ def live_handle_fingerprint(
     )
     pid = getattr(session, "pid", None)
     return CCLiveHandleFingerprint(
-        corsia_thread_id=session_id, guard_identity=id(live),
+        corsia_thread_id=thread_id, guard_identity=id(live),
         stream_identity=id(session), provider_session_id=provider_session_id,
         pid=pid if isinstance(pid, int) else None,
         catalog_model_id=live.catalog_model_id,
@@ -63,7 +63,7 @@ def live_handle_fingerprint(
 
 
 def producer_handle_fingerprint(
-    session_id: str,
+    thread_id: str,
     live: _Live,
 ) -> CCProducerHandleFingerprint | None:
     session = live.session
@@ -78,7 +78,7 @@ def producer_handle_fingerprint(
     ):
         return None
     return CCProducerHandleFingerprint(
-        corsia_thread_id=session_id,
+        corsia_thread_id=thread_id,
         provider_session_id=provider_session_id,
         catalog_model_id=live.catalog_model_id,
         transport_model=live.model,
@@ -87,9 +87,9 @@ def producer_handle_fingerprint(
     )
 
 
-def trusted_handle_fingerprint(session_id: str):
+def trusted_handle_fingerprint(thread_id: str):
     """Return a complete trusted live handle identity, never a thread fallback."""
-    live = _LIVE.get(session_id)
+    live = _LIVE.get(thread_id)
     epoch = getattr(live, "runtime_context_epoch", None)
     if (
         live is None or not _proc_is_alive(live.session)
@@ -97,15 +97,15 @@ def trusted_handle_fingerprint(session_id: str):
         or isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0
     ):
         return None
-    return producer_handle_fingerprint(session_id, live)
+    return producer_handle_fingerprint(thread_id, live)
 
 
 def context_receipt_identity(
-    session_id: str,
+    thread_id: str,
     live: _Live,
 ) -> ContextReceiptIdentity | None:
     """Freeze the exact CC producer identity carried by a context receipt."""
-    handle = producer_handle_fingerprint(session_id, live)
+    handle = producer_handle_fingerprint(thread_id, live)
     if handle is None:
         return None
     return ContextReceiptIdentity(
@@ -116,15 +116,15 @@ def context_receipt_identity(
     )
 
 
-async def capture_retirement_owner(session_id: str):
+async def capture_retirement_owner(thread_id: str):
     """Freeze the exact reusable CC owner under its transition lock."""
-    async with _LIVE.lock(session_id):
-        live = _LIVE.get(session_id)
-        return None if live is None else live_handle_fingerprint(session_id, live)
+    async with _LIVE.lock(thread_id):
+        live = _LIVE.get(thread_id)
+        return None if live is None else live_handle_fingerprint(thread_id, live)
 
 
 async def retire_if_current(
-    session_id: str,
+    thread_id: str,
     *,
     expected_owner,
     broadcast: Broadcast | None = None,
@@ -134,30 +134,30 @@ async def retire_if_current(
     """Retire only the exact CC owner captured before a context commit."""
     from subagents.cc_shutdown import retire_live, retire_provider_session
 
-    async with _LIVE.lock(session_id):
-        live = _LIVE.get(session_id)
+    async with _LIVE.lock(thread_id):
+        live = _LIVE.get(thread_id)
         if live is None:
             if expected_owner is not None:
                 log.info(
                     "model switch source runtime branch=owner_gone thread_id=%s operation_id=%s",
-                    session_id, operation_id or "unknown",
+                    thread_id, operation_id or "unknown",
                 )
             if not keep_resume_handle:
-                await run_in_db(retire_provider_session, session_id)
+                await run_in_db(retire_provider_session, thread_id)
             return True
-        if expected_owner is None or live_handle_fingerprint(session_id, live) != expected_owner:
+        if expected_owner is None or live_handle_fingerprint(thread_id, live) != expected_owner:
             log.warning(
                 "model switch source runtime branch=owner_changed thread_id=%s operation_id=%s",
-                session_id, operation_id or "unknown",
+                thread_id, operation_id or "unknown",
             )
             return False
-        if not await retire_live(session_id, broadcast):
+        if not await retire_live(thread_id, broadcast):
             log.warning(
                 "model switch source runtime branch=retire_failed thread_id=%s operation_id=%s",
-                session_id, operation_id or "unknown",
+                thread_id, operation_id or "unknown",
             )
             return False
-        await run_in_db(retire_provider_session, session_id)
+        await run_in_db(retire_provider_session, thread_id)
         return True
 
 
@@ -185,7 +185,7 @@ def _retarget_fields(
 
 
 async def retarget_if_current(
-    session_id: str,
+    thread_id: str,
     *,
     expected_owner,
     target: ExecutionTarget,
@@ -195,11 +195,11 @@ async def retarget_if_current(
     """Retarget one captured CC process and arm its continuity check."""
     if target.harness != "claude-code":
         raise ValueError("Claude Code continuation cannot target another harness")
-    async with _LIVE.lock(session_id):
-        live = _LIVE.get(session_id)
+    async with _LIVE.lock(thread_id):
+        live = _LIVE.get(thread_id)
         if (
             expected_owner is None or live is None
-            or live_handle_fingerprint(session_id, live) != expected_owner
+            or live_handle_fingerprint(thread_id, live) != expected_owner
         ):
             return False
         set_model = getattr(live.session, "set_model", None)
@@ -215,7 +215,7 @@ async def retarget_if_current(
         from registry.service import register_cc_session
 
         register_cc_session(
-            session_id,
+            thread_id,
             provider_session_id,
             cwd=getattr(live.session, "working_dir", None),
             invocation=invocation(),
@@ -227,17 +227,17 @@ async def retarget_if_current(
 
 
 def validate_prepared_live_handle(
-    session_id: str,
+    thread_id: str,
     live: _Live,
     *,
     target: ExecutionTarget,
     fingerprint: CCLiveHandleFingerprint,
 ) -> None:
-    current = _LIVE.get(session_id)
+    current = _LIVE.get(thread_id)
     if (
         current is not live or not _proc_is_alive(live.session)
         or live.provider_context_untrusted
-        or live_handle_fingerprint(session_id, live) != fingerprint
+        or live_handle_fingerprint(thread_id, live) != fingerprint
     ):
         raise CCPreparedDestinationStale(
             "Claude Code live handle changed after context preflight"

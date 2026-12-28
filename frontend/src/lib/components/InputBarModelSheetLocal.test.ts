@@ -210,7 +210,7 @@ describe('the picker\'s Local group', () => {
 		setupResponses = ['failure'];
 		button('Retry')!.click();
 		await vi.waitFor(() => expect(setupBodies).toEqual([{}]));
-		await vi.waitFor(() => expect(get(toasts)[0]?.message).toBe("Couldn't set up the local model."));
+		await vi.waitFor(() => expect(get(toasts)[0]?.message).toBe("Couldn’t set up the local model."));
 	});
 
 	it('shows provider guidance when a stale setup retry reaches a non-macOS server', async () => {

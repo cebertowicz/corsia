@@ -5,6 +5,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from '@playwr
 import { saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { expectContrast, GRAPHIC, TEXT } from '../support/contrast';
 import { openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
+import { enterDocumentEdit } from '../support/documentReading';
 
 async function openSuggestionFlow(page: Page, request: APIRequestContext) {
 	const text = '# Suggestions\n\nThe first line is loose.\n\nThe second line is fine.\n\nThe third line will change.\n';
@@ -170,6 +171,9 @@ test('@flow:document-suggestions @surface:doc-line-start commented lines start w
 	]);
 	await expect(page.locator('.cm-comment-anchor')).toHaveCount(2);
 	await expect(page.locator('.cm-suggestion-del')).toHaveCount(1);
+	// A touch opening is Reading, where every line is contenteditable=false and the probe below has
+	// nothing to measure; Edit is a no-op on a mouse opening.
+	await enterDocumentEdit(page);
 	// Each line's first text glyph, skipping widgets such as the comment marker, against the
 	// line's own content box and the scroller's visible left edge.
 	const starts = await editor.evaluate((content) => {
@@ -370,7 +374,7 @@ test('@flow:document-suggestions a document opens after the text a decided sugge
 	});
 	await expect(editor).toContainText('The first line stays.');
 	await expect(editor).not.toContainText('The last line');
-	await expect(page.getByText(/^Couldn't open /)).toHaveCount(0);
+	await expect(page.getByText(/^Couldn’t open /)).toHaveCount(0);
 	await expect(page.locator('.cm-suggestion-del').filter({ hasText: 'stays' })).toHaveCount(1);
 	// The decided suggestion is closed, so it is neither counted open nor reported as a comment without a place.
 	const pill = page.getByRole('button', { name: /^1 comment\b/ });

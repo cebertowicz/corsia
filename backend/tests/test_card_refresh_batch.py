@@ -4,13 +4,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 from auth_fixtures import OTHER_TOKEN, OWNER_TOKEN
 
 _AUTH = {"token": OWNER_TOKEN}
 
 
-@pytest.mark.integration
 def test_batch_matches_individual_ranges_before_and_after_file_registration(integration_client):
     from infra import config
     from infra.database import get_db
@@ -67,7 +65,6 @@ def test_batch_matches_individual_ranges_before_and_after_file_registration(inte
         path.unlink(missing_ok=True)
 
 
-@pytest.mark.integration
 def test_batch_matches_ask_placement_and_hold_clearance(integration_client):
     import uuid
     from infra import config
@@ -124,7 +121,6 @@ def test_batch_matches_ask_placement_and_hold_clearance(integration_client):
         path.unlink(missing_ok=True)
 
 
-@pytest.mark.integration
 def test_batch_read_empty_for_one_bad_range_keeps_the_other_ranges(integration_client):
     """One stale range must not cost the cards of the messages beside it."""
     from infra.database import get_db
@@ -163,7 +159,6 @@ def test_batch_read_empty_for_one_bad_range_keeps_the_other_ranges(integration_c
         db.close()
 
 
-@pytest.mark.integration
 def test_batch_requires_thread_access_and_rejects_too_many_ids(integration_client):
     client = integration_client
     assert client.post('/api/threads/nonexistent/messages/refresh', params=_AUTH, json={'message_ids': ['x']}).status_code == 404

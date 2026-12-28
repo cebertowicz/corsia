@@ -116,7 +116,7 @@
 	.subline-text, .subline-moment { white-space: pre; }
 	.row-subline.needs-you { color: var(--amber-text); }
 	.row-subline.waiting { color: var(--text-secondary); }
-	.row-subline.finished.failed { color: var(--red); }
+	.row-subline.finished.failed { color: var(--red-text); }
 	/* A line carrying a comment count cuts nothing: the subtext keeps its words and the count wraps below it (CommentCountLine). */
 	.row-subline.counted { overflow: visible; text-overflow: clip; white-space: normal; }
 	.row-subline.counted .subline-text, .row-subline.counted .subline-moment { white-space: pre-wrap; }

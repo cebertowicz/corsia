@@ -199,7 +199,7 @@ describe('ContextSheet source owner actions', () => {
 			mountSheet({ usage: lastKnownUsage, loading: false, refreshFailed: 'Context preview failed (500)' });
 
 			expect(host.textContent).toContain('40%');
-			expect(host.querySelector('.ctx-updating')?.textContent).toContain('Could not refresh');
+			expect(host.querySelector('.ctx-updating')?.textContent).toContain('Couldn’t refresh');
 		});
 	});
 
@@ -343,7 +343,7 @@ describe('ContextSheet source owner actions', () => {
 								source_id: 'thread-bootloader',
 								origin_section: 'thread',
 								label: 'Thread bootloader: thread-context.md',
-								stable_reference: 'thread://session/thread-context.md',
+								stable_reference: 'thread://thread/thread-context.md',
 								freshness: 'fresh',
 								inclusion: 'included',
 								reason: 'thread bootloader files',
@@ -368,7 +368,7 @@ describe('ContextSheet source owner actions', () => {
 								stable_reference: 'thread://s/next-turn-preview',
 								freshness: 'preview',
 								inclusion: 'included',
-								reason: 'Projected from selected session runtime before provider dispatch',
+								reason: 'Projected from selected thread runtime before provider dispatch',
 								owner_surface: 'context-widget',
 							},
 							{

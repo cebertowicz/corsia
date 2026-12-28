@@ -1,5 +1,5 @@
 import { Lexer, type Token } from 'marked';
-import { resolveImagePath } from './markdown-image';
+import { resolveImagePath } from './markdown-image-source';
 
 /** Inline images the document's image comment parser supports. */
 const IMAGE = /^!\[(?:[^\[\]\\\n]|\\.)*\]\(\s*(<[^<>\n]*>|(?:[^\s()\\]|\\.|\([^\s()]*\))*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)$/;

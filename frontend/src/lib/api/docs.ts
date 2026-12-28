@@ -13,9 +13,9 @@ export { COMMENT_POST_TIMEOUT_MS, fetchWithTimeout, PostTimeoutError } from './b
 export type { ArtifactRow, DocContent, DocRevision } from './docTypes';
 export type { Acknowledger, CommentFeedback, CommentList, ImageRegion, ServerComment } from './docCommentTypes';
 
-/** A refused request. Its message stays "<status> <body>"; `kind` is the server's stable reason when it names one. */
+/** A refused request. Its message stays "<status> <body>"; `kind` is the server's stable reason and `reference` its log reference, when it gives them. */
 export class RequestRefused extends Error {
-	constructor(message: string, readonly kind: string | null) {
+	constructor(message: string, readonly kind: string | null, readonly reference?: string) {
 		super(message);
 	}
 }
@@ -23,12 +23,12 @@ export class RequestRefused extends Error {
 export async function ok(res: Response) {
 	if (!res.ok) {
 		const detail = await res.text().catch(() => '');
-		let parsed: unknown, kind: unknown, wellFormed = false;
-		try { ({ detail: parsed, kind } = JSON.parse(detail) ?? {}); wellFormed = true; } catch { /* Non-JSON failures keep the HTTP status below. */ }
+		let parsed: unknown, kind: unknown, reference: unknown, wellFormed = false;
+		try { ({ detail: parsed, kind, reference } = JSON.parse(detail) ?? {}); wellFormed = true; } catch { /* Non-JSON failures keep the HTTP status below. */ }
 		const refusal = docOpenFailure(parsed);
 		if (refusal) throw refusal;
 		// A JSON body stays whole so readers can parse it; only raw text (an HTML error page) is cut.
-		throw new RequestRefused(`${res.status} ${wellFormed ? detail : detail.slice(0, 200)}`, typeof kind === 'string' ? kind : null);
+		throw new RequestRefused(`${res.status} ${wellFormed ? detail : detail.slice(0, 200)}`, typeof kind === 'string' ? kind : null, typeof reference === 'string' ? reference : undefined);
 	}
 	return res.json();
 }
@@ -116,6 +116,8 @@ export interface DocWriteResult {
 	size: number;
 	mtime: number;
 	revision: string;
+	/** The version this save recorded, if it recorded one. */
+	version?: string | null;
 	artifact?: ArtifactRow | null;
 	/** Set when the file saved but its context-change notice could not be
 	 * recorded; the save is still complete and the text is shown once. */
@@ -160,7 +162,7 @@ export async function markArtifactVerified(artifactId: string): Promise<Artifact
 	const response = await apiFetch(`/api/artifacts/${artifactId}/verify`, { sessionInAddress: true, method: 'POST' });
 	if (!response.ok) {
 		const body = await response.json().catch(() => null);
-		throw new Error(typeof body?.detail === 'string' ? body.detail : 'Could not mark this document verified.');
+		throw new Error(typeof body?.detail === 'string' ? body.detail : 'Couldn’t mark this document verified.');
 	}
 	return (await response.json()).artifact;
 }

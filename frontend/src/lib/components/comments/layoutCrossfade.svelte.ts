@@ -1,4 +1,5 @@
 import { tick } from 'svelte';
+import { ms } from '$lib/popoverMotion';
 import { get } from 'svelte/store';
 import { prefersReducedMotion } from '$lib/stores/viewport';
 import { clipFade } from '$lib/actions/clipFade';
@@ -73,7 +74,7 @@ export function useLayoutCrossfade(anchor: () => HTMLElement | null | undefined,
 		const from = shown(copy);
 		current.animations.forEach((animation) => animation.cancel());
 		const style = getComputedStyle(host);
-		const options = { duration: Number.parseFloat(style.getPropertyValue('--dur-tight')) || 120, easing: style.getPropertyValue('--ease-snap').trim() || 'ease-out' };
+		const options = { duration: ms('--dur-tight') || 120, easing: style.getPropertyValue('--ease-snap').trim() || 'ease-out' };
 		const out = copy.animate([{ opacity: from }, { opacity: 0 }], options);
 		current.animations = [out, host.animate([{ opacity: 1 - from }, { opacity: 1 }], options)];
 		// Only the latest fade's finish ends it; a fade it replaced mid-way leaves the copy to it.

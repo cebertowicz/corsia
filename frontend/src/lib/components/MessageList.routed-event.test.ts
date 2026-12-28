@@ -12,7 +12,7 @@ import {
 	_resetCheckpointsForTests,
 } from '$lib/stores/checkpoints';
 
-const THREAD_ID = 'routed-event-session';
+const THREAD_ID = 'routed-event-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;

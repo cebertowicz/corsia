@@ -182,7 +182,7 @@ describe('J3 — a message queued behind a running turn', () => {
 		}, () => {});
 		handleMessage({ type: 'turn_complete', thread_id: THREAD_ID, ...frameTurn() }, () => {});
 		handleMessage({
-			type: 'session_snapshot', thread_id: THREAD_ID,
+			type: 'thread_snapshot', thread_id: THREAD_ID,
 			turn_id: null, turn_order: null, state: null,
 		}, () => {});
 		flushSync();

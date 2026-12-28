@@ -12,7 +12,7 @@ vi.mock('$lib/stores/threadUpdateCards', async (importOriginal) => ({
 	loadUpdateCards: vi.fn(async () => {}),
 }));
 
-const THREAD_ID = 'tool-activity-session';
+const THREAD_ID = 'tool-activity-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
@@ -133,7 +133,7 @@ describe('MessageList persisted tool activity', () => {
 		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
 		flushSync();
 		host.querySelector<HTMLButtonElement>('.ta-row')!.click();
-		await vi.waitFor(() => expect(host.textContent).toContain('Could not load output.'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load output.'));
 		host.querySelector<HTMLButtonElement>('.ta-retry')!.click();
 		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 	});

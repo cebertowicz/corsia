@@ -9,13 +9,52 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from connections.claude_unlisted import ALIAS_KEY
+from connections.claude_unlisted import ALIAS_KEY, base_identity
 
 CACHE_KEY = "harness_model_cache"
 CLAUDE_SOURCE = "claude-stream-json:list_models"
 CODEX_SOURCE = "codex-app-server:model/list"
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 _CLAUDE_IMAGE_INPUT_MIN_VERSION = (2, 1, 218)
+_NAME_VERSION = re.compile(r"\d+(?:\.\d+)*")
+_RELEASE_DATE = re.compile(r"\d{8}")
+
+
+def _tier_and_version(identity: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    """``gpt-6.2-sol`` is (gpt, sol) at 6.2 and ``claude-opus-5-6`` is (claude, opus) at 5.6."""
+    tier: list[str] = []
+    version: list[int] = []
+    for part in base_identity(identity).split("-"):
+        if _RELEASE_DATE.fullmatch(part):
+            continue
+        if _NAME_VERSION.fullmatch(part):
+            version.extend(int(number) for number in part.split("."))
+        else:
+            tier.append(part)
+    return tuple(tier), tuple(version)
+
+
+def superseded_models(listed: dict[str, dict[str, Any]]) -> set[str]:
+    """The models one account lists a newer one for, among those of its models that can start.
+
+    Newer is the same name at a higher version. The successor a vendor names counts only when its
+    name extends this one (``gpt-5.5`` to ``gpt-6-sol``), so the latest model of a tier stays when
+    its vendor points it at another tier. Names are read from the list, so a release needs no change here.
+    """
+    names = {model: _tier_and_version(str(row.get("resolved_identity") or "")) for model, row in listed.items()
+             if row.get("available") is True and row.get("context_window")}
+    newest: dict[tuple[str, ...], tuple[int, ...]] = {}
+    for tier, version in names.values():
+        newest[tier] = max(newest.get(tier, ()), version)
+
+    def replaced(model: str) -> bool:
+        tier, version = names[model]
+        if version and version < newest[tier]:
+            return True
+        successor = f"{model.partition('/')[0]}/{listed[model].get('upgrade')}"
+        return successor != model and successor in names and names[successor][0][:len(tier)] == tier
+
+    return {model for model in names if replaced(model)}
 
 
 def _row(
@@ -167,6 +206,8 @@ def normalize_codex_models(
             harness_version=harness_version, source=CODEX_SOURCE,
             timestamp=timestamp,
         )
+        if raw.get("upgrade"):
+            row["upgrade"] = str(raw["upgrade"])
         context = raw.get("contextMetadata")
         if isinstance(context, dict):
             raw_tokens = _positive_int(context.get("context_window"))

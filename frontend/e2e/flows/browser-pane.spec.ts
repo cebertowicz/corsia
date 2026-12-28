@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, sidebarThread } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, sidebarThread } from '../support/corsia';
 import { colorAt } from '../support/browserCanvas';
 import { startProbeServer } from '../support/probeServer';
 import { seedMockResponses } from '../support/mock';
@@ -13,7 +13,7 @@ test.describe('@flow:browser-pane shared browser pane', () => {
 
 	test('follows a page-opened popup and returns when it closes', async ({ page, request }, testInfo) => {
 		const title = `browser-popup-${Date.now()}`;
-		await createSession(request, title);
+		await createThread(request, title);
 		await loginByUrl(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await sidebarThread(page, title).click();
@@ -43,7 +43,7 @@ test.describe('@flow:browser-pane shared browser pane', () => {
 		test.skip(testInfo.project.name === 'chromium-mobile', 'desktop proof');
 		await page.addInitScript(() => localStorage.setItem('corsia_theme', 'dark'));
 		const title = `popup-dark-${Date.now()}`;
-		await createSession(request, title);
+		await createThread(request, title);
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();
 		await page.getByRole('button', { name: 'Open browser', exact: true }).click();
@@ -65,7 +65,7 @@ test.describe('@flow:browser-pane shared browser pane', () => {
 		test.skip(testInfo.project.name === 'chromium-mobile', 'desktop proof');
 		test.setTimeout(90_000);
 		const title = `popup-step-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();
 		await page.getByRole('button', { name: 'Open browser', exact: true }).click();
@@ -103,7 +103,7 @@ test.describe('@flow:browser-pane shared browser pane', () => {
 	test('opens a shared browser tab and relays person input', async ({ page, request }, testInfo) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'desktop-only first cut');
 		const title = `browser-pane-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const browserSockets: string[] = [];
 		const browserFrames: string[] = [];
 		page.on('websocket', socket => {
@@ -176,7 +176,7 @@ test.describe('@flow:browser-pane shared browser pane', () => {
 		test.skip(testInfo.project.name === 'chromium-mobile', 'desktop keyboard proof; the phone pastes through its tapped field');
 		// No clipboard permission is granted: the native paste carries the text, as it must in the desktop app.
 		const title = `browser-paste-${Date.now()}`;
-		await createSession(request, title);
+		await createThread(request, title);
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();
 		await page.getByRole('button', { name: 'Open browser', exact: true }).click();

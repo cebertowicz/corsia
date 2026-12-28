@@ -2,7 +2,9 @@
 
 from typing import Any
 
+from host_access.browser_cli import WAIT_TIMED_OUT
 from host_access.browser_login_fill import MAX_MINUTES
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.browser_input import BrowserInputTool as BrowserInputTool
 from tools.browser_runtime import _declare_person_step, _execution_context, _run
@@ -115,6 +117,14 @@ class BrowserFillTool(Tool):
         "- Enter test data\n"
         "- Sign in with a login the person saved: pass saved_login (and no selector or text) on the site's "
         "sign-in page. CORSIA asks the person to approve, then types it; you never see the password.\n"
+        "- After your approved saved_login fill, check for a code even if it says signed in. Only in that "
+        "uninterrupted sign-in, on the same tab, site and account, read and fill the one new sign-in code that "
+        "site sent for this account after your fill, from connected mail or texts, naming the field by its @ref "
+        "from browser_snapshot. You are not told if the person ends the approval after the fill, and your "
+        "commands may still succeed. If you learn access ended, the code page or tab disappears, a ref no longer "
+        "matches or a command is refused, stop and report it. Never reopen the site to retry. After interruption or if the "
+        "match is unclear, leave the code alone and use browser_person_step. Never read or use other codes or share "
+        "a code in chat.\n"
         "- Fill another saved item (an API key, an account number): pass saved_item and the field's selector (no "
         "text). CORSIA asks the person to approve it for that site, then fills it in; you never see it.\n\n"
         "Get element refs from browser_snapshot (e.g. @e5)."
@@ -221,8 +231,9 @@ class BrowserPersonStepTool(Tool):
         "Give the current browser page to the person to complete, then end your turn. "
         "CORSIA puts the step in their Needs you list, which opens the page in their CORSIA pane, and wakes you "
         "when the page changes. The reply says whether their pane is already showing the page. "
-        "Use this for sign-in, account choice, verification, passkeys, or phone prompts; never ask for or "
-        "read a password or code."
+        "Use this for sign-in, account choice, verification, passkeys or phone prompts, including after a "
+        "saved_login fill; the one exception is the sign-in code browser_fill says you may fill yourself. "
+        "Never ask for a password or code."
     )
     parameters = {
         "type": "object",
@@ -266,9 +277,11 @@ class BrowserWaitTool(Tool):
 
     async def execute(self, target: str, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
-        return await _run(
+        result = await _run(
             ["wait", target],
             thread_id=thread_id,
             timeout=30,
         )
+        # CORSIA's own line, at the start of the result (a note may follow it); a wait returns nothing from the page.
+        return ToolResultText(result, failed=True) if result.startswith(WAIT_TIMED_OUT) else result
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import quote
 
 import pytest
@@ -19,9 +20,12 @@ from host_access import (
 )
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
+from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 
 THREAD = "thread-saved-fill"
 FILLED, OTHER = "loader-filled", "loader-other"
+# browser_screenshot's shape: the browser writes into the private browser staging folder.
+SHOT = ("screenshot", str(private_runtime_path(BROWSER_STAGING_DIR) / "corsia-browser-screenshot-x" / "shot.png"))
 
 
 @pytest.fixture(autouse=True)
@@ -58,12 +62,14 @@ async def _access(args: tuple[str, ...], session: str | None = "session-1",
 
 async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, session: str = "session-1",
                output: str = "ok", page: browser_cli.CommandResult | None = None,
-               ran: list[tuple[str, ...]] | None = None) -> str:
-    """One agent command through the real command path and page guard, on a page whose document is `visit`.
+               ran: list[tuple[str, ...]] | None = None, pane: bool = False) -> str:
+    """One agent command (or the pane's, with `pane`) through the real command path and page guard, on a page whose
+    document is `visit`.
 
     `page` is what a snapshot the server takes for itself returns; `ran` collects every command run.
     """
-    runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=object()))
+    chrome: Any = SimpleNamespace(endpoint="ws://browser", exited=False)
+    runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=object()), chrome=chrome)
     ran = [] if ran is None else ran
 
     class Owner:
@@ -88,7 +94,7 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
         def session_identity(self, _thread_id):
             return runtime.record.session
 
-    async def endpoint(_command):
+    async def endpoint(_command, _unmatched=None):
         return "ws://page"
 
     async def finished(*_args):
@@ -102,7 +108,7 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
     monkeypatch.setattr(browser_pane_state, "page_command_starting", lambda *_args: None)
     monkeypatch.setattr(browser_pane_state, "page_command_finished", finished)
     return await browser_session_commands.run(Owner(), THREAD, args, lease_id=None, timeout=5,
-                                              show_window=None, session=session, pane=False)
+                                              show_window=None, session=session, pane=pane)
 
 
 # --- The filled document ------------------------------------------------------------------------------------
@@ -151,15 +157,40 @@ async def test_a_new_document_in_the_tab_hands_over_from_the_page_rule_to_the_se
     access = await _access(("eval", "1"), visit=OTHER)
     assert access.filled_field_visit is False and access.saved_fill is False
     # ...a screenshot runs there, though not on the filled page...
-    assert await _run(monkeypatch, ("screenshot", "shot.png"), visit=OTHER) == "ok"
+    assert await _run(monkeypatch, SHOT, visit=OTHER) == "ok"
     with pytest.raises(BrowserSessionError) as refused:
-        await _run(monkeypatch, ("screenshot", "shot.png"), visit=FILLED)
+        await _run(monkeypatch, SHOT, visit=FILLED)
     assert str(refused.value) == browser_control.SAVED_FILL_REFUSED
     # ...and the session's own rule still refuses scripts and every other unlisted command on it.
     for args in (("eval", "1"), ("get", "text", "@e1"), ("dblclick", "@e1"), ("network", "route", "**/*")):
         with pytest.raises(BrowserSessionError) as refused:
             await _run(monkeypatch, args, visit=OTHER)
         assert str(refused.value) == browser_saved_fills.SAVED_FILL_SESSION_REFUSED, args
+
+
+@pytest.mark.asyncio
+async def test_with_launch_scripts_a_listed_command_gets_the_launch_scripts_refusal(monkeypatch):
+    """Not the session's list of commands that run: with launch scripts set up, none of them does."""
+    from host_access import browser_agent_verbs
+    browser_saved_fills.mark_saved_fill(THREAD, "session-1", FILLED)
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    ran: list[tuple[str, ...]] = []
+    with pytest.raises(BrowserSessionError) as refused:
+        await _run(monkeypatch, ("click", "@e1"), visit=OTHER, ran=ran)
+    assert str(refused.value) == browser_agent_verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_with_launch_scripts_the_persons_own_pane_command_keeps_its_refusal_text(monkeypatch):
+    """The pane shows a refusal to the person, so the launch-scripts text, written for an agent, never reaches it."""
+    browser_saved_fills.mark_saved_fill(THREAD, "session-1", FILLED)
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    ran: list[tuple[str, ...]] = []
+    with pytest.raises(BrowserSessionError) as refused:
+        await _run(monkeypatch, ("reload",), visit=OTHER, ran=ran, pane=True)
+    assert str(refused.value) == browser_saved_fills.SAVED_FILL_SESSION_REFUSED
+    assert ran == []
 
 
 @pytest.mark.asyncio
@@ -258,7 +289,6 @@ async def test_a_mark_for_one_session_does_not_reach_another(monkeypatch):
 # --- A later page that shows a saved value --------------------------------------------------------------------
 
 VALUE = "sk-test-4417-1234-5678"  # gitleaks:allow - a fake fixture value
-SHOT = ("screenshot", "shot.png")
 
 
 def _snapshot(text: str, returncode: int = 0) -> browser_cli.CommandResult:

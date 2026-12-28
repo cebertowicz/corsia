@@ -40,9 +40,9 @@ def oversized_upload(isolated_db, monkeypatch, tmp_path):
     """Register one thread upload larger than the tiny provider limits."""
     from infra import config
     from registry import models
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(_THREAD_ID, user_id=_OWNER_ID, spawned_by=None)
+    _insert_thread(_THREAD_ID, user_id=_OWNER_ID, spawned_by=None)
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
     for provider in ("anthropic", "openai"):
         monkeypatch.setitem(config.PROVIDER_IMAGE_LIMITS, provider, _TINY_LIMITS)
@@ -264,9 +264,9 @@ def _container_upload(isolated_db, monkeypatch, tmp_path, *, file_id, filename, 
     """Register one thread upload in an arbitrary image container."""
     from infra import config
     from registry import models
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(_THREAD_ID, user_id=_OWNER_ID, spawned_by=None)
+    _insert_thread(_THREAD_ID, user_id=_OWNER_ID, spawned_by=None)
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
     path = tmp_path / ".threads" / _THREAD_ID / "uploads" / file_id / filename
     path.parent.mkdir(parents=True)

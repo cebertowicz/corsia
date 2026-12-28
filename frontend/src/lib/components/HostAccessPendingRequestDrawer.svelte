@@ -3,6 +3,7 @@
 	import HostAccessScriptRequestDrawer from './HostAccessScriptRequestDrawer.svelte';
 	import HostAccessFillRequestDrawer from './HostAccessFillRequestDrawer.svelte';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
+	import HostAccessOwnerLine from './HostAccessOwnerLine.svelte';
 	import { text, duration, policyLabel, approvalReady, casReady, owner } from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
@@ -13,7 +14,7 @@
 		notice = null,
 		onApprove,
 		onReject,
-		onClose,
+		inPane = false,
 	}: {
 		lease: HostAccessItem;
 		/** Whether this lease's own decision is in flight, vs. another lease's. */
@@ -26,8 +27,8 @@
 		/** A fill approval passes the duration the person picked; nothing else does. */
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		/** Done, on the sheet's own head row. */
-		onClose?: () => void;
+		/** Passed to the fill sheet: whether it opens as the body of Activity's pane rather than in a drawer. Only the pane sets it, and the fill sheet then draws its own head; in a drawer, AdaptiveDrawer's head carries the kind and Done. */
+		inPane?: boolean;
 	} = $props();
 
 	const ready = $derived(approvalReady(lease));
@@ -80,11 +81,11 @@
 {#if lease.kind === 'script'}
 	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} />
 {:else if lease.kind === 'fill'}
-	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
+	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {inPane} />
 {:else}
 <div class="pending-drawer">
 	<div class="decision-body">
-		<div class="lease-heading"><div class="lease-owner">{owner(lease)}</div></div>
+		<HostAccessOwnerLine name={owner(lease)} />
 		{#if !external}
 			{@render explainer()}
 		{/if}
@@ -252,8 +253,6 @@
 		font-weight: var(--fw-semibold);
 	}
 	.decision-body .explainer { margin: 0; }
-	/* The agent heads the body, as the script drawer's name does; the sheet's own head carries the title. */
-	.lease-owner { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 	ol, .saved-items ul {
 		margin: 7px 0 0;
 		padding-left: 22px;

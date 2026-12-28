@@ -625,7 +625,7 @@ async def test_operator_http_routes_emit_etag_revalidate_and_hide_target_existen
     app.include_router(api_plans.router)
     app.dependency_overrides[api_plans.require_user] = lambda: {"id": "user-1"}
     with TestClient(app) as client:
-        # Canonical Activity path: the same authenticated user owns a live session
+        # Canonical Activity path: the same authenticated user owns a live thread
         # in current Project One, so this must be a readable rollup, not a 404.
         project = client.get("/api/plans/operator/scopes/projects/project-1")
         assert project.status_code == 200

@@ -96,9 +96,8 @@ def _render_cell(v: object) -> str:
 def _emit_json(payload: object) -> None:
     """Write payload as JSON to stdout.
 
-    ``datetime`` is encoded via the default str() form (ISO-ish);
-    helpers that return datetimes (e.g., ``time_series``) tag their
-    rows so consumers can re-parse.
+    ``datetime`` (a timestamp column from a query, say) is encoded via
+    the default str() form (ISO-ish).
     """
     print(json.dumps(payload, default=str, indent=2))
 

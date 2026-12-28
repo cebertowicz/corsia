@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 
-def _insert_session(db, thread_id: str) -> None:
+def _insert_thread(db, thread_id: str) -> None:
     db.execute(
         "INSERT INTO threads "
         "(id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
@@ -82,31 +82,6 @@ def test_ensure_scope_conductor_designates_project_thread(isolated_db):
         db.close()
 
 
-def test_backfill_coordination_scopes_heals_missing_workspace_and_project(isolated_db):
-    from infra import accounts
-    from infra.conductor import WORKSPACE_SCOPE, backfill_coordination_scopes, get_project_conductor
-    from infra.corsia_agent import get_corsia_agent
-    from infra.database import get_db
-
-    accounts.create_user("newcomer", "long-enough-password")
-    db = get_db()
-    try:
-        db.execute("DELETE FROM settings WHERE key='corsia_agent_thread_id'")
-        db.execute("DELETE FROM threads")
-        _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
-        db.commit()
-
-        healed = backfill_coordination_scopes(db=db)
-
-        assert [scope for scope, _thread_id in healed] == [WORKSPACE_SCOPE, "project-a"]
-        assert get_corsia_agent(db=db) is not None
-        assert get_project_conductor("project-a", db=db) is not None
-        assert db.execute("SELECT COUNT(*) FROM threads WHERE title='CORSIA'").fetchone()[0] == 1
-        assert db.execute("SELECT COUNT(*) FROM threads WHERE title='Project A Conductor'").fetchone()[0] == 1
-    finally:
-        db.close()
-
-
 def test_project_conductor_apis_reject_workspace_scope(isolated_db):
     from infra.conductor import (
         WORKSPACE_SCOPE,
@@ -130,7 +105,8 @@ def test_project_conductor_apis_reject_workspace_scope(isolated_db):
         pytest.param("{", id="malformed-json"),
         pytest.param(json.dumps("candidate"), id="non-object-json"),
         pytest.param(sqlite3.Binary(b"\xff"), id="invalid-utf8"),
-        pytest.param(json.dumps({"session_id": "   "}), id="blank-session-id"),
+        pytest.param(json.dumps({"thread_id": "   "}), id="blank-thread-id"),
+        pytest.param(json.dumps({"session_id": "candidate"}), id="unconverted-key"),
     ],
 )
 def test_workspace_readers_reject_corrupt_designation(
@@ -170,14 +146,14 @@ def test_set_conductor_change_invalidates_old_and_new_epochs_only(
     db = get_db()
     try:
         for thread_id in ("old", "new", "other"):
-            _insert_session(db, thread_id)
+            _insert_thread(db, thread_id)
         _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
         if scope == "workspace":
             db.execute(
                 "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
                 (
                     "corsia_agent_thread_id",
-                    json.dumps({"session_id": "old"}),
+                    json.dumps({"thread_id": "old"}),
                     "t",
                 ),
             )
@@ -224,15 +200,15 @@ def test_set_conductor_rolls_back_designation_when_epoch_invalidation_fails(
 
     db = get_db()
     try:
-        _insert_session(db, "old")
-        _insert_session(db, "new")
+        _insert_thread(db, "old")
+        _insert_thread(db, "new")
         _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
         if scope == "workspace":
             db.execute(
                 "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
                 (
                     "corsia_agent_thread_id",
-                    json.dumps({"session_id": "old"}),
+                    json.dumps({"thread_id": "old"}),
                     "t",
                 ),
             )

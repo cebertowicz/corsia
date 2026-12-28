@@ -19,6 +19,7 @@
 	// On a server that is not macOS, any Mac running oMLX is "a Mac", never "another" one.
 	$effect(() => watchLocalStatus());
 	const otherMac = $derived($neverLocalHost ? 'a Mac' : 'another Mac');
+	const heading = $derived(mode === 'menu' ? 'Add provider' : mode === 'remote' ? `oMLX on ${otherMac}` : 'Other provider by address');
 
 	const cloudUnconfigured = $derived(($providers).filter(p => p.type === 'cloud' && !p.has_key));
 
@@ -93,7 +94,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<Modal size="sm" closeOnEscape={mode === 'menu'} onClose={onClose}>
+<Modal size="sm" ariaLabel={heading} closeOnEscape={mode === 'menu'} onClose={onClose}>
 	{#snippet head()}
 		<header class="head">
 			<div class="title">
@@ -102,7 +103,7 @@
 						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
 					</IconButton>
 				{/if}
-				<span>{mode === 'menu' ? 'Add provider' : mode === 'remote' ? `oMLX on ${otherMac}` : 'Other provider by address'}</span>
+				<span>{heading}</span>
 			</div>
 			<IconButton ariaLabel="Close" onclick={onClose}>
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6 18 18M18 6 6 18"/></svg>

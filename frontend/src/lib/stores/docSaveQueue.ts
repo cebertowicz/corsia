@@ -4,11 +4,13 @@ import { closeLiveDocument, liveDocumentBindings } from './liveDocuments';
 import type { LiveDocumentSession } from './liveDocumentSession';
 import { flushPositions } from '$lib/stores/docComments';
 import { toasts } from '$lib/stores/toast';
-import { saveErrorCode, saveErrorIsGeneric, saveErrorMessage } from './docSaveError';
+import { saveErrorCode, saveErrorMessage } from './docSaveError';
+import { bringGoneIntoView, goneWasRead, saveFailure } from './docSaveGone';
 import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
 import { docSaveBars } from './docSaveBars';
+import { versionRecorded } from './recordedVersions';
 import { createDocSaveActivityProjection } from './docSaveActivity';
-export { idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
+export { docSaveActivities, draftSaved, idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
 import {
 	docSaveDrafts as drafts, draftKey, getDraft, patchDraft, type TargetIdentity,
 } from './docSaveDrafts';
@@ -31,7 +33,6 @@ const confirmationsOwed = new Map<string, true>();
 const refusedBases = new Map<string, string>();
 const baseDigests = createBaseDigests();
 const activity = createDocSaveActivityProjection({ inflight, needsResave, reconnectWaits, confirmationsOwed });
-export const docSaveActivities = activity.store;
 const publishActivity = activity.publish;
 
 /** The cue calls this only after it displays a confirmation owed by a reconnect. */
@@ -52,6 +53,8 @@ export function setDraftText(target: TargetIdentity, text: string): void {
 		status: matchesSaved ? 'idle' : refused ? 'error' : 'dirty',
 		error: matchesSaved ? '' : cur.error,
 		stale: matchesSaved ? false : cur.stale,
+		// A failure is about the text that failed to save, so new text drops it, unless its error stays up.
+		failure: refused ? cur.failure : undefined,
 	});
 	// A live document re-saves only for its own unacknowledged transactions, read when the flush returns.
 	if (inflight.has(key) && !get(liveDocumentBindings)[key]) needsResave.set(key, true);
@@ -92,7 +95,7 @@ function waitForLiveReconnect(key: string, live: LiveDocumentSession): void {
  * edit that lands while a write is in flight is coalesced into exactly one
  * follow-up write once the current one settles.
  */
-async function runSave(key: string): Promise<boolean> {
+async function runSave(key: string, quiet = false): Promise<boolean> {
 	const current = inflight.get(key);
 	if (current) return current;
 	const draft = getDraft(key);
@@ -101,6 +104,7 @@ async function runSave(key: string): Promise<boolean> {
 	// A live tab writes only its own transactions: once every one is acked and written there is nothing to
 	// save, and any remaining difference is remote edits the server already owns, so the draft rebaselines
 	// on them. An unacked transaction still flushes, so the resave loop below keeps going until clean.
+	// An untouched document has none, even while the sync that opened it waits for its ack.
 	if (live && live.durability.saved) {
 		if (draft.status === 'dirty') patchDraft(key, { savedText: draft.editText, status: 'idle' });
 		return true;
@@ -126,6 +130,7 @@ async function runSave(key: string): Promise<boolean> {
 			const saved = !live || live.durability.saved;
 			if (!saved) needsResave.set(key, true);
 			publishActivity(key);
+			if (result && 'version' in result && result.version) versionRecorded(draft.target.path);
 			const cur = getDraft(key);
 			if (cur) {
 				const savedText = live ? (saved ? cur.editText : cur.savedText) : textAtStart;
@@ -148,7 +153,7 @@ async function runSave(key: string): Promise<boolean> {
 			if (!live && draft.target.artifactId) void flushPositions(draft.target.artifactId, textAtStart);
 		} catch (e) {
 			if (live && live.connection !== 'connected' && live.writable) {
-				if (getDraft(key)) patchDraft(key, { status: 'dirty', error: '' });
+				if (getDraft(key)) patchDraft(key, { status: 'dirty', error: '', failure: undefined });
 				waitForLiveReconnect(key, live);
 				return false;
 			}
@@ -158,9 +163,9 @@ async function runSave(key: string): Promise<boolean> {
 			const message = stale ? EDITOR_STALE_STATUS : saveErrorMessage(e);
 			// `stale` is only ever set by the file-changed refusal: a failure for another reason (the network) leaves it as it was,
 			// so a person mid-choice keeps the chooser, and a save or a choice is what ends it.
-			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: { code: saveErrorCode(e), generic: saveErrorIsGeneric(e) }, ...(stale ? { stale: true } : {}) });
+			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: saveFailure(key, e), ...(stale ? { stale: true } : {}) });
 			// The tab's save bar says it when that bar is on screen; a document closed or hidden behind another tab says it here.
-			if (!docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
+			if (!quiet && !docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
 			return false;
 		}
 		return true;
@@ -172,7 +177,7 @@ async function runSave(key: string): Promise<boolean> {
 	const resave = needsResave.get(key);
 	needsResave.delete(key);
 	publishActivity(key);
-	return resave ? runSave(key) : completed;
+	return resave ? runSave(key, quiet) : completed;
 }
 
 /**
@@ -180,14 +185,15 @@ async function runSave(key: string): Promise<boolean> {
  * target — including any edit coalesced in after the flush began — then
  * reports whether it is now safe to close (no unsaved text, no error).
  * Works identically for the active tab and any inactive tab: nothing here
- * depends on which tab is currently mounted in DocViewer.
+ * depends on which tab is currently mounted in DocViewer. `quiet` tries again
+ * a save that already failed and was said to: failing again shows no message.
  */
-export async function flushDraft(target: TargetIdentity): Promise<boolean> {
+export async function flushDraft(target: TargetIdentity, quiet = false): Promise<boolean> {
 	const key = draftKey(target);
 	const timer = timers.get(key);
 	if (timer) { clearTimeout(timer); timers.delete(key); }
 	while (true) {
-		if (!await runSave(key)) return false;
+		if (!await runSave(key, quiet)) return false;
 		const draft = getDraft(key);
 		if (!draft) return true;
 		if (draft.status === 'error') return false;
@@ -256,24 +262,32 @@ export function clearDraft(target: TargetIdentity): void {
 export interface CloseGateCallbacks {
 	onClose: () => void;
 	onBringIntoView: () => void;
+	/** Asked once the save is in, for a close the person didn't press: they may be using the tab again by then. */
+	stillCloses?: () => boolean;
+	/** The person pressed close; left out for a close CORSIA makes on its own, which never drops text. */
+	pressed?: boolean;
 }
 
 /**
  * Flushes a target's pending save and only proceeds with `onClose` if the
  * flush succeeds; on failure, calls `onBringIntoView` instead so the failed
  * edit and its error stay visible and recoverable rather than disappearing
- * with the closed tab. Pure orchestration — no DOM/component dependency —
+ * with the closed tab. One refusal lets the tab go: the file is gone, and the
+ * person who pressed close has read that (`docSaveGone`). Pure orchestration — no DOM/component dependency —
  * so it works the same whether the target's tab is currently active or not.
  */
 export async function closeTabWithSaveGate(
 	target: TargetIdentity,
 	callbacks: CloseGateCallbacks,
 ): Promise<{ closed: boolean }> {
+	const key = draftKey(target);
 	const ok = await flushDraft(target);
-	if (!ok) {
+	if (!ok && !(callbacks.pressed && goneWasRead(key))) {
 		callbacks.onBringIntoView();
+		if (callbacks.pressed) bringGoneIntoView(key);
 		return { closed: false };
 	}
+	if (callbacks.stillCloses?.() === false) return { closed: false };
 	clearDraft(target);
 	// 4.1: the close sync and doc_close go now; closing never waits on their ack.
 	closeLiveDocument(target.instanceId);

@@ -76,12 +76,72 @@ def test_the_model_read_uses_the_node_index_without_statistics(db) -> None:  # n
     from api.measurement_model_cost import MODEL_GROUPS_SQL
 
     plan = " ".join(str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + MODEL_GROUPS_SQL, {"ids": "[]"}))
-    assert "idx_llm_usage_plan_node" in plan
-    assert "idx_llm_usage_session" not in plan
+    assert "idx_llm_usage_node_usage" in plan
+    assert "idx_llm_usage_thread" not in plan
+
+
+def test_the_model_read_never_fetches_a_usage_row(db) -> None:  # noqa: F811
+    """The read takes the index, not the ledger.
+
+    Through the narrow ``idx_llm_usage_plan_node`` every match is fetched from ``llm_usage`` by rowid
+    for its model, manifest, tokens and the plan and thread ids the join tests, and a task's calls sit
+    scattered through that table. Measured on a census-sized copy, that fetch read 1.01 GB from the
+    device for a 13 KB reply — 73% of the whole read; the covering index reads 59 MB and returns the
+    same rows. A plan that names a b-tree without ``COVERING`` is fetching rows again.
+    """
+    from api.measurement_model_cost import MODEL_GROUPS_SQL
+
+    details = [str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + MODEL_GROUPS_SQL, {"ids": "[]"})]
+    usage = [detail for detail in details if detail.startswith(("SEARCH u ", "SCAN u"))]
+    assert usage == ["SEARCH u USING COVERING INDEX idx_llm_usage_node_usage (plan_node_id=?)"], details
+
+
+def test_the_usage_index_covers_every_column_the_model_read_takes(db) -> None:  # noqa: F811
+    """The index carries what the read selects, or SQLite fetches the row and the gain is gone."""
+    from infra.migration_226_to_227_usage_node_covering import INDEX
+
+    columns = {row[2] for row in db.execute(f"PRAGMA index_info({INDEX})")}
+    assert {"plan_node_id", "model", "context_manifest_id", "prompt_tokens", "completion_tokens",
+            "cache_creation_tokens", "plan_id", "thread_id"} <= columns, columns
+    statement = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (INDEX,)).fetchone()[0]
+    assert "WHERE plan_node_id IS NOT NULL" in statement, statement
+
+
+def test_the_model_read_does_not_grow_with_usage_outside_the_tasks_asked_for(db) -> None:  # noqa: F811
+    """Calls recorded against other nodes never enter this read, however many there are.
+
+    The read asks for the tasks' own calls by id, so what the rest of the ledger holds is not its
+    work. Counted here rather than timed: the statements the route runs and the rows they hand back,
+    before and after other nodes' calls are recorded, and the index the read is planned against.
+    """
+    from api.measurement_model_cost import MODEL_GROUPS_SQL
+
+    seed()
+    asked = [row[0] for row in db.execute(
+        "SELECT DISTINCT plan_node_id FROM llm_usage WHERE plan_node_id IS NOT NULL ORDER BY 1 LIMIT 3")]
+    bound = {"ids": json.dumps(asked)}
+    before = len(db.execute(MODEL_GROUPS_SQL, bound).fetchall())
+    plan_before = " ".join(str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + MODEL_GROUPS_SQL, bound))
+
+    for index in range(400):
+        usage(db, f"outside-{index}", f"node-outside-{index}", NOW, model="codex/gpt-6.1-terra")
+    db.commit()
+
+    after = len(db.execute(MODEL_GROUPS_SQL, bound).fetchall())
+    plan_after = " ".join(str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + MODEL_GROUPS_SQL, bound))
+    assert (after, plan_after) == (before, plan_before)
+    assert "COVERING INDEX idx_llm_usage_node_usage" in plan_after, plan_after
 
 
 def test_the_cost_read_probes_the_node_index_once_per_chain_row_without_statistics(db) -> None:  # noqa: F811
-    """Each chain row's calls are one probe of the node index, never a pass over the whole usage table."""
+    """Each chain row's calls are one probe of the node index, never a pass over the whole usage table.
+
+    The planner now probes this read through the index of migration 226 -> 227 as well, by the same
+    leading column. It still fetches the call from the ledger: this read selects the columns the
+    pricing admission tests (source, id, the total and cache-read tokens, the time), which that index
+    does not carry. What holds here is the shape — one probe per chain row, never a pass over the
+    ledger.
+    """
     from api.measurement_model_cost import _cost_sql
     from api.measurement_prepared import CHAIN_DDL, CHAIN_TABLE
 
@@ -91,7 +151,7 @@ def test_the_cost_read_probes_the_node_index_once_per_chain_row_without_statisti
     coverage = {"groups_complete": 0}
     details = [str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + _cost_sql(CHAIN_TABLE), coverage)]
     usage = [detail for detail in details if detail.startswith(("SEARCH u ", "SCAN u"))]
-    assert usage == ["SEARCH u USING INDEX idx_llm_usage_plan_node (plan_node_id=?)"], details
+    assert usage == ["SEARCH u USING INDEX idx_llm_usage_node_usage (plan_node_id=?)"], details
 
 
 # The two usage reads as one grouping over every call, as they were before each call set was grouped on its own.

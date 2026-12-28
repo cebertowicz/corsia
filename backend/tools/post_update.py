@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from functools import partial
@@ -16,7 +15,7 @@ from infra.send_broadcast import broadcast_message_rows
 from infra.time import utc_now_iso
 from tools.artifact_tool_helpers import causal_turn_id
 from tools.base import Tool
-from tools.post_update_text import replacement_args, refuse
+from tools.post_update_text import replacement_args, refuse, result_text
 from tools.catalog_entries import POST_UPDATE_ATTENTION_GUIDANCE, POST_UPDATE_SUMMARY
 
 log = logging.getLogger(__name__)
@@ -170,7 +169,6 @@ def _persist_update(thread_id, text, node_id, idempotency_key, turn_id, replace=
     from contextlib import ExitStack
     from infra.message_update_seen import snapshot
     from infra.message_update_state import apply_replacement, register, unseen_updates, validate_targets
-    from tools.post_update_text import result_text
     from tools.post_update_retry import replay_result
 
     ahead = _read_ahead(thread_id, idempotency_key, turn_id)

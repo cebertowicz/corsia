@@ -66,6 +66,7 @@ Pack: `artifacts`
 | `artifact_resolve` | Look up an artifact by id, path or external id |
 | `artifact_update` | Change an artifact's description, visibility or pin |
 | `draft_withdraw` | Take back an unsent draft you saved, so the person no longer sees it as an ask |
+| `keep_file` | Keep a file or folder from cleanup |
 | `promote_artifact` | Move a working file into shared/ and register it |
 
 ## Document comments
@@ -115,7 +116,7 @@ Pack: `projects`
 
 | Tool | Description |
 |---|---|
-| `conversation_set_project` | Attach this conversation to a project, or detach it |
+| `conversation_set_project` | Move a chat to a project, or out of one (the CORSIA agent only) |
 | `github_agent_account` | Connect and check the agents' own GitHub account |
 | `model_sources` | Read which model sources are ready, each with its fix, and GitHub |
 | `project_create` | Create a new project workspace |

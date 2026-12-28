@@ -7,7 +7,7 @@ import pytest
 
 from infra import database
 from registry import artifact_record as AR
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 IDENTITY = {"integration": "gmail", "type": "email-thread", "external_id": "subscription-1"}
 
@@ -33,8 +33,8 @@ def _writer_available(path):
 
 @pytest.fixture(params=["subscribe", "remove"])
 def subscription_case(request, isolated_db):
-    mk_session("owner")
-    mk_session("parent")
+    mk_thread("owner")
+    mk_thread("parent")
     AR.register_or_resolve(IDENTITY, owner_intent="owner")
     if request.param == "remove":
         AR.subscribe_parent_chain(IDENTITY, "parent")

@@ -8,8 +8,9 @@ from typing import Any
 from core.checkpoint_wait import CheckpointWaitScope
 from core.turn_core import TurnIdentity
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 from llm.resolution import ExecutionTarget
+from subagents.cc_context_reconstruction import install_cc_prepared_transcript
 from subagents.cc_startup_context import (
     build_cc_startup_context,
     record_cc_startup_context,
@@ -30,7 +31,7 @@ def _validate_start_target(row: Any, target: ExecutionTarget) -> None:
     if target.harness != "claude-code" or not target.transport_model:
         raise ValueError("CC start received a non-Claude Code target")
     if row["model"] != target.catalog_id:
-        raise ValueError("CC start target does not match the session's selected model")
+        raise ValueError("CC start target does not match the thread's selected model")
 
 
 def _resolve_binary(binary: str | None, db: Any) -> str:
@@ -55,6 +56,7 @@ async def _start_with_db(
     *,
     target: ExecutionTarget,
     effort: str | None,
+    turn_id: str | None,
     claude_dir: str | None,
     binary: str | None,
     broadcast: Any,
@@ -87,7 +89,17 @@ async def _start_with_db(
         is_subagent=role,
         prepared_context=prepared_context,
         db=db,
+        manifest_turn_id=(
+            continuing_identity.turn_id if continuing_identity is not None
+            else turn_id
+        ),
     )
+    if context.reconstructed_transcript is not None:
+        # The transcript and its history.jsonl entry are file work: off the loop,
+        # and on disk before the seed record names them.
+        await run_off_db(
+            install_cc_prepared_transcript, prepared_context.rendered.payload.transcript,
+        )
     # The seed facts are durable writes: they run on the DB pool, not the loop.
     seed_file, artifacts = await run_in_db(
         record_cc_startup_context, thread_id, context, db=None,
@@ -116,6 +128,7 @@ async def start_cc_for_row(
     *,
     target: ExecutionTarget,
     effort: str | None = None,
+    turn_id: str | None = None,
     claude_dir: str | None = None,
     binary: str | None = None,
     broadcast: Any = None,
@@ -144,6 +157,7 @@ async def start_cc_for_row(
         thread_id,
         target=target,
         effort=effort,
+        turn_id=turn_id,
         claude_dir=claude_dir,
         binary=binary,
         broadcast=broadcast,

@@ -12,8 +12,8 @@ from typing import Any, Mapping, Sequence
 
 from api.measurement_agent_kpis import settles_at
 from events.movement_report import Move, PrecedingChange
+from infra.measure_kpi_fields import ALERTING, BETTER
 
-ALERTS = ("wake", "digest")
 # How far before the evaluated period a change still counts as having come before the move.
 LOOKBACK = timedelta(days=7)
 
@@ -109,7 +109,7 @@ def kpi_moves(
     for item in result["kpis"]:
         spec = item["spec"]
         review = spec.get("review")
-        if spec.get("alert") not in ALERTS or not _number(review) or spec.get("better") not in ("higher", "lower"):
+        if spec.get("alert") not in ALERTING or not _number(review) or spec.get("better") not in BETTER:
             continue
         settled = latest_settled(item["periods"], bounds, spec, now, since)
         if settled is None:

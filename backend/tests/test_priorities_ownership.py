@@ -15,6 +15,81 @@ def test_priority_creation_and_other_context_owner(ownership_scope):
         assert artifact_owner(artifact['id'], db=scope['db']) == expected
 
 
+def _register_while_unresolved(scope, path):
+    """Register ``path`` from a workspace thread while its project's folder doesn't resolve, then again once it does."""
+    import pytest
+    from registry import service
+    from tests.registry_helpers import make_thread
+
+    db = scope['db']
+    thread_id = make_thread(db, project_id=None, title='Workspace', prefix='workspace')
+    stored = db.execute("SELECT path FROM projects WHERE id='project-alpha'").fetchone()['path']
+    db.execute("UPDATE projects SET path=? WHERE id='project-alpha'", (stored.replace('/projects/', '/elsewhere/'),))
+    db.commit()
+    before = db.execute('SELECT COUNT(*) FROM artifact_identities').fetchone()[0]
+    with pytest.raises(ValueError, match="can't be registered yet.*must name a direct child of projects/"):
+        service.register_write_strict(thread_id, str(path), db=db)
+    assert db.execute('SELECT COUNT(*) FROM artifact_identities').fetchone()[0] == before
+    # A file outside projects/ belongs to no project, so it registers all the same.
+    outside = scope['workspace'] / 'shared' / 'team.md'
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text('content\n')
+    assert service.register_write_strict(thread_id, str(outside), db=db)['path'] == str(outside.resolve())
+    db.execute("UPDATE projects SET path=? WHERE id='project-alpha'", (stored,))
+    db.commit()
+    return service.register_write_strict(thread_id, str(path), db=db)['id']
+
+
+def test_priorities_are_the_persons_after_their_projects_folder_did_not_resolve(ownership_scope):
+    from registry.shared_principals import artifact_owner
+
+    path = ownership_scope['root'] / 'context' / 'PRIORITIES.md'
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('content\n')
+    artifact_id = _register_while_unresolved(ownership_scope, path)
+    assert artifact_owner(artifact_id, db=ownership_scope['db']) == 'ui'
+
+
+def test_a_moved_document_keeps_its_record_after_its_projects_folder_did_not_resolve(ownership_scope):
+    from registry.shared_principals import artifact_owner
+    from tests.test_shared_document_ownership import _write
+
+    scope = ownership_scope
+    first = _write(scope, 'old.md', 'same bytes\n')['artifact']['id']
+    moved = scope['category'] / 'new.md'
+    (scope['category'] / 'old.md').rename(moved)
+    assert _register_while_unresolved(scope, moved) == first
+    assert artifact_owner(first, db=scope['db']) == scope['owner']
+
+
+def test_a_document_keeps_its_record_while_its_projects_folder_is_a_link_into_the_workspace(ownership_scope):
+    import pytest
+    from registry import service
+    from registry.shared_principals import artifact_owner
+    from tests.test_shared_document_ownership import _write
+
+    scope, db = ownership_scope, ownership_scope['db']
+    first = _write(scope, 'plan.md', 'content\n')['artifact']['id']
+    root, away = scope['root'], scope['workspace'] / 'archive' / 'alpha'
+    document = scope['category'] / 'plan.md'
+    away.parent.mkdir()
+    root.rename(away)
+    root.symlink_to(away, target_is_directory=True)
+    before = db.execute('SELECT COUNT(*) FROM artifact_identities').fetchone()[0]
+    for path in (document, document.resolve()):
+        with pytest.raises(ValueError, match="can't be registered yet.*cannot be a symlink"):
+            service.register_write_strict(scope['owner'], str(path), db=db)
+    assert db.execute('SELECT COUNT(*) FROM artifact_identities').fetchone()[0] == before
+    # Beside the linked folder is still outside every project.
+    beside = scope['workspace'] / 'archive' / 'notes.md'
+    beside.write_text('content\n')
+    assert service.register_write_strict(scope['owner'], str(beside), db=db)['path'] == str(beside.resolve())
+    root.unlink()
+    away.rename(root)
+    assert service.register_write_strict(scope['owner'], str(document), db=db)['id'] == first
+    assert artifact_owner(first, db=db) == scope['owner']
+
+
 def test_observed_project_write_and_agent_edits(ownership_scope):
     import pytest
     from registry.observed_write import register_observed_write

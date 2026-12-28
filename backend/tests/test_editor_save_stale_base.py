@@ -11,7 +11,6 @@ import pytest
 from auth_fixtures import OWNER_TOKEN
 from doceditor.document_save_errors import EDITOR_STALE_CODE, EDITOR_STALE_MESSAGE
 
-pytestmark = pytest.mark.integration
 _AUTH = "?" + urlencode({"token": OWNER_TOKEN})
 BASE = "# Plan\n\nÜber café 漢字 🙂\n"
 

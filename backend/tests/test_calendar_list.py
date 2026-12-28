@@ -16,6 +16,7 @@ from tests.test_google_email import mail  # noqa: F401 (fixture)
 from tests.test_google_sign_in import client_file, conductor, google  # noqa: F401 (mail dependencies)
 from connections.calendar_document import attendee_emails, compose_document
 from tools import action_gate, calendar_list, gmail_backend
+from connections import calendar_document
 from tools.action_gate import Approved, Refusal
 from tools.calendar_list import CalendarDraftInviteTool, CalendarListTool, CalendarSendInviteTool
 
@@ -30,7 +31,7 @@ async def test_list_requires_offset_and_refuses_ranges_over_31_days(monkeypatch)
     tool = CalendarListTool()
     assert await tool.execute(
         time_min="2026-10-15T09:00:00", time_max="2026-10-16T09:00:00-07:00",
-    ) == f"Error: {calendar_list.OFFSET_REQUIRED}"
+    ) == f"Error: {calendar_document.OFFSET_REQUIRED}"
     assert await tool.execute(
         time_min="2026-10-01T00:00:00-07:00", time_max="2026-11-01T00:00:01-07:00",
     ) == f"Error: {calendar_list.RANGE_TOO_LARGE}"

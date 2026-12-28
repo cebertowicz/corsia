@@ -7,6 +7,7 @@ import stat
 
 from connections.mail.email_document import parse_document
 from infra import config
+from infra.action_drafts_schema import WAITING_DRAFT_SQL
 from infra.activity_queue_base import clip_title
 from infra.workspace_paths import WorkspaceReference, workspace_selection_for_root
 from tools.action_gate import _read_bytes
@@ -61,15 +62,11 @@ def draft_rows(db, user_id: str, *, subjects: bool = True, project_id: str | Non
     including an unsaved live edit, are the source for the displayed subject.
     """
     rows = db.execute(
-        """SELECT d.id, d.path, d.state, d.created_at, t.id AS thread_id, t.title AS thread_title,
+        f"""SELECT d.id, d.path, d.state, d.created_at, t.id AS thread_id, t.title AS thread_title,
                   t.project_id, t.spawned_by, p.name AS project_name
              FROM action_drafts d JOIN threads t ON t.id=d.thread_id
              LEFT JOIN projects p ON p.id=t.project_id
-            WHERE d.kind='email' AND d.state IN ('open', 'sending') AND t.user_id=?
-              AND (d.state='open' OR NOT EXISTS (
-                  SELECT 1 FROM activity_draft_acknowledgements ack
-                   WHERE ack.user_id=t.user_id AND ack.draft_id=d.id
-              ))
+            WHERE d.kind='email' AND t.user_id=? AND {WAITING_DRAFT_SQL}
               AND d.id = (
                   SELECT newest.id FROM action_drafts newest
                    WHERE newest.kind=d.kind AND newest.path=d.path

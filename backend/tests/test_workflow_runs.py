@@ -13,7 +13,7 @@ from infra.db_fts import _init_messages_fts
 from infra.input_admission import accept_thread_input
 from plans import service
 from plans.workflow_fields import STEPS_CREATED
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import execute_as, open_turn, registry_of
 from tests.skill_sidecar_helpers import POINTER
 from tools.workflow_run_parent import (
@@ -59,7 +59,7 @@ class Run:
             cwd=workspace, check=True,
         )
         monkeypatch.setattr(workflow_task_fields.config, "WORKSPACE", workspace)
-        self.thread_id = mk_session(f"workflow-run-{next(_IDS)}")
+        self.thread_id = mk_thread(f"workflow-run-{next(_IDS)}")
         db = get_db()
         try:
             self.plan_id = service.ensure_plan("thread", self.thread_id, db=db).id
@@ -369,7 +369,7 @@ async def test_a_coordinator_adds_plain_work_to_a_lane_plan_and_the_lane_starts_
 
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
     lane_work = await run.work()
-    conductor = mk_session("conductor-for-runs")
+    conductor = mk_thread("conductor-for-runs")
     db = get_db()
     try:
         assert set_corsia_agent(conductor, db=db)

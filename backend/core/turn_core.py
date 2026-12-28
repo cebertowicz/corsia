@@ -10,8 +10,9 @@ from typing import Callable
 from infra.database import get_db, is_lock_refusal, write_transaction
 from infra.db_async import run_in_db
 from infra.lock_retry import LockRefused, retry_until_committed
+from infra.shutdown_claims import left_for_next_startup
 from infra.thread_driver import TerminalResult, TerminalSettlement, finish_turn
-from infra.thread_inputs import TurnIdentity
+from infra.thread_input_types import TurnIdentity
 from infra.time import utc_now_iso
 
 from core.thread_identity import visible_root_or_none
@@ -66,7 +67,7 @@ def persist_turn_start(
                 f"Turn {turn_id} has no atomically admitted input batch"
             )
         if str(row["id"]) != turn_id:
-            raise TurnAlreadyActiveError(f"turn already active on session {thread_id}")
+            raise TurnAlreadyActiveError(f"turn already active on thread {thread_id}")
         if str(row["model"]) != model:
             raise TurnNotPreadmittedError(
                 f"Turn {turn_id} was admitted for {row['model']}, not {model}"
@@ -141,7 +142,7 @@ async def persist_turn_start_bound(
     if unbind is not None:
         unbind(identity)
     result = await drive_turn_settlement(settlement)
-    if result is not TerminalResult.APPLIED:
+    if not result.releases_owner:
         error = TurnTerminalOwnershipError(
             f"cancelled start {turn_id} lost terminal ownership: {result.value}"
         )
@@ -210,6 +211,8 @@ def _commit_terminal(
     try:
         if quarantine is not None:
             quarantine_unsettled_writes(turn_id, error=quarantine)
+        if (left := left_for_next_startup(turn_id, outcome, error)) is not None:
+            return left
         return persist_turn_settlement(turn_id, outcome, error, ended_at=ended_at,
                                        admission_failure_hook=admission_failure_hook)
     except Exception as refused:
@@ -257,9 +260,7 @@ async def settle_turn_terminal(
 ) -> TerminalResult:
     """Commit one terminal and synchronously drive all work it exposes."""
     settlement = await commit_turn_terminal(
-        turn_id, outcome, error, ended_at=ended_at, quarantine=quarantine,
-        admission_failure_hook=admission_failure_hook,
-    )
+        turn_id, outcome, error, ended_at=ended_at, quarantine=quarantine, admission_failure_hook=admission_failure_hook)
     return await drive_turn_settlement(settlement)
 
 
@@ -273,7 +274,7 @@ async def settle_owned_turn_terminal(
 ) -> None:
     """Settle one preadmitted turn and release its runtime before its successor."""
     settlement = await commit_turn_terminal(turn_id, outcome, error, admission_failure_hook=admission_failure_hook)
-    if settlement.result is not TerminalResult.APPLIED:
+    if not settlement.result.releases_owner:
         raise TurnTerminalOwnershipError(
             f"terminal owner rejected admitted turn {turn_id}: {settlement.result.value}"
         )

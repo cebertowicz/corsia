@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import secrets
 import ssl
 import stat
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from typing import Awaitable, Callable
 
 import pytest
 
@@ -25,6 +27,15 @@ from host_access import browser_cdp
 
 USERNAME = "person@example.test"
 SENTINEL = "éééééééé"  # Files: the whole run (one é's 2 bytes occur by chance in binary). Text: one é, one keystroke.
+# What the fixture site sends as its one-time code, and the two pages its code half serves: what the journey's
+# signed-in marker reads, and the code page it lands on instead (no password field on it).
+CODE = "493817"
+SESSION_EXPIRED = "<!doctype html><title>Session expired</title><p>Session expired</p>"
+SIGNED_IN = "<!doctype html><title>Signed in</title><p>Signed in</p>"
+CODE_PAGE = ('<!doctype html><title>Enter code</title><form method="post" action="/code">'
+             '<label>Code <input id="code" name="code" type="text" inputmode="numeric" '
+             'autocomplete="one-time-code"></label><br>'
+             '<button id="verify" type="submit">Verify</button></form>')
 
 
 def record_step(message: str) -> None:
@@ -51,8 +62,13 @@ async def bounded(step: str, operation, seconds: float = 20):
 
 
 @contextmanager
-def https_site(tmp_path: Path, password: str):
-    """An HTTPS page at 127.0.0.1 with its form on the distinct localhost site."""
+def https_site(tmp_path: Path, password: str, code: str | None = None, markers: list[str] | None = None):
+    """An HTTPS page at 127.0.0.1 with its form on the distinct localhost site.
+
+    With `code`, a correct password sets a challenge cookie and lands on the code page. A matching code and
+    cookie sign in, a missing cookie expires the session, and a wrong code with the cookie shows the page again.
+    Without code mode, every page is as before.
+    """
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -61,6 +77,7 @@ def https_site(tmp_path: Path, password: str):
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     attempts: list[bool] = []
+    challenge = secrets.token_hex(16)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
@@ -74,6 +91,8 @@ def https_site(tmp_path: Path, password: str):
                         '<label>Username <input id="user" name="user" type="email" autocomplete="username"></label><br>'
                         '<label>Password <input id="pw" name="pw" type="password" autocomplete="current-password"></label><br>'
                         '<button id="go" type="submit">Sign in</button></form>')
+            elif self.path == "/code" and code is not None:
+                body = CODE_PAGE
             else:
                 self.send_error(404)
                 return
@@ -81,15 +100,32 @@ def https_site(tmp_path: Path, password: str):
 
         def do_POST(self):  # noqa: N802
             fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
+            if code is not None and self.path == "/code":
+                from http.cookies import SimpleCookie
+                cookies = SimpleCookie()
+                cookies.load(self.headers.get("Cookie", ""))
+                if "challenge" not in cookies or cookies["challenge"].value != challenge:
+                    self._send(SESSION_EXPIRED)
+                else:
+                    self._send(SIGNED_IN if fields.get("code") == [code] else CODE_PAGE)
+                return
             password_ok = fields.get("pw") == [password]
             attempts.append(password_ok)
             valid = self.path == "/login" and fields.get("user") == [USERNAME] and password_ok
-            self._send("<!doctype html><title>Signed in</title><p>Signed in</p>" if valid else
+            if valid and code is not None:
+                self._send(CODE_PAGE, challenge_cookie=True)  # Ask for the code before signing in.
+                return
+            self._send(SIGNED_IN if valid else
                        "<!doctype html><title>Failed</title><p>Sign-in failed</p>")
 
-        def _send(self, body: str) -> None:
+        def _send(self, body: str, challenge_cookie: bool = False) -> None:
+            if markers is not None:
+                markers.append({SIGNED_IN: "Signed in", SESSION_EXPIRED: "Session expired",
+                                CODE_PAGE: "Enter code"}.get(body, "none"))
             payload = body.encode()
             self.send_response(200)
+            if challenge_cookie:
+                self.send_header("Set-Cookie", f"challenge={challenge}; Path=/; Secure; SameSite=None")
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -209,6 +245,30 @@ def test_https_fixture_distinguishes_sites_and_accepts_only_the_test_login(tmp_p
         with urllib.request.urlopen(request, context=context, timeout=5) as response:  # nosec B310
             assert b"Sign-in failed" in response.read()
         assert attempts == [True, False]
+
+
+def test_https_fixture_code_page_asks_for_the_code_that_site_sent(tmp_path):
+    """With a code, a correct password lands on the code page; its right code signs in and a wrong one does not."""
+    password = secrets.token_hex(16)
+    with https_site(tmp_path, password, code=CODE) as (top, frame, cert, attempts):
+        context = ssl.create_default_context(cafile=str(cert))
+        body = urllib.parse.urlencode({"user": USERNAME, "pw": password}).encode()
+        request = urllib.request.Request(f"{frame}/login", data=body)
+        with urllib.request.urlopen(request, context=context, timeout=5) as response:  # nosec B310 - loopback fixture
+            page = response.read()
+            cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+        assert b'type="password"' not in page and b'autocomplete="one-time-code"' in page
+        wrong = urllib.request.Request(f"{frame}/code", data=urllib.parse.urlencode({"code": "000000"}).encode(),
+                                       headers={"Cookie": cookie})
+        with urllib.request.urlopen(wrong, context=context, timeout=5) as response:  # nosec B310
+            assert b'autocomplete="one-time-code"' in response.read()
+        right = urllib.request.Request(f"{frame}/code", data=urllib.parse.urlencode({"code": CODE}).encode())
+        with urllib.request.urlopen(right, context=context, timeout=5) as response:  # nosec B310
+            assert b"Session expired" in response.read()
+        right.add_header("Cookie", cookie)
+        with urllib.request.urlopen(right, context=context, timeout=5) as response:  # nosec B310
+            assert b"Signed in" in response.read()
+        assert attempts == [True]
 
 
 @pytest.mark.asyncio
@@ -350,7 +410,59 @@ async def frame_signed_in(endpoint: str, origin: str) -> bool | None:
         return None
 
 
-async def person_saves(owner, thread, top, origin, password, client, headers, evidence, attempts):
+async def frame_asks_for_code(endpoint: str, origin: str) -> bool | None:
+    """Whether the frame shows the site's one-time-code page, read the way frame_signed_in reads Signed in."""
+    from tests.test_browser_login_frames_real import _frame_eval
+
+    try:
+        return True if await _frame_eval(endpoint, origin, "!!document.getElementById('code')") else None
+    except (AssertionError, OSError, KeyError):
+        return None
+
+
+def snapshot_ref(snapshot: str, role: str, label: str) -> str:
+    """The @ref of one element in an agent snapshot, named by its role and accessible name.
+
+    Page content never reaches the failure text: a saved login's password can show in a snapshot's field values,
+    so a snapshot that doesn't name the element exactly once fails with counts alone.
+    """
+    found = [ref for line in snapshot.splitlines() if role in line and label in line
+             for ref in re.findall(r"\[ref=(e\d+)\]", line)]
+    if len(found) != 1:
+        pytest.fail(f"The snapshot showed {len(found)} {role} named '{label}', so its ref is not clear",
+                    pytrace=False)
+    return f"@{found[0]}"
+
+
+def no_refusal(label: str, output: str) -> str:
+    """One agent browser call's output, checked to be neither an error nor a page refusal."""
+    from host_access import browser_control
+
+    assert not output.startswith("Error"), f"The {label} call came back as an error"
+    for name, refusal in (("a password page", browser_control.PASSWORD_PAGE_NO_STEP),
+                          ("a password read", browser_control.PASSWORD_READ_REFUSED),
+                          ("a saved fill", browser_control.SAVED_FILL_REFUSED),
+                          ("a filled field", browser_control.FILLED_FIELD_REFUSED),
+                          ("a person step", browser_control.PERSON_STEP)):
+        assert refusal not in output, f"The {label} call was refused as {name}"
+    return output
+
+
+def code_call_stored(messages: list[dict]) -> bool:
+    """Whether the agent's own stored browser_fill call carries the code it typed."""
+    for row in messages:
+        metadata = row["metadata"]
+        if not isinstance(metadata, str) or CODE not in metadata or "browser_fill" not in metadata:
+            continue
+        for call in json.loads(metadata).get("llm_tool_calls", []):
+            function = call.get("function") or {}
+            if function.get("name") == "browser_fill" and CODE in function.get("arguments", ""):
+                return True
+    return False
+
+
+async def person_saves(owner, thread, top, origin, password, client, headers, evidence, attempts,
+                       sign_in_result: Callable[[str, str], Awaitable[bool | None]] = frame_signed_in):
     from host_access import browser_login_capture, browser_steps
     from tests.test_browser_frame_password_real import _until
     from tests.test_browser_login_capture_e2e import Person, _open_sign_in
@@ -376,7 +488,7 @@ async def person_saves(owner, thread, top, origin, password, client, headers, ev
     await bounded("person sign-in submission", _until(submitted))
     if not attempts[-1]:
         pytest.fail("sign-in rejected: typed password differs", pytrace=False)
-    await bounded("person sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
+    await bounded("person sign-in result", _until(lambda: sign_in_result(endpoint, origin)))
     await bounded("snapshot after sign-in", owner.run(thread, ("snapshot",), session="existing"))
     async def drain_capture():
         while browser_login_capture._tasks:
@@ -400,25 +512,90 @@ async def person_saves(owner, thread, top, origin, password, client, headers, ev
 
 
 async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, evidence):
+    """An agent approved before it opens the sign-in page is pointed to the fill, and the person gets no step.
+
+    The approval comes first: a page opened without one is the person's step already, and stays theirs.
+    """
     from auth_fixtures import OWNER_USER
+    from host_access import browser_control, browser_step_lifecycle
     from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
     from tests.test_browser_frame_password_real import _until
     from tests.test_browser_login_capture_e2e import page_value
     from tests.test_browser_login_frames_real import _ready
     from tools.browser import BrowserOpenTool
-    from tools.browser_actions import BrowserFillTool
+    from tools.browser_actions import BrowserFillTool, BrowserSnapshotTool
     from tools.registry import ToolRegistry
 
     identity = seed_scripted_turn(db_path, thread, OWNER_USER)
     registry = ToolRegistry()
     registry.register(BrowserOpenTool())
     registry.register(BrowserFillTool())
-    outputs = [await bounded("agent opens browser", scripted_call(registry, thread, identity, "browser_open", {"url": top}, 1))]
+    registry.register(BrowserSnapshotTool())
+    login = {"site": origin, "username": USERNAME}
+    outputs = [await bounded("agent requests fill", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 1))]
+    if origin not in outputs[-1] or USERNAME not in outputs[-1]:
+        pytest.fail("The fill request did not identify its site and username", pytrace=False)
+    pending = await bounded("read fill request", client.get("/api/host-access/leases", params={"root_thread_id": thread},
+                               headers={**headers, INTERACTIVE_UI_HEADER: "1"}))
+    assert pending.status_code == 200
+    fills = [row for row in pending.json()["leases"] if row["kind"] == "fill"]
+    assert len(fills) == 1 and fills[0]["state"] == "awaiting_user"
+    request = fills[0]
+    assert request["site"] == origin and request["username"] == USERNAME
+    approved = await bounded("approve fill", client.post(f'/api/host-access/leases/fills/{request["id"]}/approve',
+                                 json={"revision": request["revision"], "application_hash": request["application_hash"],
+                                       "duration_seconds": 600},
+                                 headers={**headers, USER_DECISION_HEADER: request["decision_capability"]}))
+    assert approved.status_code == 200
+    outputs.append(await bounded("agent opens browser", scripted_call(registry, thread, identity, "browser_open", {"url": top}, 2)))
+    endpoint = await bounded("get agent page", owner.page_endpoint(thread))
+    await bounded("agent sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
+    await bounded("capture agent sign-in", evidence.frame(endpoint, "Fresh agent, approved already, opened the cross-site sign-in page"))
+    # Approved, the sign-in page is the agent's to fill: listing tabs or looking at it first names the login and
+    # asks the person for nothing.
+    for number, (label, look) in enumerate((("tab list", {"list_tabs": True}), ("snapshot", {})), 3):
+        outputs.append(await bounded(f"agent {label} before filling",
+                                     scripted_call(registry, thread, identity, "browser_snapshot", look, number)))
+        if browser_control.PASSWORD_SAVED_LOGIN.format(site=origin, username=USERNAME) not in outputs[-1]:
+            # Name the fixed refusal that came back, never the output itself: a snapshot can show a field's value.
+            fixed = ("PASSWORD_PAGE", "PASSWORD_PAGE_NO_STEP", "PASSWORD_PAGE_UNRECORDED", "PAGE_CHECK_REFUSED")
+            came = [name for name in fixed if getattr(browser_control, name) in outputs[-1]] or "no fixed refusal"
+            pytest.fail(f"The {label} on an approved login's page did not name the fill; it gave {came}", pytrace=False)
+        assert not browser_step_lifecycle.has_step(thread)
+    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 5)))
+    await bounded("agent sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
+    assert await bounded("check top frame", page_value(endpoint, "document.querySelector('#top-field').value")) == ""
+    await bounded("capture filled sign-in", evidence.frame(endpoint, "Approved fill submitted the frame and it shows Signed in"))
+    assert not browser_step_lifecycle.has_step(thread)
+    return outputs
+
+
+async def agent_fills_the_code(owner, thread, db_path, top, origin, client, headers, evidence,
+                               *, approval_ends=False, markers=None):
+    """A fresh agent signs in with the saved login, then reads the code that site sent and fills it itself."""
+    from auth_fixtures import OWNER_USER
+    from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
+    from infra.saved_login_results import FILLED
+    from tests.test_browser_frame_password_real import _until
+    from tests.test_browser_login_frames_real import _ready
+    from tools.browser import BrowserOpenTool
+    from tools.browser_actions import BrowserClickTool, BrowserFillTool, BrowserSnapshotTool
+    from tools.registry import ToolRegistry
+
+    identity = seed_scripted_turn(db_path, thread, OWNER_USER)
+    registry = ToolRegistry()
+    registry.register(BrowserOpenTool())
+    registry.register(BrowserFillTool())
+    registry.register(BrowserSnapshotTool())
+    registry.register(BrowserClickTool())
+    outputs = [no_refusal("open", await bounded("agent opens browser",
+               scripted_call(registry, thread, identity, "browser_open", {"url": top}, 1)))]
     endpoint = await bounded("get agent page", owner.page_endpoint(thread))
     await bounded("agent sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
     await bounded("capture agent sign-in", evidence.frame(endpoint, "Fresh agent opened the cross-site sign-in page"))
     login = {"site": origin, "username": USERNAME}
-    outputs.append(await bounded("agent requests fill", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 2)))
+    outputs.append(no_refusal("fill request", await bounded("agent requests fill",
+                   scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 2))))
     if origin not in outputs[-1] or USERNAME not in outputs[-1]:
         pytest.fail("The fill request did not identify its site and username", pytrace=False)
     pending = await bounded("read fill request", client.get("/api/host-access/leases", params={"root_thread_id": thread},
@@ -434,11 +611,106 @@ async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, e
                                        "duration_seconds": 600},
                                  headers={**headers, USER_DECISION_HEADER: request["decision_capability"]}))
     assert approved.status_code == 200
-    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 3)))
-    await bounded("agent sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
-    assert await bounded("check top frame", page_value(endpoint, "document.querySelector('#top-field').value")) == ""
-    await bounded("capture filled sign-in", evidence.frame(endpoint, "Approved fill submitted the frame and it shows Signed in"))
-    return outputs
+    signed_in = await bounded("agent fills login",
+                              scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 3))
+    # The site asks for the code it just sent, so the fill's own line reports a sign-in while the page is not there.
+    assert FILLED.format(site=origin, username=USERNAME) in signed_in, "The saved fill did not report a sign-in"
+    outputs.append(no_refusal("saved fill", signed_in))
+    await bounded("code page shows", _until(lambda: frame_asks_for_code(endpoint, origin)))
+    await bounded("capture code page", evidence.frame(
+        endpoint, "The approved fill signed in, and the site asks for the code it sent"))
+    snapshot = await bounded("agent reads the code page",
+                             scripted_call(registry, thread, identity, "browser_snapshot", {}, 4))
+    outputs.append(no_refusal("snapshot", snapshot))
+    field = snapshot_ref(snapshot, "textbox", "Code")
+    button = snapshot_ref(snapshot, "button", "Verify")
+    if approval_ends:
+        outcome = await after_approval_ends(owner, thread, registry, identity, client, headers, request["id"],
+                                            origin, field, button, evidence, markers)
+        return outputs, outcome
+    outputs.append(no_refusal("code fill", await bounded("agent fills the code",
+                   scripted_call(registry, thread, identity, "browser_fill", {"selector": field, "text": CODE}, 5))))
+    outputs.append(no_refusal("submit", await bounded("agent sends the code",
+                   scripted_call(registry, thread, identity, "browser_click", {"selector": button}, 6))))
+    await bounded("agent sign-in after the code", _until(lambda: frame_signed_in(endpoint, origin)))
+    await bounded("capture signed in after the code", evidence.frame(
+        endpoint, "The code the site sent was filled, and the page shows Signed in"))
+    return outputs, None
+
+
+async def after_approval_ends(owner, thread, registry, identity, client, headers, approval_id,
+                              origin, field, button, evidence, markers):
+    """Observe stale refs after the grant's site clear has completed."""
+    from auth_fixtures import OWNER_USER
+    from host_access import (browser_grant_cleanup, browser_grant_effects, browser_grant_records,
+                             browser_session_commands)
+    from host_access.browser_domain import url_domain
+    from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
+    from tests.test_browser_frame_password_real import _until
+
+    leases = await bounded("read active approval", client.get(
+        "/api/host-access/leases", params={"root_thread_id": thread},
+        headers={**headers, INTERACTIVE_UI_HEADER: "1"}))
+    assert leases.status_code == 200
+    approval = next(row for row in leases.json()["leases"] if row["id"] == approval_id)
+    profile = browser_grant_effects.owner_profile(OWNER_USER)
+    domain = url_domain(origin)
+    # The clear's own outcome (cleared, deferred, clear_failed, superseded, browser_closed), as the product emits it.
+    # A clear that finds no running saved-profile browser reports deferred and keeps the record PENDING for that
+    # profile's next launch, so the clear has ended when it reports an outcome with the fence lowered.
+    clear_outcomes: list[str] = []
+    emit = browser_grant_cleanup.emit_product_event
+
+    def recorded_emit(name, action, properties=None, **kwargs):
+        if name == "browser_signout" and action == "site_clear" and properties:
+            clear_outcomes.append(str(properties.get("outcome")))
+        return emit(name, action, properties=properties, **kwargs)
+
+    async def cleared():
+        if browser_grant_records.fenced(profile) or not clear_outcomes:
+            return None
+        return clear_outcomes[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(browser_grant_cleanup, "emit_product_event", recorded_emit)
+        revoked = await bounded("revoke approval", client.post(
+            f"/api/host-access/leases/fills/{approval_id}/revoke",
+            json={"revision": approval["revision"], "application_hash": approval["application_hash"]},
+            headers={**headers, USER_DECISION_HEADER: approval["decision_capability"]}))
+        assert revoked.status_code == 200
+        try:
+            outcome = await bounded("grant site clear", _until(cleared))
+        except BaseException:
+            pending = await asyncio.to_thread(browser_grant_records.pending, profile)
+            holders = [(runtime.record.thread_id == thread, runtime.record.profile == profile)
+                       for runtime in owner._sessions.values()]
+            record_step(f"site clear state: outcomes={clear_outcomes} fenced={browser_grant_records.fenced(profile)} "
+                        f"pending={domain in pending} holders(agent, saved profile)={holders}")
+            raise
+    record_step(f"site clear outcomes: {clear_outcomes}")
+    assert outcome in ("cleared", "deferred"), f"The site clear ended {clear_outcomes}"
+    # The agent is not told (Ubuntu run 50207621884): the snapshot still shows the code field under the same refs,
+    # and the fill and click answer as usual. The caller asserts the site side: no cookies and no sign-in.
+    steps = []
+    for number, name, args in ((5, "browser_snapshot", {}),
+                               (6, "browser_fill", {"selector": field, "text": CODE}),
+                               (7, "browser_click", {"selector": button})):
+        output = await bounded(f"after revoke {name}", scripted_call(registry, thread, identity, name, args, number))
+        browser_endpoint = await bounded("browser endpoint after step",
+                                         browser_session_commands.browser_endpoint(owner, thread))
+        async with browser_cdp.CdpClient(browser_endpoint) as cdp:
+            targets = (await cdp.call("Target.getTargets"))["targetInfos"]
+            cookies = (await cdp.call("Storage.getCookies"))["cookies"]
+        pages = [{"url": row.get("url", ""), "title": row.get("title", "")}
+                 for row in targets if row.get("type") == "page"]
+        site_cookies = [row for row in cookies if row.get("domain", "").lstrip(".") == "localhost"]
+        page_targets = await bounded("page targets after step", asyncio.to_thread(browser_cdp.page_targets, browser_endpoint))
+        # The active target may have been closed by the clear; capture a surviving page without switching tabs.
+        page = page_targets[0]["webSocketDebuggerUrl"]
+        await bounded("capture after revoke step", evidence.frame(page, f"After {name} following approval end"))
+        steps.append({"tool": name, "output": output, "pages": pages, "site_cookie_count": len(site_cookies),
+                      "marker": markers[-1] if markers else "none"})
+    return steps
 
 
 @pytest.mark.integration
@@ -526,3 +798,129 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
         browser_control.pane_disconnected(person_thread, "pane")
         if not owner_stopped:
             await cleanup_browser(owner, evidence, prior_failure)
+
+
+async def code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, *, approval_ends=False):
+    """The same journey where the site asks for a code after the password: the agent fills the code it was sent."""
+    import logging
+    from uuid import uuid4
+
+    import httpx
+    from fastapi import FastAPI
+    from api import host_access as host_api, saved_logins as login_api
+    from auth_fixtures import OWNER_SESSION_TOKEN, OWNER_USER
+    from host_access import browser_control
+    from host_access.browser_sessions import BrowserSessionOwner
+    from host_access.processes import PROCESS_OWNER
+    from infra import config, key_store_values
+    from infra.database import get_db
+
+    caplog.set_level(logging.DEBUG)
+    inherited_roots = [Path(config.STATE_ROOT), Path(config.WORKSPACE)]
+    root = tmp_path / "state"
+    workspace = tmp_path / "workspace"
+    logs = Path(os.environ["CORSIA_JOURNEY_LOG_DIR"])
+    home = tmp_path / "home"
+    for folder in (root, workspace, home):
+        folder.mkdir()
+    monkeypatch.setattr(config, "STATE_ROOT", root)
+    monkeypatch.setattr(config, "WORKSPACE", workspace)
+    monkeypatch.setenv("CORSIA_STATE_DIR", str(root))
+    monkeypatch.setenv("CORSIA_WORKSPACE", str(workspace))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+    password = secrets.token_hex(16) + "+/"
+    password += SENTINEL + "x"
+    person_thread = f"code-journey-person-{uuid4().hex}"
+    agent_thread = f"code-journey-agent-{uuid4().hex}"
+    db = get_db()
+    db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+               (person_thread, OWNER_USER, "First sign in", "t", "t"))
+    db.commit()
+    db.close()
+    owner = BrowserSessionOwner(namespace="corsia-code-journey", instance_key=uuid4().hex)
+    monkeypatch.setattr(PROCESS_OWNER, "browser_sessions", lambda: owner)
+    monkeypatch.setattr(PROCESS_OWNER, "run_browser", owner.run)
+    app = FastAPI()
+    app.include_router(login_api.router)
+    app.include_router(host_api.router)
+    headers = {"Authorization": f"Bearer {OWNER_SESSION_TOKEN}"}
+    # A folder of its own inside the journey's evidence, so both journeys' frames reach one artifact.
+    evidence = JourneyEvidence(Path(os.environ["CORSIA_JOURNEY_EVIDENCE_DIR"]) /
+                               ("approval-ended" if approval_ends else "code-after-sign-in"))
+    if approval_ends:
+        # The test ASGI app has no lifespan to capture the application event loop.
+        from infra import app_loop
+        monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    browser_control.pane_connected(person_thread, "pane")
+    owner_stopped = False
+    try:
+        markers = []
+        with https_site(tmp_path, password, code=CODE, markers=markers) as (top, origin, cert, attempts):
+            trust_for_browser(home, cert)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                await person_saves(owner, person_thread, top, origin, password, client, headers, evidence,
+                                   attempts, sign_in_result=frame_asks_for_code)
+
+                outputs, outcome = await agent_fills_the_code(owner, agent_thread, isolated_db, top, origin, client,
+                                                              headers, evidence, approval_ends=approval_ends,
+                                                              markers=markers)
+                # The person's sign-in and the agent's saved fill; the code's own POST is not a password one.
+                assert attempts == [True, True]
+                db = get_db()
+                rows = [dict(row) for row in db.execute("SELECT thread_id,site,created_at,result FROM saved_login_fill_audit")]
+                messages = [dict(row) for row in db.execute("SELECT role,content,metadata FROM messages WHERE thread_id=?",
+                                                             (agent_thread,))]
+                db.close()
+                # One fill's history row: the saved login. Filling the code is the agent's own command.
+                assert len(rows) == 1 and rows[0]["thread_id"] == agent_thread and rows[0]["site"] == origin
+                assert rows[0]["created_at"] and rows[0]["result"] == "filled"
+                assert any(row["role"] == "tool" for row in messages)
+                if not approval_ends:
+                    assert code_call_stored(messages), "The code the agent filled is not in its stored browser_fill call"
+                await bounded("browser shutdown", owner.shutdown())
+                owner_stopped = True
+                key = SENTINEL[0]  # Person.type sends one key event per character, so a per-key log holds one é.
+                variants = (password, urllib.parse.quote_plus(password), json.dumps(password)[1:-1],
+                            key, urllib.parse.quote_plus(key), json.dumps(key)[1:-1])
+                visible = json.dumps({"outputs": outputs, "outcome": outcome, "messages": messages, "logs": caplog.text,
+                                      "records": [repr(record.__dict__) for record in caplog.records]}, ensure_ascii=False)
+                if any(value in visible for value in variants):
+                    pytest.fail("Password found in agent output, transcript or captured logs", pytrace=False)
+                if approval_ends:
+                    outcome_path = evidence.folder / "outcome.json"
+                    outcome_path.write_text(json.dumps({"steps": outcome}, indent=2), encoding="utf-8")
+                    recorded = json.loads(outcome_path.read_text(encoding="utf-8"))
+                    assert len(recorded["steps"]) == 3 and all(
+                        set(row) == {"tool", "output", "pages", "site_cookie_count", "marker"}
+                        for row in recorded["steps"])
+                scan_secrets([root, workspace, logs, tmp_path, *inherited_roots],
+                             key_store_values.keys_dir() / key_store_values.VALUES_FILE, password)
+                if approval_ends:
+                    if "Signed in" in markers or any(
+                            page["title"] == "Signed in" for row in outcome for page in row["pages"]):
+                        pytest.fail("The agent reached Signed in after the approval ended", pytrace=False)
+                    # At every stale-ref step the site's cookies, the code page's challenge included, are gone.
+                    if any(row["site_cookie_count"] != 0 for row in outcome):
+                        pytest.fail("The site's cookies survived the approval's end", pytrace=False)
+    finally:
+        prior_failure = sys.exc_info()[0] is not None
+        evidence.write()
+        browser_control.pane_disconnected(person_thread, "pane")
+        if not owner_stopped:
+            await cleanup_browser(owner, evidence, prior_failure)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.environ.get("CORSIA_BROWSER_E2E") != "1", reason="requires isolated native browser runner")
+async def test_saved_login_code_page_journey(isolated_db, tmp_path, monkeypatch, caplog):
+    await code_page_journey(isolated_db, tmp_path, monkeypatch, caplog)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.environ.get("CORSIA_BROWSER_E2E") != "1", reason="requires isolated native browser runner")
+async def test_saved_login_code_after_approval_ends(isolated_db, tmp_path, monkeypatch, caplog):
+    await code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, approval_ends=True)

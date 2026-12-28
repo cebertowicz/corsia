@@ -86,7 +86,7 @@ def test_registry_runs_plain_tools_but_refuses_unbound_or_unreachable_mcp_wrappe
 
 
 def test_mcp_denied_paths_include_shell_and_native_formats():
-    from tools.mcp import _mcp_denied_paths_in
+    from tools.mcp_local_transport import _mcp_denied_paths_in
 
     paths = _mcp_denied_paths_in(
         "cat: /state/shell.db: Operation not permitted\n"

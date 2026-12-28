@@ -55,19 +55,19 @@
 		} catch (cause) {
 			page?.close();
 			if (cause instanceof SignInStartError) patchView({ status: 'failed', failure_class: cause.failureClass });
-			else error = cause instanceof Error ? cause.message : 'Could not start the sign-in. Try again.';
+			else error = cause instanceof Error ? cause.message : 'Couldn’t start the sign-in. Try again.';
 		} finally { busy = null; }
 	}
 
 	async function cancel(): Promise<void> {
 		busy = 'cancel'; error = '';
 		try { await cancelAppSignIn(app.id); link = ''; patchView({ status: 'idle', failure_class: undefined }); }
-		catch (cause) { error = cause instanceof Error ? cause.message : 'Could not cancel. Try again.'; }
+		catch (cause) { error = cause instanceof Error ? cause.message : 'Couldn’t cancel. Try again.'; }
 		finally { busy = null; }
 	}
 
 	async function copyLink(): Promise<void> {
-		try { await navigator.clipboard.writeText(link); copied = true; } catch { error = 'Could not copy the link.'; }
+		try { await navigator.clipboard.writeText(link); copied = true; } catch { error = 'Couldn’t copy the link.'; }
 	}
 
 	async function signOut(): Promise<void> {
@@ -78,7 +78,7 @@
 			providerUrl = result.provider_told ? null : result.provider_url;
 			onChange({ state: result.state, tool_count: 0, sign_in: { status: 'idle', signed_in: false } });
 			onSignedOut();
-		} catch (cause) { error = cause instanceof Error ? cause.message : 'Could not sign out. Try again.'; }
+		} catch (cause) { error = cause instanceof Error ? cause.message : 'Couldn’t sign out. Try again.'; }
 		finally { busy = null; }
 	}
 
@@ -150,7 +150,7 @@
 	.sign-in { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
 	.sign-in p { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.5; }
 	.said span { color: var(--text-tertiary); }
-	.error { color: var(--red); }
+	.error { color: var(--red-text); }
 	.actions { display: flex; gap: var(--space-1); flex-wrap: wrap; margin-left: calc(-1 * var(--button-pad-x-sm)); }
 	/* A filled step keeps its box, not its text, on the title edge. */
 	.actions:has(> :global(.btn.primary:first-child)) { margin-left: 0; }

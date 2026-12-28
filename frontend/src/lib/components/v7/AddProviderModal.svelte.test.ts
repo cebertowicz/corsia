@@ -40,6 +40,18 @@ afterEach(() => {
 	token.set(null);
 });
 
+describe('AddProviderModal accessible name', () => {
+	it('is the heading it shows, on each of its screens', () => {
+		render();
+		const dialog = document.body.querySelector('[role="dialog"]')!;
+		expect(dialog.getAttribute('aria-label')).toBe('Add provider');
+		button('Other provider by address').click();
+		flushSync();
+		expect(dialog.getAttribute('aria-label')).toBe('Other provider by address');
+		expect(dialog.querySelector('.title')?.textContent?.trim()).toBe('Other provider by address');
+	});
+});
+
 describe('AddProviderModal web-address copy', () => {
 	it('uses web-address wording for endpoint validation and keyless setup', () => {
 		render();

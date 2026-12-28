@@ -2,7 +2,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	sidebarThread,
 	saveEvidenceScreenshot,
@@ -17,8 +17,8 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) >= COMBINED_MIN, 'Compact mode needs a canvas below the split minima');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-compact-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-compact-${stamp}`;
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -34,7 +34,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					path: docPath,
 					text: `# Compact ${i === 0 ? 'first' : 'second'}\n\nBody ${i}.`,
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});
@@ -67,7 +67,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 				);
 			},
 			{
-				threadId: sessionId,
+				threadId,
 				tabs: paths.map((p, i) => ({ instanceId: `tab-${i}`, path: p, title: names[i] })),
 			},
 		);
@@ -76,7 +76,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 
 		// AC5 — the artifact owns the canvas and the header takes over.
 		const back = page.getByRole('button', { name: 'Chat' });
@@ -125,8 +125,8 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) >= COMBINED_MIN, 'Compact mode needs a canvas below the split minima');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-backstack-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-backstack-${stamp}`;
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -135,7 +135,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		const fileName = `backstack-${stamp}.md`;
 		const docPath = path.join(workspaceRoot, fileName);
 		const seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: docPath, text: '# Back stack\n\nBody.', project_id: null, thread_id: sessionId, create: true },
+			data: { path: docPath, text: '# Back stack\n\nBody.', project_id: null, thread_id: threadId, create: true },
 		});
 		expect(seed.ok()).toBeTruthy();
 
@@ -164,14 +164,14 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					}),
 				);
 			},
-			{ threadId: sessionId, artifactPath: docPath, artifactTitle: fileName },
+			{ threadId, artifactPath: docPath, artifactTitle: fileName },
 		);
 
 		await loginByUrl(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 		await expect(page.getByText('Back stack')).toBeVisible();
 
 		await openFilesButton(page, 1).click();

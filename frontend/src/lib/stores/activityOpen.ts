@@ -2,9 +2,10 @@ import { untrack } from 'svelte';
 import { writable } from 'svelte/store';
 
 /**
- * Another surface (a plan's decision row) asks Activity to open, with one of the person's to-dos open in it. The app
- * switches to Activity; Activity opens the named item once its list has it, then clears the request. `externalId` is
- * null to open Activity on its top to-do.
+ * Another surface asks Activity to open. A plan's own and its direct children's decisions open as a tab in that lane,
+ * so a plan asks only for what has no tab there: a row that is not a decision, such as a held reply, or a count of
+ * decisions it cannot tie to itself (a deeper descendant's). The app switches to Activity; Activity opens the named
+ * item once its list has it, then clears the request. `externalId` is null to open Activity on its top to-do.
  */
 export const activityOpenRequest = writable<{ externalId: string | null } | null>(null);
 

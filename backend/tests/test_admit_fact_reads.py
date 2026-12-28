@@ -93,14 +93,14 @@ def _audit(monkeypatch):
         return json.dumps(answer, sort_keys=True, default=str)
 
     def fresh(read):
-        token = fact_memo._answers.set(None)
+        held, fact_memo._scope.answers = fact_memo._scope.answers, None
         try:
             return read()
         finally:
-            fact_memo._answers.reset(token)
+            fact_memo._scope.answers = held
 
     def memoized(key, read):
-        scope = fact_memo._answers.get()
+        scope = fact_memo._scope.answers
         if scope is None:
             return real_memoized(key, read)
         # Retain the scope object too: nested decorator scopes can otherwise reuse ids.
@@ -225,3 +225,65 @@ def test_failed_admission_closes_scope_and_rolls_back(vendors, monkeypatch):
         _admit(db)
     assert not fact_memo.in_scope()
     assert _snapshot(db) == before
+
+
+def test_work_a_claim_starts_never_reads_the_claims_memo(vendors, monkeypatch):
+    """A check submitted mid-claim, its database job and a thread it starts all read current rows."""
+    import asyncio
+    import threading
+
+    from connections import fact_memo, harness_usage_check
+    from connections.vendor_accounts import get_account
+    from infra import app_loop
+    from infra.database import get_db
+    from infra.db_async import run_in_db
+
+    db, accounts_by_provider = vendors
+    _freeze(monkeypatch)
+    destination = accounts_by_provider["codex"]
+    _seed(db, "codex", destination, "rollover")
+    # An unread destination: rollover finds nowhere to go and asks for a usage check.
+    db.execute("UPDATE vendor_accounts SET usage_json=NULL WHERE id=?", (destination["id"],))
+    db.commit()
+    seen: dict[str, object] = {}
+    finished = threading.Event()
+
+    def read_around_a_write():
+        connection = get_db()
+        get_account(destination["id"], db=connection)
+        connection.execute("UPDATE vendor_accounts SET name='Renamed' WHERE id=?", (destination["id"],))
+        connection.commit()
+        return fact_memo.in_scope(), get_account(destination["id"], db=connection)["name"]
+
+    async def check(_provider, _account_id):
+        try:
+            seen["task"] = fact_memo.in_scope()
+            thread = threading.Thread(target=lambda: seen.update(thread=fact_memo.in_scope()))
+            thread.start()
+            thread.join()
+            seen["job"] = await run_in_db(read_around_a_write)
+        finally:
+            finished.set()
+
+    submitted = []
+
+    def schedule(provider, account_id, **_options):
+        submitted.append(fact_memo.in_scope())
+        if len(submitted) == 1:
+            app_loop.submit(check(provider, account_id))
+
+    monkeypatch.setattr(harness_usage_check, "schedule_account_check", schedule)
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever, daemon=True)
+    runner.start()
+    app_loop.capture(loop)
+    try:
+        _admit()
+        assert submitted and all(submitted), "the claim no longer schedules a check with its memo open"
+        assert finished.wait(30)
+    finally:
+        app_loop.clear()
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(10)
+        loop.close()
+    assert seen == {"task": False, "thread": False, "job": (False, "Renamed")}

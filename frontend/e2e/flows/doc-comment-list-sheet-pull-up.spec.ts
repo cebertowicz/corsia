@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { type Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { centre, fingerDrag, painted, realTouchDrag } from '../support/sheetFinger';
 
 /**
@@ -32,7 +32,7 @@ test.beforeEach(({}, testInfo) => {
 async function openDocument(page: Page): Promise<string[]> {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `list-sheet-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));
@@ -51,7 +51,7 @@ async function openDocument(page: Page): Promise<string[]> {
 		ids.push(await post({ body: note(i + 1), anchor_text: quote, from_off: from, to_off: from + quote.length }));
 		for (const n of [1, 2]) await post({ body: `Reply ${n}: agreed, and the post itself leans a little.`, parent_id: ids[i] });
 	}
-	const suggester = await createSession(request, `${title}-suggester`);
+	const suggester = await createThread(request, `${title}-suggester`);
 	for (const quote of SUGGESTED) {
 		const made = await request.post('/api/delegation/docs/comments', { params, data: { artifact_id: artifactId, quote, replacement: quote.replace('Step', 'Phase'), body: 'Use phase.', as_session_id: suggester } });
 		expect(made.ok(), await made.text()).toBeTruthy();

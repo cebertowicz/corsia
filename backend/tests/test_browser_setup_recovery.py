@@ -20,7 +20,7 @@ def test_partial_native_is_atomically_repaired_from_pinned_bytes(tmp_path, monke
     target = trusted.runtime_root()/f'agent-browser-{digest}'
     target.write_bytes(b'partial')
     assert Path(trusted.private_native(str(source))).read_bytes() == source.read_bytes()
-    assert not list(trusted.runtime_root().glob('agent-browser-copy-*'))
+    assert not [path.name for path in trusted.runtime_root().iterdir() if path.name.endswith('.tmp')]
 
 
 @pytest.mark.parametrize('failure', [OSError('fixture OS error'), subprocess.TimeoutExpired('codesign', 30)])

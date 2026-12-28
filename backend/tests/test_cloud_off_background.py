@@ -263,9 +263,10 @@ def test_external_checkpoint_context_is_not_read_for_a_cloud_off_thread(world):
 def _client(monkeypatch) -> TestClient:
     from api import checkpoints
 
-    monkeypatch.setattr(
-        checkpoints, "authenticate", lambda token: {"id": "user-1"} if token == "valid" else None,
-    )
+    async def _auth(token):
+        return {"id": "user-1"} if token == "valid" else None
+
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth)
     app = FastAPI()
     app.include_router(checkpoints.router, prefix="/api")
     return TestClient(app)

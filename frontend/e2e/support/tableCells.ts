@@ -1,7 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { inContentEditorView, inEditorView } from './liveDocument';
 import { enterDocumentEdit } from './documentReading';
 import { settled } from './reviewFixtures';
@@ -49,19 +48,20 @@ export type Seeded = { title: string; docPath: string; params: { token: string }
 async function seed(page: Page, text: string, readOnly: boolean) {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `cell-editing-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));
 	const fileName = `${title}.md`;
 	if (readOnly) {
-		// A workspace bootstrap file under the workspace's context folder is one the files API reports as not writable.
-		const docPath = path.join(workspace!, 'context', fileName);
-		fs.mkdirSync(path.dirname(docPath), { recursive: true });
-		fs.writeFileSync(docPath, text);
+		// Only the generated System projection under .corsia/context is read-only (#3615). This is the projected file that holds a table: read it, never write it.
+		const docPath = path.join(workspace!, '.corsia', 'context', 'HOST-ACCESS-BOUNDARY.md');
 		const registered = await request.post('/api/files/register', { params, data: { path: docPath, thread_id: threadId } });
 		expect(registered.ok(), await registered.text()).toBeTruthy();
-		return { title, fileName, docPath, params, threadId, artifactId: (await registered.json()).artifact.id as string };
+		const revision = await request.get('/api/files/revision', { params: { ...params, path: docPath } });
+		expect(revision.ok(), await revision.text()).toBeTruthy();
+		expect((await revision.json()).writable, `${docPath} is read-only`).toBe(false);
+		return { title, fileName: path.basename(docPath), docPath, params, threadId, artifactId: (await registered.json()).artifact.id as string };
 	}
 	const docPath = path.join(workspace!, fileName);
 	const seeded = await request.put('/api/files/content', { params, data: { path: docPath, text, thread_id: threadId, create: true } });

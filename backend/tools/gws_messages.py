@@ -34,7 +34,12 @@ MAIL = (
     '`gmail users messages modify` or `batchModify` removing only `INBOX` (archive) or `UNREAD` (mark read).'
 )
 NO_PREVIEW = "This command can't be checked before it runs, so it isn't available here."
-PATHS = 'upload and output must be files in your workspace.'
+PATHS = "Name a file only in this tool's `upload` or `output` argument, never in `args`; it must be in your workspace."
+UPLOAD_HELPER = (
+    "`+upload` isn't available here. Use `drive files create` instead: put the file's path in `upload`, "
+    "and its name (and `parents` for a folder) in `body`."
+)
+PUSH_HELPER = "`+push` isn't available here: CORSIA's Google sign-in doesn't cover Apps Script."
 TRASH = "Emptying the trash isn't available here; Google empties it after 30 days."
 CANT_UNDO = "This delete can't be undone, so it isn't available here."
 DOCS_GUARD = (
@@ -48,6 +53,11 @@ TRASHED = "Moved to the trash, not deleted: Google keeps it for 30 days and the 
 SAVED_FIRST = "Done. Any events it could remove were saved first in {where}."
 NOT_SAVED = "Not done: the events it could remove couldn't be saved first. {detail}"
 NOT_FOUND = "Google Workspace isn't available right now: CORSIA couldn't find its gws program."
+# Added on a source install, whose start fetches a missing gws (tools.gws_run.install_missing_gws).
+FETCHED_AT_START = (
+    " CORSIA downloads it when it starts. If CORSIA started in the last few minutes, try again shortly. "
+    "Otherwise the person restarts CORSIA while online, and then you try again."
+)
 BAD_ARGS = 'Error: args must be the words after gws, for example ["drive","files","list"].'
 FAILED = "Error: Couldn't run the Google Workspace command. Try again later."
 CUT = (

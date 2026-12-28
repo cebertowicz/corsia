@@ -10,7 +10,7 @@ from typing import Any
 from core.plan_result_delivery import attach_at_worker_read, attach_plan_result
 from core.step_standards_attach import attach_at_call, attach_at_own_read, attach_listing
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 from infra.state.context import running_call_ids
 from plans import public
 from plans.public import (
@@ -20,6 +20,7 @@ from prompts.plan_tools import (
     CLOSE_NEXT_DESCRIPTION, DECISION_DESCRIPTION, USER_TASKS_DESCRIPTION,
 )
 from tools.base import Tool
+from tools.delegation import read_context
 from tools.plan_read_events import emit_read
 from tools.plan_schemas import (
     READ_PARAMS, THREAD_PARAM, decision_schema, published, update_schema,
@@ -27,7 +28,7 @@ from tools.plan_schemas import (
 
 
 def _require_context(kwargs: dict[str, Any]):
-    """Reuse the established task-local session resolver only when executing."""
+    """Reuse the established task-local thread resolver only when executing."""
     from tools.delegation import _require_context as require_context
 
     return require_context(kwargs)
@@ -127,7 +128,7 @@ def _current_operation(thread_id, actor_row, ensure, read: dict, reader):
 async def _execute_current(kwargs: dict[str, Any], *, ensure: bool) -> str:
     """Read or ensure the plan bound to the current execution actor."""
 
-    context = _require_context(kwargs)
+    context = await read_context(kwargs, _require_context)
     if isinstance(context, str):
         return context
     thread_id, actor_row = context
@@ -151,7 +152,7 @@ async def _execute_current(kwargs: dict[str, Any], *, ensure: bool) -> str:
         return "Error: current plan is outside the execution actor scope"
     except public.PlanError as exc:
         return f"Error: {exc}"
-    emit_read(thread_id, read, foreign, len(reply.encode()), started)
+    await run_off_db(emit_read, thread_id, read, foreign, len(reply.encode()), started)
     return reply
 
 
@@ -232,9 +233,6 @@ def _mutation_operation(
         if operation in {"add", "insert"}:
             workflow_task_fields.append_add_notice(result.result, db, workflows)
         public.tell_left_later(db, in_later, result.result)
-        public.withhold_admission(result.result, recipient=thread_id, plan_id=plan_id, db=db)
-        if isinstance(result.result.get("next"), dict):
-            public.withhold_next(result.result["next"], recipient=thread_id, plan_id=plan_id, db=db)
         attach_plan_result(db, result, thread_id, operation in NODE_OPERATIONS)
         if isinstance(params.get("node_id"), str):
             attach_at_call(db, result.result, thread_id=thread_id, node_id=params["node_id"])
@@ -303,7 +301,7 @@ class PlanDecisionTool(_OperationTool):
 
     async def execute(self, **kwargs: Any) -> str:
         """Apply one authorized decision operation and return its projection."""
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor_row = context
@@ -363,7 +361,7 @@ class PlanUpdateTool(_OperationTool):
 
     async def execute(self, **kwargs: Any) -> str:
         """Apply one authorized plan mutation and return its durable projection."""
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor_row = context

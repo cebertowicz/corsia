@@ -6,7 +6,6 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from automation.script_readings import wake_owner
 from infra.conductor import WORKSPACE_SCOPE as CONDUCTOR_WORKSPACE_SCOPE, get_scope_coordinator
 from infra.database import TransactionOwnershipError
 from infra.write_effects import after_commit_merged
@@ -33,6 +32,18 @@ class StepScriptUnavailable(Exception):
     def __init__(self, cause: str) -> None:
         super().__init__(cause)
         self.cause = cause
+
+
+def registered_scripts(connection: sqlite3.Connection) -> list[tuple[str, str | None]]:
+    """Each script still registered to run: its file, and the instant it was paused, or None while active.
+
+    What starts it doesn't matter: a clock, an event rule or a plan step. ``updated_at`` is the
+    instant of the pause, because nothing moves it while a script stays paused: the run that
+    pauses a script settles at that same instant, and any later write approves or cancels it.
+    """
+    return [(row[0], row[1]) for row in connection.execute(
+        "SELECT script_path, CASE state WHEN 'paused' THEN updated_at END FROM automation_schedules "
+        "WHERE kind = 'script' AND state IN ('active', 'paused') AND script_path != '' ORDER BY id")]
 
 
 def _wake_sweep(_items: list) -> None:

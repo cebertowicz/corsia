@@ -5,6 +5,7 @@ so the sweep's exclusive lock sees every copy either recorded or finished.
 """
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import logging
@@ -18,18 +19,63 @@ from host_access import browser_identity, browser_launch
 log = logging.getLogger(__name__)
 
 
-def lock_profile_root(root: Path, *, exclusive: bool, nonblocking: bool = False) -> int:
-    """Coordinate copy creation and sweep across backend processes."""
-    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+def lock_folder(folder: Path, *, exclusive: bool, nonblocking: bool = False) -> int:
+    """Lock a private folder: shared by whoever writes in it, exclusive for the sweep that clears it."""
+    fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         info = os.fstat(fd)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError("invalid browser copy lock")
+            raise ValueError("invalid folder lock")
         fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (fcntl.LOCK_NB if nonblocking else 0))
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+async def share_folder(folder: Path) -> int:
+    """Take the shared lock without stopping the event loop while a sweep holds the folder."""
+    locking = asyncio.create_task(asyncio.to_thread(lock_folder, folder, exclusive=False))
+    try:
+        return await asyncio.shield(locking)
+    except asyncio.CancelledError:
+        os.close(await locking)
+        raise
+
+
+def clear_abandoned(folder: Path, pattern: str, kind: str) -> int:
+    """Remove the folders a killed backend left in ``folder``, at backend startup; return the count.
+
+    Whoever makes one shares a lock on ``folder`` for as long as it is in use, so the exclusive lock is free only
+    once nobody does.
+    """
+    try:
+        if not stat.S_ISDIR(folder.lstat().st_mode) or not shutil.rmtree.avoids_symlink_attacks:
+            return 0
+        lock = lock_folder(folder, exclusive=True, nonblocking=True)
+    except FileNotFoundError:
+        return 0  # None was ever made on this install.
+    except BlockingIOError:
+        log.info("abandoned %s sweep skipped: one is still in use", kind)
+        return 0
+    except (OSError, ValueError):
+        log.warning("abandoned %s sweep could not lock the browser folder", kind)
+        return 0
+    removed = 0
+    try:
+        for left in folder.glob(pattern):
+            if left.is_symlink():
+                continue
+            try:
+                shutil.rmtree(left)
+                removed += 1
+            except OSError as exc:
+                log.warning("abandoned %s not removed: %s", kind, type(exc).__name__)
+    finally:
+        os.close(lock)
+    if removed:
+        log.info("abandoned %s folders removed: %d", kind, removed)
+    return removed
 
 
 def _live_profiles(socket_root: Path) -> set[str]:
@@ -64,7 +110,7 @@ def sweep(*, profile_root: Path | None = None, socket_root: Path | None = None) 
     try:
         if not stat.S_ISDIR(root.lstat().st_mode) or not shutil.rmtree.avoids_symlink_attacks:
             return 0
-        fd = lock_profile_root(root, exclusive=True, nonblocking=True)
+        fd = lock_folder(root, exclusive=True, nonblocking=True)
     except BlockingIOError:
         log.info("temporary browser profile sweep skipped: a launch holds the profile root")
         return 0

@@ -67,30 +67,42 @@ def edit_many(
 
     Returns:
         ``{"changed": [{"node_id", "revision"}], "refused": [{"node_id", "reason"}]}``,
-        each in the caller's order, plus ``next`` when the call freed a slot, and
+        each in the caller's order, plus ``next`` when the call freed a slot,
         ``landing`` when a pull back moved other items to Later to make room, as the
-        single edit names them.
+        single edit names them, and ``moved_with_it`` when the call moved the rest of
+        an item's tasks with the ones it named, as the single edit names them.
     """
-    from plans import later_fields, mutations
+    from plans import later_fields, later_moved, mutations
+    from prompts import plan_top as top_text
 
     # As the single edit does (``later_fields.edit_across_cut``): only an edit that
     # puts work in Later takes the slot off it, from whichever task of each named
     # item holds one; a regroup or a promotion keeps it.
     owners = later_fields.item_task_ids(db, node_ids) if changed.get("later") is True else {}
     held = _held_slots(db, list(owners))
-    applied, reasons = _apply(db, node_ids, "edit", lambda node_id: mutations.edit_node(
-        node_id, **changed, **common, reconcile_move=False,
-    ))
+    # What each write flipped, kept by item; a refused write's savepoint takes back its flip
+    # and it records nothing, since edit_node fills ``flipped`` only as its last step.
+    moved_with = later_moved.Moved()
+
+    def edit_one(node_id: str):
+        flipped: list[str] = []
+        node = mutations.edit_node(node_id, **changed, **common, reconcile_move=False, moved_with=flipped)
+        moved_with.add(db, node_id, flipped)
+        return node
+
+    applied, reasons = _apply(db, node_ids, "edit", edit_one)
     landing: dict[str, str] = {}
     if changed.get("later") is False:
         from plans import plan_cap
-        from prompts import plan_top as top_text
 
         made_room = plan_cap.pulled_back(db, [entry["node_id"] for entry in applied], actor_id=common["actor_id"])
         if made_room:
             landing["landing"] = top_text.top_made_room(
                 [str(service._node_row(db, root)["title"]) for root in made_room], cap=plan_cap.CAP,
             )
+    moved_names = moved_with.names(db, [entry["node_id"] for entry in applied])
+    if moved_names:
+        landing["moved_with_it"] = top_text.top_moved_with_it(moved_names, later=bool(changed["later"]))
     # Each move's own reconcile is deferred to this one, after every row is placed.
     moved = "parent_id" in changed and bool(applied)
     return {
@@ -107,11 +119,15 @@ def close_many(
 ) -> dict:
     """Close many nodes as no longer wanted, in the caller's order.
 
+    A workflow run that one listed node ends as failed and a later one closes tells
+    what waits on it only that it closed (``material_events.telling_run_ends_last``).
+    A bulk archive holds nothing back: archiving tells nobody in the run's own plan.
+
     Returns:
         ``{"closed": [{"node_id", "revision"}], "refused": [{"node_id", "reason"}]}``,
         each in the caller's order, plus ``next`` when the call freed a slot.
     """
-    from plans import boundary_after, closure, run_end
+    from plans import boundary_after, material_events, run_end
     from plans.workflow_fields import refuse_required_skip
 
     held = _held_slots(db, node_ids)
@@ -123,14 +139,14 @@ def close_many(
         # being done also fails its run (``plans.run_end``), so refusing it here is
         # what keeps a bulk cleanup from quietly ending a run.
         refuse_required_skip(db, node_id)
-        below = run_end.close_run(node_id, reason, common)
-        node = closure.close_node(node_id, reason=reason, **common)
+        node, below = run_end.close_run(node_id, reason, common)
         summaries[node_id] = boundary_after.after_close(
             node_id, service.CLOSED, {}, common, executor=acting, bulk=True, closed_below=below,
         )
         return node
 
-    applied, reasons = _apply(db, node_ids, "close_node", close_one)
+    with material_events.telling_run_ends_last(db, actor_id=common["actor_id"], provenance=common["provenance"]):
+        applied, reasons = _apply(db, node_ids, "close_node", close_one)
     for entry in applied:
         entry.update(summaries[entry["node_id"]])
     return {

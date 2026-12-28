@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import types
 
 import httpx
 import pytest
@@ -23,6 +22,7 @@ from infra.auth import require_user, require_user_header_only
 from infra.database import get_db
 from oauth_fake_as import BASE, MCP_URL
 from oauth_fixtures import SESSION, browse, env  # noqa: F401
+from tests.httpx_stand_in import replace_async_client
 from tests.mcp_import_fixtures import seed_project
 from tools import mcp_http_transport, mcp_import, mcp_runtime
 import tools.mcp_oauth_flow as flow
@@ -54,14 +54,11 @@ def journey(env, tmp_path, monkeypatch):  # noqa: F811
     ):
         monkeypatch.setattr(mcp_runtime, name, value)
     monkeypatch.setattr(state, "_agent", None)
-    real_client = httpx.AsyncClient
 
     def to_fake_app(**options):
-        return real_client(transport=httpx.ASGITransport(app=env.fake.app), **options)
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=env.fake.app), **options)
 
-    routed = types.SimpleNamespace(**{name: getattr(httpx, name) for name in dir(httpx) if not name.startswith("_")})
-    routed.AsyncClient = to_fake_app
-    monkeypatch.setattr(mcp_http_transport, "httpx", routed)
+    replace_async_client(monkeypatch, mcp_http_transport, to_fake_app)
     _claude_json(tmp_path, {"Tracker": {"type": "http", "url": MCP_URL, "oauth": {}, "headers": {"Authorization": "old-token"}}})
     actor = {"who": AGENT}
     app = FastAPI()
@@ -132,7 +129,16 @@ async def test_approve_connects_once_to_a_sign_in_then_the_persons_sign_in_makes
     assert started.status_code == 200 and started.json()["authorization_url"].startswith(f"{BASE}/authorize")
 
     await browse(env.fake.consent(started.json()["authorization_url"]))
-    journey.portal.call(lambda: asyncio.gather(*flow._background))
+
+    async def connects_settled() -> None:
+        from infra.background_tasks import background_tasks
+
+        loop = asyncio.get_running_loop()
+        connects = [task for task in background_tasks
+                    if task.get_name() == "mcp_oauth_flow:connect" and task.get_loop() is loop]
+        await asyncio.gather(*connects)
+
+    journey.portal.call(connects_settled)
 
     row = _listed(journey, app_id)
     assert (row["state"], row["tool_count"], row["sign_in"]["signed_in"]) == ("working", 1, True)
@@ -156,7 +162,7 @@ async def test_an_edit_before_approval_reaches_nothing_and_an_agent_edit_after_w
     journey.portal.call(mcp_runtime.start_connected_app_runtime)
 
     assert proposed["state"] == "awaiting_approval" and get_app(row["id"], db=get_db())["config"]["url"] == MCP_URL
-    assert env.fake.mcp_calls == calls
+    assert env.fake.mcp_calls == calls + 1  # startup asked the approved address; only that one is counted
 
 
 async def test_a_sign_in_import_from_a_folder_no_project_owns_gets_the_place_step(journey, env, tmp_path):  # noqa: F811

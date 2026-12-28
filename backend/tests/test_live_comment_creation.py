@@ -6,7 +6,7 @@ import threading
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from api import delegation_docs, doc_comments
 from auth_fixtures import OWNER_TOKEN
@@ -196,7 +196,13 @@ async def test_cold_large_document_reload_uses_snapshot(ownership_scope, tmp_pat
         new = 'prefix\n' + old
         entry.live.path.write_text(new)
         started = time.perf_counter()
-        rows, checked = comment_anchoring.anchored_threads(entry.artifact_id, str(entry.live.path), None)
+        from infra.database import get_db
+
+        owned = get_db()
+        try:
+            rows, checked = comment_anchoring.anchored_threads(entry.artifact_id, str(entry.live.path), owned)
+        finally:
+            owned.close()
         elapsed = time.perf_counter() - started
         row = next(row for row in rows if row['id'] == 'large-reload')
         assert checked and not row['orphaned']
@@ -341,28 +347,32 @@ async def test_agent_patch_advances_anchor_and_snapshot_together(ownership_scope
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['http', 'agent'])
-async def test_invalid_patch_preserves_fields_and_drops_snapshot(ownership_scope, tmp_path, monkeypatch, kind):
+async def test_a_move_to_words_the_document_lacks_is_refused_and_changes_nothing(ownership_scope, tmp_path, monkeypatch, kind):
     scope = ownership_scope
     manager, entry, _ = await opened(scope, tmp_path, monkeypatch)
     app_loop.capture(asyncio.get_running_loop())
     try:
         await invoke(kind, scope, entry, 'invalid-patch')
+        def stored():
+            return tuple(scope['db'].execute(
+                'SELECT from_off,to_off,anchor_text,snapshot_id FROM doc_comments WHERE id=?', ('invalid-patch',),
+            ).fetchone())
+        before = stored()
+        assert before[2] != 'wrong' and before[3] is not None
         fields = {'from_off': 0, 'to_off': 1, 'anchor_text': 'wrong'}
         if kind == 'agent':
-            result = await delegation_docs.patch_agent_comment(
-                'invalid-patch', OWNER_TOKEN, delegation_docs.AgentCommentPatch(as_session_id=scope['owner'], **fields))
-            assert result['comment']['anchor_text'] == 'wrong'
+            with pytest.raises(HTTPException) as refused:
+                await delegation_docs.patch_agent_comment(
+                    'invalid-patch', OWNER_TOKEN, delegation_docs.AgentCommentPatch(as_session_id=scope['owner'], **fields))
+            assert refused.value.status_code == 409
         else:
             app = FastAPI()
             app.include_router(doc_comments.router)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 response = await client.patch('/api/comments/invalid-patch', params={'token': OWNER_TOKEN}, json=fields)
-                assert response.status_code == 200, response.text
-        row = scope['db'].execute(
-            'SELECT from_off,to_off,anchor_text,snapshot_id FROM doc_comments WHERE id=?', ('invalid-patch',),
-        ).fetchone()
-        assert tuple(row) == (0, 1, 'wrong', None)
-        assert scope['db'].execute('SELECT COUNT(*) FROM doc_comment_snapshots').fetchone()[0] == 0
+                assert response.status_code == 409, response.text
+        assert stored() == before
+        assert scope['db'].execute('SELECT COUNT(*) FROM doc_comment_snapshots').fetchone()[0] == 1
     finally:
         await manager.close()
         app_loop.clear()
@@ -378,9 +388,21 @@ async def test_reload_advances_surviving_anchor_and_its_version_together(ownersh
         await invoke('http', ownership_scope, entry, 'survives-reload')
         await manager.close()
         new = 'prefix\na b\nsecond\n'
-        rows, anchored = comment_anchoring.anchored_threads(
-            entry.artifact_id, str(entry.live.path), None if own_connection else ownership_scope['db'], text=new,
-        )
+        from infra.database import get_db
+
+        if own_connection:
+            # A separate connection from the test's own, which the production path may not hold.
+            owned = get_db()
+            try:
+                rows, anchored = comment_anchoring.anchored_threads(
+                    entry.artifact_id, str(entry.live.path), owned, text=new,
+                )
+            finally:
+                owned.close()
+        else:
+            rows, anchored = comment_anchoring.anchored_threads(
+                entry.artifact_id, str(entry.live.path), ownership_scope['db'], text=new,
+            )
         comment = next(row for row in rows if row['id'] == 'survives-reload')
         assert anchored and not comment['orphaned']
         assert (comment['from_off'], comment['to_off']) == (9, 10)

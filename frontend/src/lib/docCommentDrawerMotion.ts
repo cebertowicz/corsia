@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { prefersReducedMotion } from '$lib/stores/viewport';
+import { ms } from '$lib/popoverMotion';
 
 /**
  * The margin column leaves fading: the section stays mounted for the spring duration while the editor scroller's right
@@ -7,5 +8,5 @@ import { prefersReducedMotion } from '$lib/stores/viewport';
  */
 export function marginOut(_node: Element) {
 	if (get(prefersReducedMotion)) return { duration: 0 };
-	return { duration: Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-spring')) || 380, css: (t: number) => `opacity: ${t}` };
+	return { duration: ms('--dur-spring') || 380, css: (t: number) => `opacity: ${t}` };
 }

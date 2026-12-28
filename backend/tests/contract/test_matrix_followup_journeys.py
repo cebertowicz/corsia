@@ -20,7 +20,7 @@ async def test_journey_requires_a_completed_followup_send(
 ):
     client = SimpleNamespace(
         backend=SimpleNamespace(workspace=tmp_path),
-        create_session=AsyncMock(return_value="same-thread"),
+        create_thread=AsyncMock(return_value="same-thread"),
         seed_replies=AsyncMock(),
         seed_pressured_history=AsyncMock(),
         call_count=AsyncMock(return_value=2),
@@ -46,5 +46,5 @@ async def test_journey_requires_a_completed_followup_send(
     assert (violation is None) == (followup == "complete")
     assert turns.await_count == 2
     assert all(call.args[1] == "same-thread" for call in turns.await_args_list)
-    assert client.create_session.await_count == 1
+    assert client.create_thread.await_count == 1
     assert client.seed_replies.await_count == 2

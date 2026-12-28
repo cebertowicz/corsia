@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from connections import fact_memo
-from connections.provider_policy import effective_policy, ordered_accounts, set_policy
+from connections.provider_policy import effective_policy, ordered_accounts
 from connections.vendor_accounts import VENDORS, AccountError, account_selection_facts, get_account, resolve_account_id
 from infra.database import get_db, write_transaction
 
@@ -212,12 +212,6 @@ def thread_binding(thread_id: str, provider: str, *, db):
     """The thread's own account binding row for the provider, or ``None``."""
     return db.execute("SELECT account_id,pending_account_id FROM thread_vendor_accounts "
                       "WHERE thread_id=? AND provider=?", (thread_id, provider)).fetchone()
-
-
-def pending_account(thread_id: str, provider: str, *, db) -> str | None:
-    """The account a person chose while a turn was running, which the next claim moves to."""
-    row = thread_binding(thread_id, provider, db=db)
-    return str(row["pending_account_id"]) if row is not None and row["pending_account_id"] is not None else None
 
 
 def turn_account(provider: str, *, thread_id: str | None = None, project_id: str | None = None,

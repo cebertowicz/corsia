@@ -22,12 +22,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from connections.usage_verdicts import DueRelease, LimitSubject
+from connections.usage_verdicts import DueRelease, LimitSubject, release_due
 from infra.connection_limit_release import (
     LIMIT_RELEASE_BACKOFF_SECONDS,
     LIMIT_RELEASE_MAX_ATTEMPTS,
     LimitProbe,
     candidate_rows,
+    model_connection,
 )
 from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
@@ -48,7 +49,7 @@ class NoEligibleHead:
 
 @dataclass(frozen=True, slots=True)
 class Held:
-    """Admission still holds the head, so its account is still limited."""
+    """Admission still holds the head: its account is still limited, or a restart holds new Turns."""
 
     thread_id: str
     reason: str | None
@@ -118,7 +119,7 @@ async def _drive_one_probe(probe: LimitProbe) -> ProbeOutcome:
     """
     from core.turn_core import BOOT_EPOCH
     from infra.thread_input_types import FailedInputBatch, HeldAdmission
-    from infra.thread_inputs import start_idle_turn
+    from infra.shutdown_claims import claim_idle_turn
     from infra.turn_admission_driver import drive_turn_admission
     from infra.time import utc_now_iso
 
@@ -130,9 +131,9 @@ async def _drive_one_probe(probe: LimitProbe) -> ProbeOutcome:
         for thread_id, _model, _head_key in page:
             try:
                 admission = await run_in_db(
-                    start_idle_turn, thread_id, turn_id=str(uuid.uuid4()),
+                    claim_idle_turn, thread_id, turn_id=str(uuid.uuid4()),
                     boot_epoch=BOOT_EPOCH, started_at=utc_now_iso(),
-                    connection_limit_probe=probe,
+                    connection_limit_probe=probe, held=Held(thread_id, "restart"),
                 )
             except Exception as error:
                 log.exception("connection-limit %s probe failed for thread %s", probe.source, thread_id)
@@ -140,6 +141,8 @@ async def _drive_one_probe(probe: LimitProbe) -> ProbeOutcome:
                 continue
             if admission is None:
                 continue
+            if isinstance(admission, Held):  # every other head waits for the same restart
+                return admission
             if isinstance(admission, HeldAdmission):
                 held = held or Held(thread_id, admission.reason)
             elif isinstance(admission, FailedInputBatch):
@@ -171,7 +174,7 @@ def _write_marker(
 
     return write_release(
         due.subject, due.resets_at, state, at=_now(), error=error,
-        owner_thread_id=owner_thread_id,
+        owner_thread_id=owner_thread_id, owned_only=owner_thread_id is not None,
     )
 
 
@@ -179,7 +182,8 @@ async def drive_scope_release(due: DueRelease, *, source: str = "sweep") -> Prob
     """Drive one due scope: probe it, or settle its heads once its release is exhausted.
 
     ``NoEligibleHead`` and ``Failed`` are recorded on the marker; ``Held``
-    writes nothing, because the refusal it proves records a fresh verdict.
+    writes nothing: the refusal records a fresh verdict, or a later pass probes again. A
+    probe whose Turn already ended was counted by that end, so it is not again.
     """
     if due.exhausted:
         await settle_exhausted_release(due)
@@ -245,7 +249,6 @@ async def settle_exhausted_release(due: DueRelease) -> None:
 
 def _due_releases(now: datetime) -> list[DueRelease]:
     from connections.harness_usage import stored_usage
-    from connections.usage_verdicts import release_due
     from connections.vendor_accounts import list_accounts
     from connections.account_evidence import readiness_reason
     from connections.account_receipts import account_receipt, limit_subject
@@ -361,7 +364,6 @@ async def _stop_at_plan_limit(thread_id: str, turn_id: str) -> None:
 
 def _turn_stop_current(turn_id):
     from connections.account_receipts import limit_subject, subject_is_current
-    from infra.connection_limit_release import model_connection
     from infra.database import get_db
     from infra.vendor_login import read_turn_receipt
 

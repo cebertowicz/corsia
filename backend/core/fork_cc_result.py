@@ -14,7 +14,7 @@ from core.fork_types import (
 from core.fork_types import FORK_CONTEXT_TRUNCATED, partial_provider_error
 from core.fork_runtime import ForkKind, ForkStepLimitReached
 from infra.provider_usage import TokenUsage, fork_receipt, from_anthropic
-from llm.error_cause import USAGE_LIMIT
+from llm.error_cause import USAGE_LIMIT, harness_cause_kind
 from subagents.provider_context_limits import is_provider_context_limit
 
 #: The model Claude Code names on an assistant record it wrote itself to carry an error.
@@ -57,7 +57,6 @@ def fork_limit(stdout: bytes) -> ForkLimit | None:
     is decided only once all of stdout is read.
     """
     from connections.claude_usage import refuses
-    from llm.error_cause import harness_cause_kind
 
     refusals: list[dict[str, Any]] = []
     text = None

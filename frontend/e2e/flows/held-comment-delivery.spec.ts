@@ -2,10 +2,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/test';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loadPastFirstRunLanding } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding, saveEvidenceScreenshot } from '../support/corsia';
 import {
-	chatSend, chatSendGroup, deliveredBatches, headerSend, heldIn, imageBarSend, installWorkspace,
-	openThread, seedHeldComments, seedTextDocument, expectSenders, senderLines, sentToast, headerSent, headerSentStatus, watchSendRequests, watchSenders, holdPersonBatches, turnOffDocumentComments, readDeliveryPreference, setDebugVersionOverlay, setMockCorsiaAgentModel, makeHeldBatchDue,
+	batchRows, chatSend, chatSendGroup, deliveredBatches, headerSend, heldIn, imageBarSend, installWorkspace,
+	openThread, seedHeldComments, seedTextDocument, expectSenders, senderLines, sentToast, headerSent, headerSentStatus, watchSendRequests, watchSenders, holdPersonBatches, isolatedDb, turnOffDocumentComments, readDeliveryPreference, setDebugVersionOverlay, setMockCorsiaAgentModel, makeHeldBatchDue,
 	shownHeaderSend, labelLines,
 } from '../support/heldComments';
 import { backToChat, closeDetails, openDetails } from '../support/documentBar';
@@ -13,6 +13,7 @@ import { closeComments, openComments } from '../support/commentDrawer';
 import {
 	bar, commentOnRegion, expectBarFits, openDocument, openImage, overlay, putSheetAway, seedImageDocument,
 } from '../support/docImageComments';
+import { settled } from '../support/imageRegionComments';
 
 // Held-comment delivery as one composed surface (DCOL-FR13.12, R2.9): a held comment has exactly one sender per place.
 // The document header sends the document-held lane from the open document's Details panel, the image viewer bar sends the
@@ -88,7 +89,7 @@ for (const width of [320, 375, 393]) test(`drawer Send fits at ${width}px`, asyn
 	mockOnly(info);
 	await page.setViewportSize({ width, height: 852 });
 	const title = `drawer-send-fit-${width}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const doc = await seedTextDocument(request, threadId, title, 'send-fit');
 	await seedHeldComments(request, doc.artifactId, 1);
 	await installWorkspace(page, threadId, [doc]);
@@ -117,7 +118,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
 		const title = `held-journey-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const longDocument = ['A commentable document.', ...Array.from({ length: 28 }, (_, index) => `Paragraph ${index + 1} with enough text to fill the canvas behind the transient delivery notice.`)].join('\n\n');
 		const doc = await seedTextDocument(request, threadId, title, 'journey', longDocument);
 		await installWorkspace(page, threadId, [doc]);
@@ -181,7 +182,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-sole-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedTextDocument(request, threadId, title, 'a');
 		await seedHeldComments(request, doc.artifactId, 2);
 		await installWorkspace(page, threadId, [doc]);
@@ -198,7 +199,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-hidden-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const held = await seedTextDocument(request, threadId, title, 'held');
 		const other = await seedTextDocument(request, threadId, title, 'other');
 		await seedHeldComments(request, held.artifactId, 3);
@@ -236,7 +237,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-several-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const first = await seedTextDocument(request, threadId, title, 'first');
 		const second = await seedTextDocument(request, threadId, title, 'second');
 		await seedHeldComments(request, first.artifactId, 2, 'First');
@@ -309,6 +310,58 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		expect(deliveredBatches(seeded.artifactId, 'image-held')).toBe(1);
 	});
 
+	for (const width of [1440, 393] as const) for (const immediate of [true, false]) test(`an image comment with Deliver immediately ${immediate ? 'on is delivered as posted' : 'off waits for Send and goes on leaving'} (${width})`, async ({ page, request }, testInfo) => {
+		mockOnly(testInfo);
+		test.setTimeout(120_000);
+		await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
+		const seeded = await seedImageDocument(page, request, immediate ? 'image-now' : 'image-waits', null);
+		await openDocument(page, seeded, width, !immediate);
+		expect((await readDeliveryPreference(page.request)).immediate).toBe(immediate);
+		await openImage(page);
+		// Whether the bar offered Send at any point after the post, not only when the assertions look.
+		await page.evaluate(() => {
+			const seen = window as unknown as { __barSend: boolean };
+			seen.__barSend = false;
+			new MutationObserver(() => {
+				if (document.querySelector('.image-comments .sending-now button')) seen.__barSend = true;
+			}).observe(document.body, { childList: true, subtree: true });
+		});
+		const offeredSend = () => page.evaluate(() => (window as unknown as { __barSend: boolean }).__barSend);
+		await commentOnRegion(page, 'One pin');
+		await putSheetAway(page);
+		await settled(page);
+		await page.waitForTimeout(1000);
+		await saveEvidenceScreenshot(page, testInfo, `posted-${immediate ? 'on' : 'off'}-${width}`, { fullPage: false });
+		const policy = immediate ? 'immediate' : 'image-held';
+		if (immediate) {
+			await expect.poll(() => batchRows(seeded.artifactId), { timeout: 45_000 }).toEqual([{ policy, state: 'delivered', items: 1 }]);
+			await expect(overlay(page), 'delivered with the viewer still open').toBeVisible();
+			await expect(imageBarSend(page)).toHaveCount(0);
+			expect(await offeredSend(), 'the bar never offered Send').toBe(false);
+		} else {
+			await expect(imageBarSend(page).locator('.send-full')).toHaveText('Send 1 comment');
+			expect(batchRows(seeded.artifactId)).toEqual([{ policy, state: 'open', items: 1 }]);
+		}
+		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
+		await expect(overlay(page)).toHaveCount(0);
+		await expect.poll(() => deliveredBatches(seeded.artifactId, policy)).toBe(1);
+		// A second send or batch would take a moment to show.
+		await page.waitForTimeout(1500);
+		expect(batchRows(seeded.artifactId), 'delivered once, in one batch').toEqual([{ policy, state: 'delivered', items: 1 }]);
+		if (!immediate) return;
+		// The same batch, marked as not delivered: the image viewer shows the failure and its Retry delivers it.
+		isolatedDb(["connection.execute(\"UPDATE doc_feedback_batches SET state='undelivered', undelivered_reason='delivery failed' WHERE artifact_id=?\", (sys.argv[2],))"], seeded.artifactId);
+		await openDocument(page, seeded, width, false);
+		await openImage(page);
+		const retry = overlay(page).getByRole('button', { name: /^Retry/ });
+		await expect(retry).toHaveCount(1);
+		await settled(page);
+		await saveEvidenceScreenshot(page, testInfo, `failed-${width}`, { fullPage: false });
+		await retry.click();
+		await expect.poll(() => batchRows(seeded.artifactId)).toEqual([{ policy, state: 'delivered', items: 1 }]);
+		await expect(retry).toHaveCount(0);
+	});
+
 	test('leaving an image sends its comments once and the document\'s count never flashes the image\'s (1440)', async ({ page, request }, testInfo) => {
 		mockOnly(testInfo);
 		test.setTimeout(120_000);
@@ -348,7 +401,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-nested-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const first = await seedTextDocument(request, threadId, title, 'first');
 		const second = await seedTextDocument(request, threadId, title, 'second');
 		await seedHeldComments(request, first.artifactId, 2, 'First');
@@ -372,7 +425,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		await expect(headerSend(page)).toHaveCount(0);
 		await expect.poll(() => claimed.length).toBe(2);
 		expect(claimed.reduce((sum, count) => sum + count, 0), `each comment is claimed by exactly one send: ${JSON.stringify(claimed)}`).toBe(4);
-		await expect(page.locator('.toast').filter({ hasText: "Couldn't send" })).toHaveCount(0);
+		await expect(page.locator('.toast').filter({ hasText: "Couldn’t send" })).toHaveCount(0);
 		for (const document of [first, second]) {
 			expect(deliveredBatches(document.artifactId, 'document-held'), `${document.fileName} delivered once`).toBe(1);
 			expect(heldIn(document.artifactId, 'document-held')).toBe(0);
@@ -404,7 +457,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 
 		// A reload lands on the workspace home, not on the conversation; opening the conversation restores the
 		// document's canvas tab (the image viewer itself is not restored) and the remainder is sent as it mounts.
-		await page.getByText(seeded.sessionTitle).first().click();
+		await page.getByText(seeded.threadTitle).first().click();
 		await expect(page.locator('[data-document-details]')).toBeVisible();
 		await expect(overlay(page)).toHaveCount(0);
 		await openComments(page);
@@ -541,7 +594,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
 		const title = `held-stack-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedTextDocument(request, threadId, title, 'stack');
 		await seedHeldComments(request, doc.artifactId, 3);
 		await installWorkspace(page, threadId, [doc], 0);
@@ -563,7 +616,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		for (const count of [1, 3, 99]) {
 			await page.setViewportSize({ width: 1440, height: 900 });
 			const title = `held-${count}-${Date.now()}-a-document-title-long-enough-to-prove-the-header-keeps-its-tools-together`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, `count-${count}`);
 			await seedHeldComments(request, doc.artifactId, count);
 			await installWorkspace(page, threadId, [doc], 0);
@@ -584,7 +637,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		test('document activity extends a held lane through the touch route', async ({ page, request }, testInfo) => {
 			mockOnly(testInfo);
 			const title = `held-touch-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, 'activity');
 			await seedHeldComments(request, doc.artifactId, 1);
 			await installWorkspace(page, threadId, [doc], 0);
@@ -610,7 +663,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 			test.setTimeout(90_000);
 			await page.setViewportSize({ width: 393, height: 852 });
 			const title = `held-idle-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, 'idle');
 			await seedHeldComments(request, doc.artifactId, 1);
 			await installWorkspace(page, threadId, [doc], 0);
@@ -644,7 +697,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		test.setTimeout(180_000);
 		await page.setViewportSize({ width: 393, height: 852 });
 		const title = `held-many-${Date.now()}-a-document-title-long-enough-to-prove-the-header-keeps-its-tools-together`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedTextDocument(request, threadId, title, 'many');
 		await seedHeldComments(request, doc.artifactId, 101);
 		await installWorkspace(page, threadId, [doc], 0);

@@ -1,4 +1,5 @@
 """The decided transition table and complete session/answer journeys with real plan writes."""
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -70,11 +71,11 @@ def _event(name="probe", visible=False, **kwargs):
      {"rules": (), "forget_done": None}),
     (_state(_password(), row_state="accepted"), _event(),
      {"rules": ("R3",), "end": "done", "forget_done": "visit-one", "answer": lifecycle.Answer(1, finished=True)}),
-    # A password step that ends on its own visit leaves the visit restricted; one whose visit changed doesn't.
+    # However a password step ends, the visit it was on stays restricted.
     (_state(_password(), row_state="closed"), _event(),
      {"rules": ("R4",), "end": "declined", "answer": lifecycle.Answer(1, True, finished=True)}),
     (_state(_password()), lifecycle.Event("probe", _probe("visit-two"), session="session-one"),
-     {"rules": ("R5",), "end": "settle", "answer": lifecycle.Answer(1)}),
+     {"rules": ("R5",), "end": "settle", "answer": lifecycle.Answer(1, finished=True)}),
     (_state(), _event("list_tabs", visible=True),
      {"rules": ("R9",), "open_kind": None, "refusal": "password_no_step", "forget_done": None}),
     (_state(_password()), _event("list_tabs", visible=True), {"rules": ("R7",), "refusal": "password"}),
@@ -83,10 +84,17 @@ def _event(name="probe", visible=False, **kwargs):
      {"rules": ("R8",), "refusal": None, "end": None, "open_kind": None, "answer": None}),
     (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("list_tabs", visible=True),
      {"rules": ("R8",), "refusal": "password_declined"}),
+    # An approved saved login the agent may fill here: a tab list names the fill, and still opens nothing.
+    (_state(), _event("list_tabs", visible=True, ready_login=("https://accounts.example.test", "alex")),
+     {"rules": ("R9",), "open_kind": None, "refusal": "password_saved_login",
+      "ready_login": ("https://accounts.example.test", "alex")}),
+    (_state(_password()), _event("list_tabs", visible=True, ready_login=("https://accounts.example.test", "alex")),
+     {"rules": ("R7",), "refusal": "password", "ready_login": None}),
 ], ids=[f"R{i}" for i in range(1, 15)] + ["R14-declare-opens-person", "R14-declare-declined", "no-result-keeps-done",
-                                          "forget-on-done-path", "R4-password-finishes-visit", "R5-password-new-visit",
+                                          "forget-on-done-path", "R4-password-finishes-visit", "R5-password-finishes-visit",
                                           "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step",
-                                          "R8-own-open-leaves", "R8-tab-list-refused"])
+                                          "R8-own-open-leaves", "R8-tab-list-refused",
+                                          "R9-tab-list-names-the-fill", "R7-tab-list-keeps-open-step-with-login"])
 def test_decide_rule_table_is_pure(state, event, expected):
     before = repr(state)
     decision = lifecycle.decide(state, event)
@@ -309,6 +317,31 @@ async def test_a_step_settled_by_its_field_hiding_leaves_the_visit_restricted(pl
         assert not access.filled_field_visit
 
 
+@pytest.mark.asyncio
+async def test_a_step_settled_by_the_page_moving_on_restricts_only_the_page_it_was_on(plan):
+    """The person signs in and the page moves on (R5): the new page is the agent's as before, and the page the step
+    was on stays restricted whenever it is shown again."""
+    page = Page()
+    page.show("visit-one", frozenset({42}))
+    with pytest.raises(BrowserSessionError, match="asks for a password"):
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+
+    async def swapped_input(_target):
+        return 77
+
+    page.show("visit-two")
+    for command in (("snapshot",), ("get", "value", "@e9"), ("screenshot", "shot.png"), ("eval", "1")):
+        access = await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
+        assert not access.filled_field_visit and access.note is None, command
+    assert THREAD not in lifecycle._steps
+    page.show("visit-one")
+    assert (await browser_control.check_page_access(THREAD, page.agent_probe, ("snapshot",))).filled_field_visit
+    for command in (("get", "value", "@e9"), ("screenshot", "shot.png"), ("eval", "1")):
+        with pytest.raises(BrowserSessionError):
+            await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
+    assert len(_steps(plan["db"])) == 1
+
+
 @pytest.mark.parametrize("snapshot, expected", [
     # Real agent-browser 0.31.2 lines: a text-type field and a toggled field show the value, a password field bullets.
     ("- textbox [ref=e1]: plain one\n- textbox [ref=e2]: Typed1", "- textbox [ref=e1]: [value hidden]\n- textbox [ref=e2]: [value hidden]"),
@@ -322,17 +355,19 @@ async def test_a_step_settled_by_its_field_hiding_leaves_the_visit_restricted(pl
     ("- heading \"Sign in\" [level=1]\n- StaticText \"Welcome\"", "- heading \"Sign in\" [level=1]\n- StaticText \"Welcome\""),
 ])
 def test_hide_field_values_hides_every_value_and_the_text_beneath_it(snapshot, expected):
-    assert hide_field_values(snapshot) == expected
+    listed = re.findall(r'- (\S+)(?: "([^"]*)")? \[(?:[^\]]*, )?ref=(e\d+)\]', snapshot)
+    refs = {ref: {"role": role, "name": name} for role, name, ref in listed}
+    assert hide_field_values(snapshot, refs, interactive=False) == expected
 
 
-_SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Typed1\\n- button \\"Go\\" [ref=e3]"}}'
+_SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Typed1\\n- button \\"Go\\" [ref=e3]", "refs": {"e2": {"role": "textbox", "name": ""}, "e3": {"role": "button", "name": "Go"}}}}'
 
 
 def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
     from host_access.browser_cli import CommandResult, render_model_result
     from host_access.browser_field_values import hidden_snapshot
 
-    hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"))
+    hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"), interactive=False)
     assert render_model_result(hidden, redactions={}) == "- textbox [ref=e2]: [value hidden]\n- button \"Go\" [ref=e3]"
     # Anything but one JSON object carrying data.snapshot could carry the value, so none of it is returned.
     for result in (
@@ -343,7 +378,7 @@ def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
         CommandResult(0, _SNAPSHOT_JSON, "", timed_out=True),
         CommandResult(0, _SNAPSHOT_JSON, "", completion="interrupted"),
     ):
-        assert hidden_snapshot(result) is None
+        assert hidden_snapshot(result, interactive=False) is None
 
 
 @pytest.mark.asyncio

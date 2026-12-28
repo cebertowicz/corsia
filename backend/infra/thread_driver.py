@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from core.stop_causes import clear_user_stop, terminal_cause
 from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
 from infra.completed_tool_results import (
-    persist_completed_tool_results,
     persist_completed_tool_results_in_transaction as _persist_completed_tool_results,
 )
 from infra.idle_checkpoints import IdleCheckpointDue, idle_marker_due
@@ -19,11 +19,10 @@ from infra.input_writes import settle_unwritten_turn_inputs
 from infra.retained_usage import UsageSettlement, usage_settlement
 from infra.thread_driver_types import (
     InputAdmission,
-    StartupRecovery,
     TerminalResult,
     TerminalSettlement,
 )
-from infra.thread_input_types import ClaimedBatch, HeldAdmission, TurnAdmission
+from infra.thread_input_types import ClaimedBatch, HeldAdmission
 from infra.terminal_usage_limits import Recorded, TerminalLimits, Unrecorded, settle_terminal_limits
 from infra.thread_inputs import fail_claimable_prefix, is_fenced, start_idle_turn
 from infra.turn_usage_receipts import project_thread_usage_before_turn_deletion
@@ -60,7 +59,7 @@ def admit_input(
     from connections.fact_memo import fact_reads
     # Shared account, catalog, policy and home facts stay unchanged; close before commit.
     with write_transaction(db, scope="admit_input") as connection, fact_reads():
-        from automation.self_restart import restart_holds_new_work
+        from infra.shutdown_claims import holds_new_turns
         from infra.passive_changes import materialize_pending_digest
         passive = materialize_pending_digest(connection, thread_id) if materialize_passive_digest else None
         accepted = accept_thread_input(
@@ -78,7 +77,7 @@ def admit_input(
             created_at=admitted_at,
             db=connection,
         )
-        held_for_restart = restart_holds_new_work(db=connection)
+        held_for_restart = holds_new_turns(db=connection)
         batch = (
             None
             if accepted.duplicate or held_for_restart
@@ -87,7 +86,7 @@ def admit_input(
                 turn_id=turn_id,
                 boot_epoch=boot_epoch,
                 started_at=admitted_at,
-                db=connection,
+                db=connection, caller_fact_reads=True,
             )
         )
     return InputAdmission(accepted, batch, held_for_restart, passive)
@@ -171,12 +170,13 @@ def _terminal_duplicate(
 
 
 def _end_turn_process_state(turn_id: str, outcome: str) -> None:
-    """The backstop for every harness: no streamed edit preview or memory cap outlives its Turn."""
+    """The backstop for every harness: no edit preview, memory cap or Stop mark outlives its Turn."""
     from doceditor.live_preview import turn_ended
     from llm.memory_fit import end_turn as end_memory_fit
 
     turn_ended(turn_id, {"completed": "turn_ended", "cancelled": "stopped"}.get(outcome, "failed"))
     end_memory_fit(turn_id)
+    clear_user_stop(turn_id)
 
 
 def finish_turn(
@@ -213,15 +213,14 @@ def finish_turn(
         error = limits.error
         if isinstance(limits.limit, Unrecorded):
             outcome = "error"
+        user_stop, error, reason = terminal_cause(turn_id, outcome, error)
         updated = connection.execute(
             "UPDATE active_turns SET status=?,ended_at=?,error=?,retry_at=NULL "
             "WHERE id=? AND status='running'",
-            (outcome, ended_at, str(error) if error is not None else None, turn_id),
+            (outcome, ended_at, reason, turn_id),
         )
         if updated.rowcount != 1:
-            return TerminalSettlement(
-                TerminalResult.CONFLICTING_TERMINAL, thread_id,
-            )
+            return TerminalSettlement(TerminalResult.CONFLICTING_TERMINAL, thread_id)
         from plans.public import settle_turn_dispatches as settle_plan_dispatches
 
         unknown_dispatches = settle_plan_dispatches(turn_id, db=connection)
@@ -233,7 +232,7 @@ def finish_turn(
         line_wakes = _pass_on_writer_turns(connection, row, turn_id, boot_epoch)
         queue_continue_or_withdraw_wake(
             connection, turn_id, thread_id, outcome=outcome, error=error,
-            limit_recorded=isinstance(limits.limit, Recorded))
+            limit_recorded=isinstance(limits.limit, Recorded), user_stop=user_stop)
         successor, switch_transition, switch_request, idle = _claim_after_terminal(
             connection, thread_id=thread_id, turn_id=turn_id,
             outcome=outcome, ended_at=ended_at,
@@ -300,7 +299,7 @@ def _claim_after_terminal(
     """
 
     from automation.restart_resumption import idle_threads_with_held_input
-    from automation.self_restart import restart_holds_new_work
+    from infra.shutdown_claims import holds_new_turns
     from infra.model_switches import activate_ready_switch, resolvable_switch
 
     switch_transition = activate_ready_switch(
@@ -312,26 +311,21 @@ def _claim_after_terminal(
     held_input = False
     if fail_closed is not None:
         successor = fail_claimable_prefix(connection, thread_id, error=fail_closed)
-    elif restart_holds_new_work(db=connection):
+    elif holds_new_turns(db=connection):
         # A restart hold admits no new work: inputs stay queued until the hold
         # releases, then startup or the abort wake claims them in FIFO order.
         successor = None
         held_input = bool(idle_threads_with_held_input(connection, thread_id))
     else:
-        from connections.fact_memo import fact_reads
-
-        # The claim updates bindings and holds, but not the shared account,
-        # catalog, or policy facts reused by its admission checks.
-        with fact_reads():
-            successor = start_idle_turn(
-                thread_id,
-                turn_id=successor_turn_id,
-                boot_epoch=boot_epoch,
-                started_at=ended_at,
-                db=connection,
-                hold_expired_limit_at_startup=hold_expired_limit_at_startup,
-                lift_account=lift_account,
-            )
+        successor = start_idle_turn(
+            thread_id,
+            turn_id=successor_turn_id,
+            boot_epoch=boot_epoch,
+            started_at=ended_at,
+            db=connection,
+            hold_expired_limit_at_startup=hold_expired_limit_at_startup,
+            lift_account=lift_account,
+        )
     idle = _write_idle_marker(connection, idle_marker_due(
         connection, turn_id, outcome=outcome,
         successor_claimed=isinstance(successor, ClaimedBatch),
@@ -376,25 +370,3 @@ def consume_idle_checkpoint_marker(connection: sqlite3.Connection, turn_id: str)
         (turn_id,),
     )
     return updated.rowcount == 1
-
-
-def retire_legacy_waiting_retry_turns(conn: sqlite3.Connection) -> None:
-    """Migration-only: return legacy waiting-retry rows to dead-boot recovery."""
-
-    legacy_turn_ids = [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM active_turns WHERE status='waiting_retry'"
-        ).fetchall()
-    ]
-    for turn_id in legacy_turn_ids:
-        conn.execute(
-            "UPDATE messages SET delivery_attempt_id=NULL,write_started_at=NULL,"
-            "write_outcome=NULL,next_attempt_at=NULL WHERE active_turn_id=? "
-            "AND delivery_state='queued' AND write_outcome='proved_no_write'",
-            (turn_id,),
-        )
-    conn.execute(
-        "UPDATE active_turns SET status='running',retry_at=NULL "
-        "WHERE status='waiting_retry'"
-    )

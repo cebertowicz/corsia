@@ -188,7 +188,7 @@ export async function fetchLocalModelRecommendations(): Promise<LocalModelRecomm
 /** Settings' cheap durable local-download projection. */
 export async function fetchLocalModelDownloads(): Promise<LocalModelDownload[]> {
 	const response = await apiFetch('/api/providers/local/downloads');
-	if (!response.ok) throw await localRouteError(response, "Couldn't read local model downloads. Try again.");
+	if (!response.ok) throw await localRouteError(response, "Couldn’t read local model downloads. Try again.");
 	return response.json();
 }
 
@@ -207,14 +207,19 @@ export async function deleteLocalModelDownload(repository: string): Promise<void
 	const response = await apiFetch(`/api/providers/local/downloads/${encodeURIComponent(repository)}`, {
 		method: 'DELETE',
 	});
-	if (!response.ok) throw await localRouteError(response, "Couldn't delete the download. Try again.");
+	if (!response.ok) throw await localRouteError(response, "Couldn’t delete the download. Try again.");
 }
 
-export async function cancelLocalDownload(): Promise<{ ok: boolean; cancelled: boolean }> {
+/** Cancel the running local download; `deleteFiles` also deletes what it already downloaded. A failure the service logged carries its reference on the error. */
+export async function cancelLocalDownload(deleteFiles = false): Promise<{ ok: boolean; cancelled: boolean }> {
 	const response = await apiFetch('/api/providers/local/cancel', {
 		method: 'POST',
+		...(deleteFiles && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_files: true }) }),
 	});
-	if (!response.ok) throw new Error(`local cancel ${response.status}`);
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw Object.assign(new Error(`local cancel ${response.status}`), { reference: typeof body?.reference === 'string' ? body.reference : undefined });
+	}
 	return response.json();
 }
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, loginByUrl, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, loginByUrl, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses } from '../support/mock';
 import { commentEditor, commentOnMessage, openCommentThread } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -55,9 +55,9 @@ type Opened = { title: string; other: string; ids: { cell: string; passage: stri
 async function openDocument(page: Page): Promise<Opened> {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `sheet-pull-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const other = `${title}-other`;
-	await createSession(request, other);
+	await createThread(request, other);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));
@@ -458,7 +458,7 @@ test.describe(`${TAG} chat`, () => {
 	test('the opened chat comment sheet pulls up with the keyboard up, and the transcript stays put', async ({ page, request }) => {
 		await page.addInitScript(() => localStorage.setItem('corsia_theme', 'auto'));
 		const title = `Sheet pull chat ${crypto.randomUUID()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 		const id = await injectMessage(request, thread, { role: 'assistant', content: `For Saturday: ${QUOTE}.`, metadata: { for_user: true } }, TEST_TOKEN);
 		await seedMockResponses(request, [{ content: '[c2.1] Noted.' }]);

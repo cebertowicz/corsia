@@ -33,6 +33,9 @@ os.environ["SSL_CERT_FILE"] = str(AUTHORITY.ca_file)  # trusted by this process 
 
 import infra.config as config  # noqa: E402
 import infra.database as database  # noqa: E402
+from infra.log_locals import drop_traceback_locals  # noqa: E402
+
+drop_traceback_locals()  # tracebacks without frame values, like the server (infra.log_locals)
 
 ADDRESS = "demo@mail.example"
 APP_PASSWORD = "demo-app-password-0123456789ab"

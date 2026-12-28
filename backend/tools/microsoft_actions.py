@@ -17,7 +17,7 @@ from connections.mail.email_document import (
 from infra.db_async import run_in_db
 from tools.action_delivery import deliver_claimed
 from tools.action_drafts import DraftError
-from tools.reviewed_drafts import DraftStorageRefused, open_draft, save_draft
+from tools.reviewed_drafts import DraftStorageRefused, due_fields, open_draft, save_draft
 from tools.action_gate import Approved, check_action
 from tools.base import Tool
 from tools.email_read import marked_message
@@ -177,7 +177,7 @@ class MicrosoftMailDraftTool(Tool):
     self_describing_errors = True
     name = "microsoft_mail_draft"
     description = "Save a Microsoft email draft for the person to review before sending."
-    parameters = {"type": "object", "additionalProperties": False, "required": ["account_id", "to", "subject", "body"], "properties": {"account_id": ACCOUNT_PARAM, "to": {"type": "array", "items": {"type": "string"}}, "cc": {"type": "array", "items": {"type": "string"}}, "subject": {"type": "string"}, "body": {"type": "string"}, "draft_id": {"type": "string"}}}
+    parameters = {"type": "object", "additionalProperties": False, "required": ["account_id", "to", "subject", "body"], "properties": {"account_id": ACCOUNT_PARAM, "to": {"type": "array", "items": {"type": "string"}}, "cc": {"type": "array", "items": {"type": "string"}}, "subject": {"type": "string"}, "body": {"type": "string"}, "draft_id": {"type": "string"}, **due_fields()}}
 
     async def execute(self, **kwargs: Any) -> str:
         try:
@@ -196,7 +196,7 @@ class MicrosoftMailDraftTool(Tool):
                 description="Microsoft email draft; the person reviews it before anything is sent.",
             )
             row = await run_in_db(open_draft, thread_id, saved["draft_id"], "email")
-            return json.dumps({"draft_id": saved["draft_id"], "revision": saved["revision"], "path": row["path"], "account_id": account, "next": "Show the person this draft and call microsoft_mail_send when they want it sent."})
+            return json.dumps({"draft_id": saved["draft_id"], "revision": saved["revision"], "path": row["path"], "account_id": account, "next": "Show the person this draft and call microsoft_mail_send when they want it sent.", "placement": saved["placement"]})
         except (MicrosoftError, ConnectedAccountError, DraftRefused, DraftStorageRefused, DraftError) as exc:
             return _error(exc)
 
@@ -231,7 +231,7 @@ class MicrosoftMailSendTool(Tool):
             if parsed["from"] is not None and parsed["from"].lower() != str(row["address"]).lower():
                 return "Error: Not sent: the From line does not match the Microsoft account this draft was written from."
             return await deliver_claimed(
-                draft_id,
+                verdict,
                 acquire=lambda: client.access_token(account),
                 provider_errors=(MicrosoftError,),
                 send=lambda token: mail.send(account, parsed["to"], parsed["subject"], parsed["body"], cc=parsed["cc"], token=token),

@@ -135,7 +135,7 @@ def _submit_request(db, row, batch_id: str | None) -> ReviewTransition:
 
             # A review fork's clean end lets go of its page through the side runs' release, with
             # its last read.
-            page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0)
+            page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0, request=row)
     artifact = models.get_artifact(row["artifact_id"], db=db)
     if artifact is not None:
         notify_change(db, row, artifact)

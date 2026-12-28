@@ -1,7 +1,7 @@
 id: S1-session-summary-happy-path
 name: "Session summary written for a 25-message window and recoverable via FTS"
 description: >
-  Drives a chat session through 25 user/assistant turns, then asserts the
+  Drives a chat thread through 25 user/assistant turns, then asserts the
   consolidation flow produced a summary and that searching the summary
   by a known topic returns the row.
 
@@ -23,10 +23,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_summary
-      session_id: sess_s1_summary
+      thread_id: sess_s1_summary
   - fixture: mock_llm_replies
     args:
       replies:
@@ -48,11 +48,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s1_summary
+      thread_id: sess_s1_summary
       content: "Summarize what we discussed about FTS rebuild on startup."
   - action: wait_for_event
     args:
-      session_id: sess_s1_summary
+      thread_id: sess_s1_summary
       event: turn_completed
       timeout_ms: 8000
 

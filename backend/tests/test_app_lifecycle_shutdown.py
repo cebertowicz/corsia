@@ -192,6 +192,14 @@ async def test_frontend_prerequisite_precedes_database_and_runtime_startup(monke
         assert events[:2] == ["frontend", "init_db"]
 
 
+async def test_startup_makes_the_server_launch_children_off_its_loop(monkeypatch):
+    _isolate_lifespan(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "subprocess_exec", loop.subprocess_exec)  # put back after the test
+    async with app_lifecycle.lifespan(FastAPI()):
+        assert loop.subprocess_exec is app_lifecycle.child_launch._subprocess_exec
+
+
 async def test_browser_orphan_sweep_failure_does_not_stop_startup(monkeypatch):
     from host_access import browser_orphan
 

@@ -116,5 +116,6 @@ events:
 @pytest.mark.parametrize('formula,num', [('count', '{builtin: runs}'), ('rate_per_run', '{event: qa.done}')])
 def test_agent_file_refuses_workflow_builtins(formula, num):
     text = small(f"rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: {formula}\n  num: {num}\n  min_n: 1", workflow=False, corroborate=False)
-    with pytest.raises(ValueError, match='builtin|rate_per_run'):
+    with pytest.raises(ValueError, match='builtin|rate_per_run') as caught:
         sync(registry_db(), owner_thread_id='agent-qg', path=own('agent-qg'), text=text)
+    assert 'measures.yaml line' in str(caught.value)

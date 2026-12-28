@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from functools import partial
 from typing import Awaitable, Callable
 
 from websockets.exceptions import ConnectionClosed
 
-from host_access import browser_cdp_frames, browser_own_open, browser_pane_state, browser_saved_fills, browser_step_lifecycle
+from host_access import (browser_cdp_frames, browser_own_open, browser_pane_state, browser_saved_fills, browser_shown_password,
+                         browser_step_lifecycle)
+from host_access.browser_filled_field import _TAB_LISTS, _filled_field_allows
 from host_access.browser_saved_fills import saved_fill_document as _saved_fill_document
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserSessionError
@@ -34,7 +35,15 @@ PASSWORD_PAGE_NO_STEP = (
 PASSWORD_READ_REFUSED = (
     "This page has shown a password field, so running scripts on it and reading that field stay refused."
 )
+
+# An approved saved login this agent may fill on the page: it stays the agent's to work on, so no task opens and
+# the refusal names the fill. Site and username are already visible to this agent (browser_fill lists them).
+PASSWORD_SAVED_LOGIN = ("This page asks for a password, and you may use the saved login for {site} ({username}) "
+                        "here. Call browser_fill with saved_login set to that site and username; don't ask the "
+                        "person to sign in.")
 PAGE_CHECK_FAILED = "This page couldn't be checked"
+# The browser closed while the page was being checked; the words a command gets when none is open (browser_sessions).
+BROWSER_CLOSED = "the browser is no longer open"
 # The agent's refusal when its own page check fails: every command re-checks the same page, so it names the way out.
 # Session teardown passes a failed check (browser_session_commands.guard_close).
 PAGE_CHECK_REFUSED = (
@@ -96,29 +105,6 @@ SAVED_FILL_SNAPSHOT_WITHHELD = (
     "Error: this snapshot was withheld. A saved login or saved item was filled on this page, and the browser's "
     "output wasn't a snapshot whose field values could be hidden. Run snapshot again."
 )
-# Once a password step ends on its own visit (done, declined, or its field hidden), any field on that visit may
-# display what the person typed: a text-type field, a show-password toggle, or one that swaps the field for a
-# new text input the probe can't tell from any other. So for the rest of the visit only commands that never
-# render a field's value or run a page script run, even after the field is gone.
-_FILLED_FIELD_COMMANDS = frozenset({
-    "open", "back", "forward", "reload", "click", "dblclick", "hover", "focus", "fill", "type", "press",
-    "select", "check", "uncheck", "scroll", "scrollintoview", "tab", "is",
-    # Sets files on a file field: it renders no field's value and runs no agent script.
-    "upload",
-    # Only session teardown checks with close (an agent's own close is refused before any page check).
-    "close",
-})
-_FILLED_FIELD_GETS = frozenset({"title", "url", "text", "count", "attr", "box", "styles"})
-# wait's options that take one operand and run no script; --fn evaluates one and --download writes a file.
-_FILLED_FIELD_WAIT_OPTIONS = frozenset({"--load", "--url", "--text", "--state"})
-_FILLED_FIELD_SNAPSHOTS = frozenset({("snapshot",), ("snapshot", "-i")})
-# The commands that only list the open tabs; `tab <ref>` switches and `tab new`/`tab close` change them.
-_TAB_LISTS = frozenset({("tab",), ("tab", "list")})
-# Where each command takes its element. A CSS selector can test a value attribute some frameworks keep in step
-# with what was typed (input[value^=a]), so any command's match or failure would answer it; a snapshot ref can't.
-_FILLED_FIELD_TARGET_AT = {"click": 1, "dblclick": 1, "hover": 1, "focus": 1, "fill": 1, "type": 1, "select": 1,
-                           "check": 1, "uncheck": 1, "scrollintoview": 1, "get": 2, "is": 2, "upload": 1}
-_SNAPSHOT_REF = re.compile(r"@e\d+")
 # Locates an agent's ref or CSS selector on the page as a backendNodeId, or None when it can't.
 Resolve = Callable[[str], Awaitable[int | None]]
 
@@ -132,14 +118,16 @@ class PasswordReadGuard:
 
 
 # A document stays read-guarded independently of whether any step is open, and a thread keeps one guard
-# per document it has guarded: leaving a tab never lifts it, and a loader id never recurs, so a new
-# document is never over-refused. Cleared when the thread's browser closes.
+# per document it has guarded: leaving a tab never lifts it. A new document always has a new loader id, so it is
+# never over-refused; a loader id recurs only when the same document is shown again.
+# Cleared when the thread's browser closes.
 _guarded_visits: dict[str, dict[str, PasswordReadGuard]] = {}
 
 
 def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict], None] | None = None,
                    probe: browser_pane_state.Probe | None = None, *,
-                   session: Callable[[], str | None] | None = None) -> None:
+                   session: Callable[[], str | None] | None = None,
+                   page: Callable[[], str | None] | None = None) -> None:
     """Record a shared pane and notify the step owner when it can probe."""
     async def guarded_probe(_known: browser_pane_state.KnownNodes) -> PasswordProbe:
         assert probe is not None
@@ -148,7 +136,7 @@ def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict
     browser_pane_state.pane_connected(
         thread_id, connection_token, report, guarded_probe if probe is not None else None,
         on_probe=lambda thread: browser_step_lifecycle.pane_event(thread, "pane_probe_available"), session=session,
-        observer=partial(_observe_read_guard, thread_id),
+        observer=partial(_observe_read_guard, thread_id), page=page,
     )
 
 
@@ -182,49 +170,34 @@ async def require_page_access(thread_id: str, probe: browser_pane_state.Probe, a
 
 async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, args: tuple[str, ...], *,
                             resolve: Resolve | None = None, session: str | None = None,
-                            current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None) -> PageAccess:
+                            current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None,
+                            login_ready: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None) -> PageAccess:
     """require_page_access, also saying whether a snapshot's field values must be hidden (hide_field_values).
 
     A command passes a visible password field only once the person marked it done (R14), or as browser_open's own
     move to another address (R9, browser_own_open, given navigation_url); every other path refuses. Once a password
-    step ended on the visit (finished_visit), only _filled_field_allows commands run until it ends, field or not.
+    step ended on the visit (finished_visit), or any check saw a shown password field there (browser_shown_password),
+    only _filled_field_allows commands run until it ends, field or not. A command that had to wait for such a check
+    checks the page again, once: the page may have changed meanwhile.
     """
-    result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
-                                        lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url)
-    if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
-        await _refuse_password_read(guarded, args, resolve)
-    saved = _saved_fill_document(thread_id, session, result.visit)
-    filled = saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
+    for again in (False, True):
+        result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
+                                            lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url,
+                                            login_ready=login_ready)
+        browser_saved_fills.drop_other_visit(thread_id, result.visit)
+        if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
+            await _refuse_password_read(guarded, args, resolve)
+        saved = _saved_fill_document(thread_id, session, result.visit)
+        filled = (saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
+                  or browser_shown_password.noted(thread_id, result.visit))
+        # Teardown never waits for a page.
+        if again or filled or args[0] == "close" or not await browser_shown_password.answered(thread_id, result.target):
+            break
     if filled and not _filled_field_allows(args):
         raise BrowserSessionError(SAVED_FILL_REFUSED if saved else FILLED_FIELD_REFUSED)
     return PageAccess(note, filled, saved)
 
 
-def _filled_field_allows(args: tuple[str, ...]) -> bool:
-    at = _FILLED_FIELD_TARGET_AT.get(args[0])
-    if at is not None and len(args) > at and not _SNAPSHOT_REF.fullmatch(args[at]):
-        return False
-    if args[0] == "snapshot":
-        return tuple(args) in _FILLED_FIELD_SNAPSHOTS
-    if args[0] == "get":
-        if args[1:2] == ("attr",):
-            return len(args) == 4 and args[3].strip().casefold() != "value"
-        return len(args) >= 2 and args[1] in _FILLED_FIELD_GETS
-    if args[0] == "wait":
-        position = 1
-        while position < len(args):
-            if args[position] in _FILLED_FIELD_WAIT_OPTIONS:
-                # An operand that looks like an option (wait --text --fn ...) may parse as one.
-                if position + 1 >= len(args) or args[position + 1].startswith("-"):
-                    return False
-                position += 2
-            elif args[position].startswith("-") or not (
-                    args[position].isdigit() or _SNAPSHOT_REF.fullmatch(args[position])):
-                return False
-            else:
-                position += 1
-        return True
-    return args[0] in _FILLED_FIELD_COMMANDS
 
 
 async def reopen_held_page(thread_id: str, probe: browser_pane_state.Probe, reopen: Callable[[], Awaitable[None]]) -> None:
@@ -259,7 +232,8 @@ async def declare_person_step(thread_id: str, probe: browser_pane_state.Probe, i
 async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, session: str | None = None,
                          instruction: str | None = None,
                          current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None,
-                         lists_tabs: bool = False) -> tuple[PasswordProbe, str | None]:
+                         lists_tabs: bool = False,
+                         login_ready: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None) -> tuple[PasswordProbe, str | None]:
     """Share the agent probe and failure mapping between commands and declarations.
 
     A step that can't be written is logged and a live step is kept (the next call or re-probe recovers it);
@@ -281,7 +255,7 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
     try:
         decision = await browser_step_lifecycle.step_event(
             thread_id, event, observer=partial(_observe_read_guard, thread_id),
-            page=_page_source(thread_id, probe, current_session))
+            page=_page_source(thread_id, probe, current_session), login_ready=login_ready)
     except Exception as exc:  # the type only: a chained error's text can quote what the page or CDP returned
         log.warning("browser step for thread %s could not be recorded (%s); a live step is kept for the next call",
                     thread_id, type(exc).__name__)
@@ -299,7 +273,10 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
         return result, STEP_NOT_RECORDED
     messages = {"password": PASSWORD_PAGE + _ending(thread_id), "person": PERSON_STEP + seen_by_person(thread_id),
                 "password_declined": PASSWORD_DECLINED, "person_declined": PERSON_STEP_DECLINED,
-                "password_no_step": PASSWORD_PAGE_NO_STEP}
+                "password_no_step": PASSWORD_PAGE_NO_STEP, "session_ended": BROWSER_CLOSED}
+    if decision.refusal == "password_saved_login":
+        assert decision.ready_login is not None
+        raise BrowserSessionError(PASSWORD_SAVED_LOGIN.format(site=decision.ready_login[0], username=decision.ready_login[1]))
     if decision.refusal is not None:
         raise BrowserSessionError(messages[decision.refusal])
     return result, None
@@ -354,9 +331,16 @@ def _known_nodes(thread_id: str) -> dict[str, frozenset[int]]:
     return {visit: guarded.seen_nodes for visit, guarded in _guarded_visits.get(thread_id, {}).items()}
 
 
-def person_input(thread_id: str) -> None:
-    """Note input for the lifecycle owner's re-probe cadence."""
+def person_input(thread_id: str, *, typed: bool = False) -> None:
+    """Note input for the lifecycle owner's re-probe cadence. ``typed``: a key press or a paste."""
     browser_step_lifecycle.person_input(thread_id)
+    if typed:
+        person_typing(thread_id)
+
+
+def person_typing(thread_id: str, *, pasting: bool = False) -> None:
+    """A key press or a paste is about to reach the page, or has. Look for a shown password field, a step held or not."""
+    browser_shown_password.person_typed(thread_id, pace=browser_step_lifecycle.REPROBE_AFTER_INPUT, pasting=pasting)
 
 
 def browser_closed(thread_id: str) -> None:

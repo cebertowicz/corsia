@@ -26,7 +26,7 @@ from events.connectors import github_pr_quiet_rows as rows
 from events.connectors import github_pr_quiet_unfound as unfound
 from events.connectors import github_pr_quiet_watch as watch
 from infra.settings import get_setting, set_setting
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 
 REPO = "o/r"
 H = "a" * 40
@@ -183,7 +183,7 @@ def _logged_without_suite_id(at: datetime) -> None:
 
 
 def _owner(number: int, tag: str = "owner") -> str:
-    thread = mk_session(f"{tag}-{number}")
+    thread = mk_thread(f"{tag}-{number}")
     register_pr(REPO, number, thread)
     return thread
 
@@ -236,7 +236,7 @@ def _failed_wake_setup(number: int, gh: FakeGitHub, monkeypatch) -> tuple[str, s
     from infra.database import write_transaction
 
     _webhook()
-    owner, parent = _owner(number), mk_session(f"quiet-parent-{number}")
+    owner, parent = _owner(number), mk_thread(f"quiet-parent-{number}")
     with write_transaction(None, scope="test_quiet_parent") as db:
         db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (parent, owner))
     gh.pr(number)
@@ -397,8 +397,9 @@ async def test_review_missing_fires_after_45_minutes(gh, wakes, parked, monkeypa
         "a fired reason is not re-read")
     summary = wakes.await_args.args[2]
     assert summary == (
-        f"PR o/r#4: CI passed for head {H[:7]} 46 min ago, but the reviewer has not "
-        "finished. CORSIA has reported it. Do other work; do not poll."
+        f"PR o/r#4: CI passed for head {H[:7]} 46 min ago, and no review result is on "
+        "that commit. If the review is yours to start and none is running, start it now. "
+        "Otherwise CORSIA has reported it: do other work; do not poll."
     )
     assert len(parked) == 1, "the pending-reviewer wording promises a report"
 
@@ -827,7 +828,6 @@ async def test_a_pr_github_cannot_find_is_asked_again_on_a_doubling_wait(gh, wak
     assert asked == [0, 10, 30, 70], "waits of two, four, then eight sweep intervals"
     assert get_setting("pr_quiet:o/r#30") == {
         "unfound": 4, "unfound_until": (T0 + timedelta(minutes=70 + 80)).isoformat(),
-        "unfound_ends": True,
     }
     assert wakes.await_count == 0
 
@@ -975,50 +975,27 @@ async def test_gone_prs_swept_before_the_found_one_still_end_in_that_sweep(
     assert wakes.await_count == 0
 
 
-def _older_wait(number: int, answers: int, until: datetime) -> None:
-    """A row as a build before the end rule left it: a count and a wait, no mark."""
+def _ran_out_wait(number: int, answers: int) -> None:
+    """A row whose not-found wait has run out: due at the next sweep at ``T0``."""
     key = f"pr_quiet:o/r#{number}"
     set_setting(key, {**(get_setting(key) or {}), "unfound": answers,
-                      "unfound_until": until.isoformat()})
+                      "unfound_until": (T0 - timedelta(minutes=1)).isoformat()})
 
 
 @pytest.mark.asyncio
-async def test_an_older_wait_is_due_once_and_ends_a_gone_pr(gh, wakes, parked, monkeypatch):
-    """A wait set before this rule (no ``unfound_ends`` mark) is read at the next
-    sweep, not at its doubled end; its stored count makes this not-found the
-    second in a row, so a gone PR ends then, given a PR in its repository reads."""
-    _webhook()
-    _owner(44)
-    _owner(45)
-    _older_wait(44, 12, T0 + timedelta(days=5))
-    gh.pr(45)  # back on GitHub during its old wait
-    gh.runs(H, run("success"))
-    _received(H)
-    _older_wait(45, 3, T0 + timedelta(days=5))
-
-    await _sweep(gh, T0, monkeypatch)
-    assert "repos/o/r/pulls/44" in gh.reads and "repos/o/r/pulls/45" in gh.reads
-    assert _pr_record(44) == ("closed", [True])
-    assert _pr_record(45) == (None, [False])
-    assert "unfound" not in get_setting("pr_quiet:o/r#45")
-    assert wakes.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_an_older_wait_with_nothing_found_in_its_repository_waits_again_with_the_mark(
+async def test_a_run_out_wait_with_nothing_found_in_its_repository_waits_again(
     gh, wakes, parked, monkeypatch,
 ):
     _webhook()
     _owner(46)
-    _older_wait(46, 12, T0 + timedelta(days=5))
+    _ran_out_wait(46, 12)
 
     await _sweep(gh, T0, monkeypatch)
-    state = get_setting("pr_quiet:o/r#46")
-    assert (state["unfound"], state["unfound_ends"]) == (13, True)
+    assert get_setting("pr_quiet:o/r#46")["unfound"] == 13
     assert _pr_record(46) == (None, [False])
     gh.reads.clear()
     await _sweep(gh, T0 + timedelta(minutes=10), monkeypatch)
-    assert "repos/o/r/pulls/46" not in gh.reads, "a marked wait is kept"
+    assert "repos/o/r/pulls/46" not in gh.reads, "the new wait is kept"
 
 
 @pytest.mark.asyncio
@@ -1032,7 +1009,7 @@ async def test_not_found_waits_and_ends_are_summarised_at_warning_only_on_change
     _owner(47)
     _owner(48)
     _found(gh, 90)
-    _older_wait(48, 2, T0 + timedelta(days=5))
+    _ran_out_wait(48, 2)
 
     def summaries() -> list[str]:
         return [r.getMessage() for r in caplog.records if r.name == unfound.__name__]
@@ -1094,6 +1071,33 @@ async def test_a_pr_read_that_fails_another_way_is_asked_next_sweep(gh, wakes, p
     assert get_setting("pr_quiet:o/r#34") is None
     await _sweep(gh, T0 + timedelta(minutes=5), monkeypatch)
     assert gh.reads == ["repos/o/r/pulls/34"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_logged_with_what_gh_reported(gh, wakes, parked, monkeypatch, caplog):
+    """The log names the cause on one line, the status keeps the short class, and the next PR is still read."""
+    caplog.set_level(logging.WARNING, logger=watch.__name__)
+    _webhook()
+    _owner(53)
+    _owner(52)  # The newest is read first, so the failure comes before the other read.
+    gh.pr(53)
+    gh.runs(H, run("success"))
+    _received(H)
+    broken, pulls = f"repos/{REPO}/pulls/52", []
+
+    def runner(args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess:
+        if "/pulls/" in args[-1]:
+            pulls.append(args[-1])
+        if args[-1] == broken:
+            return subprocess.CompletedProcess(args, 1, "", "error connecting to api.github.com\ncheck your connection\n")
+        return gh(args, timeout)
+
+    await _sweep(runner, T0, monkeypatch)
+    assert [r.getMessage() for r in caplog.records if r.name == watch.__name__] == [
+        "pr-quiet-watch: o/r#52 failed: gh_error: error connecting to api.github.com check your connection",
+    ]
+    assert watch._status["last_error"] == "gh_error"
+    assert pulls == [broken, f"repos/{REPO}/pulls/53"]
 
 
 # -- Test 9: one health report per 6 h, however many PRs --
@@ -1386,6 +1390,41 @@ def test_a_cancelled_run_superseded_by_a_newer_run_drops_out():
     assert reasons.ci_state(body).completed_at is None, "a rerunning workflow is not finished"
 
 
+@pytest.mark.parametrize("listed", [1, -1], ids=["oldest-first", "newest-first"])
+@pytest.mark.parametrize("older, conclusion, cancelled", [
+    ("success", "success", ()),
+    (None, None, ()),
+    ("skipped", "cancelled", (("CLA", 12),)),
+    ("failure", "cancelled", (("CLA", 12),)),
+])
+def test_a_newer_cancelled_duplicate_never_hides_a_pass_or_a_run_still_going(
+    older, conclusion, cancelled, listed,
+):
+    """#2188: one trigger fired twice and GitHub cancelled the newer copy."""
+    runs = [run(older, workflow_id=1, id=11, name="CLA"),
+            run("cancelled", workflow_id=1, id=12, name="CLA")]
+    ci = reasons.ci_state({"workflow_runs": runs[::listed]})
+    assert (ci.conclusion, ci.cancelled) == (conclusion, cancelled)
+    assert ci.started
+
+
+@pytest.mark.asyncio
+async def test_a_green_head_with_a_cancelled_duplicate_wakes_nobody(gh, wakes, parked, monkeypatch):
+    _webhook()
+    _owner(36)
+    gh.pr(36)
+    gh.runs(H, run("success", workflow_id=1, id=11), run("cancelled", workflow_id=1, id=12))
+    gh.reviewer(H, "success", present="success")
+    _received(H, suite=11)
+    _received(H, suite=12)
+
+    await _sweep(gh, T0 + timedelta(minutes=46), monkeypatch)
+
+    assert wakes.await_count == 0
+    assert parked == []
+    assert get_setting("pr_quiet:o/r#36")["settled"] is not None, "a green head stops its reads"
+
+
 @pytest.mark.asyncio
 async def test_cancelled_ci_wakes_to_rerun_and_never_blames_the_reviewer(gh, wakes, parked,
                                                                          monkeypatch):
@@ -1650,3 +1689,60 @@ def test_signed_out_gh_disables_the_sweep(gh, monkeypatch):
     assert watch.disabled_reason(gh) == "gh_signed_out"
     monkeypatch.setenv(watch.DISABLE_ENV, "1")
     assert watch.disabled_reason(gh) == "config_off"
+
+
+def _wake_for_owner_77():
+    owner = _owner(77)
+    candidate = watch.Candidate(owner, f"{REPO}#77", REPO, 77)
+    view = reasons.PrView(REPO, 77, H, False, "MERGEABLE", "u")
+    ci = reasons.CiState(True, T0, "cancelled", (("Backend", 7),), ((7, T0),), "a1")
+    return owner, watch._wake(candidate, view, ci, reasons.CI_CANCELLED, T0, None)
+
+
+@pytest.mark.asyncio
+async def test_wake_cancelled_during_the_row_read_claims_nothing(isolated_db, monkeypatch):
+    """The owner chat's row is read before the claim, so a cancelled read leaves no marker."""
+    order: list[str] = []
+
+    async def held_read(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        await asyncio.get_running_loop().create_future()  # never resolves
+
+    monkeypatch.setattr(watch, "run_in_db", held_read)
+    _, coro = _wake_for_owner_77()
+    coro.send(None)  # runs to the first pool call and suspends there
+    with pytest.raises(asyncio.CancelledError):
+        coro.throw(asyncio.CancelledError())
+    assert order == ["get_thread"], order
+
+
+@pytest.mark.asyncio
+async def test_wake_reaches_the_send_without_suspending_after_the_claim(isolated_db, monkeypatch):
+    """Nothing suspends between the claim job returning and the send.
+
+    With the pool calls run inline, the wake is driven by hand: it must reach
+    ``send_thread_input`` on that one drive, with the row it read before the
+    claim and no read inside delivery. This does not cover a caller cancelled
+    while the claim job itself is queued or running: that job still commits.
+    """
+    order: list[str] = []
+
+    async def inline(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        return fn(*args, **kwargs)
+
+    async def record_send(thread_id, thread_row, content, **_kwargs):
+        order.append(f"send:{thread_row['id']}")
+        await asyncio.get_running_loop().create_future()  # never resolves
+
+    monkeypatch.setattr(watch, "run_in_db", inline)
+    monkeypatch.setattr(rows, "update_head_state", lambda *args, **kwargs: True)
+    monkeypatch.setattr(delivery, "get_thread", lambda *args, **kwargs: order.append("delivery read"))
+    monkeypatch.setattr(delivery, "send_thread_input", record_send)
+
+    owner, coro = _wake_for_owner_77()
+    try:
+        coro.send(None)  # the synchronous drive: no loop scheduling in between
+        assert order == ["get_thread", "<lambda>", f"send:{owner}"], order
+    finally:
+        coro.close()

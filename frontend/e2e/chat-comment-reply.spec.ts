@@ -1,5 +1,5 @@
 import { expect, test } from './support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses } from './support/mock';
 import { closeCommentThread, commentEditor, commentEditorClosed, commentOnMessage, openCommentThread } from './support/chatComments';
 
@@ -21,7 +21,7 @@ test('post a comment from its box, then reply from the thread its highlight open
     await page.evaluate((value) => { if (value) document.documentElement.dataset.theme = value; }, originalTheme);
   };
   const title = 'Reply journey';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(20), metadata: { for_user: true } }, TEST_TOKEN);
   const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
   await openAppPastLanding(page);

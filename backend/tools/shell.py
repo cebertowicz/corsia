@@ -19,18 +19,17 @@ from infra.project_repo_policy import (
     list_registered_repo_policies,
 )
 from infra.repo_flock import fast_forward_repo_locked
+from infra.tool_result_errors import ToolResultText
 from tools.shared_write_detection import collect_shell_shared_write_notices
 from registry.tool_result_observation import observe_with_warning
-from registry.registration_writer import origin_from_tool_context
+from registry.registration_origin import origin_from_tool_context
 import tools.agent_shell_tools as agent_shell_tools, tools.shell_long_running as shell_long_running
 from tools.shell_fast_forward import settle_cancelled_fast_forward
 from tools.base import Tool
 from tools.sandbox_config import (
-    check_repo_write_path,
-    is_path_allowed,
+    check_repo_write_path, is_path_allowed,
 )
 from tools.shell_cwd import (
-    _cwd_within_registered_repo,
     _resolve_execution_cwd,
     _thread_has_live_lease,
 )
@@ -41,7 +40,6 @@ from tools.shell_environment import (
     shell_identity_refusal,
 )
 from tools.shell_output import (
-    REGISTRATION_WARNING_RESULT_CAP as BASH_REGISTRATION_WARNING_RESULT_CAP,
     append_denial_guidance,
     foreground_output_parts,
     with_shell_warnings,
@@ -50,19 +48,18 @@ from tools.shell_policy import load_shell_repo_policies
 import tools.controlled_git_sandbox as controlled_git_sandbox
 import tools.shell_sandbox as shell_sandbox
 from tools.shell_guard import (
-    chained_base_git_denial_guidance,
     check_command_safety,
-    check_worktree_targets,
-    controlled_fast_forward_policy,
     execution_envelope_profile,
     is_safehouse_available,
     is_sandbox_denial,
     safehouse_argv,
     safehouse_version_error,
 )
+from tools.shell_worktree_guard import (
+    chained_base_git_denial_guidance, check_worktree_targets, controlled_fast_forward_policy,
+)
 
 log = logging.getLogger(__name__)
-
 
 
 async def _run_controlled_git(
@@ -123,7 +120,7 @@ async def _run_controlled_git(
         )
     finally:
         if profile_path is not None:
-            profile_path.unlink(missing_ok=True)
+            await run_off_db(profile_path.unlink, missing_ok=True)
 
 
 class BashTool(Tool):
@@ -410,7 +407,7 @@ class BashTool(Tool):
                 # Prefer the repo-policy recovery path over host-scope guidance.
                 linux = sys.platform == 'linux'
                 repo_guidance = check_repo_write_path(canonical_cwd)
-                chained_guidance = chained_base_git_denial_guidance(command, str(canonical_cwd))
+                chained_guidance = await asyncio.to_thread(chained_base_git_denial_guidance, command, str(canonical_cwd))
                 if linux and (repo_guidance or chained_guidance):
                     output_parts.append('\nIf the sandbox restricted the path, this guidance may help:')
                 append_denial_guidance(output_parts, thread_id, repo_guidance, chained_guidance)
@@ -432,9 +429,9 @@ class BashTool(Tool):
             ownership_notices = await collect_shell_shared_write_notices(
                 thread_id, project_id, command, shared_write_started_at_ns, canonical_cwd, runner=run_off_db,
             )
-            result = with_shell_warnings(result, registration_warning, ownership_notices, told)
+            output = with_shell_warnings(result, registration_warning, ownership_notices, told)
 
-            return result
+            return ToolResultText(output, failed=False)  # a non-zero exit is not a tool failure
 
         except Exception as e:
             return f"Error executing command: {str(e)}"

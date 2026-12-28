@@ -20,10 +20,13 @@ LOCAL_PROVIDER_TYPES = {"omlx"}
 
 # Peak process RSS while adapting one image tracks the pixels its header
 # declares, not the bytes on disk. Measured against this codebase one fixture
-# per process (Pillow 12.2.0, pillow-heif 1.7.0, ru_maxrss delta): 4.0 bytes per
-# declared pixel for LZW TIFF, and 14.2 to 16.4 for HEIF, whose decoder hands
-# Pillow a read-only frame the encoder is then obliged to copy. This is the
-# measured worst case rounded up, so the derived allowance is not optimistic.
+# per fresh process, with nothing decoded before it (Pillow 13.0.0, pillow-heif
+# 1.9.0, peak less the RSS at the start, 12 megapixels): 4.2 bytes per declared
+# pixel for a colour LZW TIFF, and 15.0 to 17.9 for an ordinary HEIF adapted for
+# a provider, whose decoder hands Pillow a read-only frame the encoder is then
+# obliged to copy. The allowance is an estimate from the declared pixels, not a
+# ceiling on one decode: the copies a HEIF decode holds of the compressed data,
+# and drawing marks, come on top.
 IMAGE_DECODE_BYTES_PER_PIXEL = 17
 
 # The share of total RAM that concurrent image decodes may commit. The rest of
@@ -80,8 +83,8 @@ def load_reserve_bytes(total_bytes: int) -> int:
     """The memory a model load must leave free: an eighth of RAM, at most ``SAFE_RESERVE_BYTES``.
 
     The one headroom rule for whether a model fits now, read by setup's pick
-    and the preload check alike. A flat 16 GiB would leave a 24 GB Mac, the
-    smallest that runs a local model, room for none.
+    and the preload check alike. A flat 16 GiB would take half of a 32 GB Mac,
+    the smallest that runs a local model.
     """
     return min(SAFE_RESERVE_BYTES, total_bytes // 8)
 

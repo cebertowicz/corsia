@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import { toasts } from '$lib/stores/toast';
+	import { tickingClock } from '$lib/time';
 	import { elapsedSeconds, formatElapsed, isInFlight, stepMessage } from './model';
 	import { updateScreenVisible } from './screenStore';
 	import { updateOperation, updateProgressMinimized, updateServerClockOffsetMs, updateStarting, updateToastSuppressed, updateUnreachable } from './store';
@@ -9,14 +9,12 @@
 	 * Headless: pins the update's one progress toast while an update runs (or its request is
 	 * pending), ticks its elapsed time, and shrinks it to a pill and back. It draws nothing itself.
 	 */
-	let now = $state(Date.now());
-	const tick = setInterval(() => { now = Date.now(); }, 1_000);
-	onDestroy(() => clearInterval(tick));
+	const now = tickingClock(1_000);
 
 	const operation = $derived($updateOperation && isInFlight($updateOperation) ? $updateOperation : null);
 	const running = $derived(operation !== null || $updateStarting);
 	const message = $derived(operation ? stepMessage(operation, $updateUnreachable) : 'Installing update');
-	const elapsed = $derived(operation ? formatElapsed(elapsedSeconds(operation, now, $updateServerClockOffsetMs)) : '0:00');
+	const elapsed = $derived(operation ? formatElapsed(elapsedSeconds(operation, $now, $updateServerClockOffsetMs)) : '0:00');
 
 	$effect(() => {
 		if (!running) return;

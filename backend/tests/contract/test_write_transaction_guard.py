@@ -27,6 +27,8 @@ READ_SNAPSHOTS = [
     ("subagents/harness_checkpoint_context.py", "read_external_checkpoint_context"),
     ("thread/model_source.py", "_read_model_switch_start"),
     ("thread/model_source.py", "_read_model_switch_candidates"),
+    ("tools/continuity.py", "_read_snapshot"),
+    ("connections/account_rollover.py", "_offer_committed"),
 ]
 
 
@@ -36,7 +38,7 @@ def guard_engine(tmp_path, monkeypatch):
     from antipatterns.config import load_config
     from antipatterns.engine import Engine
 
-    return Engine.from_config(load_config(tmp_path), repo_root=tmp_path)
+    return Engine.from_config(load_config(), repo_root=tmp_path)
 
 
 def _scan(engine, source, relative="backend/example.py"):
@@ -109,7 +111,7 @@ def test_owned_writes_and_non_calls_are_not_errors(guard_engine, source):
     "backend/e2e_mock_catalog.py",
     "backend/e2e_app.py",
     "backend/e2e_pressure_fixture.py",
-    "backend/eval/fixtures/blank_session.py",
+    "backend/eval/fixtures/blank_thread.py",
     "backend/api/project_repos.py",
     "tools/example.py",
     "frontend/example.py",

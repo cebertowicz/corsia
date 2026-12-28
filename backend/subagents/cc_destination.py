@@ -13,12 +13,12 @@ from llm.resolution import ExecutionTarget
 from subagents.cc_context_reconstruction import (
     CCPreparedDestination,
     CCPreparedTranscript,
-    _transcript_path_for_cwd,
     build_cc_context_reconstruction,
     build_cc_user_frame_reconstruction,
     cc_snapshot_history,
     prepare_cc_transcript_from_corsia,
 )
+from subagents.cc_transcript_store import _transcript_path_for_cwd
 from subagents.cc_confinement import launch_confinement, launch_tools
 from subagents.cc_invocation import LaunchConfinement
 from subagents.cc_destination_consume import build_cc_user_frame as build_cc_user_frame
@@ -53,7 +53,7 @@ class _ColdMaterial:
 
 
 def prepared_destination_from_context(
-    session_id: str,
+    thread_id: str,
     text: str,
     *,
     target: ExecutionTarget,
@@ -61,7 +61,7 @@ def prepared_destination_from_context(
 ):
     """Return the exact destination already authorized by preflight."""
     return require_cc_replay_authority(
-        session_id,
+        thread_id,
         text,
         target_catalog_id=target.catalog_id,
         prepared_context=prepared_context,
@@ -111,7 +111,7 @@ def _require_session_in_root(live, provider_session_id: str, claude_dir: str) ->
 
 
 def _provider_resume_destination(
-    session_id: str,
+    thread_id: str,
     current_user_text: str,
     *,
     current_user_source_text: str | None,
@@ -123,7 +123,7 @@ def _provider_resume_destination(
     db,
 ) -> CCPreparedDestination:
     default_working_dir = _main_working_dir(row["project_id"], db)
-    live = _LIVE.get(session_id)
+    live = _LIVE.get(thread_id)
     if live is not None and (live.provider_context_untrusted
                              or not _proc_is_alive(live.session)
                              or session_login_stale(live.session, db=db)):
@@ -134,26 +134,26 @@ def _provider_resume_destination(
         live = None
     fingerprint = None
     if live is not None:
-        fingerprint = live_handle_fingerprint(session_id, live)
+        fingerprint = live_handle_fingerprint(thread_id, live)
         validate_prepared_live_handle(
-            session_id, live, target=target, fingerprint=fingerprint
+            thread_id, live, target=target, fingerprint=fingerprint
         )
         if fingerprint.runtime_context_epoch != int(row["runtime_context_epoch"]):
             raise CCPreparedDestinationStale(
                 "Claude Code provider session belongs to an older runtime context epoch"
             )
-    registered_session_id = _artifact_cc_session_id(session_id, db)
+    registered_session_id = _artifact_cc_session_id(thread_id, db)
     provider_session_id = (fingerprint.provider_session_id
                            if fingerprint is not None else None) or registered_session_id
     if not provider_session_id:
         raise CCPreparedDestinationStale("Claude Code provider session is not registered")
     _require_session_in_root(live, provider_session_id, claude_dir)
-    confinement = launch_confinement(session_id, live, db)
+    confinement = launch_confinement(thread_id, live, db)
     working_dir = ((getattr(live.session, "working_dir", None) if live is not None else None)
-                   or registered_cwd_or_default(session_id, db, default_working_dir, confinement))
+                   or registered_cwd_or_default(thread_id, db, default_working_dir, confinement))
     base_seed = _build_seed(working_dir) if is_subagent else _build_main_seed(working_dir)
     seed = build_cc_context_reconstruction(
-        thread_id=session_id,
+        thread_id=thread_id,
         base_seed=base_seed,
         catalog_model_id=target.catalog_id,
         model_alias=target.transport_model,
@@ -165,7 +165,7 @@ def _provider_resume_destination(
         db=db,
     )
     frame = build_cc_user_frame_reconstruction(
-        thread_id=session_id, user_text=current_user_text,
+        thread_id=thread_id, user_text=current_user_text,
         user_source_text=current_user_source_text, agent_envelope=agent_envelope,
         catalog_model_id=target.catalog_id, model_alias=target.transport_model,
         working_dir=working_dir, project_id=row["project_id"],
@@ -179,7 +179,7 @@ def _provider_resume_destination(
     )
     registry, tool_definitions = _provider_resume_tools(working_dir, live, confinement)
     return CCPreparedDestination(
-        thread_id=session_id, mode="provider_resume",
+        thread_id=thread_id, mode="provider_resume",
         target_catalog_id=target.catalog_id, current_user_text=current_user_text,
         working_dir=working_dir, cc_session_id=provider_session_id,
         prior_cc_session_id=registered_session_id,
@@ -193,7 +193,7 @@ def _provider_resume_destination(
 
 
 def _cold_material(
-    session_id: str,
+    thread_id: str,
     *,
     selection,
     target: ExecutionTarget,
@@ -203,11 +203,11 @@ def _cold_material(
 ) -> _ColdMaterial:
     from core.context_replay import checkpoint_prompt
 
-    confinement = launch_confinement(session_id, None, db)
+    confinement = launch_confinement(thread_id, None, db)
     working_dir = registered_cwd_or_default(
-        session_id, db, _main_working_dir(project_id, db), confinement
+        thread_id, db, _main_working_dir(project_id, db), confinement
     )
-    prior_cc_session_id = _artifact_cc_session_id(session_id, db)
+    prior_cc_session_id = _artifact_cc_session_id(thread_id, db)
     cc_session_id = str(uuid.uuid4())
     tool_registry, tool_definitions = launch_tools(working_dir, confinement.confined)
     allowed_tools = frozenset(
@@ -255,7 +255,7 @@ def _cold_material(
 
 
 def _cold_destination(
-    session_id: str,
+    thread_id: str,
     current_user_text: str,
     *,
     current_user_source_text: str | None,
@@ -268,14 +268,14 @@ def _cold_destination(
     db,
 ) -> CCPreparedDestination:
     material = _cold_material(
-        session_id, selection=selection, target=target,
+        thread_id, selection=selection, target=target,
         project_id=project_id, claude_dir=claude_dir, db=db,
     )
     transcript_reconstruction = (
         material.transcript.reconstruction if material.transcript else None
     )
     seed = build_cc_context_reconstruction(
-        thread_id=session_id,
+        thread_id=thread_id,
         base_seed=(
             _build_seed(material.working_dir)
             if is_subagent else _build_main_seed(material.working_dir)
@@ -287,7 +287,7 @@ def _cold_destination(
         checkpoint_text=material.checkpoint_text, db=db,
     )
     frame = build_cc_user_frame_reconstruction(
-        thread_id=session_id, user_text=current_user_text,
+        thread_id=thread_id, user_text=current_user_text,
         user_source_text=current_user_source_text, agent_envelope=agent_envelope,
         catalog_model_id=target.catalog_id, model_alias=target.transport_model,
         working_dir=material.working_dir, project_id=project_id,
@@ -303,7 +303,7 @@ def _cold_destination(
         checkpoint_text=material.checkpoint_text,
     )
     return CCPreparedDestination(
-        thread_id=session_id,
+        thread_id=thread_id,
         mode="exact_replay" if selection.mode == "exact" else selection.mode,
         target_catalog_id=target.catalog_id, current_user_text=current_user_text,
         working_dir=material.working_dir, cc_session_id=material.cc_session_id,
@@ -320,13 +320,13 @@ def _cold_destination(
     )
 
 
-def _validate_cold_selection(session_id: str, selection) -> None:
+def _validate_cold_selection(thread_id: str, selection) -> None:
     if selection is None or selection.mode not in {
         "exact", "checkpoint_tail",
     }:
         raise ValueError("Claude Code cold destination requires exact replay")
     if (
-        selection.tail.thread_id != session_id
+        selection.tail.thread_id != thread_id
         or selection.tail.history_epoch != selection.history_epoch
         or selection.tail.sealed_boundary != selection.sealed_boundary
     ):
@@ -334,7 +334,7 @@ def _validate_cold_selection(session_id: str, selection) -> None:
 
 
 def prepare_cc_destination_payload(
-    session_id: str,
+    thread_id: str,
     *,
     target: ExecutionTarget,
     current_user_text: str,
@@ -353,7 +353,7 @@ def prepare_cc_destination_payload(
     try:
         row = owned_db.execute(
             "SELECT project_id,spawned_by,model,runtime_context_epoch "
-            "FROM threads WHERE id=?", (session_id,),
+            "FROM threads WHERE id=?", (thread_id,),
         ).fetchone()
         if row is None:
             raise ValueError("Claude Code destination thread does not exist")
@@ -361,19 +361,19 @@ def prepare_cc_destination_payload(
         if str(row["model"] or "").strip() != selected:
             raise ValueError("Claude Code destination source model changed before rendering")
         role = is_subagent if is_subagent is not None else row["spawned_by"] is not None
-        claude_dir = thread_claude_dir(session_id, db=owned_db)
+        claude_dir = thread_claude_dir(thread_id, db=owned_db)
         if provider_resume:
             if selection is not None:
                 raise ValueError("Claude Code live destination cannot include replay")
             return _provider_resume_destination(
-                session_id, current_user_text,
+                thread_id, current_user_text,
                 current_user_source_text=current_user_source_text,
                 agent_envelope=agent_envelope, target=target,
                 row=row, is_subagent=role, claude_dir=claude_dir, db=owned_db,
             )
-        _validate_cold_selection(session_id, selection)
+        _validate_cold_selection(thread_id, selection)
         return _cold_destination(
-            session_id, current_user_text,
+            thread_id, current_user_text,
             current_user_source_text=current_user_source_text,
             agent_envelope=agent_envelope, selection=selection, target=target,
             project_id=row["project_id"], is_subagent=role,

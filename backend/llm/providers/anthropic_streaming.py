@@ -28,7 +28,7 @@ async def _streaming_completion(
     model: str,
     on_reasoning_chunk,
     on_content_chunk,
-    on_tool_call_chunk, on_response_started=None,
+    on_tool_call_chunk, on_response_started=None, api_base: str | None = None,
 ) -> "LLMResponse":
     """Stream a ``messages.create`` response and dispatch deltas.
 
@@ -41,6 +41,7 @@ async def _streaming_completion(
             client, create_kwargs, tool_calls_by_index, model=model,
             on_reasoning_chunk=on_reasoning_chunk, on_content_chunk=on_content_chunk,
             on_tool_call_chunk=on_tool_call_chunk, on_response_started=on_response_started,
+            api_base=api_base,
         ),
         lambda: [call["id"] for call in tool_calls_by_index.values()],
     )
@@ -54,7 +55,7 @@ async def _stream_attempt(
     model: str,
     on_reasoning_chunk,
     on_content_chunk,
-    on_tool_call_chunk, on_response_started,
+    on_tool_call_chunk, on_response_started, api_base: str | None = None,
 ) -> "LLMResponse":
     from llm.router import LLMResponse, ToolCallRequest
 
@@ -117,7 +118,7 @@ async def _stream_attempt(
         redacted_blocks_by_index=redacted_blocks_by_index,
         tool_calls_by_index=tool_calls_by_index,
         finish_reason=finish_reason, usage=usage,
-        reported_model=reported_model, model=model,
+        reported_model=reported_model, model=model, api_base=api_base,
     )
 
 
@@ -281,7 +282,7 @@ def _build_stream_response(
     redacted_blocks_by_index: dict[int, dict[str, str]],
     tool_calls_by_index: dict[int, dict[str, Any]],
     finish_reason: str, usage: dict[str, Any],
-    reported_model: str | None, model: str,
+    reported_model: str | None, model: str, api_base: str | None = None,
 ):
     """Fold accumulated stream state into the final ``LLMResponse``."""
     tool_calls = []
@@ -299,7 +300,7 @@ def _build_stream_response(
     if tool_calls and finish_reason == "stop":
         finish_reason = "tool_calls"
 
-    usage = _annotate_usage(usage, model)
+    usage = _annotate_usage(usage, model, api_base)
     reasoning_content = "".join(reasoning_parts) or None
     reasoning_blocks: list[dict[str, str]] = []
     native_signatures: list[str] = []
@@ -346,6 +347,7 @@ def _merge_stream_usage(running: dict[str, Any], u: Any) -> dict[str, Any]:
     if u is None:
         return running
     from infra import provider_usage
+    from infra.cache_write_split import cache_write_split_from, split_from_columns
 
     fields = {
         "input_tokens": "prompt_tokens", "output_tokens": "completion_tokens",
@@ -356,5 +358,12 @@ def _merge_stream_usage(running: dict[str, Any], u: Any) -> dict[str, Any]:
         value = getattr(u, field, None)
         if value is not None:
             raw[field] = value
+    # The split arrives with the first event that reports it and later events
+    # omit it; the running row carries it forward so the rebuilt row keeps it.
+    split = cache_write_split_from(u) or split_from_columns(running)
+    if split is not None:
+        raw["cache_creation"] = {
+            "ephemeral_5m_input_tokens": split[0], "ephemeral_1h_input_tokens": split[1],
+        }
     measured = provider_usage.from_anthropic(raw)
     return measured.ledger_row() if measured is not None else provider_usage.unmeasured_ledger_row()

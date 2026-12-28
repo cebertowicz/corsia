@@ -31,11 +31,36 @@ SCREENSHOT_SHOWS_SAVED_VALUE = (
 Command = Callable[[Sequence[str], float], Awaitable[browser_cli.CommandResult]]
 # Saved fills (login or item) by thread: (session, filled tab's main-frame loader id). Cleared when its browser closes.
 _saved_fills: dict[str, set[tuple[str | None, str | None]]] = {}
+# The one saved-login fill tried on this thread: (session, that document's loader id), set before the fill's first
+# check that can refuse. Unlike _saved_fills it limits no command; the guard's saved-login check reads it.
+_tried_fills: dict[str, tuple[str | None, str | None]] = {}
 
 
 def mark_saved_fill(thread_id: str, session: str | None, document: str | None) -> None:
     """Before a saved login or item is filled: allowlist its document until a new one commits; limit its session."""
     _saved_fills.setdefault(thread_id, set()).add((session, document or None))
+
+
+def mark_tried_fill(thread_id: str, session: str | None, document: str | None) -> None:
+    """Before a saved-login fill's first check that can refuse: this session's fill of this document counts as tried."""
+    _tried_fills[thread_id] = (session, document or None)
+
+
+def tried_fill(thread_id: str, session: str | None, visit: str) -> bool:
+    """Whether a saved-login fill was tried on this document, so the guard's saved-login check stays off."""
+    entry = _tried_fills.get(thread_id)
+    return entry is not None and same_session(entry[0], session) and (entry[1] is None or not visit or entry[1] == visit)
+
+
+def drop_other_visit(thread_id: str, visit: str) -> None:
+    """Forget a thread's tried fill once a page check PASSES on another document of the page.
+
+    A refused check never reaches it, so a mark left by a refusal stays until a passing check or the browser
+    closes; it matches nothing on the refused visit, so keeping it changes no answer.
+    """
+    entry = _tried_fills.get(thread_id)
+    if entry is not None and entry[1] is not None and visit and entry[1] != visit:
+        _tried_fills.pop(thread_id, None)
 
 
 def same_session(marked: str | None, session: str | None) -> bool:
@@ -77,3 +102,4 @@ async def refuse_screenshot_showing_value(thread_id: str, session: str | None, a
 def drop_thread(thread_id: str) -> None:
     """Forget a thread's fills when its browser closes."""
     _saved_fills.pop(thread_id, None)
+    _tried_fills.pop(thread_id, None)

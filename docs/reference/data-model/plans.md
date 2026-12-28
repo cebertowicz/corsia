@@ -6,15 +6,15 @@ These tables store plans, their nodes, events, dependencies and execution state.
 
 ```mermaid
 erDiagram
-    plan_node_holds ||--o| plan_ask_deferrals : hold_id
     plans ||--o{ plan_events : plan_id
+    plans ||--o{ plan_mutation_receipts : plan_id
     plan_nodes ||--o{ plan_node_artifact_links : node_id
     plan_nodes ||--o{ plan_node_attempts : node_id
     plans ||--o{ plan_node_attempts : plan_id
+    plan_nodes ||--o{ plan_node_dependencies : depends_on_node_id
+    plan_nodes ||--o{ plan_node_dependencies : node_id
     plan_node_events o|--o{ plan_node_events : causal_event_id
     plan_nodes ||--o{ plan_node_events : node_id
-    plan_node_events o|--o{ plan_node_holds : clearance_event_id
-    plan_nodes ||--o{ plan_node_holds : node_id
     plan_nodes ||--o{ plan_nodes : commitment_id
     plan_nodes o|--o{ plan_nodes : follow_up_of
     plan_nodes o|--o{ plan_nodes : intent_node_id
@@ -30,14 +30,10 @@ erDiagram
 
 ```mermaid
 erDiagram
-    plans ||--o{ plan_mutation_receipts : plan_id
-    plans o|--o{ plans : parent_plan_id
-```
-
-```mermaid
-erDiagram
-    plan_nodes ||--o{ plan_node_dependencies : depends_on_node_id
-    plan_nodes ||--o{ plan_node_dependencies : node_id
+    plan_node_events o|--o{ plan_node_events : causal_event_id
+    plan_nodes ||--o{ plan_node_events : node_id
+    plan_node_events o|--o{ plan_node_holds : clearance_event_id
+    plan_nodes ||--o{ plan_node_holds : node_id
     plan_nodes ||--o{ plan_nodes : commitment_id
     plan_nodes o|--o{ plan_nodes : follow_up_of
     plan_nodes o|--o{ plan_nodes : intent_node_id
@@ -91,16 +87,42 @@ Source: `backend/infra/activity_ranking_schema.py`.
 
 Indexes: `sqlite_autoindex_activity_ranks_1` (user_id, scope, item_key, unique).
 
-### `plan_ask_deferrals`
+### `ask_places`
 
-Source: `backend/infra/plan_schema.py`.
+Source: `backend/infra/activity_ranking_schema.py`.
 
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|
-| `hold_id` | TEXT | Yes | No | — | plan_node_holds.id |
-| `deferred_at` | TEXT | No | Yes | — | — |
+| `user_id` | TEXT | Yes | Yes | — | — |
+| `ask_key` | TEXT | Yes | Yes | — | — |
+| `person_place` | TEXT | No | No | — | — |
+| `person_until` | TEXT | No | No | — | — |
+| `person_set_at` | TEXT | No | No | — | — |
+| `lead_place` | TEXT | No | No | — | — |
+| `lead_until` | TEXT | No | No | — | — |
+| `lead_reason` | TEXT | No | No | — | — |
+| `lead_id` | TEXT | No | No | — | — |
+| `lead_marker` | TEXT | No | No | — | — |
+| `lead_set_at` | TEXT | No | No | — | — |
+| `asker_due` | TEXT | No | No | — | — |
+| `asker_id` | TEXT | No | No | — | — |
+| `asker_set_at` | TEXT | No | No | — | — |
+| `ask_instance` | TEXT | No | No | — | — |
+| `orphan_since` | TEXT | No | No | — | — |
 
-Indexes: `sqlite_autoindex_plan_ask_deferrals_1` (hold_id, unique).
+Indexes: `idx_ask_places_key` (ask_key), `sqlite_autoindex_ask_places_1` (user_id, ask_key, unique).
+
+### `person_settings`
+
+Source: `backend/infra/activity_ranking_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `user_id` | TEXT | Yes | No | — | — |
+| `time_zone` | TEXT | No | Yes | — | — |
+| `updated_at` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_person_settings_1` (user_id, unique).
 
 ### `plan_events`
 

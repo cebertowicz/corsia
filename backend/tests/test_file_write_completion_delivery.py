@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 _NOTICE_FAILURE = (
     "File saved. The context-change notice could not be recorded; other agents "
@@ -65,7 +65,7 @@ def file_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    thread_id = make_session(db, project_id="project-alpha", prefix="completion")
+    thread_id = make_thread(db, project_id="project-alpha", prefix="completion")
     # A persistent agent may create and own shared files without naming an owner.
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id=?", (thread_id,))
     db.commit()
@@ -296,7 +296,8 @@ async def test_guided_writes_nudge_once_and_keep_guidance_receipt(file_scope, mo
     notifications = []
 
     def notify_changed(artifact):
-        asyncio.get_running_loop()
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
         notifications.append(artifact)
 
     monkeypatch.setattr(service, "notify_changed", notify_changed)

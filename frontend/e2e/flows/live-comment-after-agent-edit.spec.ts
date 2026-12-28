@@ -1,8 +1,8 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
-import { agentComment, holdRequest, markTexts, reviewerSession } from '../support/liveConcurrency';
+import { agentComment, holdRequest, markTexts, reviewerThread } from '../support/liveConcurrency';
 import { observeCreates, selectLine, storedComments, submitButton } from '../support/liveCommentProof';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
 import { readMockCallCount, readUnmatchedThreads, seedMockResponses, waitForThreadReply } from '../support/mock';
@@ -39,7 +39,7 @@ test.afterEach(async ({ request }) => {
 async function open(browser: Browser, request: APIRequestContext, stamp: string, quote: string) {
 	const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
 	const viewer = await context.newPage();
-	const id = await createSession(request, `Writer ${stamp}`);
+	const id = await createThread(request, `Writer ${stamp}`);
 	promoted.push(id);
 	const page = await context.newPage();
 	await loginByUrl(page);
@@ -153,7 +153,7 @@ test('@surface:live-document @comment-proof a reply on an existing thread posts'
 	const stamp = `${Date.now()}`, quote = `target ${stamp} alpha beta gamma`, text = `reply ${stamp}`;
 	const { context, viewer, live } = await open(browser, request, stamp, quote);
 	try {
-		const reviewer = await reviewerSession(request, `rev-${stamp}`);
+		const reviewer = await reviewerThread(request, `rev-${stamp}`);
 		await agentComment(request, live, reviewer.id, quote, `Existing thread ${stamp}`);
 		await viewer.locator('.cm-comment-anchor').filter({ hasText: quote }).click();
 		const card = viewer.locator('.popover .ct').filter({ hasText: `Existing thread ${stamp}` });

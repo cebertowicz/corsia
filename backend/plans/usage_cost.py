@@ -9,6 +9,7 @@ the same rows, through ``core.measurement_pricing``: the grouped read, admission
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 from typing import NamedTuple
 
@@ -17,7 +18,7 @@ from core import node_usage_groups
 from core.measurement_pricing import classify_usage_rows, endpoint_listings, grouped_stored_sql, grouped_usage_sql
 from infra.node_usage_schema import NODE_GROUPS_TABLE
 from infra.packed_rows import fetch_all
-from infra.turn_usage_remainder import pending_measurement_counts
+from infra.turn_usage_remainder import CallModel, pending_measurement_counts
 
 #: Tokens summed in SQL, so a read returns one row per group however many calls
 #: the ledger holds. ``SUM`` is NULL when every value is: "no known amount".
@@ -113,7 +114,7 @@ class Ledger(NamedTuple):
     """Commitments' ``usage_dollars`` and the receipts still pending for them, read before it."""
 
     dollars: Mapping[str, dict]
-    pending: Mapping[str, dict[str, int]]
+    pending: Mapping[str, dict[str, Counter[CallModel]]]
 
 
 def priced_with_pending(

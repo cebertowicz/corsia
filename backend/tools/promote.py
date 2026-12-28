@@ -9,13 +9,13 @@ from typing import Any
 from doceditor.live_move_hold import hold_for_move
 from doceditor.live_runtime import get_documents
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from registry import service
 from registry.promotion_source import promotion_source
-from registry.registration_writer import origin_from_tool_context
+from registry.registration_origin import origin_from_tool_context
 from registry.durable_writes import promote_file
 from tools.base import Tool
-from tools.delegation import _require_context
+from tools.delegation import _require_context, read_context
 
 
 class PromoteArtifactTool(Tool):
@@ -81,7 +81,7 @@ class PromoteArtifactTool(Tool):
         update_trigger: str | None = None,
         **kwargs: Any,
     ) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         thread_id, actor = context
@@ -134,5 +134,5 @@ class PromoteArtifactTool(Tool):
                     receipt = await promote()
         except Exception as error:
             return f"Error: {error}"
-        service.notify_changed(receipt["artifact"])
+        await run_read(service.notify_changed, receipt["artifact"])
         return json.dumps(receipt, sort_keys=True)

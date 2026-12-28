@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -29,27 +30,39 @@ def target(decision: Decision) -> str:
     return value
 
 
-def additive_only(decision: Decision) -> None:
-    """Refuse an in-context trial whose target already has its section."""
+def additive_only(decision: Decision, thread_id: str) -> None:
+    """Refuse an in-context trial whose target already has its section.
+
+    The target is a path the answer names, so it is read as ``thread_id``'s own file
+    tools would: one they can't open could not be read, whatever it holds. A skill may
+    have the section; its path is judged here because its step binding is read next.
+    """
     from core.skill_validation import is_skill_file
     from infra.config import WORKSPACE
     from tools.filesystem_gate import resolve_path
 
     metadata = decision.case_metadata
     target_file = metadata.get("target_file")
-    if metadata.get("new_target_path") or not target_file or is_skill_file(Path(str(target_file))):
+    if metadata.get("new_target_path") or not target_file:
         return
+    skill = is_skill_file(Path(str(target_file)))
     normalized = target(decision)
     if Path(normalized).is_absolute():
+        if skill:
+            return  # a skill outside the workspace binds no step, so it is never read
         raise TrialRefused("non-additive", (
             f"{target_file} is outside the workspace; a trial for a file already in "
             "context must target a workspace file"
         ))
     try:
-        text = resolve_path(normalized, workspace=Path(WORKSPACE)).read_text(encoding="utf-8")
+        path = resolve_path(normalized, workspace=Path(WORKSPACE), thread_id=thread_id)
+        if skill:
+            return
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         raise TrialRefused("non-additive", (
-            f"{target_file} could not be read, so a trial cannot show it only adds a section"
+            f"{target_file} could not be read; name a target file you can open, "
+            "or place the change without trial"
         )) from None
     if lesson_files.has_section(text, str(metadata.get("target_section") or "")):
         raise TrialRefused("non-additive", (
@@ -60,14 +73,26 @@ def additive_only(decision: Decision) -> None:
 
 
 def target_trials(
-    place: ThreadPlace, decision: Decision,
+    db: sqlite3.Connection, place: ThreadPlace, decision: Decision,
 ) -> tuple[list[tuple[Path, Any]], list[tuple[Path, Any]]]:
-    """Return this owner's open and retired trials for the decision's target."""
+    """Return this owner's open and retired trials for the decision's target.
+
+    A matching trial's file is where the lesson is then saved, so a file behind a link
+    the agent can't change is never read here and never offered as a match.
+    """
+    from core.context_links import closed_links
+
     if place.tray is None:
         return [], []
     open_trials, retired = [], []
     normalized = target(decision)
-    for path in sorted((place.tray / "skills").glob("*/SKILL.md")):
+    listed = sorted((place.tray / "skills").glob("*/SKILL.md"))
+    closed = closed_links(
+        listed, root=place.tray.parent.parent, thread_id=place.thread_id, db=db, for_write=True,
+    )
+    for path in listed:
+        if path in closed:
+            continue
         current = lesson_files.read_trial(path.read_text(encoding="utf-8", errors="replace"))
         if (
             current is None
@@ -80,6 +105,29 @@ def target_trials(
         elif current.lesson.state in ("retired", "promoted"):
             retired.append((path, current))
     return open_trials, retired
+
+
+def kept_capture(
+    db: sqlite3.Connection, place: ThreadPlace, capture_id: str,
+) -> lesson_files.CaptureFile | None:
+    """What this entry's capture file holds now, refused when a link leads it where the agent can't write.
+
+    A held trial is written there and an activated one marks it superseded, so the path is
+    judged here, before the first read, for the answer's check and the worker's save alike.
+    """
+    from core.context_links import NOT_WRITABLE, closed_links
+
+    if place.tray is None:
+        return None
+    path = lesson_files.capture_path(place.tray, capture_id)
+    if closed_links(
+        [path], root=place.tray.parent.parent, thread_id=place.thread_id, db=db, for_write=True,
+    ):
+        raise TrialRefused("closed-link", (
+            f"the file kept for this trial {NOT_WRITABLE}; place the lesson without trial, "
+            "or leave this entry as it is"
+        ))
+    return lesson_files.read_capture(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def same_case(current: Any, decision: Decision) -> bool:

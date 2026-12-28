@@ -16,7 +16,7 @@ from infra.input_admission import accept_thread_input
 from infra.thread_driver import delete_thread_turns, finish_turn
 from infra.thread_inputs import start_idle_turn
 from plans import boundary, operator_projection, service, status
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 _RESET = "2099-01-01T12:00:00+00:00"
@@ -95,7 +95,7 @@ def _wake(thread_id: str):
 
 @pytest.mark.asyncio
 async def test_known_provider_reset_waits_until_due_then_delivers_once(isolated_db):
-    thread_id = mk_session("provider-reset-known")
+    thread_id = mk_thread("provider-reset-known")
     db, plan, node = _start_selected_turn(thread_id, "known-turn")
 
     _terminal_error(
@@ -198,7 +198,7 @@ def _queue_reminder_into_running_turn(thread_id: str) -> str:
 )
 def test_reset_error_withdraws_the_unread_reminder_and_owns_the_wake(isolated_db, error):
     """Both terminal seams treat a harness-supplied reset alike: the reset wait resumes."""
-    thread_id = mk_session(f"provider-reset-reminder-{len(error)}")
+    thread_id = mk_thread(f"provider-reset-reminder-{len(error)}")
     _start_selected_turn(thread_id, "reminder-turn")
     reminder = _queue_reminder_into_running_turn(thread_id)
 
@@ -221,7 +221,7 @@ def test_reset_error_withdraws_the_unread_reminder_and_owns_the_wake(isolated_db
     ],
 )
 def test_reset_deadline_uses_utc_for_due_query(isolated_db, reset_at, utc_reset):
-    thread_id = mk_session(f"provider-reset-offset-{reset_at[-6:]}")
+    thread_id = mk_thread(f"provider-reset-offset-{reset_at[-6:]}")
     _start_selected_turn(thread_id, "offset-turn")
     _terminal_error(
         thread_id, "offset-turn", error=_PROVIDER_ERROR, clears_at=reset_at,
@@ -235,7 +235,7 @@ def test_reset_deadline_uses_utc_for_due_query(isolated_db, reset_at, utc_reset)
 def test_terminal_reset_wait_rearms_generic_liveness(
     isolated_db, transition,
 ):
-    thread_id = mk_session(f"provider-reset-{transition}")
+    thread_id = mk_thread(f"provider-reset-{transition}")
     _start_selected_turn(thread_id, f"{transition}-turn")
     _terminal_error(
         thread_id, f"{transition}-turn", error=_PROVIDER_ERROR, clears_at=_RESET,
@@ -261,7 +261,7 @@ def test_terminal_reset_wait_rearms_generic_liveness(
 
 @pytest.mark.parametrize("state", ["queued", "running", "stale"])
 def test_provider_reset_wake_is_stale_when_the_thread_already_starts_work(isolated_db, state):
-    thread_id = mk_session(f"provider-reset-{state}-work")
+    thread_id = mk_thread(f"provider-reset-{state}-work")
     _start_selected_turn(thread_id, f"{state}-failed")
     _terminal_error(
         thread_id, f"{state}-failed", error=_PROVIDER_ERROR, clears_at=_RESET,
@@ -290,7 +290,7 @@ def test_provider_reset_wake_is_stale_when_the_thread_already_starts_work(isolat
 
 
 def test_collected_generic_trigger_cannot_wake_before_new_provider_reset(isolated_db):
-    thread_id = mk_session("provider-reset-collected")
+    thread_id = mk_thread("provider-reset-collected")
     _start_selected_turn(thread_id, "collected-turn")
     db = get_db()
     assert pl.on_turn_complete(thread_id, db=db) is not None
@@ -316,7 +316,7 @@ def test_collected_generic_trigger_cannot_wake_before_new_provider_reset(isolate
 
 
 def test_same_terminal_replay_does_not_extend_provider_reset(isolated_db, monkeypatch):
-    thread_id = mk_session("provider-reset-idempotent")
+    thread_id = mk_thread("provider-reset-idempotent")
     _start_selected_turn(thread_id, "same-turn")
     monkeypatch.setattr(pl, "_now", lambda: datetime(2099, 1, 1, 11, tzinfo=timezone.utc))
 
@@ -347,7 +347,7 @@ def test_same_terminal_replay_does_not_extend_provider_reset(isolated_db, monkey
 
 
 def test_successful_alternate_model_turn_clears_old_provider_reset(isolated_db):
-    thread_id = mk_session("provider-reset-alternate")
+    thread_id = mk_thread("provider-reset-alternate")
     _start_selected_turn(thread_id, "limited-turn")
     _terminal_error(thread_id, "limited-turn", error=_PROVIDER_ERROR, clears_at=_RESET)
     db = get_db()
@@ -392,7 +392,7 @@ def test_successful_alternate_model_turn_clears_old_provider_reset(isolated_db):
 
 def test_success_that_settled_its_own_task_still_clears_the_reset(isolated_db):
     """Debt 26: any latest success ends the wait, selected or not."""
-    thread_id = mk_session("provider-reset-settled")
+    thread_id = mk_thread("provider-reset-settled")
     _, plan, node = _start_selected_turn(thread_id, "limited-turn")
     _terminal_error(thread_id, "limited-turn", error=_PROVIDER_ERROR, clears_at=_RESET)
     db = get_db()
@@ -430,7 +430,7 @@ def test_success_that_settled_its_own_task_still_clears_the_reset(isolated_db):
 
 
 def test_new_unknown_error_ends_an_older_known_reset_and_the_retries(isolated_db):
-    thread_id = mk_session("provider-reset-new-unknown")
+    thread_id = mk_thread("provider-reset-new-unknown")
     _start_selected_turn(thread_id, "first-turn")
     _terminal_error(thread_id, "first-turn", error=_PROVIDER_ERROR, clears_at=_RESET)
     db = get_db()
@@ -466,7 +466,7 @@ def test_new_unknown_error_ends_an_older_known_reset_and_the_retries(isolated_db
 @pytest.mark.asyncio
 async def test_unknown_provider_refusal_is_not_retried_on_a_backoff(isolated_db):
     """No reset time and no limit: the thread stays idle until a message wakes it."""
-    thread_id = mk_session("provider-reset-unknown")
+    thread_id = mk_thread("provider-reset-unknown")
     _start_selected_turn(thread_id, "unknown-turn")
 
     _terminal_error(thread_id, "unknown-turn", error="Provider unavailable")
@@ -490,7 +490,7 @@ async def test_unknown_provider_refusal_is_not_retried_on_a_backoff(isolated_db)
 
 
 def test_stale_terminal_without_current_selection_cannot_install_reset(isolated_db):
-    thread_id = mk_session("provider-reset-stale")
+    thread_id = mk_thread("provider-reset-stale")
     _start_selected_turn(thread_id, "current-turn")
     db = get_db()
 
@@ -510,7 +510,7 @@ def test_stale_terminal_without_current_selection_cannot_install_reset(isolated_
 
 
 def test_provider_reset_marker_does_not_prevent_turn_deletion(isolated_db):
-    thread_id = mk_session("provider-reset-retention")
+    thread_id = mk_thread("provider-reset-retention")
     _start_selected_turn(thread_id, "retained-turn")
     _terminal_error(thread_id, "retained-turn", error=_PROVIDER_ERROR, clears_at=_RESET)
     db = get_db()

@@ -3,11 +3,17 @@
 from infra.doc_feedback_schema import BATCH_DELIVERED_NODE_INDEX_SQL, DOC_FEEDBACK_SCHEMA_SQL, PAGE_CLAIMS_SCHEMA_SQL
 from infra.doc_review_schema import DOC_REVIEW_SCHEMA_SQL
 from infra.suggestion_history_schema import SUGGESTION_HISTORY_SCHEMA_SQL
-from infra.migration_111_to_112_image_regions import REGION_NUMBER_INDEX_SQL
+
+#: One number per region on an image of a document.
+REGION_NUMBER_INDEX_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_comments_region_number "
+    "ON doc_comments(artifact_id, COALESCE(image_src, ''), region_number) "
+    "WHERE region_number IS NOT NULL"
+)
 
 #: User comments by time: the corrections scan reads its window's pending comments
 #: newest first (``jobs.corrections_scanning``) without reading every comment ever
-#: written. Its own constant so step 127 creates it from this one definition.
+#: written.
 USER_COMMENTS_BY_TIME_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_user_created
         ON doc_comments(created_at, id) WHERE author_kind='user';
@@ -41,6 +47,22 @@ DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL = """
 ANCHORS_BY_SNAPSHOT_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_snapshot
         ON doc_comments(snapshot_id) WHERE snapshot_id IS NOT NULL;
+"""
+
+#: Where a comment sits once people typed over the words it was made on (doceditor.typed_places). The comment's own
+#: row keeps those words and wins wherever they can be placed, so typing them back finds the comment again.
+#: ``snapshot_id`` is the document text these offsets count from.
+TYPED_PLACES_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_typed_places (
+        comment_id TEXT PRIMARY KEY REFERENCES doc_comments(id) ON DELETE CASCADE,
+        snapshot_id INTEGER NOT NULL REFERENCES doc_comment_snapshots(id),
+        from_off INTEGER NOT NULL,
+        to_off INTEGER NOT NULL,
+        anchor_text TEXT NOT NULL,
+        anchor_prefix TEXT,
+        anchor_suffix TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_doc_comment_typed_places_snapshot ON doc_comment_typed_places(snapshot_id);
 """
 
 DOC_COMMENTS_SCHEMA_SQL = """
@@ -91,9 +113,12 @@ DOC_COMMENTS_SCHEMA_SQL = """
         closed_by_agreement INTEGER NOT NULL DEFAULT 0,
         -- The document text these offsets count from (doceditor.comment_snapshots).
         -- NULL for comments written before snapshots were kept, which are placed as before.
+        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id),
+        -- How many times someone moved this comment to other words. A save or a page that took the
+        -- comment's place before the last of them never puts it back (doceditor.live_publisher).
         -- Kept last, because an upgrade appends it here and a fresh schema and a migrated
         -- database are compared column by column in order.
-        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id)
+        anchor_moves INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_doc_comments_artifact
         ON doc_comments(artifact_id, created_at);
@@ -176,6 +201,6 @@ COMMENT_IDENTITY_MOVES_SQL = """
     );
 """
 # Snapshots come first: doc_comments references them.
-DOCUMENT_SCHEMA_SQL = (DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL + DOC_COMMENTS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
+DOCUMENT_SCHEMA_SQL = (DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL + DOC_COMMENTS_SCHEMA_SQL + TYPED_PLACES_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
                        + COMMENT_RECIPIENT_SCHEMA_SQL + WRITER_LINE_SCHEMA_SQL + COMMENT_IDENTITY_MOVES_SQL
                        + SUGGESTION_HISTORY_SCHEMA_SQL + PAGE_CLAIMS_SCHEMA_SQL + BATCH_DELIVERED_NODE_INDEX_SQL + ";\n")

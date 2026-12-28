@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from infra.database import write_transaction
 from llm.local_downloads import settle_listed
+from llm.local_window_cap import lift_earlier_cap
 from llm.model_metadata import extract_context_length
 from llm.network_row_identity import catalog_model_id, served_model_id
 from llm.omlx_capabilities import apply_admin_model, apply_metadata, capture_reported
@@ -47,6 +48,7 @@ def _parse_omlx_status(response) -> dict[str, dict]:
             "loaded": bool(model.get("loaded")),
             "engine_type": (model.get("engine_type") or "").lower(),
             "context_length": extract_context_length(model),
+            "native_context_length": model.get("model_context_length"),
             "size_bytes": int(model.get("estimated_size") or 0) or None,
             "pinned": bool(model.get("pinned")),
         }
@@ -123,11 +125,11 @@ async def _enrich_admin_aliases(cfg: dict, canonical: dict[str, dict]) -> None:
 async def _enrich_generation_configs(cfg: dict, canonical: dict[str, dict]) -> None:
     import httpx
 
-    from llm.providers.omlx_endpoints import admin_request
+    from llm.providers.omlx_endpoints import admin_request, path_name
 
     async def read(provider_model_id: str, model: dict) -> None:
         try:
-            response = await admin_request(cfg, "GET", f"/models/{provider_model_id}/generation_config", timeout=5)
+            response = await admin_request(cfg, "GET", f"/models/{path_name(provider_model_id)}/generation_config", timeout=5)
             if response.status_code != 200:
                 return
             context_length = extract_context_length(response.json() or {})
@@ -156,29 +158,27 @@ async def _enrich_admin_models(cfg: dict, canonical: dict[str, dict]) -> None:
 async def _fetch_omlx_canonical_models(
     api_base: str,
     mgmt_base: str,
-    api_key: str | None,
-    server_id: str | None = None,
+    server_id: str,
 ) -> tuple[list[dict], dict]:
     import httpx
 
     from llm.providers.omlx_public_auth import public_headers
-    headers = await public_headers({"server_id": server_id, "api_key": api_key}, url=api_base)
+    headers = await public_headers({"server_id": server_id}, url=api_base)
     async with httpx.AsyncClient(timeout=5) as client:
         try:
             response = await client.get(f"{api_base}/models/status", headers=headers)
             canonical = _parse_omlx_status(response)
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
-            log.warning(f"oMLX /v1/models/status fetch failed: {exc}")
+            log.warning(f"oMLX /v1/models/status fetch failed: {exc!r}")
             raise RuntimeError(
                 f"oMLX authoritative model discovery failed: {exc}"
             ) from exc
         await _enrich_runtime_windows(client, api_base, canonical, headers)
         status_data = await _fetch_omlx_status_data(client, mgmt_base, headers)
-    if api_key or server_id:
-        # The endpoint the caller already resolved, so admin calls go where /v1 went.
-        parsed = urlsplit(mgmt_base)
-        cfg = {"server_id": server_id, "api_key": api_key, "host": parsed.hostname, "port": parsed.port}
-        await _enrich_admin_models(cfg, canonical)
+    # The endpoint the caller already resolved, so admin calls go where /v1 went.
+    parsed = urlsplit(mgmt_base)
+    cfg = {"server_id": server_id, "host": parsed.hostname, "port": parsed.port}
+    await _enrich_admin_models(cfg, canonical)
 
     return list(canonical.values()), status_data
 
@@ -362,8 +362,12 @@ async def discover_network_models(server_id: str) -> dict:
 
     try:
         canonical_models, status_data = await _fetch_omlx_canonical_models(
-            api_base, mgmt_base, None, server_id,
+            api_base, mgmt_base, server_id,
         )
+        if await lift_earlier_cap(server_id, canonical_models):
+            canonical_models, status_data = await _fetch_omlx_canonical_models(
+                api_base, mgmt_base, server_id,
+            )
     except Exception as exc:
         result["error"] = f"Connection failed: {exc}"
         return result

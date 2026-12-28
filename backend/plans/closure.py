@@ -34,6 +34,7 @@ import json
 
 import plans.errors as errors
 import plans.service as service
+from prompts import plan_wakes as wakes
 
 #: The one refusal for a close that records nothing. Closing is the only
 #: outcome whose entire content is why, so an empty reason is an empty outcome.
@@ -141,3 +142,45 @@ def settled_reasons(db, nodes, *, labels: dict[str, str] | None = None) -> dict[
         for node_id, thread in markers.items():
             reasons[node_id] = f"Marked by {known.get(thread, 'an agent')}"
     return reasons
+
+
+def settled_by_person(db, node) -> bool:
+    """Whether the person's own word settled this node.
+
+    Read from the node's own latest ``state_transition`` event's actor, through
+    the same ``is_user_audit_id`` check ``settled_reasons`` uses, so it says who
+    decided rather than which wrapper carried the call: a close an agent caused
+    is not the person's, and a line must not claim it was. Nor is a step a
+    workflow run closed because the step before it was not done: that close
+    carries the actor who ended the earlier step, and the run's provenance.
+    """
+    from plans import run_end
+    from plans.boundary import is_user_audit_id
+
+    row = db.execute(
+        """SELECT actor_id,provenance FROM plan_node_events
+           WHERE node_id=? AND event='state_transition'
+           ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+        (str(node["id"]),),
+    ).fetchone()
+    if row is None or row["provenance"] == run_end.PROVENANCE:
+        return False
+    return bool(is_user_audit_id(row["actor_id"]))
+
+
+def settled_line(db, node) -> str:
+    """The line a close tells a task's executor, worded by whose word it was.
+
+    Whose word decides whether the line names them: "closed by another actor"
+    reads as a stranger taking the work, which is not the person's own Mark done
+    or Won't do, and it hides whether the task is finished or dropped. Every
+    other close keeps the wording it has always had, which is still true for it.
+    """
+    title = str(node["title"])
+    if not settled_by_person(db, node):
+        return wakes.WAKE_TASK_CLOSED.format(title=title)
+    if node["state"] in service._ACCEPTED_STATES:
+        return wakes.TASK_CLOSED_MARKED_DONE.format(title=title)
+    if node["state"] == service.CLOSED:
+        return wakes.TASK_CLOSED_WONT_DO.format(title=title)
+    return wakes.WAKE_TASK_CLOSED.format(title=title)

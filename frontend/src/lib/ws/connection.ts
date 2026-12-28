@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { token, user } from '../stores/auth';
-import { connectionState, connectionError } from '../stores/connection';
+import { connectionState, connectionError, connectionInterrupted } from '../stores/connection';
 import { ws, setWs } from './state';
 import { handleMessage } from './handlers';
 import { resendUnconfirmedFrames } from './send';
@@ -58,6 +58,7 @@ function retireOwner(): WebSocket | null {
 // one. Callers that sign in decide when to connect.
 token.subscribe((session) => {
 	if (ownerSession !== null && session !== ownerSession) retireOwner()?.close();
+	connectionInterrupted.set(false);
 });
 
 export function connect() {
@@ -88,11 +89,11 @@ function openOwner(session: string) {
 		ownerEpoch += 1;
 		setWs(null);
 		clearHeartbeat();
-		const wasAuthenticated = get(user) !== null;
-		if (!wasAuthenticated) {
+		if (!get(user)) {
 			ownerSession = null;
 			return;
 		}
+		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		reconnectAttempts++;
 		const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), MAX_RECONNECT_DELAY);
@@ -141,7 +142,10 @@ function openOwner(session: string) {
 		if (!owns()) return;
 		const data = JSON.parse(event.data);
 		// A socket the server authenticated got through: the next drop starts the backoff over, not from where the last outage left it.
-		if (data.type === 'auth_ok') reconnectAttempts = 0;
+		if (data.type === 'auth_ok') {
+			reconnectAttempts = 0;
+			connectionInterrupted.set(false);
+		}
 		// Any frame on an authenticated socket shows it still carries frames.
 		if (heartbeatTimer !== null) resetHeartbeat();
 		handleMessage(data, resetHeartbeat, owns);
@@ -154,6 +158,7 @@ function openOwner(session: string) {
 
 	socket.onerror = () => {
 		if (!owns()) return;
+		if (get(user)) connectionInterrupted.set(true);
 		connectionState.set('error');
 		connectionError.set('Connection lost');
 		socket.close();
@@ -168,6 +173,7 @@ if (typeof document !== 'undefined') {
 
 export function disconnect() {
 	retireOwner()?.close();
+	connectionInterrupted.set(false);
 }
 
 export function isConnected(): boolean {

@@ -15,8 +15,6 @@ from auth_fixtures import OWNER_TOKEN
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots  # noqa: F401 - autouse fixture
 from registry.identity_metadata import sha256_file
 
-pytestmark = pytest.mark.integration
-
 
 def _png_bytes(color=(250, 250, 250), size=(640, 400)) -> bytes:
     out = io.BytesIO()

@@ -11,13 +11,6 @@ if TYPE_CHECKING:
     from infra.thread_input_types import HeldAdmission
 
 
-class ProviderDeliveryOutcome(str, Enum):
-    """Evidence reported at the provider-write boundary."""
-
-    CONFIRMED = "confirmed"
-    AMBIGUOUS = "ambiguous"
-
-
 class DeliveryFailureSide(str, Enum):
     """Authority for deciding whether an exact provider retry is possible."""
 
@@ -98,3 +91,13 @@ class SendRejected(Exception):
         self.metadata = metadata or {}
         self.side = side
         self.input_undeliverable = input_undeliverable
+
+
+class StoppedBeforeWrite(SendRejected):
+    """The chat's Turn was stopped before this input was written. Its sender's own task was not cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            409, "The message was not delivered: the chat was stopped before the message reached it.",
+            metadata={"cause": "stopped_before_write"}, input_undeliverable=True,
+        )

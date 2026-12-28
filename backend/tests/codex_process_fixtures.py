@@ -15,4 +15,4 @@ def bind_process_group(monkeypatch, process):
 
         wait = AsyncMock()
 
-    monkeypatch.setattr("subagents.codex_app_server.CodexProcessGroup", lambda _pid: Group())
+    monkeypatch.setattr("subagents.codex_app_server.OwnedProcessGroup", lambda _pid: Group())

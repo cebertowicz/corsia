@@ -206,7 +206,10 @@ export interface OperatorNode {
 	folded: boolean;
 	/** A branch that reads as its leaves (`node_states.is_container`) and has no ask of its own; its need is theirs, counted once. */
 	container: boolean;
+	/** Its ask is owed by the person now. */
 	requires_user_action: boolean;
+	/** It asks the person and isn't paused, whether or not it's in Later. Activity may still have no row for it. */
+	ask_open: boolean;
 	executor: OperatorExecutor;
 	execution: OperatorExecution;
 	display: OperatorDisplay<OperatorNodeLabelKey>;

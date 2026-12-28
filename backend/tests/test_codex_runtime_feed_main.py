@@ -15,7 +15,7 @@ from codex_runtime_fixtures import (
     _make_mock_app_session,
     _reset_runtime,
     _run,
-    _seed_runtime_sessions,
+    _seed_runtime_threads,
     locked_spawn,
 )
 from llm.resolution import ExecutionTarget
@@ -94,7 +94,7 @@ def _prepared_codex_context(
     handle_fingerprint=None,
     tool_registry=None,
     dynamic_tools=(),
-    thread_id: str = "prepared-session",
+    thread_id: str = "prepared-thread",
     current_user_text: str = "mutable caller text",
 ):
     from core.context_payload import (
@@ -227,10 +227,6 @@ def test_build_codex_reconstruction_uses_one_canonical_projection() -> None:
             "subagents.codex_context_reconstruction.build_codex_context_reconstruction",
             return_value=expected,
         ) as build,
-        patch(
-            "core.thread_history.compute_memory_window",
-            side_effect=AssertionError("legacy window selector must not run"),
-        ),
     ):
         result = codex_destination_render.build_codex_reconstruction(
             thread_id="main-1",
@@ -261,7 +257,7 @@ def test_prepare_codex_destination_payload_exposes_exact_preflight_surface() -> 
 
     projection = PortableHistoryProjection(
         format_version=1,
-        thread_id="prepared-session",
+        thread_id="prepared-thread",
         history_epoch=2,
         start_exclusive=None,
         sealed_boundary=None,
@@ -310,7 +306,7 @@ def test_prepare_codex_destination_payload_exposes_exact_preflight_surface() -> 
         ),
     ):
         destination = codex_destination_render.prepare_codex_destination_payload(
-            thread_id="prepared-session",
+            thread_id="prepared-thread",
             user_text="current request",
             target=_codex_target("gpt-5-codex"),
             replay_selection=replay,
@@ -329,7 +325,7 @@ def test_prepare_codex_destination_payload_exposes_exact_preflight_surface() -> 
     assert build.call_args.kwargs["checkpoint_text"] == "checkpoint frame"
 
 
-def test_codex_preflight_api_owns_current_session_scope() -> None:
+def test_codex_preflight_api_owns_current_thread_scope() -> None:
     import inspect
 
     from infra.destination_payloads import _prepare_codex_preflight_destination
@@ -355,10 +351,11 @@ def test_prepare_codex_destination_payload_freezes_provider_resume_boundary() ->
     from core.turn_core import TurnIdentity
     from history.types import HistoryBoundary
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     sealed = HistoryBoundary(
-        thread_id="prepared-session",
+        thread_id="prepared-thread",
         history_epoch=4,
         seq=12,
         message_id="assistant-12",
@@ -377,8 +374,8 @@ def test_prepare_codex_destination_payload_freezes_provider_resume_boundary() ->
     session.dynamic_tools = dynamic_tools
     session.config_overrides = _live_overrides(_codex_target("gpt-5-codex"))
     codex_runtime._LIVE.put(
-        "prepared-session",
-        codex_runtime._LiveCodex(
+        "prepared-thread",
+        codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -407,7 +404,7 @@ def test_prepare_codex_destination_payload_freezes_provider_resume_boundary() ->
         ),
     ):
         destination = codex_destination_render.prepare_codex_destination_payload(
-            thread_id="prepared-session",
+            thread_id="prepared-thread",
             user_text="continue live",
             target=_codex_target("gpt-5-codex"),
             replay_selection=None,
@@ -418,7 +415,7 @@ def test_prepare_codex_destination_payload_freezes_provider_resume_boundary() ->
         )
 
     projection = build.call_args.kwargs["history_projection"]
-    assert projection.thread_id == "prepared-session"
+    assert projection.thread_id == "prepared-thread"
     assert projection.history_epoch == 4
     assert projection.start_exclusive == sealed
     assert projection.sealed_boundary == sealed
@@ -427,7 +424,7 @@ def test_prepare_codex_destination_payload_freezes_provider_resume_boundary() ->
     assert destination.tool_registry is tool_registry
     assert destination.dynamic_tools is dynamic_tools
     assert destination.handle_fingerprint == (
-        codex_runtime.current_handle_fingerprint("prepared-session")
+        codex_runtime.current_handle_fingerprint("prepared-thread")
     )
 
 
@@ -435,7 +432,7 @@ def test_prepare_codex_destination_payload_freezes_persisted_resume_registry() -
     from subagents import codex_runtime
 
     _reset_runtime()
-    codex_runtime._CODEX_THREADS["prepared-session"] = "provider-thread"
+    codex_runtime._CODEX_THREADS["prepared-thread"] = "provider-thread"
     reconstruction = _fake_codex_reconstruction(
         "unused task",
         turn_text="current turn only",
@@ -463,7 +460,7 @@ def test_prepare_codex_destination_payload_freezes_persisted_resume_registry() -
         ),
     ):
         destination = codex_destination_render.prepare_codex_destination_payload(
-            thread_id="prepared-session",
+            thread_id="prepared-thread",
             user_text="continue after restart",
             target=_codex_target("gpt-5-codex"),
             replay_selection=None,
@@ -483,6 +480,7 @@ def test_prepare_codex_destination_payload_freezes_persisted_resume_registry() -
 def test_prepare_live_destination_rejects_different_runtime_model(main_db) -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     main_db.execute(
@@ -497,7 +495,7 @@ def test_prepare_live_destination_rejects_different_runtime_model(main_db) -> No
     session.dynamic_tools = ()
     codex_runtime._LIVE.put(
         "main-1",
-        codex_runtime._LiveCodex(
+        codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -539,6 +537,7 @@ def test_prepare_live_destination_ignores_reported_model_without_target_evidence
 
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     session = MagicMock()
@@ -548,8 +547,8 @@ def test_prepare_live_destination_ignores_reported_model_without_target_evidence
     session.dynamic_tools = ()
     session.config_overrides = _live_overrides(_codex_target("gpt-5-codex"))
     codex_runtime._LIVE.put(
-        "prepared-session",
-        codex_runtime._LiveCodex(
+        "prepared-thread",
+        codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -583,7 +582,7 @@ def test_prepare_live_destination_ignores_reported_model_without_target_evidence
         ),
     ):
         destination = codex_destination_render.prepare_codex_destination_payload(
-            thread_id="prepared-session",
+            thread_id="prepared-thread",
             user_text="continue live",
             target=target,
             replay_selection=None,
@@ -596,7 +595,7 @@ def test_prepare_live_destination_ignores_reported_model_without_target_evidence
     assert destination.provider_text == "frozen live frame"
 
 
-def test_prepare_destination_rejects_concurrent_session_scope_change(
+def test_prepare_destination_rejects_concurrent_thread_scope_change(
     main_db,
     tmp_path,
     monkeypatch,
@@ -694,7 +693,7 @@ def test_prepare_destination_accepts_equivalent_working_dir_spellings() -> None:
         return_value=("project-1", "/workspace/./", False),
     ):
         codex_destination_render._require_unchanged_scope(
-            thread_id="prepared-session",
+            thread_id="prepared-thread",
             target=target,
             expected_selected_model=None,
             project_id="project-1",
@@ -772,11 +771,6 @@ async def test_cold_feed_main_forwards_prepared_replay_to_spawn() -> None:
     refresh = AsyncMock(return_value=refreshed)
 
     with (
-        patch.object(
-            codex_runtime,
-            "_codex_connection",
-            return_value={"status": "available"},
-        ),
         patch.object(
             codex_runtime,
             "_working_dir_for_reconstruction",
@@ -872,15 +866,17 @@ async def test_declined_steer_never_hard_preempts_the_live_turn() -> None:
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     live_session = MagicMock()
     live_session.steer = AsyncMock(return_value=False)
     live_session.interrupt = AsyncMock(return_value=False)
     live_session.start_turn = AsyncMock(return_value=False)
+    live_session.terminate = AsyncMock()
     codex_runtime._LIVE.put(
         "hard-preempt-prepared",
-        codex_runtime._LiveCodex(
+        codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=live_session,
             parent_thread_id=None,
@@ -931,6 +927,7 @@ async def test_declined_steer_never_hard_preempts_the_live_turn() -> None:
     live_session.steer.assert_awaited_once()
     live_session.interrupt.assert_not_awaited()
     live_session.start_turn.assert_not_awaited()
+    live_session.terminate.assert_not_awaited()
     # The declined turn keeps its live handle and its original CORSIA Turn.
     live = codex_runtime._LIVE.get("hard-preempt-prepared")
     assert live is not None
@@ -952,11 +949,13 @@ async def test_live_session_without_steer_support_declines_input(
 ) -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_feed
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     thread_id = "no-steer-support"
     session = SimpleNamespace()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=session,
         parent_thread_id=None,
@@ -970,11 +969,11 @@ async def test_live_session_without_steer_support_declines_input(
     codex_runtime._LIVE.put(thread_id, live)
 
     with patch.object(
-        codex_runtime,
+        codex_live_feed,
         "_live_provider_text",
         new=AsyncMock(return_value="provider frame"),
     ):
-        result = await codex_runtime._feed_live(
+        result = await codex_live_feed._feed_live(
             thread_id,
             "new input",
             successor_turn_id="successor-turn",
@@ -985,165 +984,6 @@ async def test_live_session_without_steer_support_declines_input(
 
     assert result is None
     assert codex_runtime._LIVE.get(thread_id) is live
-
-
-@pytest.mark.asyncio
-async def test_hard_preempt_refreshes_after_old_handle_is_proven_dead() -> None:
-    from core.turn_core import TurnIdentity
-    from subagents import codex_runtime
-
-    _reset_runtime()
-    thread_id = "hard-preempt-refresh"
-    live = codex_runtime._LiveCodex(
-        codex_thread_id="old-provider-thread",
-        session=MagicMock(),
-        parent_thread_id=None,
-        name="old",
-        model="gpt-5-codex",
-        catalog_model_id="codex/gpt-5-codex",
-        corsia_turn=TurnIdentity("old-turn", 1),
-    )
-    codex_runtime._LIVE.put(thread_id, live)
-    prepared = _prepared_codex_context(
-        _fake_codex_reconstruction("old", turn_text="old frame"),
-        mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint(thread_id),
-        thread_id=thread_id,
-    )
-    refreshed = _prepared_codex_context(
-        _fake_codex_reconstruction("fresh cold task"),
-        mode="exact",
-        thread_id=thread_id,
-    )
-    refresh = AsyncMock(return_value=refreshed)
-    replacement = TurnIdentity("replacement-turn", 2)
-    spawn = AsyncMock(return_value=replacement)
-
-    async def finish_and_remove(*_args, **_kwargs):
-        codex_runtime._LIVE.pop(thread_id, None)
-        codex_runtime._APP_SESSIONS.pop(thread_id, None)
-        return True
-
-    with (
-        patch.object(
-            codex_runtime,
-            "_quiesce_tool_turn",
-            new=AsyncMock(return_value=True),
-        ),
-        patch.object(
-            codex_runtime,
-            "_finish_fenced_live",
-            new=AsyncMock(side_effect=finish_and_remove),
-        ),
-        patch.object(
-            codex_runtime,
-            "get_thread_project_id",
-            return_value=None,
-        ),
-        patch.object(
-            codex_runtime,
-            "_working_dir_for_reconstruction",
-            return_value="/workspace",
-        ),
-        patch.object(
-            codex_runtime,
-            "_spawn_turn",
-            new=spawn,
-        ),
-    ):
-        result = await codex_runtime._hard_preempt_live_turn(
-            thread_id,
-            live,
-            successor_turn_id=replacement.turn_id,
-            text="mutable caller text",
-            project_id=None,
-            model="gpt-5-codex",
-            catalog_model_id="codex/gpt-5-codex",
-            prepared_context=prepared,
-            refresh_prepared_context=refresh,
-            held_lock=codex_runtime._LIVE.lock(thread_id),
-        )
-
-    assert result == replacement
-    refresh.assert_awaited_once()
-    assert spawn.await_args.kwargs["prepared_context"] is refreshed
-    assert spawn.await_args.kwargs["codex_thread_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_hard_preempt_without_refresh_fails_before_replacement_write() -> None:
-    from core.turn_core import TurnIdentity
-    from subagents import codex_runtime
-
-    _reset_runtime()
-    thread_id = "hard-preempt-no-refresh"
-    live = codex_runtime._LiveCodex(
-        codex_thread_id="old-provider-thread",
-        session=MagicMock(),
-        parent_thread_id=None,
-        name="old",
-        model="gpt-5-codex",
-        catalog_model_id="codex/gpt-5-codex",
-        corsia_turn=TurnIdentity("old-turn", 1),
-    )
-    codex_runtime._LIVE.put(thread_id, live)
-    prepared = _prepared_codex_context(
-        _fake_codex_reconstruction("old", turn_text="old frame"),
-        mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint(thread_id),
-        thread_id=thread_id,
-    )
-    spawn = AsyncMock()
-
-    async def finish_and_remove(*_args, **_kwargs):
-        codex_runtime._LIVE.pop(thread_id, None)
-        codex_runtime._APP_SESSIONS.pop(thread_id, None)
-        return True
-
-    with (
-        patch.object(
-            codex_runtime,
-            "_quiesce_tool_turn",
-            new=AsyncMock(return_value=True),
-        ),
-        patch.object(
-            codex_runtime,
-            "_finish_fenced_live",
-            new=AsyncMock(side_effect=finish_and_remove),
-        ),
-        patch.object(
-            codex_runtime,
-            "get_thread_project_id",
-            return_value=None,
-        ),
-        patch.object(
-            codex_runtime,
-            "_working_dir_for_reconstruction",
-            return_value="/workspace",
-        ),
-        patch.object(
-            codex_runtime,
-            "_spawn_turn",
-            new=spawn,
-        ),
-    ):
-        with pytest.raises(
-            codex_runtime.CodexPreparedContextStale,
-            match="re-preflight",
-        ):
-            await codex_runtime._hard_preempt_live_turn(
-                thread_id,
-                live,
-                successor_turn_id="replacement-turn",
-                text="mutable caller text",
-                project_id=None,
-                model="gpt-5-codex",
-                catalog_model_id="codex/gpt-5-codex",
-                prepared_context=prepared,
-                held_lock=codex_runtime._LIVE.lock(thread_id),
-            )
-
-    spawn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1158,14 +998,15 @@ async def test_live_steer_consumes_refreshed_frame_and_declines_without_interrup
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
-    _seed_runtime_sessions("healthy-prepared")
+    _seed_runtime_threads("healthy-prepared")
     live_session = MagicMock()
     live_session.steer = AsyncMock(return_value=False)
     live_session.interrupt = AsyncMock(return_value=True)
     live_session.start_turn = AsyncMock(return_value=True)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="healthy-provider-thread",
         session=live_session,
         parent_thread_id=None,
@@ -1235,6 +1076,8 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_live_fence
 
     _reset_runtime()
     thread_id = "interrupt-to-cold"
@@ -1242,7 +1085,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
     provider_session.steer = AsyncMock(return_value=False)
     provider_session.interrupt = AsyncMock(return_value=True)
     provider_session.start_turn = AsyncMock()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=provider_session,
         parent_thread_id=None,
@@ -1289,7 +1132,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
 
     with (
         patch.object(
-            codex_runtime,
+            codex_live_fence,
             "_terminate_exact_live",
             new=AsyncMock(side_effect=terminate),
         ),
@@ -1297,11 +1140,6 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
             codex_runtime,
             "_spawn_turn",
             new=AsyncMock(side_effect=spawn),
-        ),
-        patch.object(
-            codex_runtime,
-            "get_thread_project_id",
-            return_value=None,
         ),
         patch.object(
             codex_runtime,
@@ -1336,6 +1174,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
 def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     reconstruction = _fake_codex_reconstruction(
         "frozen cold task",
@@ -1374,7 +1213,7 @@ def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() ->
             side_effect=AssertionError("runtime must consume the frozen destination"),
         ),
             patch.object(
-                codex_runtime,
+                codex_turn_spawn,
                 "_spawn_app_server_turn",
                 new=spawn,
             ),
@@ -1382,7 +1221,7 @@ def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() ->
         result = _run(
             locked_spawn(
                 codex_runtime._spawn_turn,
-                "prepared-session",
+                "prepared-thread",
                 "mutable caller text",
                 successor_turn_id="frozen-turn",
                 codex_thread_id=None,
@@ -1417,6 +1256,7 @@ def test_explicit_spawn_binary_still_validates_codex_connection() -> None:
 
 def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     prepared = _prepared_codex_context(
         _fake_codex_reconstruction("frozen task"),
@@ -1432,7 +1272,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
             return_value={"status": "available"},
         ),
         patch.object(
-            codex_runtime,
+            codex_turn_spawn,
             "_spawn_app_server_turn",
             new=spawn,
         ),
@@ -1444,7 +1284,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
             _run(
                 locked_spawn(
                     codex_runtime._spawn_turn,
-                    "prepared-session",
+                    "prepared-thread",
                     "different input",
                     successor_turn_id="frozen-turn",
                     codex_thread_id=None,
@@ -1460,6 +1300,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
 def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     frozen_registry = object()
@@ -1490,7 +1331,7 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
             side_effect=app_ctor,
         ),
         patch.object(
-            codex_runtime,
+            codex_turn_spawn,
             "_start_live_turn",
             new=AsyncMock(return_value=TurnIdentity("frozen-turn", 1)),
         ),
@@ -1505,8 +1346,8 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
     ):
         result = _run(
             locked_spawn(
-                codex_runtime._spawn_app_server_turn,
-                "prepared-session",
+                codex_turn_spawn._spawn_app_server_turn,
+                "prepared-thread",
                 "frozen task",
                 current_user_text="frozen task",
                 successor_turn_id="frozen-turn",
@@ -1531,12 +1372,13 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
 async def test_same_provider_resume_refreshes_exact_payload_before_provider_write() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     thread_id = "same-handle-refresh"
     provider_session = MagicMock()
     provider_session.steer = AsyncMock(return_value=True)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=provider_session,
         parent_thread_id=None,
@@ -1603,11 +1445,12 @@ async def test_same_provider_resume_refreshes_exact_payload_before_provider_writ
 async def test_replaced_provider_resume_refreshes_before_provider_write() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     first_session = MagicMock()
     first_session.steer = AsyncMock(return_value=True)
-    first_live = codex_runtime._LiveCodex(
+    first_live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=first_session,
         parent_thread_id=None,
@@ -1618,16 +1461,16 @@ async def test_replaced_provider_resume_refreshes_before_provider_write() -> Non
         provider_reported_model="gpt-5-codex",
         corsia_turn=TurnIdentity("first-turn", 1),
     )
-    codex_runtime._LIVE.put("prepared-session", first_live)
+    codex_runtime._LIVE.put("prepared-thread", first_live)
     stale = _prepared_codex_context(
         _fake_codex_reconstruction("stale", turn_text="stale frozen frame"),
         mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint("prepared-session"),
+        handle_fingerprint=codex_runtime.current_handle_fingerprint("prepared-thread"),
     )
 
     second_session = MagicMock()
     second_session.steer = AsyncMock(return_value=True)
-    second_live = codex_runtime._LiveCodex(
+    second_live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=second_session,
         parent_thread_id=None,
@@ -1638,19 +1481,19 @@ async def test_replaced_provider_resume_refreshes_before_provider_write() -> Non
         provider_reported_model="gpt-5-codex",
         corsia_turn=TurnIdentity("second-turn", 2),
     )
-    codex_runtime._LIVE.put("prepared-session", second_live)
+    codex_runtime._LIVE.put("prepared-thread", second_live)
     refreshed = _prepared_codex_context(
         _fake_codex_reconstruction(
             "refreshed",
             turn_text="refreshed frozen frame",
         ),
         mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint("prepared-session"),
+        handle_fingerprint=codex_runtime.current_handle_fingerprint("prepared-thread"),
     )
     refresh = AsyncMock(return_value=refreshed)
 
     result = await codex_runtime.feed_main(
-        "prepared-session",
+        "prepared-thread",
         "mutable caller text",
         target=_codex_target("gpt-5-codex"),
         successor_turn_id="unused-successor",
@@ -1675,26 +1518,27 @@ async def test_replaced_provider_resume_without_refresh_fails_before_provider_wr
 ):
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _reset_runtime()
-    original = codex_runtime._LiveCodex(
+    original = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=MagicMock(),
         parent_thread_id=None,
         name="first",
         corsia_turn=TurnIdentity("first-turn", 1),
     )
-    codex_runtime._LIVE.put("prepared-session", original)
+    codex_runtime._LIVE.put("prepared-thread", original)
     stale = _prepared_codex_context(
         _fake_codex_reconstruction("stale", turn_text="stale frame"),
         mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint("prepared-session"),
+        handle_fingerprint=codex_runtime.current_handle_fingerprint("prepared-thread"),
     )
     replacement_session = MagicMock()
     replacement_session.steer = AsyncMock(return_value=True)
     codex_runtime._LIVE.put(
-        "prepared-session",
-        codex_runtime._LiveCodex(
+        "prepared-thread",
+        codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=replacement_session,
             parent_thread_id=None,
@@ -1709,7 +1553,7 @@ async def test_replaced_provider_resume_without_refresh_fails_before_provider_wr
 
     with pytest.raises(codex_runtime.CodexPreparedContextStale):
         await codex_runtime.feed_main(
-            "prepared-session",
+            "prepared-thread",
             "mutable caller text",
             target=_codex_target("gpt-5-codex"),
             successor_turn_id="unused-successor",
@@ -1824,6 +1668,7 @@ class TestFeedMain:
         from core.turn_core import TurnIdentity
         from infra.database import get_db
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         def persisted_identity(thread_id: str) -> TurnIdentity:
             db = get_db()
@@ -1838,7 +1683,7 @@ class TestFeedMain:
             assert row is not None
             return TurnIdentity(turn_id=row["id"], turn_order=row["turn_order"])
 
-        _seed_runtime_sessions("s-app")
+        _seed_runtime_threads("s-app")
         app_successor = _successor_turn_id()
         preadmitted = _admit_active_turn("s-app", turn_id=app_successor)
         with patch(
@@ -1847,7 +1692,7 @@ class TestFeedMain:
         ):
             app_identity = _run(
                 locked_spawn(
-                    codex_runtime._spawn_app_server_turn,
+                    codex_turn_spawn._spawn_app_server_turn,
                     "s-app",
                     "hi",
                     current_user_text="hi",
@@ -1868,8 +1713,9 @@ class TestFeedMain:
 
     def test_transport_receives_exact_unprefixed_codex_model(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
-        _seed_runtime_sessions("app-sol")
+        _seed_runtime_threads("app-sol")
         successor_turn_id = _successor_turn_id()
         preadmitted = _admit_active_turn(
             "app-sol", turn_id=successor_turn_id,
@@ -1885,7 +1731,7 @@ class TestFeedMain:
         ):
             assert _run(
                 locked_spawn(
-                    codex_runtime._spawn_app_server_turn,
+                    codex_turn_spawn._spawn_app_server_turn,
                     "app-sol",
                     "hi",
                     current_user_text="hi",
@@ -1925,7 +1771,7 @@ class TestFeedMain:
                 return_value=recon,
             ),
             patch(
-                "subagents.codex_runtime._spawn_app_server_turn",
+                "subagents.codex_turn_spawn._spawn_app_server_turn",
                 new=AsyncMock(return_value=True),
             ),
         ):
@@ -1975,7 +1821,7 @@ class TestFeedMain:
                 "subagents.codex_spawn_preflight.build_codex_reconstruction",
                 return_value=recon,
             ),
-            patch("subagents.codex_runtime._spawn_app_server_turn", new=_capture),
+            patch("subagents.codex_turn_spawn._spawn_app_server_turn", new=_capture),
         ):
             _run(
                 locked_spawn(
@@ -2004,13 +1850,14 @@ class TestFeedMain:
 
     def test_feed_main_steers_if_already_live(self):
         from subagents import codex_runtime
+        from subagents import codex_runtime_state
         from core.turn_core import TurnIdentity
 
         live_session = MagicMock()
         live_session.steer = AsyncMock(return_value=True)
         codex_runtime._LIVE.put(
             "main-live",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_main_live",
                 session=live_session,
                 parent_thread_id=None,
@@ -2092,7 +1939,7 @@ class TestFeedMain:
                     return_value=_fake_codex_reconstruction("task"),
                 ),
                 patch(
-                    "subagents.codex_runtime._spawn_app_server_turn",
+                    "subagents.codex_turn_spawn._spawn_app_server_turn",
                     new=spawn,
                 ),
             ):
@@ -2202,7 +2049,7 @@ class TestFeedMain:
         app_ctor.assert_not_called()
 
     def test_thread_project_id_db_errors_fail_loud(self):
-        from subagents import codex_runtime
+        from infra.queries import get_thread_project_id
 
         broken_db = MagicMock()
         broken_db.execute.side_effect = sqlite3.OperationalError(
@@ -2210,7 +2057,7 @@ class TestFeedMain:
         )
 
         with pytest.raises(sqlite3.OperationalError, match="project_id"):
-            codex_runtime.get_thread_project_id("main-1", db=broken_db)
+            get_thread_project_id("main-1", db=broken_db)
 
     def test_has_thread_id_restores_persisted_provider_handle(self):
         from subagents import codex_runtime
@@ -2229,16 +2076,14 @@ class TestFeedMain:
 
         codex_runtime._APP_SESSIONS["main-1"] = _make_mock_app_session("thread_live")
 
-        with patch("subagents.codex_runtime._codex_connection") as connection:
-            result = _run(codex_runtime.has_thread_id("main-1"))
+        result = _run(codex_runtime.has_thread_id("main-1"))
 
         assert result is True
-        connection.assert_not_called()
 
     def test_feed_main_uses_app_server(self):
         from subagents import codex_runtime
 
-        _seed_runtime_sessions("main-app")
+        _seed_runtime_threads("main-app")
         successor_turn_id = _successor_turn_id()
         preadmitted = _admit_active_turn(
             "main-app", turn_id=successor_turn_id,
@@ -2375,7 +2220,6 @@ class TestFeedMain:
             return app_session
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch("connections.models.get_connection", return_value=conn),
         ):
             with patch(
@@ -2474,28 +2318,27 @@ class TestFeedMain:
             captured.update(kwargs)
             return app_session
 
-        with patch("subagents.codex_runtime.get_db", return_value=main_db):
-            with patch("connections.models.get_connection", return_value=conn):
+        with patch("connections.models.get_connection", return_value=conn):
+            with patch(
+                "subagents.codex_app_server.CodexAppServerSession",
+                side_effect=app_ctor,
+            ):
                 with patch(
-                    "subagents.codex_app_server.CodexAppServerSession",
-                    side_effect=app_ctor,
+                    "subagents.codex_runtime._restore_thread_id",
+                    new=AsyncMock(return_value=None),
                 ):
-                    with patch(
-                        "subagents.codex_runtime._restore_thread_id",
-                        new=AsyncMock(return_value=None),
-                    ):
-                        result = _run(
-                            codex_runtime.feed_main(
-                                "main-1",
-                                "current request",
-                                target=_codex_target("gpt-5-codex"),
-                                successor_turn_id=preadmitted.turn_id,
-                                current_input_message_id="current-u",
-                                bind_input_turn=_bind_input_turn,
-                                project_id=None,
-                                preadmitted_turn=preadmitted,
-                            )
+                    result = _run(
+                        codex_runtime.feed_main(
+                            "main-1",
+                            "current request",
+                            target=_codex_target("gpt-5-codex"),
+                            successor_turn_id=preadmitted.turn_id,
+                            current_input_message_id="current-u",
+                            bind_input_turn=_bind_input_turn,
+                            project_id=None,
+                            preadmitted_turn=preadmitted,
                         )
+                    )
 
         assert result is not None
         assert len(captured["history_items"]) == 18
@@ -2556,7 +2399,6 @@ class TestFeedMain:
             return app_session
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch("connections.models.get_connection", return_value=conn),
         ):
             with patch(
@@ -2726,7 +2568,6 @@ class TestFeedMain:
             return app_session
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch("connections.models.get_connection", return_value=conn),
         ):
             with patch(
@@ -2771,7 +2612,7 @@ class TestFeedMain:
     def test_feed_main_app_server_failure_fails_loud(self):
         from subagents import codex_runtime
 
-        _seed_runtime_sessions("main-fallback")
+        _seed_runtime_threads("main-fallback")
         successor_turn_id = _successor_turn_id()
         preadmitted = _admit_active_turn(
             "main-fallback",
@@ -2841,7 +2682,6 @@ class TestFeedMain:
         }
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch(
                 "connections.models.get_connection",
                 return_value=conn,
@@ -2932,10 +2772,11 @@ class TestFeedMain:
         successor instead of interrupting live work.
         """
         from subagents import codex_runtime
+        from subagents import codex_runtime_state
         from core.turn_core import TurnIdentity
         from subagents.codex_app_server import CodexAppServerError
 
-        _seed_runtime_sessions("main-stale-turn")
+        _seed_runtime_threads("main-stale-turn")
         payload = {
             "code": -32600,
             "message": ("expected active turn id `old-turn` but found `new-turn`"),
@@ -2948,7 +2789,7 @@ class TestFeedMain:
         live_session.start_turn = AsyncMock(return_value=True)
         codex_runtime._LIVE.put(
             "main-stale-turn",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_stale",
                 session=live_session,
                 parent_thread_id=None,
@@ -2995,6 +2836,7 @@ class TestFeedMain:
     async def test_declined_steer_never_restarts(self, main_db):
         """A declined live steer leaves the existing provider turn intact."""
         from subagents import codex_runtime
+        from subagents import codex_runtime_state
         from core.turn_core import TurnIdentity
 
         reconstruction = _fake_codex_reconstruction(
@@ -3007,7 +2849,7 @@ class TestFeedMain:
         live_session.start_turn = AsyncMock(return_value=True)
         codex_runtime._LIVE.put(
             "main-1",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread-row-7",
                 session=live_session,
                 parent_thread_id=None,
@@ -3048,15 +2890,16 @@ class TestFeedMain:
         queued input's terminal successor will start on the new model.
         """
         from subagents import codex_runtime
+        from subagents import codex_runtime_state
         from core.turn_core import TurnIdentity
 
-        _seed_runtime_sessions("main-model-switch")
+        _seed_runtime_threads("main-model-switch")
         live_session = MagicMock()
         live_session.steer = AsyncMock(return_value=True)
         live_session.interrupt = AsyncMock(return_value=True)
         live_session.start_turn = AsyncMock(return_value=True)
         live_session.model = "gpt-5.6-sol"
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-switch",
             session=live_session,
             parent_thread_id=None,
@@ -3103,15 +2946,16 @@ class TestFeedMain:
         leaves the durable inbox head for the terminal successor.
         """
         from subagents import codex_runtime
+        from subagents import codex_runtime_state
         from core.turn_core import TurnIdentity
 
-        _seed_runtime_sessions("main-reroute")
+        _seed_runtime_threads("main-reroute")
         live_session = MagicMock()
         live_session.steer = AsyncMock(return_value=True)
         live_session.interrupt = AsyncMock(return_value=True)
         live_session.start_turn = AsyncMock(return_value=True)
         live_session.model = "gpt-5.6-sol"
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-reroute",
             session=live_session,
             parent_thread_id=None,
@@ -3143,6 +2987,7 @@ class TestFeedMain:
     @pytest.mark.asyncio
     async def test_concurrent_feed_main_calls_serialize_live_steer(self):
         from subagents import codex_runtime
+        from subagents import codex_runtime_state
         from core.turn_core import TurnIdentity
 
         started = asyncio.Event()
@@ -3170,7 +3015,7 @@ class TestFeedMain:
         live_session.steer = AsyncMock(side_effect=_steer)
         codex_runtime._LIVE.put(
             "main-concurrent",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_concurrent",
                 session=live_session,
                 parent_thread_id=None,

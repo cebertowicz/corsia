@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import platform
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 
+from loguru import logger
+
 from host_access import browser_identity as identity, browser_launch
+from infra.fs_durability import write_atomic
 from infra.platform_paths import app_bundle_root
 
 # Upstream v0.31.2 asset digests; packaged macOS dependencies are re-signed by the app.
@@ -44,14 +51,7 @@ def private_native(source: str) -> str:
         raise identity.BrowserIdentityError("agent-browser must match the pinned native 0.31.2 release; reinstall agent-browser 0.31.2")
     target = runtime_root() / f"agent-browser-{expected}"
     if target.is_symlink() or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
-        with tempfile.NamedTemporaryFile(prefix="agent-browser-copy-", dir=runtime_root(), delete=False) as output:
-            staged = Path(output.name)
-        try:
-            staged.write_bytes(content)
-            staged.chmod(0o700)
-            staged.replace(target)
-        finally:
-            staged.unlink(missing_ok=True)
+        write_atomic(target, content, mode=0o700)
     if target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
         raise identity.BrowserIdentityError("the private agent-browser executable failed integrity verification")
     return str(target)
@@ -74,14 +74,7 @@ def _packaged_native(source: Path, bundle: Path) -> str:
     target = runtime_root() / f"agent-browser-bundled-{hashlib.sha256(content).hexdigest()}"
     try:
         if target.is_symlink() or not target.is_file() or target.read_bytes() != content:
-            with tempfile.NamedTemporaryFile(prefix="agent-browser-copy-", dir=runtime_root(), delete=False) as output:
-                staged = Path(output.name)
-            try:
-                staged.write_bytes(content)
-                staged.chmod(0o700)
-                staged.replace(target)
-            finally:
-                staged.unlink(missing_ok=True)
+            write_atomic(target, content, mode=0o700)
         requirement = f'anchor apple generic and certificate leaf[subject.OU] = "{team}"'
         verified = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", str(target)],
                                   capture_output=True, text=True, timeout=30)
@@ -95,6 +88,33 @@ def _packaged_native(source: Path, bundle: Path) -> str:
         raise
 
 
+def _read_ahead(app: Path, stop: threading.Event) -> None:
+    """Put the app's files in the page cache while codesign runs, so its own reads hit.
+
+    codesign waits on the disk for most of a cold check. This decides nothing: a file it can't
+    read is left for codesign to judge. The app is not verified yet, so links and anything but
+    a regular file are skipped without waiting, and no file is read past `stop`.
+    """
+    for folder, _, names in os.walk(app):  # does not enter linked folders, so each file is read once
+        if stop.is_set():  # here too: a tree of empty folders has no file to check it at
+            return
+        for name in names:
+            if stop.is_set():
+                return
+            try:
+                handle = os.open(Path(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                if stat.S_ISREG(os.fstat(handle).st_mode):
+                    while not stop.is_set() and os.read(handle, 1 << 20):
+                        pass
+            except OSError:
+                continue
+            finally:
+                os.close(handle)
+
+
 def verify_google(executable: str) -> None:
     """Verify the complete app against Google's identity without executing its code."""
     try:
@@ -102,8 +122,18 @@ def verify_google(executable: str) -> None:
         app = next((parent for parent in path.parents if parent.suffix == ".app"), None)
         if platform.system() != "Darwin" or app is None:
             raise identity.BrowserIdentityError("Chrome has no verifiable Google application signature")
-        result = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", f"-R={GOOGLE_REQUIREMENT}", str(app)],
-                                capture_output=True, text=True, timeout=30)
+        started, checked, outcome = time.monotonic(), threading.Event(), "did not finish"
+        # Never waited for: the check takes as long as codesign does, within its own limit.
+        threading.Thread(target=_read_ahead, args=(app, checked), name="chrome-read-ahead", daemon=True).start()
+        try:
+            # 30 s: a hung codesign must not hold the browser's start for good. Checks timed in #3965 took up to 17.3 s.
+            result = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", f"-R={GOOGLE_REQUIREMENT}", str(app)],
+                                    capture_output=True, text=True, timeout=30)
+            outcome = "failed" if result.returncode else "passed"
+        finally:
+            checked.set()
+            # loguru, because the server drops INFO lines from standard-library loggers.
+            logger.info("Chrome signature check {} after {:.1f} s", outcome, time.monotonic() - started)
     except (OSError, subprocess.SubprocessError) as exc:
         raise identity.BrowserIdentityError("Chrome's Google application signature could not be checked; try browser setup again") from exc
     if result.returncode:

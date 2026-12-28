@@ -32,7 +32,7 @@ def fresh_install(isolated_db, monkeypatch):
 
     monkeypatch.setattr("tools.mcp_import.detected_sources", lambda *a, **k: [])
     monkeypatch.setattr("onboarding.project_discovery.session_apps", lambda _roots: [])
-    monkeypatch.setattr(onboarding_events, "emit_product_event", Mock(return_value=False))
+    monkeypatch.setattr(onboarding_events, "record_product_event", Mock(return_value=False))
     monkeypatch.setattr("infra.thread_execution.drive_thread", AsyncMock())
     monkeypatch.setattr("infra.state.broadcast_to_thread", Mock())
     with write_transaction(None, scope="test_fresh_install") as db:

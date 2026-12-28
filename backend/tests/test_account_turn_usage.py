@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
-from plans import admission, commitment_cost, runner_events, service, usage_calls
+from plans import admission, commitment_cost, node_cost, runner_events, service, usage_calls
 from plans.usage_calls import binding_at_call_start
 import pytest
 from subagents.provider_usage_limits import is_provider_usage_or_quota_limit
@@ -40,16 +40,17 @@ from infra import database, llm_usage, queries
 from infra.database import get_db, write_transaction
 from infra.llm_usage import (
     PlanUsagePersistenceError,
-    reconcile_pending_turn_usage,
     record_llm_usage,
     UsageReceiptConflictError,
 )
+from infra.turn_usage_receipts import reconcile_pending_turn_usage
 from infra.provider_usage import from_codex
 from infra.schema import SCHEMA_SQL
 from infra.thread_driver import finish_turn, TerminalResult
 from infra.turn_usage_receipts import (
     _receipt_id,
-    STARTUP_USAGE_RECEIPT_LIMIT,
+    USAGE_RECEIPT_BATCH,
+    finish_pending_turn_usage,
     store_turn_usage_receipt,
 )
 from tests.test_child_parent_notice_stalled_child import _start
@@ -155,7 +156,7 @@ def _cc_live(monkeypatch, *, turn_id: str):
     )
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity(turn_id, 1)
-    _persist_turn("cc-session", turn_id)
+    _persist_turn("cc-thread", turn_id)
     live.turn_active = True
     _stub_cc_terminal(monkeypatch)
     return live
@@ -207,7 +208,7 @@ async def _finish_cc_turn(monkeypatch, turn_id: str) -> None:
     live.turn_active = True
     stub_cc_terminal(monkeypatch)
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         # No call reported a measurement: the terminal total is all there is.
         await on_event({"kind": "result", "stop_reason": "end_turn"})
 
@@ -215,8 +216,10 @@ async def _finish_cc_turn(monkeypatch, turn_id: str) -> None:
 async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread", session=None, parent_thread_id=None,
         name="codex", model="gpt-5-codex",
     )
@@ -228,7 +231,7 @@ async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> No
         event["usage"] = {"input_tokens": 1, "cached_input_tokens": 1}
         event["token_volume"] = from_codex({"inputTokens": 1, "cachedInputTokens": 1})
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", MagicMock())
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", MagicMock())
         await on_event(event)
         await live.delivery_event_tail
 
@@ -1052,15 +1055,15 @@ async def test_claude_code_result_records_provider_usage(isolated_db, monkeypatc
     )
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity("cc-turn", 1)
-    _persist_turn("cc-session", "cc-turn")
-    binding = _bind_plan_turn("cc-session", "cc-turn")
+    _persist_turn("cc-thread", "cc-turn")
+    binding = _bind_plan_turn("cc-thread", "cc-turn")
     live.turn_active = True
     _stub_cc_terminal(monkeypatch)
 
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         await on_event({
             "kind": "final_call_usage",
             "message_id": "msg_01",
@@ -1096,7 +1099,7 @@ async def test_claude_code_bills_every_call_in_a_multi_call_turn(
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         for index, call in enumerate((
             {
                 "input_tokens": 100,
@@ -1156,7 +1159,7 @@ async def test_claude_post_retarget_usage_collapse_forces_cold_reconstruction(
     )
     live.provider_reported_model = "sonnet"
     live.corsia_turn = TurnIdentity("cc-retarget-collapse", 1)
-    _persist_turn("cc-session", "cc-retarget-collapse")
+    _persist_turn("cc-thread", "cc-retarget-collapse")
     live.turn_active = True
     caplog.set_level(logging.ERROR, logger="subagents.cc_runtime_events")
     _stub_cc_terminal(monkeypatch)
@@ -1164,7 +1167,7 @@ async def test_claude_post_retarget_usage_collapse_forces_cold_reconstruction(
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         await on_event({
             "kind": "final_call_usage",
             "message_id": "msg_01",
@@ -1198,8 +1201,10 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1209,15 +1214,15 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     )
     live.provider_reported_model = "gpt-5-codex"
     live.corsia_turn = TurnIdentity("codex-turn", 1)
-    _persist_turn("codex-session", "codex-turn")
-    binding = _bind_plan_turn("codex-session", "codex-turn")
+    _persist_turn("codex-thread", "codex-turn")
+    binding = _bind_plan_turn("codex-thread", "codex-turn")
     _stub_codex_terminal(monkeypatch)
 
     with patch(
         "subagents.codex_runtime_events.insert_message", return_value="marker",
     ):
-        on_event = codex_runtime._make_on_event(
-            live, "codex-session", MagicMock(),
+        on_event = codex_turn_spawn._make_on_event(
+            live, "codex-thread", MagicMock(),
         )
         await on_event({
             "kind": "result",
@@ -1265,7 +1270,7 @@ async def test_cc_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -1290,14 +1295,14 @@ async def test_cc_malformed_usage_is_loud_and_writes_an_unknown_row(
     live = _Live(session=None, parent_thread_id=None, name="cc", model="opus")
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity("cc-malformed-usage", 1)
-    persist_turn("cc-session", "cc-malformed-usage")
+    persist_turn("cc-thread", "cc-malformed-usage")
     live.turn_active = True
     bcast = MagicMock()
     caplog.set_level(logging.WARNING, logger="subagents.cc_runtime_events")
     stub_cc_terminal(monkeypatch)
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1321,8 +1326,10 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     """A usage-write failure cannot wedge an otherwise completed Codex turn."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1340,7 +1347,7 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1362,8 +1369,10 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     from core.turn_core import TurnIdentity
     from infra.llm_usage import PlanUsagePersistenceError
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread", session=None, parent_thread_id=None,
         name="codex", model="gpt-5-codex",
     )
@@ -1377,7 +1386,7 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker") as insert:
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1397,8 +1406,10 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     """Malformed Codex usage remains visible and records unknown cost."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1407,13 +1418,13 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     )
     live.provider_reported_model = "gpt-5-codex"
     live.corsia_turn = TurnIdentity("codex-malformed-usage", 1)
-    persist_turn("codex-session", "codex-malformed-usage")
+    persist_turn("codex-thread", "codex-malformed-usage")
     bcast = MagicMock()
     caplog.set_level(logging.WARNING, logger="subagents.codex_runtime_events")
     stub_codex_terminal(monkeypatch)
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1461,7 +1472,7 @@ async def test_cc_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -1482,8 +1493,10 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     from core.turn_core import TurnIdentity
     from infra.llm_usage import PlanUsagePersistenceError
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1501,7 +1514,7 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1587,8 +1600,8 @@ def test_the_bound_usage_error_never_escapes_any_of_its_call_sites():
 async def test_cc_turn_total_without_a_measurement_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("cc-session", "cc-unmeasured")
-    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-session", "cc-unmeasured")
+    persist_turn("cc-thread", "cc-unmeasured")
+    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-thread", "cc-unmeasured")
 
     await _finish_cc_turn(monkeypatch, "cc-unmeasured")
 
@@ -1602,8 +1615,8 @@ async def test_cc_turn_total_without_a_measurement_is_the_bound_tasks_defect(
 async def test_cc_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("cc-session", "cc-unwritable")
-    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-session", "cc-unwritable")
+    persist_turn("cc-thread", "cc-unwritable")
+    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-thread", "cc-unwritable")
     _refuse_writes(monkeypatch)
 
     await _finish_cc_turn(monkeypatch, "cc-unwritable")
@@ -1618,9 +1631,9 @@ async def test_cc_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
 async def test_codex_turn_total_without_a_measurement_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("codex-session", "codex-unmeasured")
+    persist_turn("codex-thread", "codex-unmeasured")
     _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn(
-        "codex-session", "codex-unmeasured",
+        "codex-thread", "codex-unmeasured",
     )
 
     await _finish_codex_turn(monkeypatch, "codex-unmeasured", measured=False)
@@ -1635,9 +1648,9 @@ async def test_codex_turn_total_without_a_measurement_is_the_bound_tasks_defect(
 async def test_codex_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("codex-session", "codex-unwritable")
+    persist_turn("codex-thread", "codex-unwritable")
     _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn(
-        "codex-session", "codex-unwritable",
+        "codex-thread", "codex-unwritable",
     )
     _refuse_writes(monkeypatch)
 
@@ -1788,54 +1801,132 @@ def test_absent_provider_measurement_remains_unknown_after_handoff(db) -> None:
     assert tuple(row) == (None, None, None, None, None, None)
 
 
-def test_startup_reconciliation_has_one_hard_receipt_budget(
-    db,
-    monkeypatch,
-) -> None:
-    """One boot bounds query materialization and projection work together."""
+@pytest.fixture
+def file_db(isolated_db) -> Generator[sqlite3.Connection, None, None]:
+    """One finished Turn in a database file, which the pool's threads can read too."""
+    with closing(sqlite3.connect(isolated_db)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('thread-1','user-1','t0','t0')")
+        connection.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+            "VALUES ('turn-1','thread-1',0,'test-model','completed','t0','boot-1')"
+        )
+        connection.commit()
+        yield connection
+
+
+def _pending_receipts(db, count: int, turn_id: str = "turn-1") -> None:
+    for index in range(count):
+        assert store_turn_usage_receipt(
+            db, thread_id="thread-1", turn_id=turn_id, usage_key=f"provider-call:{index}",
+            model="test-model", measured={"total_tokens": index}, ttft_ms=None,
+            source="conversation:native", now_iso=f"t{index + 1}",
+        ) is not None
+    db.commit()
+
+
+def _still_pending(db) -> list[str]:
+    row = db.execute("SELECT usage_receipts_json FROM active_turns WHERE id='turn-1'").fetchone()
+    return sorted(json.loads(row[0]))
+
+
+@pytest.mark.asyncio
+async def test_startup_projects_one_batch_and_the_rest_follow_after_start(file_db) -> None:
+    total = 2 * USAGE_RECEIPT_BATCH + 1
+    _pending_receipts(file_db, total)
+
+    assert reconcile_pending_turn_usage(file_db) == USAGE_RECEIPT_BATCH
+    assert len(_still_pending(file_db)) == total - USAGE_RECEIPT_BATCH
+
+    await finish_pending_turn_usage()
+    assert _still_pending(file_db) == []
+    assert file_db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == total
+
+
+@pytest.mark.asyncio
+async def test_batches_that_end_inside_a_turn_reach_every_receipt_of_the_later_ones(file_db, monkeypatch) -> None:
     from infra import turn_usage_receipts
 
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        turn_usage_receipts,
-        "logger",
-        SimpleNamespace(
-            warning=lambda message, *args: warnings.append(message.format(*args)),
-        ),
-    )
-    for index in range(STARTUP_USAGE_RECEIPT_LIMIT + 1):
-        stored = store_turn_usage_receipt(
-            db,
-            thread_id="thread-1",
-            turn_id="turn-1",
-            usage_key=f"provider-call:{index}",
-            model="test-model",
-            measured={"total_tokens": index},
-            ttft_ms=None,
-            source="conversation:native",
-            now_iso=f"t{index + 1}",
+    # Receipt ids are hashes, so a later Turn's are often below the last one of the batch before it.
+    monkeypatch.setattr(turn_usage_receipts, "USAGE_RECEIPT_BATCH", 4)
+    held = [1, 7, 1, 4, 3, 1, 1, 1, 1, 1, 5]
+    for number, count in enumerate(held, start=2):
+        file_db.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+            "VALUES (?,'thread-1',0,'test-model','completed','t0','boot-1')", (f"turn-{number}",),
         )
-        assert stored is not None
+        _pending_receipts(file_db, count, f"turn-{number}")
 
-    assert reconcile_pending_turn_usage(db) == STARTUP_USAGE_RECEIPT_LIMIT
-    assert db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == (
-        STARTUP_USAGE_RECEIPT_LIMIT
-    )
-    pending = json.loads(
-        db.execute(
-            "SELECT usage_receipts_json FROM active_turns WHERE id='turn-1'"
-        ).fetchone()[0]
-    )
-    assert len(pending) == 1
-    assert warnings == [
-        "llm_usage: startup reconciliation reached receipt limit 256; "
-        "any remaining receipts are retained for a later startup"
-    ]
+    await finish_pending_turn_usage()
+    left = file_db.execute("SELECT COUNT(*) FROM active_turns WHERE usage_receipts_json <> '{}'").fetchone()[0]
+    assert left == 0
+    projected = file_db.execute("SELECT turn_id, COUNT(*) FROM llm_usage GROUP BY turn_id").fetchall()
+    assert dict(map(tuple, projected)) == {f"turn-{number}": count for number, count in enumerate(held, start=2)}
 
-    assert reconcile_pending_turn_usage(db) == 1
-    assert db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == (
-        STARTUP_USAGE_RECEIPT_LIMIT + 1
-    )
+
+@pytest.mark.asyncio
+async def test_receipts_that_keep_failing_do_not_stop_or_repeat_the_batches(file_db, monkeypatch) -> None:
+    from infra import turn_usage_receipts
+
+    _pending_receipts(file_db, 3 * USAGE_RECEIPT_BATCH)
+    broken = _still_pending(file_db)[:USAGE_RECEIPT_BATCH]  # a whole first batch
+    tried: list[str] = []
+    project = turn_usage_receipts.project_turn_usage_receipt
+
+    def project_unless_broken(connection, turn_id, identity):
+        tried.append(identity)
+        if identity in broken:
+            raise RuntimeError("cannot be projected")
+        return project(connection, turn_id, identity)
+
+    monkeypatch.setattr(turn_usage_receipts, "project_turn_usage_receipt", project_unless_broken)
+    await finish_pending_turn_usage()
+
+    assert _still_pending(file_db) == broken
+    assert len(tried) == len(set(tried)) == 3 * USAGE_RECEIPT_BATCH
+
+
+@pytest.mark.asyncio
+async def test_a_failing_receipt_that_ends_a_batch_does_not_stop_the_ones_after_it(file_db, monkeypatch) -> None:
+    from infra import turn_usage_receipts
+
+    # The failing Turn stays pending, so the next batch reads it again and must still fill up.
+    monkeypatch.setattr(turn_usage_receipts, "USAGE_RECEIPT_BATCH", 4)
+    turns = [f"turn-{number}" for number in range(2, 14)]
+    for turn_id in turns:
+        file_db.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+            "VALUES (?,'thread-1',0,'test-model','completed','t0','boot-1')", (turn_id,),
+        )
+        _pending_receipts(file_db, 1, turn_id)
+    broken = turns[3]  # the last one of the first batch
+    project = turn_usage_receipts.project_turn_usage_receipt
+
+    def project_unless_broken(connection, turn_id, identity):
+        if turn_id == broken:
+            raise RuntimeError("cannot be projected")
+        return project(connection, turn_id, identity)
+
+    monkeypatch.setattr(turn_usage_receipts, "project_turn_usage_receipt", project_unless_broken)
+    await finish_pending_turn_usage()
+
+    left = file_db.execute("SELECT id FROM active_turns WHERE usage_receipts_json <> '{}'").fetchall()
+    assert [row[0] for row in left] == [broken]
+
+
+@pytest.mark.asyncio
+async def test_the_work_after_start_projects_receipts_startup_left(file_db, monkeypatch) -> None:
+    from automation import restart_startup
+
+    async def nothing() -> None:
+        return None
+
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", nothing)
+    monkeypatch.setattr("infra.carry_in_drain.request_drain", lambda: None)
+    _pending_receipts(file_db, 1)
+    recovered = SimpleNamespace(batches=(), settlements=(), ended_turns=(), recovered_wake_threads=(), registered_recovery_turns=())
+    await restart_startup.drive_startup_continuity(recovered, (), SimpleNamespace(info=lambda *a: None, error=lambda *a: None))
+    assert _still_pending(file_db) == []
 
 
 def test_turn_audit_deletion_projects_a_pending_receipt_first(db) -> None:
@@ -2359,6 +2450,176 @@ def test_commitment_cost_counts_recording_failures(isolated_db, monkeypatch):
 
         cost = commitment_cost.project(node.commitment_id, db=db)
         assert cost["usage_recording_failures"] == 1
+    finally:
+        db.close()
+
+
+#: #3961: a model with no API price cannot hide dollars, so a failure or an
+#: unmeasured Turn on one leaves the dollar figure exact.
+LOCAL_MODEL = "omlx@server/qwen"
+PRICED_MODEL = "claude-code/claude-opus-5-5"
+
+
+def _priced_row(db, node_id, plan_id, commitment_id, *, usage_id="u-priced", tokens=200_000):
+    """A Claude Code ledger row Measurement prices (the shape ``test_plan_node_cost_price`` pins)."""
+    db.execute(
+        """INSERT INTO llm_usage (
+               id,thread_id,model,prompt_tokens,completion_tokens,cache_creation_tokens,
+               cache_read_tokens,total_tokens,cost_usd,source,created_at,
+               plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role
+           ) VALUES (?, 'worker', ?, ?, 0, 0, 0, ?, NULL, 'external_harness:claude-code',
+               '2026-09-29T12:00:00Z', ?, ?, ?, ?, 'execution')""",
+        (usage_id, PRICED_MODEL, tokens, tokens, plan_id, node_id,
+         f"attempt-{usage_id}", commitment_id),
+    )
+    db.commit()
+
+
+def test_a_failed_call_on_a_local_model_leaves_the_dollars_exact(isolated_db):
+    """#3961: a local call has no API price, so its recording failure cannot
+    change the dollar figure; the full count still marks the tokens short."""
+    persist_turn("worker", "turn-1")
+    plan_id, node_id, _attempt, commitment_id, _role = bind_plan_turn("worker", "turn-1")
+    db = get_db()
+    try:
+        _priced_row(db, node_id, plan_id, commitment_id)
+        usage_calls.record_call_usage(
+            "worker", LOCAL_MODEL, {}, source="conversation",
+            turn_id="turn-1", usage_key="provider-call:2",
+            binding=binding_at_call_start("worker"),
+        )
+
+        cost = commitment_cost.project(commitment_id, db=db)
+        assert cost["usage_recording_failures"] == 1
+        assert cost["priceable_recording_failures"] == 0
+        assert cost["model_cost_usd"]["unknown_rows"] == 0
+
+        own = node_cost.project_many([plan_id], db=db)[plan_id][node_id]["own"]
+        assert own["usage_recording_failures"] == 1
+        assert own["priceable_recording_failures"] == 0
+        assert own["model_cost_usd"]["unknown_rows"] == 0
+    finally:
+        db.close()
+
+
+def test_a_failed_call_on_a_priced_model_still_hedges(isolated_db):
+    persist_turn("worker", "turn-1")
+    _plan, _node_id, _attempt, commitment_id, _role = bind_plan_turn("worker", "turn-1")
+    db = get_db()
+    try:
+        usage_calls.record_call_usage(
+            "worker", PRICED_MODEL, {}, source="external_harness:claude-code",
+            turn_id="turn-1", usage_key="provider-call:1",
+            binding=binding_at_call_start("worker"),
+        )
+
+        cost = commitment_cost.project(commitment_id, db=db)
+        assert cost["usage_recording_failures"] == 1
+        assert cost["priceable_recording_failures"] == 1
+    finally:
+        db.close()
+
+
+def test_a_failure_without_a_ledger_row_still_hedges(isolated_db):
+    """A call the ledger cannot even attempt names no model: it may hide dollars."""
+    persist_turn("worker", "turn-1")
+    plan_id, node_id, _attempt, commitment_id, _role = bind_plan_turn("worker", "turn-1")
+    db = get_db()
+    try:
+        usage_calls.report_unrecordable_call(
+            "worker", turn_id="turn-1", usage_key="message:m1",
+            reason="model_unknown", detail="the provider named no model for this call",
+        )
+        assert db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == 0
+
+        cost = commitment_cost.project(commitment_id, db=db)
+        assert cost["usage_recording_failures"] == 1
+        assert cost["priceable_recording_failures"] == 1
+        own = node_cost.project_many([plan_id], db=db)[plan_id][node_id]["own"]
+        assert own["usage_recording_failures"] == 1
+        assert own["priceable_recording_failures"] == 1
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(("model", "dollar_unknown"), [(LOCAL_MODEL, 0), ("test-model", 1)])
+def test_a_settled_turn_with_no_measurement_hedges_only_priceable_dollars(
+    isolated_db, model, dollar_unknown,
+):
+    """An unmeasured settled Turn always leaves the tokens short; only a Turn
+    whose model could have had a price leaves the dollars short."""
+    persist_turn("worker", "turn-1")
+    _plan, _node_id, _attempt, commitment_id, _role = bind_plan_turn("worker", "turn-1")
+    db = get_db()
+    try:
+        db.execute(
+            "UPDATE active_turns SET status='completed', model=?, ended_at='2026-09-29T12:05:00Z' "
+            "WHERE id='turn-1'",
+            (model,),
+        )
+        db.commit()
+
+        cost = commitment_cost.project(commitment_id, db=db)
+        assert cost["usage_recording_failures"] == 0
+        assert cost["priceable_recording_failures"] == 0
+        assert cost["tokens"]["unknown_rows"] == 1
+        assert cost["model_cost_usd"]["unknown_rows"] == dollar_unknown
+    finally:
+        db.close()
+
+
+def test_rolled_totals_add_the_priceable_count(isolated_db):
+    db = get_db()
+    try:
+        with database.write_transaction(None, scope="seed_priceable_roll") as tx:
+            tx.execute(
+                "INSERT OR IGNORE INTO threads (id,user_id,created_at,updated_at) "
+                "VALUES ('worker','user','t','t')"
+            )
+            plan = service.ensure_plan("thread", "worker", db=tx)
+            phase = service.add_node(
+                plan.id, kind="phase", title="Phase", acceptance_criteria="Done", db=tx,
+            )
+            local_child = service.add_node(
+                plan.id, kind="task", title="Local", acceptance_criteria="Done",
+                parent_id=phase.id, db=tx,
+            )
+            priced_child = service.add_node(
+                plan.id, kind="task", title="Priced", acceptance_criteria="Done",
+                parent_id=phase.id, db=tx,
+            )
+            for turn_id, child in (("t-local", local_child), ("t-priced", priced_child)):
+                tx.execute(
+                    "INSERT INTO active_turns "
+                    "(id,thread_id,execution_epoch,model,status,started_at,boot_epoch,"
+                    "plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role) "
+                    "VALUES (?,'worker',0,'test-model','completed','t','boot',?,?,?,?,'execution')",
+                    (turn_id, plan.id, child.id, f"attempt-{turn_id}", child.commitment_id),
+                )
+
+        def binding_for(child, turn_id):
+            return {
+                "plan_id": plan.id, "plan_node_id": child.id,
+                "plan_attempt_id": f"attempt-{turn_id}",
+                "plan_commitment_id": child.commitment_id, "plan_usage_role": "execution",
+            }
+
+        usage_calls.record_call_usage(
+            "worker", LOCAL_MODEL, {}, source="conversation",
+            turn_id="t-local", usage_key="provider-call:1",
+            binding=binding_for(local_child, "t-local"),
+        )
+        usage_calls.record_call_usage(
+            "worker", PRICED_MODEL, {}, source="external_harness:claude-code",
+            turn_id="t-priced", usage_key="provider-call:1",
+            binding=binding_for(priced_child, "t-priced"),
+        )
+
+        nodes = node_cost.project_many([plan.id], db=db)[plan.id]
+        assert nodes[local_child.id]["own"]["priceable_recording_failures"] == 0
+        assert nodes[priced_child.id]["own"]["priceable_recording_failures"] == 1
+        assert nodes[phase.id]["rolled"]["usage_recording_failures"] == 2
+        assert nodes[phase.id]["rolled"]["priceable_recording_failures"] == 1
     finally:
         db.close()
 

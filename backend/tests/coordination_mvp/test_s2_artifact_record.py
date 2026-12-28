@@ -13,7 +13,7 @@ from registry import artifact_record as AR
 from registry import models
 from registry.identity_bridge import ParentChainOwnershipError
 from registry.ownership import rehome_artifact
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 IDENTITY = {"integration": "gmail", "type": "email-thread", "external_id": "thr-1"}
 
@@ -31,7 +31,7 @@ class TestOneRecordShape:
     """register_or_resolve returns the same shape for first-register and resolve."""
 
     def test_first_register_then_resolve_same_shape(self, isolated_db):
-        owner = mk_session("owner-thr")
+        owner = mk_thread("owner-thr")
         first = AR.register_or_resolve(IDENTITY, owner_intent=owner)
         resolved = AR.register_or_resolve(IDENTITY)
         assert first == resolved
@@ -42,7 +42,7 @@ class TestOneRecordShape:
         assert first.identity["external_id"] == "thr-1"
 
     def test_idempotent_register(self, isolated_db):
-        owner = mk_session("owner-thr")
+        owner = mk_thread("owner-thr")
         a = AR.register_or_resolve(IDENTITY, owner_intent=owner)
         b = AR.register_or_resolve(IDENTITY, owner_intent=owner)
         assert a == b and a.owner_thread == owner
@@ -57,16 +57,16 @@ class TestSubscriberKinds:
     """Kinds project from relationship_state; parent_chain is its own kind."""
 
     def test_parent_chain_subscriber_kind(self, isolated_db):
-        owner = mk_session("owner-thr")
-        parent = mk_session("parent-thr")
+        owner = mk_thread("owner-thr")
+        parent = mk_thread("parent-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         rec = AR.subscribe_parent_chain(IDENTITY, parent)
         assert rec.kind_of(parent) == AR.PARENT_CHAIN_KIND
         assert rec.kind_of(owner) == AR.OWNER_KIND
 
     def test_plain_subscriber_kind(self, isolated_db):
-        owner = mk_session("owner-thr")
-        sub = mk_session("sub-thr")
+        owner = mk_thread("owner-thr")
+        sub = mk_thread("sub-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         # A second register on an owned identity becomes a passive subscriber.
         models.register_artifact(integration="gmail", type="email-thread",
@@ -80,8 +80,8 @@ class TestParentChainNeverOwner:
     """The S2 invariant: a parent_chain subscriber can never become owner."""
 
     def test_register_or_resolve_never_promotes_parent_chain(self, isolated_db):
-        owner = mk_session("owner-thr")
-        parent = mk_session("parent-thr")
+        owner = mk_thread("owner-thr")
+        parent = mk_thread("parent-thr")
         # Register to a real owner, make `parent` a parent_chain subscriber, then
         # release ownership so the identity is ownerless-but-registered.
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
@@ -98,8 +98,8 @@ class TestParentChainNeverOwner:
         assert rec.kind_of(parent) == AR.PARENT_CHAIN_KIND
 
     def test_rehome_to_parent_chain_rejected(self, isolated_db):
-        owner = mk_session("owner-thr")
-        parent = mk_session("parent-thr")
+        owner = mk_thread("owner-thr")
+        parent = mk_thread("parent-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         AR.subscribe_parent_chain(IDENTITY, parent)
         with pytest.raises(ParentChainOwnershipError):
@@ -109,7 +109,7 @@ class TestParentChainNeverOwner:
                             source_path="t")
 
     def test_owner_cannot_also_be_parent_chain(self, isolated_db):
-        owner = mk_session("owner-thr")
+        owner = mk_thread("owner-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         with pytest.raises(ParentChainOwnershipError):
             AR.subscribe_parent_chain(IDENTITY, owner)
@@ -119,8 +119,8 @@ class TestArchiveDistinctFromSubscriptionArchive:
     """Artifact archive (everyone) is a different op from one thread's unsubscribe."""
 
     def test_remove_subscription_leaves_artifact_active(self, isolated_db):
-        owner = mk_session("owner-thr")
-        parent = mk_session("parent-thr")
+        owner = mk_thread("owner-thr")
+        parent = mk_thread("parent-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         AR.subscribe_parent_chain(IDENTITY, parent)
         rec = AR.remove_subscription(IDENTITY, parent)
@@ -129,7 +129,7 @@ class TestArchiveDistinctFromSubscriptionArchive:
         assert rec.owner_thread == owner            # owner untouched
 
     def test_artifact_archive_changes_lifecycle_for_everyone(self, isolated_db):
-        owner = mk_session("owner-thr")
+        owner = mk_thread("owner-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         artifact_id = AR.register_or_resolve(IDENTITY).identity["id"]
         models.retire(artifact_id)                  # artifact archive
@@ -137,7 +137,7 @@ class TestArchiveDistinctFromSubscriptionArchive:
         assert rec.lifecycle == "archived"
 
     def test_owner_subscription_not_removable_here(self, isolated_db):
-        owner = mk_session("owner-thr")
+        owner = mk_thread("owner-thr")
         AR.register_or_resolve(IDENTITY, owner_intent=owner)
         with pytest.raises(ParentChainOwnershipError):
             AR.remove_subscription(IDENTITY, owner)

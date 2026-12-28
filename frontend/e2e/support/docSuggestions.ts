@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN, waitForModelListLoaded } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN, waitForModelListLoaded } from './corsia';
 
 /** A comment left by another thread: a suggestion when it has a `replacement`, a plain comment when it has none. */
 export interface SeededReviewItem { quote: string; replacement?: string; body: string; insert_after?: boolean; author?: 'agent' | 'person' }
@@ -25,8 +25,8 @@ export async function openSuggestionDocument(page: Page, request: APIRequestCont
 	const stamp = Date.now();
 	const ownerTitle = `suggestions-owner-${stamp}`;
 	const reviewerTitle = `Suggestion Reviewer ${stamp}`;
-	const ownerId = await createSession(request, ownerTitle);
-	const reviewerId = await createSession(request, reviewerTitle);
+	const ownerId = await createThread(request, ownerTitle);
+	const reviewerId = await createThread(request, reviewerTitle);
 	const params = { token: TEST_TOKEN };
 	const tree = await request.get('/api/files/tree', { params });
 	expect(tree.ok()).toBeTruthy();
@@ -81,5 +81,5 @@ export async function openSuggestionDocument(page: Page, request: APIRequestCont
 		expect(stored.ok(), await stored.text()).toBeTruthy();
 		return (await stored.json()).text as string;
 	};
-	return { artifactId, accept, docPath, drawer, editor, ids, ownerId, params, reject, reviewerId, reviewerTitle, row, storedText };
+	return { artifactId, accept, docPath, drawer, editor, ids, ownerId, ownerTitle, params, reject, reviewerId, reviewerTitle, row, storedText };
 }

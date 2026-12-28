@@ -23,6 +23,7 @@ import struct
 import uuid
 import zlib
 
+from infra.background_tasks import track_background_task
 from infra.database import get_db, write_transaction
 from llm.external_provider import PREFIX, PROVIDER, _now
 from llm.network_row_identity import catalog_model_id, served_model_id
@@ -32,7 +33,6 @@ log = logging.getLogger(__name__)
 YES, NO, UNKNOWN = "yes", "no", "unknown"
 DETECTED, USER = "detected", "user"
 _PROBE_TIMEOUT_S = 90
-_PENDING: set[asyncio.Task] = set()
 _PROBE_QUESTION = "What colour fills this image? Answer with one word."
 _PROBE_COLOUR = "green"
 # A provider refusing the image part says so in its error; any other failure
@@ -266,10 +266,13 @@ async def _detect_first_use(server_id: str, pmid: str) -> None:
 
 
 def schedule_first_use_detection(server_id: str, pmid: str) -> None:
-    """Run independently of the successful response, retaining the task until done."""
-    task = asyncio.create_task(_detect_first_use(server_id, pmid))
-    _PENDING.add(task)
-    task.add_done_callback(_PENDING.discard)
+    """Run independently of the successful response; the background-task keeper
+    retains it until done and drains it at shutdown."""
+    task = asyncio.create_task(
+        _detect_first_use(server_id, pmid),
+        name=f"external_image_input:first_use:{server_id}/{pmid}",
+    )
+    track_background_task(task)
 
 
 async def set_image_input(server_id: str, pmid: str, mode: str) -> bool:

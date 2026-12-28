@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createSession, openAppByUrl } from '../support/corsia';
+import { createThread, openAppByUrl } from '../support/corsia';
 import { settleMotion } from '../support/sheetSettle';
 import { expect, test } from '../support/test';
 import { operatorNode, withPlanContract } from '../../src/lib/__tests__/fixtures/operatorPlan';
@@ -21,12 +21,12 @@ for (const width of [393, 1440]) {
 			test('shows each task reading in details', async ({ page, request }) => {
 				await page.addInitScript((value) => localStorage.setItem('corsia_theme', value), theme);
 				const title = `task-details-${Date.now()}`;
-				const thread = await createSession(request, title);
+				const thread = await createThread(request, title);
 				const nodes = variants.map((item) => operatorNode({ ...item, id: item.name, title: `Task ${item.name}`, state: 'active' }));
 				const entry = withPlanContract({
 					plan: { id: `plan-${thread}`, owner_kind: 'thread', owner_id: thread, state: 'active', revision: 1, updated_at: new Date().toISOString() },
 					owner: { label: 'Conversation', project_id: null, thread_id: thread },
-					progress: { done: 0, total: nodes.length, open: nodes.length, liveness: 'advancing' },
+					progress: { done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'advancing' },
 					current_node_ids: [], next_node_ids: [], nodes,
 				} as never);
 				await page.route(`**/api/plans/operator/threads/${thread}**`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({

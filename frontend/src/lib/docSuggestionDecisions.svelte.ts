@@ -3,6 +3,7 @@ import { loadComments } from '$lib/stores/docComments';
 import { authorsWithOpenSuggestions as groupOpenSuggestions } from '$lib/docCommentDrawer';
 import { decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
+import { versionRecorded } from '$lib/stores/recordedVersions';
 import { recordRefusal, clearRefusal, clearRefusals } from '$lib/stores/suggestionRefusals';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
@@ -53,8 +54,9 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 		}
 		async function submitSuggestionDecision(id: string, decision: 'accept' | 'reject', allFromAuthor = false) {
 			// The document this decision is for. The props may name another one by the time it settles.
-			const started = outcome, doc = inputs.target(), artifact = inputs.artifactId();
-			inputs.onSuggestionBusy?.(true, decision === 'accept' ? id : undefined);
+			const started = outcome, doc = inputs.target(), artifact = inputs.artifactId(), busyId = decision === 'accept' ? id : undefined;
+			// Released with the same id: another decision may still be running when this one ends.
+			inputs.onSuggestionBusy?.(true, busyId);
 			try {
 				if (decision === 'accept') {
 					if (!doc || !await flushDraft(doc)) throw new SuggestionBlocked('Couldn’t save the document before accepting. Try again.');
@@ -70,6 +72,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 					if (decision === 'accept' && result.text !== undefined && result.revision !== undefined && doc) {
 						// The accepted text goes on screen only while that document's tab is still the one shown; closing the surface does not change that.
 						const current = inputs.target(), shown = current?.instanceId === doc.instanceId ? current : null;
+						if (result.version) versionRecorded(doc.path);
 						seedDraft(shown ?? doc, result.text, result.revision);
 						if (shown) {
 								const eventId = batch?.decision_event_id ?? result.decision_event_id ?? result.comment?.decision_event_id;
@@ -91,7 +94,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				else if (kind === 'decided' && artifact) void loadComments(artifact).catch(() => undefined);
 				throw error;
 			} finally {
-				inputs.onSuggestionBusy?.(false);
+				inputs.onSuggestionBusy?.(false, busyId);
 			}
 		}
 		async function decideOne(id: string, decision: 'accept' | 'reject') {

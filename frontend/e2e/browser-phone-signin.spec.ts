@@ -14,6 +14,16 @@ async function typeInLowField(page: Page, canvas: Locator) {
  return input;
 }
 
+/** Has the pane told of an open password step, as the host tells it; everything else stays the real stream. */
+async function openPasswordStep(page: Page) {
+ await page.routeWebSocket(url => /\/api\/browser\/[^/]+\/stream/.test(url.pathname), socket => {
+  socket.connectToServer().onMessage(message => {
+   socket.send(message);
+   if (typeof message === 'string' && JSON.parse(message).type === 'browser_metadata') socket.send(JSON.stringify({ type: 'browser_password_page', visible: true }));
+  });
+ });
+}
+
 test.describe('phone sign-in in the shared browser', () => {
  test.use({ viewport: { width: 393, height: 852 } });
  test.describe.configure({ timeout: 120_000 });
@@ -36,6 +46,27 @@ test.describe('phone sign-in in the shared browser', () => {
   await tapPage(page, canvas, 0.7, 0.84);
   // Colors are read beside each label, whose glyphs would skew a JPEG pixel.
   await expect.poll(() => colorAt(canvas, 0.55, 0.82, GREEN), { timeout: 20_000 }).toEqual(GREEN);
+  await tapPage(page, canvas, 0.5, 1 - 38 / resting.height);
+  await expect.poll(() => colorAt(canvas, 0.5 - 14 / resting.width, 1 - 38 / resting.height, [120, 0, 160]), { timeout: 20_000 }).toEqual([120, 0, 160]);
+ });
+
+ test('while a password step is open, a tap on a page button under the password notice presses it', async ({ page, request }, info) => {
+  test.skip(info.project.name !== 'chromium-mobile', 'touch-viewer journey');
+  await phoneKeyboard(page, false);
+  await openPasswordStep(page);
+  const canvas = await openPane(page, request, probe.origin);
+  const resting = (await canvas.boundingBox())!;
+  const notice = page.locator('.password-notice');
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  const input = await typeInLowField(page, canvas);
+  await expect(notice).toHaveCount(0);
+  // Done closes the keyboard, and the notice comes back at the bottom edge, over the page's button there.
+  await input.evaluate(node => (node as HTMLElement).blur());
+  await expect(notice).toBeVisible();
+  await expect.poll(async () => (await canvas.boundingBox())!.y).toBe(resting.y);
+  const tap = { x: resting.x + resting.width / 2, y: resting.y + resting.height - 38 };
+  const cover = (await notice.boundingBox())!;
+  expect(tap.x > cover.x && tap.x < cover.x + cover.width && tap.y > cover.y && tap.y < cover.y + cover.height, 'the notice covers the button').toBe(true);
   await tapPage(page, canvas, 0.5, 1 - 38 / resting.height);
   await expect.poll(() => colorAt(canvas, 0.5 - 14 / resting.width, 1 - 38 / resting.height, [120, 0, 160]), { timeout: 20_000 }).toEqual([120, 0, 160]);
  });

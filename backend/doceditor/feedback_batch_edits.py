@@ -8,6 +8,7 @@ from doceditor import delivery_preference, feedback_comments, feedback_edits
 from doceditor.feedback_batch_core import (
     add_comment_item, open_batch, person_comment_lane, touch_batch, utc_now,
 )
+from doceditor.feedback_edit_preparation import prepare_edit
 from doceditor.feedback_state import USER_AUTHOR_ID
 
 
@@ -22,8 +23,8 @@ def record_reopen(
 ) -> tuple[str, ...]:
     """Queue a user's resolved-comment re-open to the document's recipients, in the lane the person chose.
 
-    It reaches the same agents a new comment on the document would. A re-opened image-region comment is
-    image-held whatever lane was named, as when it was created.
+    It reaches the same agents a new comment on the document would. A re-opened image-region comment queues
+    as a new one does (``person_comment_lane``).
     """
     if not user_id:
         return ()
@@ -77,6 +78,18 @@ def record_edit(
     """
     if author_kind not in {"agent", "user"}:
         raise ValueError("edit feedback author_kind must be 'agent' or 'user'")
+    if prepared is None:
+        prepared = prepare_edit(
+            db,
+            artifact_id=artifact_id,
+            recipient_id=recipient_id,
+            author_kind=author_kind,
+            author_id=author_id,
+            actor_display=actor_display,
+            path=path,
+            before=before,
+            after=after,
+        )
     now = at or utc_now()
     lane = delivery_preference.lane_for_edit(db, author_kind, recipient_id)
     batch_id = open_batch(
@@ -91,10 +104,6 @@ def record_edit(
     item_delta = feedback_edits.record_edit_item(
         db,
         batch_id=batch_id,
-        actor_display=actor_display,
-        path=path,
-        before=before,
-        after=after,
         now=now,
         prepared=prepared,
     )

@@ -930,7 +930,7 @@ describe('contextSheetSnapshotModel', () => {
 						stable_reference: 'thread://s/next-turn-preview',
 						freshness: 'preview',
 						inclusion: 'blocked',
-						reason: 'Projected from selected session runtime before provider dispatch',
+						reason: 'Projected from selected thread runtime before provider dispatch',
 						owner_surface: 'context-widget',
 						metadata: {
 							preflight: {

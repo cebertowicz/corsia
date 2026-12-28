@@ -21,7 +21,7 @@ from llm.local_model import LocalModel, PickUnavailable
 from llm.local_profiles import STARTER_MODEL
 from llm.local_setup_gates import local_memory_ok
 from llm.local_setup_runtime import start_managed_omlx
-from llm.local_setup_results import failure_message
+from llm.local_setup_results import failure_message, failure_cause
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,6 @@ def _view(state: str, model: LocalModel | None = None, message: str | None = Non
 
 def _fail(exc: Exception) -> None:
     from infra.failure_reference import new_reference
-    from llm.local_setup_results import failure_cause
 
     ref = new_reference("local")
     cause = failure_cause(exc)

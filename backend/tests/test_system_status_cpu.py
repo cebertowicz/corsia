@@ -1,4 +1,4 @@
-"""GET /api/system's CPU figure: psutil snapshots, in-process, thread-safe.
+"""GET /api/system's readings: the CPU figure from psutil snapshots, in-process and thread-safe, and the memory figures.
 
 Every open page polls this route, and the reading runs on whichever default-executor
 thread asyncio.to_thread picks. psutil.cpu_percent(interval=None) keys its baseline by
@@ -22,12 +22,29 @@ from fastapi.testclient import TestClient
 # Field set covering both platforms: macOS reports no iowait, Linux reports no guest
 # time on every host, so the helper must read each field by name.
 Scpu = namedtuple("Scpu", "user nice system idle iowait")
+Svmem = namedtuple("Svmem", "total available")
 SNAPSHOT_1 = Scpu(user=100.0, nice=0.0, system=50.0, idle=800.0, iowait=50.0)
 SNAPSHOT_2 = Scpu(user=150.0, nice=0.0, system=100.0, idle=850.0, iowait=50.0)
 # Nothing but idle time elapses after SNAPSHOT_2, so a window that opens on it reads 0.
 SNAPSHOT_3 = Scpu(user=150.0, nice=0.0, system=100.0, idle=1050.0, iowait=50.0)
+# The first window's busy share again: 150 CPU seconds elapse, 50 of them idle. A
+# window that opens on SNAPSHOT_2 and closes here reads the same figure.
+SNAPSHOT_4 = Scpu(user=200.0, nice=0.0, system=150.0, idle=900.0, iowait=50.0)
 # 150 CPU seconds elapse, 50 of them idle -> 66.7% busy, 33.3% idle.
 EXPECTED = {"usage_pct": 66.7, "idle_pct": 33.3}
+
+
+class _Clock:
+    """A clock that only moves when the code under test sleeps or is advanced."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
 
 
 def _cold_window(monkeypatch) -> None:
@@ -52,27 +69,45 @@ def system_client(isolated_db, monkeypatch):
         yield client
 
 
-def _system_cpu(client) -> dict:
-    body = client.get(
+def _system_status(client) -> dict:
+    return client.get(
         "/api/system", headers={"Authorization": f"Bearer {OWNER_TOKEN}"}
     ).json()
-    return body["cpu"]
 
 
-def _burn(stop: threading.Event) -> None:
-    """Hold a core, so a reading taken while it runs cannot honestly read 0%."""
-    while not stop.is_set():
-        pass
+def _system_cpu(client) -> dict:
+    return _system_status(client)["cpu"]
 
 
-def _in_fresh_thread(read) -> float:
-    """Run a reading on a new thread, the way asyncio.to_thread picks workers."""
-    box: list[float] = []
-    thread = threading.Thread(target=lambda: box.append(read()))
-    thread.start()
-    thread.join(timeout=15)
-    assert box, "the reading did not finish"
-    return box[0]
+def _on_two_live_threads(read, between) -> list[float]:
+    """Read once on each of two threads, calling ``between`` in the middle.
+
+    The first thread stays alive until the second has read. A thread that has
+    ended gives its id back, and the next one usually gets the same id, so a
+    baseline kept per thread id would be found again and look shared.
+    """
+    readings: list[float] = []
+    first_read, second_read = threading.Event(), threading.Event()
+
+    def _first() -> None:
+        readings.append(read())
+        first_read.set()
+        second_read.wait(timeout=30)
+
+    first = threading.Thread(target=_first, daemon=True)
+    second = threading.Thread(target=lambda: readings.append(read()), daemon=True)
+    first.start()
+    try:
+        assert first_read.wait(timeout=15), "the first reading did not finish"
+        between()
+        second.start()
+        second.join(timeout=15)
+        assert len(readings) == 2, "the second reading did not finish"
+        assert first.ident != second.ident
+    finally:
+        second_read.set()
+        first.join(timeout=15)
+    return readings
 
 
 def test_cpu_is_the_busy_delta_between_two_cpu_times_snapshots(
@@ -128,19 +163,7 @@ def test_rapid_polls_share_one_window(monkeypatch):
     import psutil
     from infra import host_cpu
 
-    class Clock:
-        """A clock that only moves when the code under test sleeps or is advanced."""
-
-        def __init__(self) -> None:
-            self.now = 1000.0
-
-        def monotonic(self) -> float:
-            return self.now
-
-        def sleep(self, seconds: float) -> None:
-            self.now += seconds
-
-    clock = Clock()
+    clock = _Clock()
     snapshots = [SNAPSHOT_1, SNAPSHOT_2, SNAPSHOT_3]
     taken: list[Scpu] = []
 
@@ -168,26 +191,36 @@ def test_rapid_polls_share_one_window(monkeypatch):
 
 
 def test_reading_holds_across_worker_threads(monkeypatch):
-    """The regression: a poll on a new thread used to read 0% busy."""
+    """The regression: a poll on a new thread used to read 0% busy.
+
+    Driven from fixed snapshots and an advanced clock, the way the tests above
+    are, so what it measures is the module handing its open window from one
+    worker thread to the next. Reading the host's real counters could not carry
+    that: the burners this test used to run are Python threads under one
+    interpreter lock, together about one core, and on a many-core host a
+    sub-second window of tick counters can round that to nothing (#4252).
+    """
+    import psutil
     from infra import host_cpu
 
-    _cold_window(monkeypatch)
-    stop = threading.Event()
-    burners = [
-        threading.Thread(target=_burn, args=(stop,), daemon=True) for _ in range(4)
-    ]
-    for burner in burners:
-        burner.start()
-    try:
-        _in_fresh_thread(host_cpu.usage_pct)
-        time.sleep(host_cpu.MIN_WINDOW_SECONDS + 0.2)  # long enough to reopen
-        second = _in_fresh_thread(host_cpu.usage_pct)
-    finally:
-        stop.set()
-        for burner in burners:
-            burner.join(timeout=5)
+    clock = _Clock()
+    snapshots = iter([SNAPSHOT_1, SNAPSHOT_2, SNAPSHOT_4])
 
-    assert second > 1.0, f"a busy host read {second}% on a fresh worker thread"
+    def cpu_times() -> Scpu:
+        return next(snapshots)
+
+    _cold_window(monkeypatch)
+    monkeypatch.setattr(host_cpu, "time", clock)
+    monkeypatch.setattr(psutil, "cpu_times", cpu_times)
+
+    def reopen_window() -> None:
+        clock.now += host_cpu.MIN_WINDOW_SECONDS
+
+    readings = _on_two_live_threads(host_cpu.usage_pct, reopen_window)
+
+    assert readings == pytest.approx([200 / 3, 200 / 3], abs=0.01), (
+        f"a busy host read {readings}% on two worker threads"
+    )
 
 
 def test_cpu_fields_render_from_real_psutil(system_client):
@@ -208,3 +241,18 @@ def test_cpu_error_branch_survives(system_client, monkeypatch):
     monkeypatch.setattr(psutil, "cpu_times", unreadable)
 
     assert _system_cpu(system_client) == {"error": "cpu unavailable"}
+
+
+def test_every_memory_figure_is_a_reading(system_client, monkeypatch):
+    """Three figures were constants that read as "none in use" on every machine (#5217)."""
+    import psutil
+
+    gib = 1024**3
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: Svmem(total=64 * gib, available=16 * gib))
+
+    assert _system_status(system_client)["memory"] == {
+        "total_gb": 64.0,
+        "free_mb": 16384,
+        "free_gb": 16.0,
+        "pressure": "ok",
+    }

@@ -175,7 +175,8 @@ def test_an_event_wake_chip_can_differ_from_the_summary_the_agent_reads():
 
 
 def test_a_check_suite_chip_says_the_outcome_in_words():
-    from events.router import _chip_line, _summarize
+    from events.router import _summarize
+    from events.connectors.github_route_preparation import _chip_line
 
     payload = {
         "repository": {"full_name": "o/r"},

@@ -313,7 +313,7 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
     if ctx.live.tool_step_ids:
         await settle_missing_tool_results(
             live=ctx.live, child_id=ctx.child_id,
-            identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db,
+            identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db, ends_turn=True,
         )
     is_error, metadata = _result_metadata(
         ctx, ev, identity=identity, apply_now_interrupt_owns_result=apply_now,
@@ -394,6 +394,6 @@ def notify_parent(live, child_id: str, content: str, bcast, db) -> None:
         await run_in_db(insert_message, parent, "system", content, metadata, msg_id=message_id)
         await broadcast_message_rows(parent, (message_id,), broadcast=bcast)
 
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     track_background_task(loop.create_task(write_off_loop()))

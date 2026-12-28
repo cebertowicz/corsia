@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { chatComposer, createSession, loginByUrl, sendButton, TEST_TOKEN } from '../support/corsia';
+import { chatComposer, createThread, loginByUrl, sendButton, TEST_TOKEN } from '../support/corsia';
 import { isolatedDb } from '../support/heldComments';
 import { detailsPanel, openDetails, togglePanel } from '../support/documentBar';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -241,7 +241,7 @@ for (const [label, width, height] of [['wide', 1440, 1000], ['phone', 393, 852],
 		test.setTimeout(120_000);
 		await page.setViewportSize({ width, height });
 		const seeded = await seedOwnedDocument(page, request);
-		const twin = await createSession(request, 'Planning specialist');
+		const twin = await createThread(request, 'Planning specialist');
 		// Responsibilities long enough that something in the row must give way; "Community outreach" is paused.
 		isolatedDb([
 			"connection.execute(\"UPDATE threads SET agent_enabled=1, agent_status='active', agent_responsibility='Budget, funding and the grant applications for the whole growing season' WHERE id=?\", (sys.argv[2],))",

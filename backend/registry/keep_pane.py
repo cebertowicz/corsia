@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 
-from registry.keep_areas import WorkAreas
+from registry.keep_areas import WorkAreas, is_purge_only
 from registry.keep_facts import cached_states
-from registry.keep_state import collect_marks, keep_state, leave_date
+from registry.keep_state import collect_marks, first_wait, keep_state, leave_date
 from registry.keep_walk import _entry_time, entry_estimate, folder_may_hide_marker
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     list costs a few lstats per row. An estimate can only be earlier than the walk's
     answer, so an estimated leave date that has already passed is not shown. An unkept
     folder may hold a nested marker the estimate cannot see, so it reads unknown.
+    What goes only once its agent is purged has no leave date.
     """
     states = cached_states(db, list(resolved_paths.values()))
     unknown = set()
@@ -65,9 +66,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                 else:
                     estimated.add(entry)
             states[resolved_paths[path]] = state
-    rollout = db.execute('SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1').fetchone()
-    if rollout is None:
-        raise RuntimeError('cleanup rollout date is missing')
+    wait = first_wait(db, [state['entry'] for state in states.values() if state is not None])
     row_times = _row_times(resolved_paths)
     newest_rows: dict[Path, float] = {}
     for resolved, state in states.items():
@@ -81,8 +80,8 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
             if entry in newest_rows:
                 row_change = datetime.fromtimestamp(newest_rows[entry], timezone.utc)
                 state = {**state, 'last_change': max(state['last_change'], row_change)}
-            leave, show = leave_date(state, db, now, rollout=rollout[0])
-            if entry in estimated and leave < now:
+            leave, show = leave_date(state, db, now, wait=wait)
+            if is_purge_only(entry) or (entry in estimated and leave < now):
                 show = False
             entries[entry] = (state['kept'], leave.isoformat() if show else None)
     result = {path: entries[state['entry']] for path, resolved in resolved_paths.items()

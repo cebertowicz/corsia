@@ -127,8 +127,3 @@ async def unload_model(provider: str, model_key: str) -> dict[str, Any]:
     if not is_managed(provider):
         return {"ok": False, "message": f"Unknown provider: {provider}"}
     return await get_managed_engine(provider).unload(_cfg_for(provider), model_key)
-
-
-def is_local_provider(name: str) -> bool:
-    """Check if a provider name is a managed-engine (local) provider."""
-    return is_managed(name)

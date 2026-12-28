@@ -2,7 +2,7 @@ import { test } from './support/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createSession, replacePreviousFixtureThread, loadPastFirstRunLanding, openAppByUrl, TEST_TOKEN } from './support/corsia';
+import { createThread, replacePreviousFixtureThread, loadPastFirstRunLanding, openAppByUrl, TEST_TOKEN } from './support/corsia';
 import { injectMessage } from './support/mock';
 import { setDebugVersionOverlay } from './support/heldComments';
 
@@ -102,12 +102,12 @@ async function view(page:any,request:any,owner:string,title:string,width:number)
 async function attempt(label:string, fn:()=>Promise<void>) { try { await fn(); } catch(e) { probe({kind:'frame-error',name:label,error:String(e)}); } }
 test.describe.configure({mode:'serial'});
 test('cases A and B',async({page,request})=>{
- test.setTimeout(240000); const title='Case A plan'; const owner=await createSession(request,title); await replacePreviousFixtureThread(request,owner); run(owner,'A');
+ test.setTimeout(240000); const title='Case A plan'; const owner=await createThread(request,title); await replacePreviousFixtureThread(request,owner); run(owner,'A');
  await attempt('A-1440',async()=>{await view(page,request,owner,title,1440);await page.locator('.plan-tree').getByText('Task 1',{exact:true}).waitFor();await screenshot(page,'A-1440');await page.locator('.scheduled-row button').first().click();await page.locator('.plan-tree').getByText('Task 6',{exact:true}).waitFor();await screenshot(page,'A-later-open-1440');});
  await attempt('A-393',async()=>{await view(page,request,owner,title,393);await screenshot(page,'A-393');}); run(owner,'B');
 });
 for(const label of ['C','D','E','F','G','H']) test('case '+label,async({page,request})=>{
- test.setTimeout(240000);const title='Case '+label+' plan';const owner=await createSession(request,title);await replacePreviousFixtureThread(request,owner);run(owner,label);
+ test.setTimeout(240000);const title='Case '+label+' plan';const owner=await createThread(request,title);await replacePreviousFixtureThread(request,owner);run(owner,label);
  if(['C','D','F','G'].includes(label)) await attempt(label+'-1440',async()=>{await view(page,request,owner,title,1440);if(label==='D') { await page.locator('.scheduled-row button').first().click(); await page.locator('.plan-tree').getByText('Phase P',{exact:true}).waitFor(); } await screenshot(page,label+'-1440');});
  if(label==='F') await attempt('F-393',async()=>{await view(page,request,owner,title,393);await screenshot(page,'F-393');});
  if(label==='D') run(owner,'D-start');

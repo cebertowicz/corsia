@@ -50,7 +50,7 @@ class _ReadBarrierConnection:
         normalized = " ".join(sql.split()).lower()
         workspace_read = normalized.startswith("select value from settings")
         project_read = normalized.startswith(
-            "select conductor_session_id from projects where id"
+            "select conductor_thread_id from projects where id"
         )
         if (self._scope == "workspace" and workspace_read) or (
             self._scope != "workspace" and project_read
@@ -136,6 +136,7 @@ def test_concurrent_designation_invalidates_the_conductor_each_write_replaced(
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL,
             runtime_context_epoch INTEGER NOT NULL DEFAULT 0,
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT
         );
         CREATE TABLE context_change_journal (
@@ -164,7 +165,7 @@ def test_concurrent_designation_invalidates_the_conductor_each_write_replaced(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "old"}),
+                json.dumps({"thread_id": "old"}),
                 "t",
             ),
         )
@@ -202,7 +203,7 @@ def test_concurrent_designation_invalidates_the_conductor_each_write_replaced(
         value = control.execute(
             "SELECT value FROM settings WHERE key='corsia_agent_thread_id'"
         ).fetchone()["value"]
-        final_conductor = json.loads(value)["session_id"]
+        final_conductor = json.loads(value)["thread_id"]
     else:
         final_conductor = control.execute(
             "SELECT conductor_thread_id FROM projects WHERE id='project-a'"
@@ -250,6 +251,7 @@ def test_caller_deferred_transaction_acquires_write_lock_before_designation_read
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL,
             runtime_context_epoch INTEGER NOT NULL DEFAULT 0,
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT
         );
         CREATE TABLE context_change_journal (
@@ -272,7 +274,7 @@ def test_caller_deferred_transaction_acquires_write_lock_before_designation_read
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "old"}),
+            json.dumps({"thread_id": "old"}),
             "t",
         ),
     )

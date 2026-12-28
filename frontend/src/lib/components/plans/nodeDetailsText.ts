@@ -80,7 +80,10 @@ function lowerBound(value: string, incomplete: boolean): string {
 }
 
 /** The spend facts a cost line reads; a commitment total carries these without the time facts. */
-type SpendFacts = Pick<OperatorCostAmount, 'tokens' | 'model_cost_usd' | 'usage_recording_failures'>;
+type SpendFacts = Pick<
+	OperatorCostAmount,
+	'tokens' | 'model_cost_usd' | 'usage_recording_failures' | 'priceable_recording_failures'
+>;
 
 function tokensIncomplete(amount: SpendFacts): boolean {
 	return amount.tokens.unknown_rows > 0 || amount.usage_recording_failures > 0;
@@ -112,6 +115,8 @@ export function tokenLine(amount: SpendFacts): string | null {
 /**
  * Dollars are what the tokens would cost at the provider's public API list
  * price, so every dollar figure says so. Omitted when no priced amount exists.
+ * `recordingFailures` is the priceable share: a failure on a model with no API
+ * price (a local model) cannot change the dollars, so it never hedges them.
  */
 function apiEquivalent(
 	cost: OperatorCostAmount['model_cost_usd'],
@@ -123,7 +128,7 @@ function apiEquivalent(
 }
 
 export function dollarLine(amount: SpendFacts): string | null {
-	return apiEquivalent(amount.model_cost_usd, amount.usage_recording_failures);
+	return apiEquivalent(amount.model_cost_usd, amount.priceable_recording_failures);
 }
 
 /** Compact combined wording retained for revision/follow-up totals. */

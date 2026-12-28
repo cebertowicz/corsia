@@ -33,6 +33,20 @@ def waiting(db, thread_id: str, node_id: str):
     ).fetchone()
 
 
+def running(db, thread_id: str, node_id: str, artifact_id: str | None = None) -> str | None:
+    """The fork id of a review fork of the thread already running on this page, or None."""
+    from doceditor import page_claims
+
+    artifact_id = artifact_id or page_claims.page_artifact(db, node_id)
+    if artifact_id is None:
+        return None
+    row = db.execute(
+        "SELECT fork_id FROM doc_review_requests WHERE artifact_id=? AND reviewer_thread_id=? AND state='forked' "
+        "AND fork_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (artifact_id, thread_id),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def claim_running(db, thread_id: str, node_id: str, artifact_id: str | None = None) -> bool:
     """A review fork already running on this page takes its task's claim; True when it did.
 
@@ -41,14 +55,8 @@ def claim_running(db, thread_id: str, node_id: str, artifact_id: str | None = No
     """
     from doceditor import page_claims
 
-    artifact_id = artifact_id or page_claims.page_artifact(db, node_id)
-    if artifact_id is None:
-        return False
-    row = db.execute(
-        "SELECT fork_id FROM doc_review_requests WHERE artifact_id=? AND reviewer_thread_id=? AND state='forked' "
-        "AND fork_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (artifact_id, thread_id),
-    ).fetchone()
-    return row is not None and page_claims.take(db, node_id, thread_id, page_claims.FORK, str(row[0]))
+    fork_id = running(db, thread_id, node_id, artifact_id)
+    return fork_id is not None and page_claims.take(db, node_id, thread_id, page_claims.FORK, fork_id)
 
 
 def route(db, thread_id: str, node_id: str, fork_id: str) -> tuple[str, bool]:
@@ -87,9 +95,9 @@ def land(connection, request_id: str, page: str) -> None:
 
 
 # How a review fork's end reads in ``document.side_run.ended``, by the reason it was handed back:
-# a step or item limit is the run reaching a limit on its length, as a comment side run's wall time is,
-# and a fork that could not get credentials or its binary never launched.
-_ENDS = {USAGE_LIMIT: "usage_limit", "interrupted": "interrupted", "limit": "out_of_time",
+# its wall time is ``out_of_time``, as a comment side run's is; a step or item limit is a failure; and a
+# fork that could not get credentials or its binary never launched.
+_ENDS = {USAGE_LIMIT: "usage_limit", "time_limit": "out_of_time", "interrupted": "interrupted", "limit": "failed",
          "missing_credentials": "not_started", "binary_resolution": "not_started"}
 
 
@@ -116,7 +124,8 @@ def let_go(connection, row, *, reason: str | None = None, withdrawn: bool = Fals
     page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=reason == USAGE_LIMIT,
                               withdrawn=withdrawn, how=end_how(reason, withdrawn=withdrawn),
                               starter=health_records.started_by(row["requester_kind"]),
-                              review=joined if joined is not None and joined[0] is not None else None)
+                              review=joined if joined is not None and joined[0] is not None else None,
+                              request=row)
 
 
 def open_page_task(db, row) -> str | None:

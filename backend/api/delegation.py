@@ -7,13 +7,11 @@ from infra.time import utc_now_iso
 from functools import partial
 
 from fastapi import APIRouter, HTTPException
-from loguru import logger
 
 from api.locality_refusal import agent_locality_refused_response
-from infra.auth import authenticate, owns_thread
+from infra.auth import RequestToken, authenticate_async, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
-from infra.conductor import get_coordination_scopes
 from infra.delegation import DelegationModelRequired, require_explicit_thread_model
 from infra.delegation_scope import target_scope_authority, validate_send_target_scope
 from infra.execution_class import is_subagent
@@ -23,10 +21,9 @@ from infra.fresh_threads import (
 )
 import infra.held_replies as held_replies
 from infra.held_reply_messages import announce_hold, hold_response
-from infra.local_only import LocalityRefused, send_needs_hold
+from infra.local_only import LocalityRefused, require_startable_model, send_needs_hold
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
-from infra.runtime_truth import read_runtime_truth
 from infra.send_service import SendRejected, send_thread_input
 from infra.send_types import InboxQueuedInput
 from llm.catalog import dispatch_form_error, is_dispatchable_model
@@ -111,14 +108,14 @@ async def _hold_send(user_id: str, sender_id: str, recipient_id: str, text: str,
 
 
 @router.post("/threads")
-async def create_thread(token: str, body: dict):
+async def create_thread(token: RequestToken, body: dict):
     """Create a visible chat or hidden child with an explicit model.
 
     Subagents require ``spawned_by`` or ``from_thread_id``; a chat's
     ``spawned_by`` is kept as its ``parent_thread_id``. ``provider`` is
     informational because the exact model id identifies its provider.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -155,12 +152,6 @@ async def create_thread(token: str, body: dict):
     if thread_kind == "subagent":
         if not spawned_by and from_thread_id:
             spawned_by = from_thread_id
-        elif spawned_by and from_thread_id and spawned_by != from_thread_id:
-            logger.warning(
-                "delegation create_thread: spawned_by={} and from_thread_id={} "
-                "both present but differ — spawned_by wins; from_thread_id ignored",
-                spawned_by, from_thread_id,
-            )
         if not spawned_by:
             raise HTTPException(
                 422,
@@ -182,17 +173,7 @@ async def create_thread(token: str, body: dict):
         # Re-home BYPASSES create_visible_fresh_thread's spawner-ownership guard
         # (which only checks spawned_by), so validate parent ownership here — a
         # visible thread must not point its lineage at a foreign-user thread.
-        def _parent_owned() -> bool:
-            db = get_db()
-            try:
-                return db.execute(
-                    "SELECT id FROM threads WHERE id = ? AND user_id = ?",
-                    (spawned_by, user["id"]),
-                ).fetchone() is not None
-            finally:
-                db.close()
-
-        if not await run_in_db(_parent_owned):
+        if not await run_in_db(owns_thread, spawned_by, user["id"]):
             raise HTTPException(
                 403,
                 "spawned_by: thread not found or not owned by the authenticated user",
@@ -224,6 +205,8 @@ async def create_thread(token: str, body: dict):
         project_id = inherited_project_id
 
     try:
+        await run_in_db(partial(require_startable_model, model, project_id=project_id,
+                                started_by=(from_thread_id, parent_for_scope)))
         thread_row = await create_visible_fresh_thread(
             user_id=user["id"],
             profile=body.get("profile", "personal"),
@@ -243,7 +226,7 @@ async def create_thread(token: str, body: dict):
     thread_id = thread_row["id"]
 
     emit_product_event(
-        "session", "started",
+        "thread", "started",
         thread_id=thread_id, user_id=user["id"],
         properties={"source": "delegation", "project_id": project_id,
                     "thread_kind": thread_kind, "model": model,
@@ -254,9 +237,9 @@ async def create_thread(token: str, body: dict):
 
 
 @router.post("/threads/{thread_id}/send")
-async def send_turn(thread_id: str, token: str, body: dict):
+async def send_turn(thread_id: str, token: RequestToken, body: dict):
     """Admit one attributed agent message to a task's durable FIFO."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -295,7 +278,9 @@ async def send_turn(thread_id: str, token: str, body: dict):
 
     check_send_scope(thread_id, sender, target_payload, body.get("target_scope_id"))
 
-    if await run_in_db(send_needs_hold, sender, thread_row):
+    if await run_in_db(send_needs_hold, sender, thread_row) or await run_in_db(
+        held_replies.was_taken_back, from_thread_id, thread_id, body.get("idempotency_key"),
+    ):
         return await _hold_send(user["id"], from_thread_id, thread_id, message, body)
 
     return await deliver_send(thread_id, target_payload, message, user, sender, agent_meta,
@@ -350,7 +335,7 @@ async def deliver_send(thread_id: str, target_payload: dict, message: str, user:
 
 
 @router.get("/threads/{thread_id}/status")
-async def thread_status(thread_id: str, token: str, messages: int = 5):
+async def thread_status(thread_id: str, token: RequestToken, messages: int = 5):
     """Read a thread's turn-state + most-recent messages (delegation-shaped).
 
     Full history lives on ``GET /api/threads/{id}/messages`` — this is the
@@ -359,7 +344,7 @@ async def thread_status(thread_id: str, token: str, messages: int = 5):
 
     Query: ``messages`` — how many recent messages to include (default 5).
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

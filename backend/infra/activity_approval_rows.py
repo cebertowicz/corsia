@@ -25,6 +25,12 @@ def fill_title(fill: dict) -> str:
     return flat(f"On {site}, sign in as {fill['username']}")
 
 
+def waiting(user_id: str, fill_id: str) -> bool:
+    """Whether this fill request still waits on the person: its ``approval:fill:`` row is open."""
+    return any(fill['id'] == fill_id and fill['state'] == saved_login_fills.AWAITING_USER
+               for fill in saved_login_fills.listed(user_id))
+
+
 def approval_rows(db, user_id: str) -> list[dict]:
     """This person's waiting fill approvals, oldest first, each shaped as an Activity row."""
     waiting = [fill for fill in saved_login_fills.listed(user_id) if fill['state'] == saved_login_fills.AWAITING_USER]

@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from infra.https_context import curl_settings
 from llm import managed_omlx_binary as managed
 from llm.omlx_release import OMLX_SHA256, OMLX_VERSION
 
@@ -97,7 +98,7 @@ def legacy_omlx_settings_file() -> Path:
 
 def run_command(command: list[str]) -> None:
     """Run an installer command, streaming only when the CLI owns the terminal."""
-    env = {**os.environ, **_COMMAND_ENV}
+    env = {**os.environ, **curl_settings(), **_COMMAND_ENV}
     if STREAM_COMMAND_OUTPUT:
         STREAMING.set()
         try:
@@ -128,7 +129,8 @@ def install_omlx() -> None:
         steps = [
             ("download", ["curl", "--fail", "--location", "--silent", "--show-error", url, "--output", str(wheel)]),
             ("prepare", [sys.executable, "-m", "venv", str(environment)]),
-            ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir", str(wheel)]),
+            ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir",
+                         "--constraint", str(managed.OMLX_REQUIREMENTS), str(wheel)]),
         ]
         for index, (action, command) in enumerate(steps):
             try:
@@ -140,7 +142,7 @@ def install_omlx() -> None:
                 run_command(command)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise RuntimeError(installer_failure_message(action, exc)) from exc
-        (environment / ".installed").write_text(OMLX_VERSION)
+        (environment / ".installed").write_text(managed.source_omlx_pin())
 
 
 def ensure_omlx(progress: Callable[[str], None], *, needs_repair: bool = False) -> None:

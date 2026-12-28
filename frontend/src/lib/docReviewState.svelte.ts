@@ -87,7 +87,7 @@ export function createDocumentReviewState() {
 					attempts.delete(key);
 				} catch (error) {
 					if (!current(id, thread, stamp)) return false;
-					failed[reviewer.id] = reviewFailure(error, "Couldn't send the request. Try again.");
+					failed[reviewer.id] = reviewFailure(error, "Couldn’t send the request. Try again.");
 				}
 			}
 			if (!current(id, thread, stamp)) return false;
@@ -97,7 +97,7 @@ export function createDocumentReviewState() {
 			if (sent.length) await load();
 			if (Object.keys(failed).length) {
 				failures = failed;
-				refusal = sent.length ? `Requested from ${andList(lastSent)}. These didn't go through:` : "Couldn't send the review request:";
+				refusal = sent.length ? `Requested from ${andList(lastSent)}. These didn't go through:` : "Couldn’t send the review request:";
 				return false;
 			}
 			note = '';
@@ -114,7 +114,7 @@ export function createDocumentReviewState() {
 			requests = requests.filter((request) => request.id !== id);
 			await load();
 		} catch (error) {
-			if (current(artifact, thread, stamp)) cancelErrors[id] = reviewFailure(error, "Couldn't cancel this request. Try again.");
+			if (current(artifact, thread, stamp)) cancelErrors[id] = reviewFailure(error, "Couldn’t cancel this request. Try again.");
 		} finally { if (current(artifact, thread, stamp)) cancelPending = cancelPending.filter((request) => request !== id); }
 	}
 	return {

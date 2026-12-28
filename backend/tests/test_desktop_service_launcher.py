@@ -452,6 +452,35 @@ def test_launcher_shared_ownership_fixtures(tmp_path, fixture, self_identity):
         assert "refused to start:" in log
 
 
+@pytest.mark.parametrize("owned", [True, False])
+def test_launcher_logs_the_top_level_spawn_type_without_changing_ownership(tmp_path, owned):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app/Contents")
+    program = str(launcher) if owned else "/foreign/service"
+    job = (
+        "ai.corsia.service = {\n"
+        f" program = {program}\n"
+        " spawn type = interactive (4)\n"
+        " event triggers => {\n"
+        "  spawn type = nested (0)\n"
+        " }\n"
+        "}\n"
+    )
+    fake = tmp_path / "spawn-type-launchctl"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        " list) printf '123 0 ai.corsia.service\\n' ;;\n"
+        f" print) printf '%s' {shlex.quote(job)} ;;\n"
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    log = _launch(launcher, tmp_path / "state", env={"CORSIA_TEST_LAUNCHCTL": str(fake)})
+    assert "spawn type = interactive (4)" in log.splitlines()
+    assert "spawn type = nested" not in log
+    assert ("ARGS=" in log) is owned
+    assert ("refused to start:" in log) is not owned
+
+
 @pytest.mark.parametrize("details", ["state = first registration", "program = /foreign/service"])
 def test_launcher_parses_inherited_xpc_when_parent_is_not_launchd(tmp_path, details):
     launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app/Contents")
@@ -544,6 +573,69 @@ def test_launcher_refuses_a_damaged_service_json_instead_of_opening_the_default_
     assert "refused to start" in result.stderr and "no other state folder was opened" in result.stderr
     assert "CORSIA_STATE_DIR" not in result.stdout and "state_dir=" not in result.stdout
     assert not (app_dir / "state").exists()
+
+
+def _crash_first_service_file_import(launcher: Path) -> None:
+    module = launcher.parent.parent / "backend" / "infra" / "service_file.py"
+    marker = module.parent / "first-import-failed"
+    text = module.read_text()
+    text = text.replace(
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n"
+        "from pathlib import Path as _TestPath\n"
+        f"_marker = _TestPath({str(marker)!r})\n"
+        "if not _marker.exists():\n"
+        "    _marker.touch()\n"
+        "    raise RuntimeError('reader crashed')\n",
+        1,
+    )
+    module.write_text(text)
+
+
+def test_launcher_refuses_when_service_file_reader_crashes(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {"state_dir": str(tmp_path / "adopted")})
+    _crash_first_service_file_import(launcher)
+
+    result = subprocess.run(
+        [str(launcher)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(_home(state)),
+             "CORSIA_TEST_LAUNCHCTL": str(launcher.parent / "launchctl")},
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0
+    assert "refused to start" in result.stderr
+    assert "no other state folder was opened" in result.stderr
+    assert "ARGS=" not in result.stdout
+    assert not (_app_dir(state) / "state").exists()
+
+
+def test_launcher_logs_reader_crash_with_explicit_state(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {"state_dir": str(tmp_path / "adopted")})
+    _crash_first_service_file_import(launcher)
+
+    log = _launch(launcher, state)
+
+    assert "service.json could not be read" in log
+    assert f"CORSIA_STATE_DIR={state}" in log
+    assert "ARGS=-X gil=0 -m uvicorn" in log
+
+
+def test_launcher_accepts_empty_service_file_without_unreadable_note(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {})
+    default_state = _app_dir(state) / "state"
+
+    log = _launch(launcher, default_state, home=_home(state), state_override=False)
+
+    assert f"state_dir={default_state} " in log.splitlines()[0]
+    assert "ARGS=-X gil=0 -m uvicorn" in log
+    assert "could not be read" not in log
 
 
 def test_launcher_refuses_to_start_while_the_app_moves_the_data_folder(tmp_path):

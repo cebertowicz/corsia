@@ -24,7 +24,8 @@ test('a phone swipe marks the selected document read', async ({ page, request })
 	await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
 	await page.getByRole('tab', { name: /Notifications/ }).click();
-	const row = page.locator('[data-activity-row]').filter({ hasText: doc.name });
+	// The row reads the document's context heading ('Rollout plan'), not the file name.
+	const row = page.locator('[data-activity-row]').filter({ hasText: 'Rollout plan' });
 	await expect(row).toBeVisible();
 	const box = (await row.boundingBox())!;
 	const client = await page.context().newCDPSession(page);

@@ -36,7 +36,7 @@ test.describe('Runtime download failure capture', () => {
 		await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible();
 		await page.locator('button[title="Settings"]').first().click();
 		await page.locator('.settings-view .desktop-nav').getByRole('button', { name: 'Connected apps', exact: true }).click();
-		await expect(page.getByText("Couldn't connect: download failed")).toBeVisible();
+		await expect(page.getByText("Couldn’t connect: download failed")).toBeVisible();
 
 		mkdirSync(outputDir, { recursive: true });
 		await page.screenshot({ path: join(outputDir, 'runtime-download-failed-closed-1280.png'), animations: 'disabled' });
@@ -51,6 +51,6 @@ test.describe('Runtime download failure capture', () => {
 		await page.reload();
 		await page.locator('button[title="Settings"]').first().click();
 		await page.locator('.settings-view .desktop-nav').getByRole('button', { name: 'Connected apps', exact: true }).click();
-		await expect(page.getByText("Couldn't connect: app didn't start")).toBeVisible();
+		await expect(page.getByText("Couldn’t connect: app didn't start")).toBeVisible();
 	});
 });

@@ -25,6 +25,7 @@ class BatchingCdpClient(CdpClient):
             pending[await self.send(method, session_id=session_id, **one)] = index
         results: list[dict | None] = [None] * len(params)
         while pending:
+            self.require_attached(session_id)
             response = json.loads(await self.socket.recv())
             reply_id = response.get("id")
             if not isinstance(reply_id, int) or reply_id not in pending:

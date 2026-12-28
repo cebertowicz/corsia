@@ -17,6 +17,7 @@
 	import { holdsNewWork } from '$lib/update/model';
 	import AgentMessageAttribution from './AgentMessageAttribution.svelte';
 	import UserBubbleAttachments from './UserBubbleAttachments.svelte';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	let {
 		msg,
@@ -24,7 +25,7 @@
 		deliveryOnly = false,
 	}: {
 		msg: any;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		deliveryOnly?: boolean;
 	} = $props();
 
@@ -93,8 +94,8 @@
 				threadId,
 				messageId: msg.id,
 				failureText: action === 'retry'
-					? 'Could not send this again. Try once more.'
-					: 'Could not cancel this message. Try again.',
+					? 'Couldn’t send this again. Try once more.'
+					: 'Couldn’t cancel this message. Try again.',
 			});
 		} finally {
 			deliveryActionPending = null;

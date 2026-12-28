@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
-import { imageBarSend, sendByKeyboard } from '../support/heldComments';
+import { holdDocumentComments, imageBarSend, sendByKeyboard } from '../support/heldComments';
 import { expectCommentsShown } from '../support/commentDrawer';
 import {
 	at, commentButton, composer, drag, drawer, frame, isolatedDb, newRevision, openThread, overlap, pill, postComment, rest, seedImage,
@@ -27,9 +27,11 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		test.setTimeout(180_000);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.emulateMedia({ colorScheme: 'dark' });
+		// The viewer bar's Send is for held comments: "Deliver immediately" is off.
+		await holdDocumentComments(request);
 		const seeded = await seedImage(page, request, 'region-1440');
 		try {
-			await openThread(page, seeded.sessionTitle, 1440);
+			await openThread(page, seeded.threadTitle, 1440);
 			await expect(pill(page)).toHaveAttribute('aria-label', '0 comments');
 			await expect(commentButton(page)).toBeVisible();
 			await shoot(page, testInfo, '1440-01-open', true);
@@ -182,9 +184,9 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 			isolatedDb([
 				'changed = connection.execute("UPDATE doc_comments SET author=?, author_kind=\'agent\', author_thread_id=? WHERE id=?", ("Reviewer", sys.argv[3], sys.argv[2])).rowcount',
 				'assert changed == 1, changed',
-			], agentId, seeded.sessionId);
+			], agentId, seeded.threadId);
 			await page.reload();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await expect(tag(page, 4)).toBeVisible();
 			await expect(tag(page, 4)).toContainText('Reviewer');
 			await shoot(page, testInfo, '1440-12-agent-tag', true);
@@ -192,7 +194,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 			// A new revision of the image dims the pins placed on the old one.
 			newRevision(seeded);
 			await page.reload();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await expect(tag(page, 2)).toHaveClass(/stale/);
 			await expect(tag(page, 4)).toHaveClass(/stale/);
 			await expect(tag(page, 2)).toHaveAttribute('aria-label', /image changed since this comment/);
@@ -218,9 +220,11 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.emulateMedia({ colorScheme: 'dark' });
+		// The viewer bar's Send is for held comments: "Deliver immediately" is off.
+		await holdDocumentComments(request);
 		const seeded = await seedImage(page, request, 'region-wide', 1200);
 		try {
-			await openThread(page, seeded.sessionTitle, 1440);
+			await openThread(page, seeded.threadTitle, 1440);
 			// Room for a card beside the box: hide the sidebar and the panel so the canvas takes the width.
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await page.getByRole('button', { name: 'Toggle panel' }).click();
@@ -262,9 +266,11 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 		await page.setViewportSize({ width: 393, height: 852 });
 		await page.emulateMedia({ colorScheme: 'dark' });
+		// The viewer bar's Send is for held comments: "Deliver immediately" is off.
+		await holdDocumentComments(request);
 		const seeded = await seedImage(page, request, 'region-393');
 		try {
-			await openThread(page, seeded.sessionTitle, 393);
+			await openThread(page, seeded.threadTitle, 393);
 			expect((await commentButton(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
 			expect((await pill(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
 			await shoot(page, testInfo, '393-01-open', true);

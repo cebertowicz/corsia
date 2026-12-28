@@ -5,8 +5,6 @@ import pytest
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots  # noqa: F401
 from test_doc_suggestions import _own, _row, _suggest, _user_decide
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('timing', ['before', 'publication'])

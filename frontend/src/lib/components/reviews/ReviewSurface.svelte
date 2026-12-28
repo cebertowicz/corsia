@@ -29,7 +29,7 @@
 {#snippet body()}
 	<section {id} data-review-surface aria-label="Document reviews" bind:this={content}>
 		{#if canRequest}<ReviewPicker {model} {id} {onSent} />{/if}
-		{#if model.loadState === 'error' && !canRequest}<p class="hint" role="status">Couldn't load review requests. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>{/if}
+		{#if model.loadState === 'error' && !canRequest}<p class="hint" role="status">Couldn’t load review requests. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>{/if}
 		<ReviewList {model} />
 	</section>
 {/snippet}

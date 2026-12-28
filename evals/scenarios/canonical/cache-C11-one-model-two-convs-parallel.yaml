@@ -46,22 +46,22 @@ pre_conditions:
     args:
       model: "qwen-3.6-35b-a3b"
       pin: true
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c11_x
-  - fixture: blank_session
+      thread_id: sess_c11_x
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c11_y
+      thread_id: sess_c11_y
   - fixture: distinct_prefix_seed
     args:
-      session_id: sess_c11_x
+      thread_id: sess_c11_x
       seed_id: c11_x_history_seed
       seed_turns: 3
   - fixture: distinct_prefix_seed
     args:
-      session_id: sess_c11_y
+      thread_id: sess_c11_y
       seed_id: c11_y_history_seed
       seed_turns: 3
   - fixture: c05_baselines_available
@@ -72,12 +72,12 @@ pre_conditions:
 steps:
   - action: run_interleaved_dialog_pair
     args:
-      sessions:
-        - session_id: sess_c11_x
+      threads:
+        - thread_id: sess_c11_x
           model: "qwen-3.6-35b-a3b"
-        - session_id: sess_c11_y
+        - thread_id: sess_c11_y
           model: "qwen-3.6-35b-a3b"
-      turns_per_session: 10
+      turns_per_thread: 10
       sequencing: parallel
       timeout_ms_per_turn: 90000
 
@@ -104,13 +104,13 @@ scorers:
     args: {}
   - name: check_per_turn_hit_rate_above
     args:
-      session_id: sess_c11_x
+      thread_id: sess_c11_x
       turn_range: [2, 10]
       min_ratio: 0.85
       slack_tokens: 20
   - name: check_per_turn_hit_rate_above
     args:
-      session_id: sess_c11_y
+      thread_id: sess_c11_y
       turn_range: [2, 10]
       min_ratio: 0.85
       slack_tokens: 20

@@ -87,7 +87,7 @@
 			? canonicalName(activeModel!)
 			: selection.modelId
 				? `Unavailable · ${activeModel ? canonicalName(activeModel) : selection.modelId}`
-				: 'Select Model'
+				: 'Select model'
 	);
 	// Defaults to the active thread so a caller that predates the subagent
 	// leaf (#1949) keeps its existing behavior unchanged.
@@ -273,7 +273,7 @@
 			toasts.show(
 				error instanceof Error
 					? error.message
-					: 'Could not start checkpoint',
+					: 'Couldn’t start checkpoint',
 				'error',
 			);
 		}

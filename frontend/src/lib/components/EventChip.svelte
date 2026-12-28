@@ -99,8 +99,8 @@
 				threadId,
 				messageId: msg.id,
 				failureText: action === 'retry'
-					? 'Could not retry this wake'
-					: 'Could not cancel this wake',
+					? 'Couldn’t retry this wake'
+					: 'Couldn’t cancel this wake',
 			});
 		} finally {
 			deliveryActionPending = false;

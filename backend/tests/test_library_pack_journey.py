@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from library.pack_digest import pack_digest
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.mark.parametrize("own", [False, True])
@@ -30,8 +30,8 @@ def test_blueprint_search_fetch_and_update_journey(isolated_db, monkeypatch, own
         db.commit()
     finally:
         db.close()
-    owner = mk_session("blueprint-conductor", project_id="blueprint-project")
-    worker = mk_session("blueprint-worker", project_id="blueprint-project")
+    owner = mk_thread("blueprint-conductor", project_id="blueprint-project")
+    worker = mk_thread("blueprint-worker", project_id="blueprint-project")
     db = get_db()
     try:
         db.execute("UPDATE projects SET conductor_thread_id=? WHERE id=?", (owner, "blueprint-project"))
@@ -102,7 +102,7 @@ def test_blueprint_search_fetch_and_update_journey(isolated_db, monkeypatch, own
 
     catalog["skills"] = [{**row, "version": "2.0.0", "digest": "a" * 64}, skill, connector]
     assert skill_library._execute("search", owner, thread, "demo", None, False)["results"][0]["state"] == "update_available"
-    assert producer.produce_once() == 1
+    assert producer.produce_once(index.load_index()) == 1
     db = get_db()
     try:
         notes = db.execute("SELECT summary FROM context_change_journal WHERE object_kind='thread_context' AND object_id=?", (owner,)).fetchall()
@@ -114,7 +114,7 @@ def test_blueprint_search_fetch_and_update_journey(isolated_db, monkeypatch, own
     assert {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()} == files
 
     skill.update(withdrawn=True, withdrawn_reason="unsafe")
-    assert producer.produce_once() == 1
+    assert producer.produce_once(index.load_index()) == 1
     db = get_db()
     try:
         messages = db.execute("SELECT content FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", (owner,)).fetchall()

@@ -28,6 +28,7 @@ from automation import script_schedules as store
 from automation.schedules import Schedule, _parse
 from automation.script_lines import LineRefusal, Reading, parse_output
 from automation.script_measures import settle_measures
+from automation.script_rule_binding import rules_left_behind
 from automation.script_sandbox import STDOUT_CAP_BYTES, ScriptRun
 from host_access.credential_sanitizer import sanitize_credential_text
 
@@ -39,6 +40,12 @@ _WAKE_NEXT = (
     "the script, and read the next run's status there. A script that changed "
     "on disk stays stopped: cancel it with automation_cancel and register the "
     "new file with automation_schedule."
+)
+_RULES_NEXT = (
+    " Event rules that start this script by its id: {}. If you register the script "
+    "again it gets a new id, so they won't start it. Right after you register, create "
+    "each rule again with event_rules, giving the new id as script_id (its list shows "
+    "each rule's fields), then disable the old one."
 )
 
 
@@ -66,6 +73,10 @@ class RunReport:
     # (workflow_ref, workflow_version) the runner resolved before settling; None when the
     # schedule names no workflow or its owner no longer owns it.
     workflow_stamp: tuple[str, str | None] | None = None
+    # (owner, workflow_ref, workflow_version) of the workflow a step's script is kept in: its measure
+    # lines are that owner's, not the registrant's. None for any other run, and when no owner in the
+    # schedule's scope was found: the lines are then the registrant's.
+    step_workflow: tuple[str, str, str | None] | None = None
     # Why the run had no GitHub login (``ScriptRun.github_locked``); a rule run's explain shows it.
     github_locked: str | None = None
     # Why the run got none of the saved items its approval names; a rule run's explain shows it.
@@ -91,9 +102,33 @@ def classify(series: store.Series, value: float) -> str:
     return "ok"
 
 
-def _stderr_tail(run: ScriptRun) -> str:
-    text = run.stderr.decode("utf-8", errors="replace").strip()
-    return sanitize_credential_text(text[-300:]) if text else "no error output"
+#: How much of a failed script's stderr its error keeps. A display length, unchanged by #4212: with
+#: the ``exited with code N: `` prefix the error fits the stored error (``MAX_ERROR_CHARS``) and,
+#: beside ``ITEMS_WITHHELD``, a rule run's recorded reason, so that note cannot push out stderr's end.
+ERROR_TAIL_CHARS = 300
+
+
+def _stderr_tail(text: str) -> str:
+    """The end of a failed script's sanitized stderr.
+
+    ``text`` is sanitized whole before this cut, so a credential that spans lines (a private
+    key) is redacted however the cut falls.
+    """
+    text = text.strip()
+    return text[-ERROR_TAIL_CHARS:] if text else "no error output"
+
+
+def _crash_cause(text: str) -> str:
+    """``crashed``, followed by the script's own last error line when it printed one.
+
+    A step's author reads this in its no-result notice, so a script that refuses on purpose
+    (exit 1 with its reason on stderr) is told apart from one that broke. The caller sanitizes
+    the whole stream before a line or a tail is taken from it, so a credential that spans lines
+    (a private key, one cut short by the stream's cap) is redacted as a whole. The line needs no
+    cut of its own: the sandbox already keeps at most ``STDERR_CAP_BYTES`` of stderr.
+    """
+    last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+    return f"crashed: {last}" if last else "crashed"
 
 
 def _failure(schedule: Schedule, kind: str, message: str, *, step_cause: str | None = None) -> RunReport:
@@ -122,10 +157,11 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
             f"printed more than {STDOUT_CAP_BYTES // 1024} KB; print only readings",
         )
     if run.returncode != 0:
-        # A step's author hears ``crashed``: the stderr tail stays with the script's owner.
+        # Sanitized whole, once: the owner gets its tail; the step's author, its last line.
+        text = sanitize_credential_text(run.stderr.decode("utf-8", errors="replace"))
         return _failure(
             schedule, "error",
-            f"exited with code {run.returncode}: {_stderr_tail(run)}", step_cause="crashed",
+            f"exited with code {run.returncode}: {_stderr_tail(text)}", step_cause=_crash_cause(text),
         )
     registered = {s.key: s for s in store.series_of(schedule)}
     parsed = parse_output(run.stdout, registered, step_run=step_run)
@@ -238,6 +274,16 @@ def wake_owner(
     return True
 
 
+def _next_step(db: sqlite3.Connection, schedule: Schedule, signal: Signal) -> str:
+    """The general next step; for a whole run's signal, with the rules a new registration leaves behind.
+
+    Every such signal says it, not only a changed file: the day's later ones are notes with no next
+    step. One about a series is not: a file changed after it still sends its own wake.
+    """
+    rules = rules_left_behind(schedule, db) if signal.series is None else []
+    return _WAKE_NEXT + (_RULES_NEXT.format(", ".join(rules)) if rules else "")
+
+
 def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) -> bool:
     """Wake the owner once for this series today; a repeat becomes a note. True if woken."""
     message_id = wake_message_id(schedule.id, signal.series, local_day(now))
@@ -245,7 +291,8 @@ def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) 
         _note(db, schedule, signal.series or "run", signal.summary)
         return False
     # A signal whose cause is not the script carries its own next step; the general one says to fix it.
-    payload = {**signal.details, "schedule_id": schedule.id, "next": signal.details.get("next", _WAKE_NEXT)}
+    payload = {**signal.details, "schedule_id": schedule.id,
+               "next": signal.details.get("next") or _next_step(db, schedule, signal)}
     sent = wake_owner(
         db, schedule.thread_id, f"script.{signal.kind}", signal.summary, payload, message_id=message_id,
         chip=f"Script {signal.kind.replace('_', ' ')}: {_script_name(schedule)}", park_key=schedule.id,

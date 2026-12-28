@@ -1,19 +1,20 @@
 import { writable, get } from 'svelte/store';
 import {
 	applyLoadSignal, applyOwnSave, applyRevisionCheck, closeTab, consumeLanding, emptyWorkspace, newInstanceId, openTab,
-	resolveTabArtifact, restoreWorkspace, tabKey, type ArtifactTab, type ArtifactTabStatus,
+	resolveTabArtifact, tabKey, type ArtifactTab, type ArtifactTabStatus,
 	type OpenArtifactInput, openLegacyDiscussionTab, type OpenLegacyDiscussionInput,
 	openSubagentTab, type OpenSubagentInput, type RevisionCheck, type TabLoadSignal,
 	type ThreadArtifactWorkspace,
 } from '$lib/artifactTabs';
-import { openBrowserTab } from '$lib/artifactAuxiliaryTabs';
+import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
-import type { ArtifactLink } from '$lib/artifactTabTypes';
+import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
+import { openedByAgent, openedByPerson, withoutClosing } from '$lib/artifactVisitTabs';
+import { loadPersisted, savePersisted } from '$lib/stores/artifactWorkspaceStorage';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
-import { closeLiveDocument } from '$lib/stores/liveDocuments';
+import { closeLiveDocument, liveDocumentBindings } from '$lib/stores/liveDocuments';
 import { token } from '$lib/stores/auth';
 import { clearTabViewState } from '$lib/stores/tabViewState';
-import { isActivityWorkspace } from '$lib/stores/activityWorkspace';
 
 export {
 	emptyWorkspace, tabKey, getActiveTab, isTabChanged, hasChangedTab,
@@ -23,93 +24,29 @@ export type {
 	ThreadArtifactWorkspace,
 } from '$lib/artifactTabs';
 
-const STORAGE_KEY = 'corsia:artifactWorkspace:v1';
-
-interface PersistedShape {
-	threads: Record<string, ThreadArtifactWorkspace>;
-	splitWidth: number | null;
-}
-
-function loadPersisted(): PersistedShape {
-	if (typeof localStorage === 'undefined') return { threads: {}, splitWidth: null };
-	try {
-		const raw = localStorage.getItem(STORAGE_KEY);
-		if (!raw) return { threads: {}, splitWidth: null };
-		const parsed = JSON.parse(raw);
-		if (!parsed || typeof parsed !== 'object') return { threads: {}, splitWidth: null };
-		const threads: Record<string, ThreadArtifactWorkspace> = {};
-		for (const [threadId, value] of Object.entries(parsed.threads ?? {})) {
-			if (isActivityWorkspace(threadId)) continue;
-			const restored = restoreWorkspace(value);
-			if (restored && restored.tabs.length) threads[threadId] = restored;
-		}
-		const splitWidthValue = typeof parsed.splitWidth === 'number' ? parsed.splitWidth : null;
-		return { threads, splitWidth: splitWidthValue };
-	} catch {
-		return { threads: {}, splitWidth: null };
-	}
-}
-
 const persisted = loadPersisted();
 
 export const threadWorkspaces = writable<Record<string, ThreadArtifactWorkspace>>(persisted.threads);
 export const splitWidth = writable<number | null>(persisted.splitWidth);
 
-function persistentWorkspace(
-	workspace: ThreadArtifactWorkspace,
-): ThreadArtifactWorkspace | null {
-	// A link still resolving has no file to reopen.
-	const tabs = workspace.tabs.filter((tab) => tab.kind === 'document' && !tab.link);
-	if (tabs.length === 0) return null;
-	const activeTabId = tabs.some((tab) => tab.instanceId === workspace.activeTabId)
-		? workspace.activeTabId
-		: tabs[0].instanceId;
-	return { ...workspace, tabs, activeTabId };
-}
-
-function persistentThreads(): Record<string, ThreadArtifactWorkspace> {
-	const kept: Record<string, ThreadArtifactWorkspace> = {};
-	for (const [threadId, workspace] of Object.entries(get(threadWorkspaces))) {
-		if (isActivityWorkspace(threadId)) continue;
-		const persistent = persistentWorkspace(workspace);
-		if (persistent) kept[threadId] = persistent;
-	}
-	return kept;
+/** A chat's workspace as a view draws it. Every view that lists, counts or shows its tabs reads it here. */
+export function shownWorkspace(all: Record<string, ThreadArtifactWorkspace>, threadId: string | null): ThreadArtifactWorkspace {
+	const workspace = threadId ? all[threadId] : undefined;
+	return workspace ? withoutClosing(workspace) : emptyWorkspace();
 }
 
 function persist(): void {
-	if (typeof localStorage === 'undefined') return;
-	try {
-		const payload: PersistedShape = { threads: persistentThreads(), splitWidth: get(splitWidth) };
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-	} catch {
-		// Best-effort — quota or private-mode failures leave in-memory state intact.
-	}
+	savePersisted({ threads: get(threadWorkspaces), splitWidth: get(splitWidth) });
 }
 
+/** Through `mutate`, so each stripped tab also takes what was held for it, an unsent answer included. */
 function stripAuxiliaryTabs(): void {
-	threadWorkspaces.update((all) => {
-		let changed = false;
-		const next: Record<string, ThreadArtifactWorkspace> = {};
-		for (const [threadId, workspace] of Object.entries(all)) {
-			const tabs = workspace.tabs.filter((tab) => tab.kind === 'document');
-			if (tabs.length === workspace.tabs.length) {
-				next[threadId] = workspace;
-				continue;
-			}
-			changed = true;
-			next[threadId] = tabs.length
-				? {
-					...workspace,
-					tabs,
-					activeTabId: tabs.some((tab) => tab.instanceId === workspace.activeTabId)
-						? workspace.activeTabId
-						: tabs[0].instanceId,
-				}
-				: emptyWorkspace();
-		}
-		return changed ? next : all;
-	});
+	for (const [threadId, workspace] of Object.entries(get(threadWorkspaces))) {
+		const tabs = workspace.tabs.filter((tab) => tab.kind === 'document');
+		if (tabs.length === workspace.tabs.length) continue;
+		const activeTabId = tabs.some((tab) => tab.instanceId === workspace.activeTabId) ? workspace.activeTabId : tabs[0]?.instanceId;
+		mutate(threadId, () => (tabs.length ? { ...workspace, tabs, activeTabId } : emptyWorkspace()));
+	}
 }
 
 threadWorkspaces.subscribe(persist);
@@ -162,15 +99,24 @@ function mutate(
 	}
 	return removed;
 }
+export { mutate as mutateWorkspace };
+
+/** Every open or pick by the person, so a tab they opened in Activity is known as that (`artifactVisitTabs`). */
+function mutateByPerson(threadId: string, update: (ws: ThreadArtifactWorkspace) => ThreadArtifactWorkspace | null): void {
+	mutate(threadId, (ws) => {
+		const next = update(ws);
+		return next && openedByPerson(ws, next);
+	});
+}
 
 export function openArtifactTab(threadId: string, input: OpenArtifactInput): void {
-	mutate(threadId, (ws) => openTab(ws, input));
+	mutateByPerson(threadId, (ws) => openTab(ws, input));
 }
 
 /** Shows a pressed link's tab loading at once; null when that link is already loading (its tab is selected). */
 export function openLinkLoadingTab(threadId: string, link: ArtifactLink, title: string): string | null {
 	let instanceId: string | null = null;
-	mutate(threadId, (ws) => {
+	mutateByPerson(threadId, (ws) => {
 		const opened = openLinkTab(ws, link, title, newInstanceId);
 		if (opened.started) instanceId = opened.instanceId;
 		return opened.ws;
@@ -180,12 +126,15 @@ export function openLinkLoadingTab(threadId: string, link: ArtifactLink, title: 
 
 /** The pressed link named this document: its loading tab becomes the document's tab. */
 export function settleLinkLoadingTab(threadId: string, instanceId: string, input: OpenArtifactInput): void {
-	mutate(threadId, (ws) => settleLinkTab(ws, instanceId, input));
+	mutateByPerson(threadId, (ws) => settleLinkTab(ws, instanceId, input));
 }
 
 /** Applies an agent request without overriding the user's chosen canvas surface. */
 export function openAgentDocumentTab(threadId: string, input: OpenArtifactInput): void {
-	mutate(threadId, (ws) => ({ ...openTab(ws, input), activeSurface: ws.activeSurface }));
+	mutate(threadId, (ws) => {
+		const opened = { ...openTab(ws, input), activeSurface: ws.activeSurface };
+		return openedByAgent(ws, opened, opened.activeTabId!, { view: true, surface: false });
+	});
 }
 
 /**
@@ -196,7 +145,12 @@ export function openAgentDocumentTab(threadId: string, input: OpenArtifactInput)
 export function openBrowserPane(threadId: string, agentOpened = false, browserThreadId = threadId): void {
 	const foreground = !agentOpened || !revealedBrowsers.has(threadId);
 	if (agentOpened) revealedBrowsers.add(threadId);
-	mutate(threadId, (ws) => openBrowserTab(ws, { threadId: browserThreadId }, newInstanceId, foreground));
+	mutate(threadId, (ws) => {
+		const opened = openBrowserTab(ws, { threadId: browserThreadId }, newInstanceId, foreground);
+		if (!agentOpened) return openedByPerson(ws, opened);
+		const tab = opened.tabs.find((entry) => entry.kind === 'browser' && entry.threadId === browserThreadId)!;
+		return openedByAgent(ws, opened, tab.instanceId, { view: foreground, surface: foreground });
+	});
 }
 
 /**
@@ -213,12 +167,20 @@ export function setBrowserPaneLabel(threadId: string, title: string): void {
 
 /** Opens a canonical child conversation beside its still-mounted parent. */
 export function openSubagentConversationTab(threadId: string, input: OpenSubagentInput): void {
-	mutate(threadId, (ws) => openSubagentTab(ws, input));
+	mutateByPerson(threadId, (ws) => openSubagentTab(ws, input));
+}
+
+/**
+ * Opens one of the person's own decisions in the lane that raised it, as its own leaf. One tab per
+ * decision: pressing its row again focuses the tab already open.
+ */
+export function openDecisionTab(threadId: string, input: OpenDecisionInput): void {
+	mutateByPerson(threadId, (ws) => openAuxiliaryDecisionTab(ws, input, newInstanceId));
 }
 
 /** Preserves read-only access to a pre-existing plan discussion artifact. */
 export function openLegacyDiscussionArchiveTab(threadId: string, input: OpenLegacyDiscussionInput): void {
-	mutate(threadId, (ws) => openLegacyDiscussionTab(ws, input));
+	mutateByPerson(threadId, (ws) => openLegacyDiscussionTab(ws, input));
 }
 
 export function closeArtifactTab(threadId: string, instanceId: string): void {
@@ -226,7 +188,7 @@ export function closeArtifactTab(threadId: string, instanceId: string): void {
 }
 
 export function setActiveTab(threadId: string, instanceId: string): void {
-	mutate(threadId, (ws) => {
+	mutateByPerson(threadId, (ws) => {
 		if (ws.activeTabId === instanceId || !ws.tabs.some((t) => t.instanceId === instanceId)) return null;
 		return { ...ws, activeTabId: instanceId, activeSurface: 'artifact' };
 	});
@@ -261,7 +223,17 @@ export function applyTabLoadSignal(threadId: string, signal: TabLoadSignal): voi
 	mutateWithDraftAwareMerge(threadId, (ws) => applyLoadSignal(ws, signal, canMergeDuplicateTabs));
 }
 
+/**
+ * Whether a tab's text stays beside the message saying where its file went. Typing gets the refusal of its save.
+ * An open live document gets the file-gone line, which is never shown for a move CORSIA made itself.
+ */
+function tabKeepsText(instanceId: string, gone: RevisionCheck['gone']): boolean {
+	if (!gone) return false;
+	return draftBlocksMerge(instanceId) || (gone === 'missing' && !!get(liveDocumentBindings)[instanceId]);
+}
+
 export function applyTabRevisionCheck(threadId: string, instanceId: string, check: RevisionCheck): void {
+	if (!check.exists && tabKeepsText(instanceId, check.gone)) return;
 	mutateWithDraftAwareMerge(threadId, (ws) => applyRevisionCheck(ws, instanceId, check, canMergeDuplicateTabs));
 }
 

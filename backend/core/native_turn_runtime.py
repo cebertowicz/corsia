@@ -6,13 +6,10 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
-from loguru import logger
-
 from core.turn_core import (
     terminal_error_detail,
     TurnIdentity as _TurnIdentity,
     TurnTerminalOwnershipError as _TurnTerminalOwnershipError,
-    TurnTerminalResult as _TurnTerminalResult,
     commit_turn_terminal,
     drive_turn_settlement,
 )
@@ -20,6 +17,7 @@ from core.checkpoint_native_admission import IDLE_RECEIPT_KEY, NativeIdleReceipt
 from core.native_context_prefix import CONTEXT_WINDOW_UNSET
 from core.turns import run_turn_with_steps
 from infra import state
+from infra.thread_driver_types import TerminalResult
 
 
 @dataclass
@@ -186,15 +184,15 @@ async def _claim_native_terminal(
     outcome: str,
     terminal_error: str | BaseException | None,
     quarantine: str | None = None,
-) -> None:
-    """Claim the durable terminal for the exact admitted Native generation."""
+) -> bool:
+    """Release the exact Native generation; whether its durable terminal committed."""
     settlement = await commit_turn_terminal(
         turn.identity.turn_id,
         outcome,
         terminal_error,
         quarantine=quarantine,
     )
-    if settlement.result is not _TurnTerminalResult.APPLIED:
+    if not settlement.result.releases_owner:
         raise _TurnTerminalOwnershipError(
             f"terminal owner rejected native turn {turn.identity.turn_id}: "
             f"{settlement.result.value}"
@@ -204,6 +202,7 @@ async def _claim_native_terminal(
     if state._active_turn_tasks.get(turn.thread_id) is asyncio.current_task():
         state._active_turn_tasks.pop(turn.thread_id, None)
     await drive_turn_settlement(_with_idle_receipt(turn, settlement))
+    return settlement.result is TerminalResult.APPLIED
 
 
 def _take_idle_receipt(turn: NativeTurn, kind: str, payload: dict) -> dict:
@@ -277,12 +276,13 @@ async def _finalize_native_turn(
         except BaseException as exc:
             callback_failure = exc
     try:
-        await _claim_native_terminal(
+        ended = await _claim_native_terminal(
             turn, outcome, terminal_error,
             None if callback_failure is None
             else "delivery settlement failed after provider dispatch",
         )
-        await _publish_terminal_effects(turn, outcome, terminal_effects)
+        if ended:
+            await _publish_terminal_effects(turn, outcome, terminal_effects)
     finally:
         if callback_failure is not None:
             raise callback_failure

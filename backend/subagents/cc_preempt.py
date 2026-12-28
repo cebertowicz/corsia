@@ -209,7 +209,7 @@ async def _settle_preempted_turn(
             return False
         await settle_missing_tool_results(
             live=live, child_id=thread_id,
-            identity=identity, bcast=bcast, db=db,
+            identity=identity, bcast=bcast, db=db, ends_turn=True,
         )
         if not live.turn_active:
             return True

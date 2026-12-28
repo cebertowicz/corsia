@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from doc_feedback_helpers import add_comment, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, deliver_person_comment, seed_document, seed_thread
 from doceditor import feedback_answered, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
@@ -40,8 +40,8 @@ def test_claim_end_records_one_outcome(db, how):
     assert attrs["run_id"] == fork_id
     assert attrs["task_id"] == page
     assert attrs["how"] == how
-    # Not measured until the wrap-up line ships, so not stored as a value.
-    assert "wrapped_up" not in attrs
+    # The wrap-up line ships: none of these runs heard it, so each records false.
+    assert attrs["wrapped_up"] == "false"
     assert attrs["minutes_claimed"] >= 0
     assert not ({"text", "name", "path", "tokens", "cost"} & attrs.keys())
     with write_transaction(db, scope="test_health_retry") as connection:
@@ -116,7 +116,8 @@ def _review_holding_page(review_env, monkeypatch):
 
 @pytest.mark.parametrize(("reason", "how"), [
     ("interrupted", "interrupted"),
-    ("limit", "out_of_time"),
+    ("time_limit", "out_of_time"),
+    ("limit", "failed"),
     ("usage_limit", "usage_limit"),
     ("missing_credentials", "not_started"),
     ("binary_resolution", "not_started"),
@@ -247,7 +248,7 @@ def test_bad_comment_time_does_not_stop_delivery(db):
     db.execute("UPDATE doc_comments SET created_at='bad' WHERE id=?", (comment["id"],))
     db.commit()
     before = datetime.now(timezone.utc)
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact)
+    deliver_person_comment(db, feedback["batch_ids"], artifact)
     after = datetime.now(timezone.utc)
     rows = [(ts, attrs) for ts, attrs in events(db, "document.comment.received")
             if attrs["comment_id"] == comment["id"]]

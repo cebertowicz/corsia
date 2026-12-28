@@ -81,6 +81,7 @@ def present_node(node: dict, review_targets: dict[str, dict], state: dict, plan_
         "updated_at": node["updated_at"],
         "last_transition_at": state["last_transition_at"],
         "requires_user_action": state["requires_user_action"],
+        "ask_open": state["ask_open"],  # Activity lists its ask, in Today or Later
         "executor": state["executor"],
         "execution": execution,
         "display": state["display"],
@@ -99,9 +100,8 @@ def present_node(node: dict, review_targets: dict[str, dict], state: dict, plan_
         "user_actions": user_steering.offered(
             node, review_targets.get(node["id"]), execution["causes"],
             plan_state=plan_state,
-            worker_plan_state=(
-                node["child_plan"].plan["state"] if node["child_plan"] else None
-            ),
+            worker_plan_state=node["child_plan"].plan["state"] if node["child_plan"] else None,
+            waits_on_person=state["ask_open"],
         ),
         "discussion_artifact_id": discussion,
         "artifacts": [

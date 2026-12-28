@@ -33,6 +33,16 @@ _BRIDGE_PATH = "/api/cc/_tool-bridge/thread-1"
 _HEADER = {"X-CORSIA-Tool-Token": "live-secret"}
 
 
+async def _launch_file_deletes_done() -> None:
+    """Wait for the worker threads that delete launch files; a close does not wait for them."""
+    from subagents import cc_runtime_quiescence
+
+    # Only a hang guard: a delete takes milliseconds unless the disk is stalled.
+    async with asyncio.timeout(20):
+        while cc_runtime_quiescence._DELETING:
+            await asyncio.sleep(0.01)
+
+
 def _bridge_result(identity, *, text: str = "exact result", media=None):
     from core._tool_result_delivery_support import ToolExecutionResult
     from subagents.harness_tool_bridge import ToolBridgeResult
@@ -122,7 +132,7 @@ def test_backend_launcher_exports_the_port_it_binds():
     )
 
 
-def test_same_session_configs_are_isolated_and_cleaned_independently(monkeypatch):
+def test_same_thread_configs_are_isolated_and_cleaned_independently(monkeypatch):
     from subagents.cc_runtime_quiescence import revoke_tool_access
     from subagents.harness_tool_bridge import write_cc_mcp_config
 
@@ -657,6 +667,7 @@ async def test_failed_cc_start_cleans_early_live_and_config(
         )
 
     assert runtime._LIVE.get("main-1") is None
+    await _launch_file_deletes_done()
     assert not config.exists()
     assert terminated is True
 
@@ -678,6 +689,7 @@ async def test_resume_rejection_immediately_revokes_tool_authority(
     main_db, tmp_path, monkeypatch,
 ):
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_lifecycle
     from subagents import cc_runtime_errors
     from subagents import cc_runtime_resume as resume
     from subagents import cc_destination, cc_startup_context, cc_startup_process
@@ -732,7 +744,7 @@ async def test_resume_rejection_immediately_revokes_tool_authority(
         current_user_text="",
         prepared_context=prepared,
         surface_exit_error_fn=AsyncMock(),
-        finalize_fn=runtime._finalize,
+        finalize_fn=cc_runtime_lifecycle.finalize,
     )
     assert live is not None
     captured["config"] = live.tool_config
@@ -746,8 +758,10 @@ async def test_resume_rejection_immediately_revokes_tool_authority(
     assert live.tool_config == ""
     assert live.pending_process_exit is None
     assert live.process_exit_resolved is False
+    # A worker deletes the file, so a slow disk cannot hold the revocation above.
+    await _launch_file_deletes_done()
     assert not Path(str(captured["config"])).exists()
-    runtime._finalize("main-1", lambda *_args: None, emit_closed=False)
+    cc_runtime_lifecycle.finalize("main-1", lambda *_args: None, emit_closed=False)
 
 
 @pytest.mark.asyncio
@@ -757,6 +771,7 @@ async def test_post_acceptance_resume_rejection_finishes_the_admitted_turn(
 ):
     """A delayed missing-session exit cannot leave an accepted Turn running."""
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_lifecycle
     from subagents import cc_runtime_errors
     from subagents import cc_runtime_resume as resume
     from subagents import cc_destination, cc_startup_context, cc_startup_process
@@ -822,8 +837,8 @@ async def test_post_acceptance_resume_rejection_finishes_the_admitted_turn(
         current_user_text="",
         prepared_context=prepared,
         broadcast=lambda thread_id, payload: casts.append((thread_id, payload)),
-        surface_exit_error_fn=runtime._finish_process_exit,
-        finalize_fn=runtime._finalize,
+        surface_exit_error_fn=cc_runtime_lifecycle.finish_process_exit,
+        finalize_fn=cc_runtime_lifecycle.finalize,
     )
     assert live is not None
     identity = _admit_active_turn(main_db, "cc-delayed-resume-rejection")
@@ -877,13 +892,13 @@ async def test_post_acceptance_resume_rejection_finishes_the_admitted_turn(
         is_subagent=False,
         current_user_text="retry",
         prepared_context=retry,
-        surface_exit_error_fn=runtime._finish_process_exit,
-        finalize_fn=runtime._finalize,
+        surface_exit_error_fn=cc_runtime_lifecycle.finish_process_exit,
+        finalize_fn=cc_runtime_lifecycle.finalize,
     )
     assert rebuilt is not None
     assert rebuilt.session.resume_session_id != "cc-1"
     assert rebuilt.session.reconstructed_transcript_path is not None
-    runtime._finalize("main-1", lambda *_args: None, emit_closed=False)
+    cc_runtime_lifecycle.finalize("main-1", lambda *_args: None, emit_closed=False)
 
 
 @pytest.mark.asyncio
@@ -900,6 +915,7 @@ async def test_post_acceptance_resume_rejection_settles_even_when_retirement_fai
     """
     from subagents import cc_resume_transition
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_lifecycle
     from subagents import cc_runtime_errors
     from subagents import cc_runtime_resume as resume
     from subagents import cc_destination, cc_startup_context, cc_startup_process
@@ -968,8 +984,8 @@ async def test_post_acceptance_resume_rejection_settles_even_when_retirement_fai
         current_user_text="",
         prepared_context=prepared,
         broadcast=lambda thread_id, payload: casts.append((thread_id, payload)),
-        surface_exit_error_fn=runtime._finish_process_exit,
-        finalize_fn=runtime._finalize,
+        surface_exit_error_fn=cc_runtime_lifecycle.finish_process_exit,
+        finalize_fn=cc_runtime_lifecycle.finalize,
     )
     assert live is not None
     identity = _admit_active_turn(main_db, "cc-retirement-failure")
@@ -1003,7 +1019,7 @@ async def test_post_acceptance_resume_rejection_settles_even_when_retirement_fai
         and payload.get("turn_id") == identity.turn_id
         for _, payload in casts
     )
-    runtime._finalize("main-1", lambda *_args: None, emit_closed=False)
+    cc_runtime_lifecycle.finalize("main-1", lambda *_args: None, emit_closed=False)
 
 
 @pytest.mark.asyncio
@@ -1059,6 +1075,7 @@ async def test_exit_callback_failure_still_finalizes_tool_authority(
     main_db, tmp_path, monkeypatch,
 ):
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_lifecycle
     from subagents import cc_runtime_resume as resume
     from subagents import cc_destination, cc_startup_process
     from subagents import cc_runtime_helpers as runtime_helpers
@@ -1080,7 +1097,7 @@ async def test_exit_callback_failure_still_finalizes_tool_authority(
     monkeypatch.setattr(runtime_helpers, "_validate_working_dir", lambda *_args: None)
     monkeypatch.setattr(cc_destination, "_main_working_dir", lambda *_args: str(tmp_path))
     async def finish_then_surface_failure(*args, **kwargs):
-        await runtime._finish_process_exit(*args, **kwargs)
+        await cc_runtime_lifecycle.finish_process_exit(*args, **kwargs)
         raise RuntimeError("surface broke")
 
     target = cc_target()
@@ -1094,7 +1111,7 @@ async def test_exit_callback_failure_still_finalizes_tool_authority(
         current_user_text="",
         prepared_context=prepared,
         surface_exit_error_fn=finish_then_surface_failure,
-        finalize_fn=runtime._finalize,
+        finalize_fn=cc_runtime_lifecycle.finalize,
     )
     assert live is not None
     live.corsia_turn = _admit_active_turn(
@@ -1108,6 +1125,7 @@ async def test_exit_callback_failure_still_finalizes_tool_authority(
         with pytest.raises(RuntimeError, match="surface broke"):
             await live.session.on_exit(1, "unexpected exit")
         assert runtime._LIVE.get("main-1") is None
+        await _launch_file_deletes_done()
         assert not config.exists()
         assert live.tool_token == ""
     finally:
@@ -1159,7 +1177,7 @@ async def test_process_exit_retains_guard_when_admitted_tool_does_not_quiesce(
         current_user_text="",
         prepared_context=prepared,
         surface_exit_error_fn=surface,
-        finalize_fn=runtime._finalize,
+        finalize_fn=lifecycle.finalize,
     )
     assert live is not None
     identity = _admit_active_turn(main_db, "cc-exit-quiescence-turn")
@@ -1191,13 +1209,16 @@ async def test_process_exit_retains_guard_when_admitted_tool_does_not_quiesce(
         assert live.pending_process_exit.code == 1
         assert live.pending_process_exit.stderr == "unexpected exit"
         surface.assert_not_awaited()
+        # Under the thread's lock, as every caller retires: the exit's own settlement waits for it.
+        async with runtime._LIVE.lock("main-1"):
+            release.set()
+            await asyncio.wait_for(tool_task, timeout=1)
+            live.admitted_tool_tasks.discard(tool_task)
+            await asyncio.sleep(0.05)
+            assert await lifecycle.retire_live("main-1", lambda *_args: None) is True
     finally:
         release.set()
         await asyncio.wait_for(tool_task, timeout=1)
-        live.admitted_tool_tasks.discard(tool_task)
-    assert await lifecycle.retire_live(
-        "main-1", lambda *_args: None,
-    ) is True
     turn = main_db.execute(
         "SELECT status, error FROM active_turns WHERE id=?", (identity.turn_id,),
     ).fetchone()
@@ -1209,12 +1230,13 @@ async def test_process_exit_retains_guard_when_admitted_tool_does_not_quiesce(
 async def test_pending_exit_cannot_finalize_a_successor():
     from core.turn_core import TurnIdentity
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_state
     from subagents import cc_runtime_lifecycle as lifecycle
     from subagents.cc_runtime_state import PendingProcessExit
 
     thread_id = "cc-exit-successor-fence"
     old_identity = TurnIdentity("old-turn", 1)
-    old = runtime._Live(
+    old = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="old",
@@ -1224,7 +1246,7 @@ async def test_pending_exit_cannot_finalize_a_successor():
             old_identity, 7, "old exact stderr",
         ),
     )
-    successor = runtime._Live(
+    successor = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="successor",
@@ -1244,11 +1266,11 @@ async def test_pending_exit_cannot_finalize_a_successor():
 
 @pytest.mark.asyncio
 async def test_resolved_natural_exit_already_removed_by_callback_is_settled():
-    from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_state
     from subagents import cc_runtime_lifecycle as lifecycle
 
     thread_id = "cc-exit-already-finalized"
-    live = runtime._Live(
+    live = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="cc",
@@ -1310,8 +1332,8 @@ async def test_exit_settlement_failure_retains_exact_outcome_for_close_retry(
         is_subagent=False,
         current_user_text="",
         prepared_context=prepared,
-        surface_exit_error_fn=runtime._finish_process_exit,
-        finalize_fn=runtime._finalize,
+        surface_exit_error_fn=lifecycle.finish_process_exit,
+        finalize_fn=lifecycle.finalize,
     )
     assert live is not None
     identity = _admit_active_turn(main_db, "cc-exit-retry-turn")
@@ -1388,6 +1410,7 @@ async def test_constructor_failure_cleans_unregistered_seed_and_config(
     from tools.private_runtime_files import SEED_DIR, private_runtime_dir
 
     seed_dir = private_runtime_dir(SEED_DIR)
+    await _launch_file_deletes_done()
     seeds_before = set(seed_dir.glob(seed_glob))
     target = cc_target()
     prepared = await prepared_cc_input("main-1", "hello", target)
@@ -1399,6 +1422,7 @@ async def test_constructor_failure_cleans_unregistered_seed_and_config(
         )
 
     assert runtime._LIVE.get("main-1") is None
+    await _launch_file_deletes_done()
     assert not Path(created["config"]).exists()
     assert set(seed_dir.glob(seed_glob)) == seeds_before
 
@@ -1434,6 +1458,7 @@ async def test_config_failure_cleans_unregistered_seed(main_db, tmp_path, monkey
         )
 
     assert runtime._LIVE.get("main-1") is None
+    await _launch_file_deletes_done()
     assert not seed.exists()
 
 
@@ -1470,6 +1495,7 @@ async def test_close_failure_revokes_and_finalizes_exact_live(tmp_path):
     assert _LIVE.get("thread-1") is None
     assert live.tool_registry is None
     assert live.tool_token == ""
+    await _launch_file_deletes_done()
     assert not config.exists()
 
 
@@ -1511,6 +1537,7 @@ async def test_start_failure_cleanup_survives_terminate_failure(
                 target=cc_target("sonnet"),
                 broadcast=lambda *_args: None,
             )
+        await _launch_file_deletes_done()
         assert not config.exists()
         child_ids = runtime._LIVE.ids()
         assert len(child_ids) == 1

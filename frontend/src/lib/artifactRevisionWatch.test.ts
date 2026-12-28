@@ -5,11 +5,12 @@ const mocks = vi.hoisted(() => ({ fetchRevision: vi.fn() }));
 
 vi.mock('$lib/api/docs', () => ({ fetchRevision: mocks.fetchRevision }));
 
-import { checkThreadRevisions, startArtifactRevisionWatch } from './artifactRevisionWatch';
+import { checkThreadRevisions, startArtifactRevisionWatch, watchShownChat } from './artifactRevisionWatch';
 import { emit } from '$lib/ws/events';
 import { COMMENT_POST_TIMEOUT_MS } from '$lib/api/boundedRequest';
 import { token } from '$lib/stores/auth';
 import { threads } from '$lib/stores/threads';
+import { clearDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 import { uiScope } from '$lib/stores/uiScope';
 import { subagentMeta } from '$lib/stores/subagents';
 import { activeThreadId } from '$lib/stores/activeThreadId';
@@ -138,6 +139,55 @@ describe('artifact revision watch', () => {
 			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(1));
 			expect(mocks.fetchRevision).toHaveBeenCalledWith('/a.md', 'project-1', 'art-1', COMMENT_POST_TIMEOUT_MS);
 		} finally {
+			stop();
+		}
+	});
+
+	it('checks the chat Activity shows in its own project, whatever scope is loaded, until it is left', async () => {
+		openLoaded('thread-a', 'art-1', '/a.md');
+		openLoaded('thread-b', 'art-1', '/a.md');
+		uiScope.set(null);
+		mocks.fetchRevision.mockResolvedValue(revision('r0'));
+		const stop = startArtifactRevisionWatch();
+		const leave = watchShownChat('thread-a');
+		try {
+			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(1));
+			expect(mocks.fetchRevision).toHaveBeenCalledWith('/a.md', 'project-1', 'art-1', COMMENT_POST_TIMEOUT_MS);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(2));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			leave();
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(mocks.fetchRevision).toHaveBeenCalledTimes(2);
+		} finally {
+			leave();
+			stop();
+		}
+	});
+
+	it('keeps checking the chat Activity shows when an earlier showing of the same chat ends after a new one began', async () => {
+		openLoaded('thread-a', 'art-1', '/a.md');
+		uiScope.set(null);
+		mocks.fetchRevision.mockResolvedValue(revision('r0'));
+		const stop = startArtifactRevisionWatch();
+		const leaveFirst = watchShownChat('thread-a');
+		const leaveSecond = watchShownChat('thread-a');
+		const idle = () => new Promise((resolve) => setTimeout(resolve, 0));
+		try {
+			leaveFirst();
+			await idle();
+			mocks.fetchRevision.mockClear();
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(1));
+			await idle();
+			leaveSecond();
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await idle();
+			expect(mocks.fetchRevision).toHaveBeenCalledTimes(1);
+		} finally {
+			leaveSecond();
 			stop();
 		}
 	});
@@ -440,6 +490,16 @@ describe('artifact revision watch', () => {
 				await releaseAll();
 			}
 		});
+	});
+
+	it.each([['missing', 'ready'], [null, 'unavailable']] as const)('keeps typed text on screen only when the server says why the file is gone (%s)', async (gone, status) => {
+		const instanceId = openLoaded('thread-a', 'art-1', '/a.md');
+		seedDraft({ instanceId, path: '/a.md', name: 'a', projectId: null, threadId: 'thread-a', artifactId: 'art-1' }, 'saved');
+		setDraftText({ instanceId }, 'typed');
+		mocks.fetchRevision.mockResolvedValue({ ...revision('r0'), exists: false, revision: null, writable: false, artifact_id: null, gone });
+		await checkThreadRevisions('thread-a');
+		expect(get(threadWorkspaces)['thread-a'].tabs[0].status).toBe(status);
+		clearDraft({ instanceId });
 	});
 
 	it('treats an unchanged hint as a no-op for the changed dot', async () => {

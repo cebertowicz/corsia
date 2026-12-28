@@ -284,7 +284,7 @@ async def test_event_success_uses_d3_lifecycle_once(
         "turn_activity",
         "step_text",
         "turn_complete",
-        "session_updated",
+        "thread_updated",
     ]
     # The native all-ingress admission frame names the running Turn's visible
     # root (the thread itself for a chat row): the same lineage contract the
@@ -581,6 +581,7 @@ async def test_preadmitted_setup_cancellation_terminalizes_and_admits_successor(
 ):
     from infra import send_dispatch
     from infra.send_service import send_thread_input
+    from infra.send_types import StoppedBeforeWrite
 
     thread_id = "event-setup-cancelled"
     thread_row = _seed_event_thread_row(thread_id)
@@ -619,7 +620,7 @@ async def test_preadmitted_setup_cancellation_terminalizes_and_admits_successor(
     await asyncio.wait_for(setup_started.wait(), timeout=2)
     assert len(turn_tasks) == 1
     turn_tasks[0].cancel()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(StoppedBeforeWrite):  # the Turn's task was cancelled, not its sender's
         await send_task
     assert _turn_status(thread_id) == "cancelled"
 
@@ -644,6 +645,7 @@ async def test_preadmitted_bind_cancellation_releases_runtime(
     from core import turn_core
     from infra import send_dispatch, state
     from infra.send_service import send_thread_input
+    from infra.send_types import StoppedBeforeWrite
 
     thread_id = "event-bind-cancelled"
     thread_row = _seed_event_thread_row(thread_id)
@@ -681,7 +683,7 @@ async def test_preadmitted_bind_cancellation_releases_runtime(
 
     await asyncio.wait_for(bound.wait(), timeout=2)
     turn_tasks[0].cancel()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(StoppedBeforeWrite):
         await send_task
     assert thread_id not in state._active_turns
     assert thread_id not in state._active_turn_tasks

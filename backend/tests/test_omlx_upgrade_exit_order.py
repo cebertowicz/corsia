@@ -34,7 +34,7 @@ async def test_exit_during_version_read_cannot_bypass_upgrade_admission(monkeypa
     monkeypatch.setattr(omlx_startup, "run_in_db", AsyncMock(side_effect=lambda fn, *args: fn(*args)))
     monkeypatch.setattr(network_discovery, "get_servers", lambda: [{"id": "seat", "provider": "omlx"}])
     monkeypatch.setattr(omlx_startup, "_reconcile_servers", lambda *_args: {"seat": 123})
-    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers: {"id": "seat"})
+    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers, **_kwargs: {"id": "seat"})
     monkeypatch.setattr(server_observation, "forget_loaded_on_exit", lambda _sid: [])
 
     async def state(_sid, *, reads):

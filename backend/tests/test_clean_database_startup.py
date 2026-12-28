@@ -29,7 +29,7 @@ def test_startup_creates_only_an_empty_database_or_opens_the_exact_version() -> 
         ).fetchone() is not None
         sequence_index = next(
             row for row in fresh.execute("PRAGMA index_list(messages)")
-            if row["name"] == "idx_messages_session_seq"
+            if row["name"] == "idx_messages_thread_seq"
         )
         assert sequence_index["unique"] == 1
 
@@ -174,7 +174,7 @@ def test_schema_v2_database_refuses_because_no_migration_reaches_it() -> None:
 
         with pytest.raises(
             SchemaVersionError,
-            match="no migration registered from schema version 2",
+            match="from before CORSIA .* can’t upgrade it",
         ):
             initialize_schema(old)
 
@@ -197,7 +197,7 @@ def test_schema_v4_database_refuses_because_no_migration_reaches_it() -> None:
 
         with pytest.raises(
             SchemaVersionError,
-            match="no migration registered from schema version 4",
+            match="from before CORSIA .* can’t upgrade it",
         ):
             initialize_schema(old)
 
@@ -216,13 +216,12 @@ def _seed_thread(db: sqlite3.Connection, thread_id: str) -> None:
     )
 
 
-def test_startup_retires_an_unrecognized_legacy_turn_and_still_recovers_others() -> None:
-    """A leftover row from a status no current code writes must not wedge boot,
-    and must not permanently block its own thread from starting another Turn."""
+def test_startup_recovers_every_dead_boot_turn_and_frees_its_thread() -> None:
+    """A Turn left by a dead boot must not block its thread from starting another,
+    whether or not its input had begun to be written."""
     from infra.database import initialize_schema
     from infra.input_admission import accept_thread_input
     from infra.input_writes import begin_batch_write
-    from infra.migration_27_to_28_retire_waiting_retry import migrate_27_to_28
     from infra.thread_driver import TerminalResult, admit_input
     from infra.thread_recovery import recover_threads
     from infra.thread_inputs import start_idle_turn
@@ -230,67 +229,44 @@ def test_startup_retires_an_unrecognized_legacy_turn_and_still_recovers_others()
     db = _db()
     try:
         initialize_schema(db)
-        _seed_thread(db, "thread-legacy")
-        _seed_thread(db, "thread-live")
-
-        # A row in a status the current code no longer produces or interprets,
-        # with a batch that fails the retired recovery branch's own precondition.
+        _seed_thread(db, "thread-unwritten")
+        _seed_thread(db, "thread-writing")
         db.commit()
         admit_input(
-            "thread-legacy", role="user", content="stuck input", intent="apply_now",
-            message_id="legacy-input", turn_id="legacy-turn", boot_epoch="ancient-boot",
+            "thread-unwritten", role="user", content="stuck input", intent="apply_now",
+            message_id="unwritten-input", turn_id="unwritten-turn", boot_epoch="ancient-boot",
             admitted_at="t0", db=db,
         )
-        db.execute(
-            "UPDATE active_turns SET status='waiting_retry',retry_at='2099' "
-            "WHERE id='legacy-turn'",
-        )
-
-        # An ordinary orphaned Turn from a dead boot that must still be recovered.
         db.commit()
         accept_thread_input(
-            "thread-live", role="user", content="live input", intent="apply_now",
-            message_id="live-input", db=db,
+            "thread-writing", role="user", content="live input", intent="apply_now",
+            message_id="writing-input", db=db,
         )
         batch = start_idle_turn(
-            "thread-live", turn_id="live-turn", boot_epoch="dead-boot",
+            "thread-writing", turn_id="writing-turn", boot_epoch="dead-boot",
             started_at="t1", db=db,
         )
         assert batch is not None
         begin_batch_write(batch, attempt_id="dead-attempt", started_at="t2", db=db)
         db.commit()
 
-        # The schema-migration phase of boot runs before thread recovery.
-        migrate_27_to_28(db)
-        db.commit()
-
         recovery = recover_threads(
             boot_epoch="new-boot", recovered_at="t3",
-            successor_id=lambda _thread_id: "live-turn-2", db=db,
+            successor_id=lambda _thread_id: "successor-turn", db=db,
         )
 
         assert [item.result for item in recovery.settlements] == [
             TerminalResult.APPLIED, TerminalResult.APPLIED,
         ]
-        # (a) The legacy row no longer carries the retired status -- the
-        # migration folded it into an ordinary dead-boot orphan, and recovery
-        # settled it exactly like thread-live's.
-        assert db.execute(
-            "SELECT status FROM active_turns WHERE id='legacy-turn'",
-        ).fetchone()[0] == "error"
-        assert db.execute(
-            "SELECT status FROM active_turns WHERE id='live-turn'",
-        ).fetchone()[0] == "error"
-        # (b) Its never-written input is not dropped: the restart terminal
-        # returns it to the FIFO and recovery claims it for a successor Turn.
-        # (c) That successor is the thread starting a fresh Turn after boot.
-        # Before the migration existed, the legacy row still matched
-        # idx_active_turns_one_active's ('running','waiting_retry') predicate
-        # while start_idle_turn's guard only checked 'running', so this insert
-        # raised sqlite3.IntegrityError and the thread could never start again.
+        statuses = dict(tuple(row) for row in db.execute(
+            "SELECT id,status FROM active_turns WHERE id IN ('unwritten-turn','writing-turn')",
+        ))
+        assert statuses == {"unwritten-turn": "error", "writing-turn": "error"}
+        # The input that was never written is not dropped: it goes back to the
+        # queue, and recovery claims it for the thread's next Turn.
         assert tuple(db.execute(
             "SELECT m.delivery_state,t.status FROM messages m "
-            "JOIN active_turns t ON t.id=m.active_turn_id WHERE m.id='legacy-input'",
+            "JOIN active_turns t ON t.id=m.active_turn_id WHERE m.id='unwritten-input'",
         ).fetchone()) == ("queued", "running")
     finally:
         db.close()

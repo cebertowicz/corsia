@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from infra.schema import ARTIFACT_IDENTITY_SCHEMA_SQL
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 
 
 def _db() -> sqlite3.Connection:
@@ -43,6 +44,7 @@ def _db() -> sqlite3.Connection:
         );
         """
         + ARTIFACT_IDENTITY_SCHEMA_SQL
+        + SCOPED_HISTORY_INDEX_SQL
     )
     db.execute("INSERT INTO threads (id, history_epoch) VALUES ('thread-1', 4)")
     return db
@@ -581,3 +583,51 @@ def test_cc_reconstruction_marks_attached_provider_history_opaque(
         assert material["provider_payload"]["history_source_attribution"] == (
             "provider_handle_opaque"
         )
+
+
+def test_a_transcript_ending_on_a_tool_result_closes_with_a_row_the_model_never_sees(tmp_path) -> None:
+    """Resuming one that ends on a user row, Claude Code adds "No response requested." as the model's words."""
+    from core.fork_cc_boundary_records import boundary_prefix_cut
+    from history.projection import render_portable_history
+    from history.types import DurableBoundaryMessage
+    from subagents.cc_context_reconstruction import reconstruct_cc_transcript_from_corsia
+
+    def rebuild(db, name):
+        path = tmp_path / "claude" / "projects" / "-workspace" / f"{name}.jsonl"
+        rebuilt = reconstruct_cc_transcript_from_corsia(
+            projection=render_portable_history("thread-1", db=db), cc_session_id=name,
+            path=str(path), working_dir="/workspace",
+        )
+        return path, rebuilt, _rows(path)
+
+    db = _db()
+    _turn(db, "turn-1")
+    _message(db, "user-1", 1, "user", "run it", "turn-1")
+    _message(db, "step-1", 2, "assistant", "", "turn-1", {"llm_tool_calls": [{
+        "id": "call-1", "type": "function", "function": {"name": "Bash", "arguments": "{}"},
+    }]})
+    _message(db, "result-1", 3, "tool", "ran", "turn-1", {"tool_call_id": "call-1", "assistant_step_id": "step-1"})
+    db.commit()
+
+    path, rebuilt, rows = rebuild(db, "cc-mid-task")
+    *sent, closing = rows
+    assert sent[-1]["message"]["content"][0]["type"] == "tool_result"
+    # The two marks Claude Code reads to leave its own error notices out of a request.
+    assert (closing["type"], closing["isApiErrorMessage"], closing["message"]["model"]) == (
+        "assistant", True, "<synthetic>",
+    )
+    assert closing["parentUuid"] == sent[-1]["uuid"]
+    assert rebuilt.line_count == len(rows)
+    assert list(rebuilt.snapshot_history) == [row["message"] for row in sent]
+    # A checkpoint copying this transcript still cuts right after the result.
+    boundary = DurableBoundaryMessage(
+        "tool", "ran", tool_call_id="call-1", message_id="result-1", tool_call_ids=("call-1",),
+    )
+    with path.open("rb") as stream:
+        cut = boundary_prefix_cut(stream, boundary, "cc-mid-task")
+    assert path.read_bytes()[:cut].splitlines() == path.read_bytes().splitlines()[:-1]
+
+    _message(db, "step-2", 4, "assistant", "Done.", "turn-1")
+    db.commit()
+    _path, _rebuilt, rows = rebuild(db, "cc-answered")
+    assert rows[-1]["message"]["content"] == [{"type": "text", "text": "Done."}]

@@ -6,7 +6,7 @@ These tables store events, rules, watches, bulletins and webhook deliveries.
 
 ### `dead_letter_events`
 
-Source: `backend/infra/schema.py`.
+Source: `backend/infra/dead_letter_schema.py`.
 
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|
@@ -19,7 +19,7 @@ Source: `backend/infra/schema.py`.
 | `created_at` | TEXT | No | Yes | — | — |
 | `code_named` | INTEGER | No | Yes | 0 | — |
 
-Indexes: `idx_dead_letter_status` (status, created_at), `sqlite_autoindex_dead_letter_events_1` (id, unique).
+Indexes: `idx_dead_letter_event` (internal_event, external_id), `idx_dead_letter_status` (status, created_at), `sqlite_autoindex_dead_letter_events_1` (id, unique).
 
 ### `event_intake_records`
 

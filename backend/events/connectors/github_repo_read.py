@@ -43,6 +43,12 @@ async def get(runner: feed.GhRunner, path: str, state: dict[str, Any], now: date
         if exc.error_class == "read_refused":
             log.warning("github-repo-read: %s", exc)
         return None, exc.error_class
+    except asyncio.CancelledError:
+        # Count it: a started request runs on in its worker thread. One still queued never runs,
+        # so this can count one read too many (one per repo, as callers hold the repo's lock),
+        # which ages out of the hourly window; under-counting a sent read is the worse error.
+        prune_reads(state, now).append(_stamp(now))
+        raise
     if keep_etag and response.headers.get("etag"):
         state.setdefault("etags", {})[path] = response.headers["etag"]
     counted(response, state, now)

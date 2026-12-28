@@ -78,22 +78,23 @@
 		return res.json();
 	}
 
-	async function patchThreadContextFiles(files: string[]) {
+	async function removeThreadContextFile(file: string) {
 		const id = currentThreadId;
 		if (!id || busy) return;
 		const previous = threadFiles;
 		busy = true;
 		error = '';
-		updateThreadFiles(files);
+		const kept = previous.filter((entry) => entry !== file);
+		updateThreadFiles(kept);
 		try {
 			const body = await requestJson('/api/context/bootloader', {
 				method: 'PATCH',
-				body: JSON.stringify({ scope: 'thread', thread_id: id, files }),
+				body: JSON.stringify({ scope: 'thread', thread_id: id, remove: file }),
 			});
-			updateThreadFiles(body.files ?? files);
+			updateThreadFiles(body.files ?? kept);
 		} catch (exc) {
 			updateThreadFiles(previous);
-			error = exc instanceof Error ? exc.message : "Couldn't update thread context";
+			error = exc instanceof Error ? exc.message : "Couldn’t update thread context";
 		} finally {
 			busy = false;
 		}
@@ -119,7 +120,7 @@
 			createOpen = false;
 			updateThreadFiles(body.files ?? threadFiles);
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't create thread context";
+			error = exc instanceof Error ? exc.message : "Couldn’t create thread context";
 		} finally {
 			busy = false;
 		}
@@ -175,7 +176,7 @@
 							title="Remove from chat context"
 							ariaLabel={`Remove ${displayName(file)} from chat context`}
 							disabled={busy}
-							onclick={() => patchThreadContextFiles(threadFiles.filter((entry) => entry !== file))}
+							onclick={() => removeThreadContextFile(file)}
 						>
 							<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
 						</IconButton>
@@ -316,7 +317,7 @@
 		border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
 		border-radius: var(--radius-sm);
 		background: color-mix(in srgb, var(--red) 8%, transparent);
-		color: var(--red);
+		color: var(--red-text);
 		font-size: var(--text-footnote);
 		padding: var(--space-2);
 	}

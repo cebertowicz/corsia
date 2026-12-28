@@ -1,6 +1,6 @@
 import { test } from './support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, openSettings, saveEvidenceScreenshot, TEST_TOKEN } from './support/corsia';
+import { createThread, loginByUrl, openSettings, saveEvidenceScreenshot, TEST_TOKEN } from './support/corsia';
 
 test.describe('@surface:auth @surface:chat @surface:navigation CORSIA shell', () => {
 	test('unauthenticated users see the sign-in form', async ({ page }, testInfo) => {
@@ -38,17 +38,17 @@ test.describe('@surface:auth @surface:chat @surface:navigation CORSIA shell', ()
 	});
 });
 
-test.describe('@surface:api @surface:chat session API', () => {
-	test('creates and lists a chat session against the isolated test backend', async ({ request }) => {
-		const title = `E2E session ${Date.now()}`;
-		const sessionId = await createSession(request, title);
+test.describe('@surface:api @surface:chat thread API', () => {
+	test('creates and lists a chat thread against the isolated test backend', async ({ request }) => {
+		const title = `E2E thread ${Date.now()}`;
+		const threadId = await createThread(request, title);
 
 		const response = await request.get(`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`);
 		expect(response.ok()).toBeTruthy();
 		const body = await response.json();
 		expect(body.threads).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ id: sessionId, title }),
+				expect.objectContaining({ id: threadId, title }),
 			]),
 		);
 	});

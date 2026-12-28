@@ -8,6 +8,7 @@ filesystem call and SQLite checkout on the event-loop thread is a failure.
 
 from __future__ import annotations
 
+import ast
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -178,11 +179,7 @@ async def test_shell_prepares_its_envelope_off_the_loop(isolated_db, tmp_path, m
 
     assert result == "clean", result
     assert spawned and spawned[0][0] == str(fake_safehouse.resolve())
-    # The process owner writes the capped foreground log on the loop, so a
-    # cancellation cannot separate it from the process's terminal bookkeeping.
-    owner_log = [entry for entry in blocking if "_write_foreground_log" in entry]
-    assert len(owner_log) == 1, owner_log
-    assert [entry for entry in blocking if entry not in owner_log] == [], "\n".join(blocking)
+    assert blocking == [], "\n".join(blocking)
 
 
 class _FinishedProcess:
@@ -292,3 +289,273 @@ async def test_cancelled_envelope_preparation_removes_the_profile_it_wrote(
             break
         await asyncio.sleep(0.01)
     assert ("after its caller was cancelled" in caplog.text) is worker_fails
+
+
+def _runs_on_the_loop() -> bool:
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _record_profile_deletes(monkeypatch) -> list[tuple[str, bool]]:
+    """Every sandbox profile or staged script input deleted, and whether that was on the loop."""
+    deletes: list[tuple[str, bool]] = []
+    original = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name.startswith(("corsia-shell-envelope-", "corsia-controlled-git-", "rule-input-")):
+            deletes.append((self.name.rsplit("-", 1)[0], _runs_on_the_loop()))
+        return original(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    return deletes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", (False, True))
+async def test_a_command_deletes_its_sandbox_profile_off_the_loop(tmp_path, monkeypatch, cancelled):
+    import asyncio
+    from types import SimpleNamespace
+
+    from host_access.processes import ForegroundProcessResult
+    from infra import config
+    from tools import shell_host_run
+    from tools.shell_envelope import Envelope
+
+    monkeypatch.setattr(config, "STATE_ROOT", tmp_path)
+    deletes = _record_profile_deletes(monkeypatch)
+    envelope = Envelope(lambda *_a, **_k: "(version 1)", lambda command, *_a, **_k: ["safehouse", "--", command])
+    monkeypatch.setattr(shell_host_run, "execution_envelope_for_consumed_action", lambda *_a, **_k: envelope)
+
+    async def recheck(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(shell_host_run.shell_sandbox, "recheck_after", recheck)
+    running = asyncio.Event()
+
+    class _Owner:
+        async def spawn(self, *_args, **_kwargs):
+            running.set()
+            if cancelled:
+                await asyncio.Event().wait()
+            return ForegroundProcessResult(record=None, stdout=b"ok", stderr=b"", returncode=0)
+
+    command = asyncio.ensure_future(shell_host_run._spawn(
+        "true", tmp_path, None, owner=_Owner(), leased=False, thread_id=THREAD, turn_id=TURN,
+        grant_policies=[], policies=[], agent_account=None, env={}, cwd_fd=None, timeout_seconds=5,
+        background=False, long_call=SimpleNamespace(spawn_options={}), build_profile=lambda: "",
+        build_argv=lambda: [], output_filter=None,
+    ))
+    await running.wait()
+    if cancelled:
+        command.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await command
+    else:
+        owned, _started = await command
+        assert owned.stdout == b"ok"
+
+    assert deletes == [("corsia-shell-envelope", False)]
+    assert list((tmp_path / "runtime" / "shell-envelopes").glob("corsia-shell-envelope-*.sb")) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", (False, True))
+async def test_a_script_deletes_its_staged_input_off_the_loop(tmp_path, monkeypatch, fails):
+    from automation import script_sandbox
+
+    deletes = _record_profile_deletes(monkeypatch)
+    staged: list[bytes] = []
+
+    async def ready():
+        return None
+
+    async def run(*args):
+        staged.append(args[5].read_bytes())
+        if fails:
+            raise script_sandbox.ScriptSandboxError("the run failed")
+
+    monkeypatch.setattr(script_sandbox, "_checked_environment", ready)
+    monkeypatch.setattr(script_sandbox, "corsia_temp_root_for_bind", lambda _thread: tmp_path)
+    monkeypatch.setattr(script_sandbox, "_run", run)
+    script = script_sandbox.run_script(
+        THREAD, None, tmp_path / "script", run_id="run", timeout_seconds=5, stdin=b"{}",
+    )
+    if fails:
+        with pytest.raises(script_sandbox.ScriptSandboxError, match="the run failed"):
+            await script
+    else:
+        await script
+
+    assert staged == [b"{}"]
+    assert deletes == [("rule-input", False)]
+    assert list(tmp_path.iterdir()) == []
+
+
+def _stageable_script(tmp_path, monkeypatch):
+    """``run_script`` with stdin, its temp root in ``tmp_path`` and no real run."""
+    from automation import script_sandbox
+
+    async def ready():
+        return None
+
+    async def run(*_args):
+        return None
+
+    monkeypatch.setattr(script_sandbox, "_checked_environment", ready)
+    monkeypatch.setattr(script_sandbox, "corsia_temp_root_for_bind", lambda _thread: tmp_path)
+    monkeypatch.setattr(script_sandbox, "_run", run)
+    return script_sandbox, script_sandbox.run_script(
+        THREAD, None, tmp_path / "script", run_id="run", timeout_seconds=5, stdin=b"{}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_script_stages_its_input_off_the_loop(tmp_path, monkeypatch):
+    script_sandbox, script = _stageable_script(tmp_path, monkeypatch)
+    calls: list[tuple[str, bool]] = []
+    create, reopen = script_sandbox.tempfile.mkstemp, script_sandbox.os.fdopen
+
+    def mkstemp(*args, **kwargs):
+        calls.append(("create", _runs_on_the_loop()))
+        return create(*args, **kwargs)
+
+    def fdopen(*args, **kwargs):
+        calls.append(("write", _runs_on_the_loop()))
+        return reopen(*args, **kwargs)
+
+    monkeypatch.setattr(script_sandbox.tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(script_sandbox.os, "fdopen", fdopen)
+
+    await script
+
+    assert calls == [("create", False), ("write", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_input_is_staged_leaves_no_file(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    script_sandbox, script = _stageable_script(tmp_path, monkeypatch)
+    loop = asyncio.get_running_loop()
+    staging = asyncio.Event()
+    release = threading.Event()
+    create = script_sandbox.tempfile.mkstemp
+
+    def mkstemp(*args, **kwargs):
+        loop.call_soon_threadsafe(staging.set)
+        release.wait(30)  # hang guard; the file is created only after the cancel
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(script_sandbox.tempfile, "mkstemp", mkstemp)
+    running = asyncio.ensure_future(script)
+    await asyncio.wait_for(staging.wait(), 30)
+    running.cancel()
+    await asyncio.sleep(0)  # deliver the cancel while the worker is still held
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await loop.shutdown_default_executor()  # no worker is left that could still create it
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ("create", "write"))
+async def test_a_script_input_that_cannot_be_staged_fails_as_before(tmp_path, monkeypatch, step):
+    script_sandbox, script = _stageable_script(tmp_path, monkeypatch)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    if step == "create":
+        monkeypatch.setattr(script_sandbox.tempfile, "mkstemp", refuse)
+        expected, message = script_sandbox.ScriptSandboxError, "the event input could not be staged: disk full"
+    else:
+        monkeypatch.setattr(script_sandbox.os, "fdopen", refuse)
+        expected, message = OSError, "disk full"
+
+    with pytest.raises(expected, match=message):
+        await script
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_artifact_is_announced_off_the_loop(isolated_db, monkeypatch):
+    """The notice reads who follows the artifact, so a stalled disk must not hold the loop for it."""
+    from registry import observation_result, observer, service
+
+    notices: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        service, "notify_changed", lambda artifact: notices.append((artifact["external_id"], _runs_on_the_loop())),
+    )
+    changed = observation_result.ObservationResult(artifact={"external_id": "doc.md"})
+    monkeypatch.setattr(observer, "observe_record", lambda *_args, **_kwargs: changed)
+
+    await observation_result.observe_settled_tool_result(THREAD, "saved", {"name": "write_file"})
+
+    assert notices == [("doc.md", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_for_a_busy_agent_reads_its_turn_off_the_loop(isolated_db, monkeypatch):
+    """Each wake of an agent that is mid-turn makes this read, so a stalled disk must not hold the loop for it."""
+    from infra import database, thread_execution
+
+    reads: list[bool] = []
+    original = database.get_db
+
+    def get_db(*args, **kwargs):
+        reads.append(_runs_on_the_loop())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(database, "get_db", get_db)
+
+    await thread_execution._request_active_boundary(THREAD)
+
+    assert reads == [False]
+
+
+def _artifact_notices_on_the_loop(source: str) -> list[int]:
+    """Lines where an ``async def`` itself calls the registry's notice instead of handing it to a worker."""
+    tree = ast.parse(source)
+    direct = {
+        alias.asname or alias.name
+        for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("registry")
+        for alias in node.names if alias.name in {"notify_changed", "notify_cc_session"}
+    }
+    lines: list[int] = []
+
+    def visit(node: ast.AST, on_loop: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call) and on_loop:
+                name = ast.unparse(child.func)
+                if name in direct or name in {"service.notify_changed", "registry_service.notify_changed"}:
+                    lines.append(child.lineno)
+            nested = isinstance(child, (ast.FunctionDef, ast.Lambda))
+            visit(child, isinstance(child, ast.AsyncFunctionDef) or (on_loop and not nested))
+
+    visit(tree, False)
+    return lines
+
+
+def test_no_coroutine_announces_a_changed_artifact_itself():
+    """Every notice reads who follows the artifact, so a coroutine hands it to a worker.
+
+    This sees only a notice an ``async def`` sends itself, not one sent by a plain function it calls.
+    """
+    backend = Path(__file__).resolve().parents[1]
+    assert _artifact_notices_on_the_loop("async def f():\n    service.notify_changed(row)\n") == [2]
+    found = {
+        str(path.relative_to(backend)): lines
+        for path in backend.rglob("*.py")
+        if "tests" not in path.relative_to(backend).parts and "notify_c" in (source := path.read_text())
+        and (lines := _artifact_notices_on_the_loop(source))
+    }
+    assert found == {}

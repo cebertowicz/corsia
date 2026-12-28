@@ -16,12 +16,14 @@ from onboarding.agent_import import (
     tool_roots,
 )
 from onboarding.agent_import_synced import dirs as _dirs, real_folder as _real_folder, synced_skills
-from onboarding.agent_import_synced import synced_personal_count as synced_personal_count
 from onboarding.project_discovery import Roots
 
 MAX_FILES = 100
 MAX_BYTES = 512 * 1024
-DESCRIPTION_CHARS = 500
+#: A command with no description shows the start of its prompt's first line instead. A prompt can be
+#: one long line, so the excerpt is cut or it would be the body. Nothing is lost: the skill keeps it whole.
+#: Size: the cut this line already had, about 125 tokens in the skill list an agent carries.
+COMMAND_EXCERPT_CHARS = 500
 HERMES_DEPTH = 3
 SCRIPT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1"})
 
@@ -155,11 +157,17 @@ def _listing(candidate: Candidate) -> list[tuple[str, Path]] | str:
 
 
 def shown_description(text: str) -> str:
-    """Control characters gone, line breaks collapsed, at most 500 characters cut at a word."""
-    flat = " ".join(_CONTROL.sub(" ", text).split())
-    if len(flat) <= DESCRIPTION_CHARS:
+    """The whole description: control characters gone, line breaks collapsed."""
+    return " ".join(_CONTROL.sub(" ", text).split())
+
+
+def _command_excerpt(body: str) -> str:
+    """The start of a command's first line, cut at a word within ``COMMAND_EXCERPT_CHARS``."""
+    first_line = next((line.lstrip("# ").strip() for line in body.splitlines() if line.strip()), "")
+    flat = shown_description(first_line)
+    if len(flat) <= COMMAND_EXCERPT_CHARS:
         return flat
-    cut = flat[:DESCRIPTION_CHARS - 1]
+    cut = flat[:COMMAND_EXCERPT_CHARS - 1]
     return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip() + "…"
 
 
@@ -212,9 +220,9 @@ def _parse(candidate: Candidate) -> str:
     except ValueError:
         candidate.name = fallback
         return _unreadable(candidate, BAD_NAME)
-    first_line = next((line.lstrip("# ").strip() for line in body.splitlines() if line.strip()), "")
-    described = text_value(meta.get("description")) or (first_line if candidate.command else "")
-    candidate.description = shown_description(described)
+    candidate.description = shown_description(text_value(meta.get("description")) or "")
+    if not candidate.description and candidate.command:
+        candidate.description = _command_excerpt(body)
     if not candidate.description:
         return _unreadable(candidate, NO_DESCRIPTION)
     return NEW
@@ -278,9 +286,10 @@ def scan(roots: Roots, tools: list[str], workspace: Path) -> list[Candidate]:
 
 
 def offer(row: Candidate) -> dict:
-    """What the agent sees of one skill: never its body, and a description only for a new one,
-    so a held-back skill's text (a key in its description included) never reaches it. An
-    ``unreadable`` row adds its ``reason``, a fixed word, so the person hears what to fix."""
+    """What the agent sees of one skill: never its body (a command with no description shows an
+    excerpt of its first line), and a description only for a new one, so a held-back skill's
+    text (a key in its description included) never reaches it. An ``unreadable`` row adds
+    its ``reason``, a fixed word, so the person hears what to fix."""
     scripts = sum(1 for name in row.files if name != "SKILL.md" and Path(name).suffix in SCRIPT_SUFFIXES)
     shown = {"item_id": row.item_id, "name": row.name, "description": row.description if row.state == NEW else "",
              "tools": row.tools, "scripts": scripts, "state": row.state}

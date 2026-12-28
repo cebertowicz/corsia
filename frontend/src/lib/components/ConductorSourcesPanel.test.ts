@@ -129,12 +129,12 @@ describe('first-run line', () => {
 	it('shows an initial read failure until Retry succeeds', async () => {
 		readFails = true;
 		component = mount(ConductorSourcesPanel, { target: host, props: { threadId: 'cond-1' } });
-		await vi.waitFor(() => expect(text()).toContain("Couldn't read your model sources."));
+		await vi.waitFor(() => expect(text()).toContain("Couldn’t read your model sources."));
 		listed = [claude('ready', [account('ready')])];
 		readFails = false;
 		button('Retry')!.click();
 		await vi.waitFor(() => expect(text()).toContain('Pick a model from the picker below'));
-		expect(text()).not.toContain("Couldn't read your model sources.");
+		expect(text()).not.toContain("Couldn’t read your model sources.");
 	});
 
 	it('flips the line on models_updated, such as a download finishing', async () => {

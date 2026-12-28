@@ -16,7 +16,7 @@ _B = OTHER_TOKEN   # user B (the second seeded account)
 
 
 
-def _session(client, token: str, title: str = "t") -> str:
+def _create_thread(client, token: str, title: str = "t") -> str:
     return client.post(f"/api/threads?token={token}", json={"title": title}).json()["thread_id"]
 
 
@@ -38,16 +38,15 @@ def _register_for(client, token: str, sid: str, doc_file) -> str:
 
 
 
-@pytest.mark.integration
 class TestFilesOwnership:
     def test_B_cannot_open_into_As_thread(self, integration_client, doc_file):
-        a_sid = _session(integration_client, _A)
+        a_sid = _create_thread(integration_client, _A)
         r = integration_client.get(
             f"/api/files/content?token={_B}&path={doc_file}&thread_id={a_sid}")
         assert r.status_code == 404
 
     def test_B_cannot_write_into_As_thread(self, integration_client, doc_file):
-        a_sid = _session(integration_client, _A)
+        a_sid = _create_thread(integration_client, _A)
         r = integration_client.put(
             f"/api/files/content?token={_B}",
             json={"path": str(doc_file), "text": "hijacked", "thread_id": a_sid})
@@ -55,14 +54,14 @@ class TestFilesOwnership:
         assert "User A's document body" in doc_file.read_text()
 
     def test_B_cannot_register_into_As_thread(self, integration_client, doc_file):
-        a_sid = _session(integration_client, _A)
+        a_sid = _create_thread(integration_client, _A)
         r = integration_client.post(
             f"/api/files/register?token={_B}",
             json={"path": str(doc_file), "thread_id": a_sid})
         assert r.status_code == 404
 
     def test_A_owns_own_thread_unchanged(self, integration_client, doc_file):
-        a_sid = _session(integration_client, _A)
+        a_sid = _create_thread(integration_client, _A)
         r = integration_client.get(
             f"/api/files/content?token={_A}&path={doc_file}&thread_id={a_sid}")
         assert r.status_code == 200
@@ -70,10 +69,9 @@ class TestFilesOwnership:
 
 
 
-@pytest.mark.integration
 class TestCommentsOwnership:
     def _a_owned_artifact(self, client, doc_file) -> tuple[str, str]:
-        a_sid = _session(client, _A)
+        a_sid = _create_thread(client, _A)
         aid = _register_for(client, _A, a_sid, doc_file)
         return a_sid, aid
 
@@ -117,10 +115,9 @@ class TestCommentsOwnership:
 
 
 
-@pytest.mark.integration
 class TestArtifactPatchOwnership:
     def test_B_cannot_patch_As_artifact_description(self, integration_client, doc_file):
-        a_sid = _session(integration_client, _A)
+        a_sid = _create_thread(integration_client, _A)
         aid = _register_for(integration_client, _A, a_sid, doc_file)
         r = integration_client.patch(
             f"/api/artifacts/{aid}?token={_B}", json={"description": "B was here"})
@@ -132,8 +129,8 @@ class TestArtifactPatchOwnership:
 
     def test_B_cannot_patch_via_register_rehome(self, integration_client, doc_file):
         from registry import models
-        a_sid = _session(integration_client, _A)
-        b_sid = _session(integration_client, _B)
+        a_sid = _create_thread(integration_client, _A)
+        b_sid = _create_thread(integration_client, _B)
         first = _register_for(integration_client, _A, a_sid, doc_file)
         again = models.register_artifact(
             integration="workspace", type="document", external_id=str(doc_file),
@@ -143,7 +140,6 @@ class TestArtifactPatchOwnership:
 
 
 
-@pytest.mark.integration
 class TestProjectScopeConfines:
     def test_project_scope_rejects_bare_workspace_path(self, integration_client, doc_file):
         p = integration_client.post(
@@ -160,17 +156,16 @@ class TestProjectScopeConfines:
 
 
 
-@pytest.mark.integration
 class TestRegisterTOCTOU:
     def test_concurrent_first_register_no_integrity_error(self, integration_client):
         from infra.database import get_db
         from registry import models
-        from tests.registry_helpers import make_session
+        from tests.registry_helpers import make_thread
 
         db = get_db()
         try:
-            sid_a = make_session(db, prefix="toctA", user_id="steve")
-            sid_b = make_session(db, prefix="toctB", user_id="leksi")
+            sid_a = make_thread(db, prefix="toctA", user_id="steve")
+            sid_b = make_thread(db, prefix="toctB", user_id="leksi")
         finally:
             db.close()
 

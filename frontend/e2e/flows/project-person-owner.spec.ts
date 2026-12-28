@@ -3,6 +3,7 @@ import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { e2eModel, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { isolatedDb } from '../support/heldComments';
+import { openDetails } from '../support/documentBar';
 import { ownerItem, rolePicker } from '../support/documentOwnerSupervisor';
 
 for (const [label, width, height] of [['wide', 1440, 900], ['phone', 393, 852]] as const) {
@@ -37,6 +38,8 @@ for (const [label, width, height] of [['wide', 1440, 900], ['phone', 393, 852]] 
   await page.locator('.palette').getByRole('button', { name, exact: true }).click();
   if (width < 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
   await page.getByRole('navigation', { name: 'Agents' }).getByRole('button', { name: 'Garden planner' }).click();
+  // #3083: owner and supervisor open from Details.
+  await openDetails(page);
   await expect(ownerItem(page)).toHaveAccessibleName('Owner and supervisor: Garden planner');
   await ownerItem(page).click();
   await rolePicker(page).getByRole('option', { name: /^You/ }).click();
@@ -47,6 +50,7 @@ for (const [label, width, height] of [['wide', 1440, 900], ['phone', 393, 852]] 
   await page.locator('.palette').getByRole('button', { name, exact: true }).click();
   if (width < 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
   await page.getByRole('navigation', { name: 'Agents' }).getByRole('button', { name: 'Garden planner' }).click();
+  await openDetails(page);
   await expect(ownerItem(page)).toHaveAccessibleName('Owner: You');
   expect(isolatedDb(["print(connection.execute(\"SELECT parent_thread_id FROM artifact_registrations WHERE artifact_id=? AND relationship_state IN ('owner-active','owner-pinned')\", (sys.argv[2],)).fetchone()[0])"], artifact).trim()).toBe('ui');
  });

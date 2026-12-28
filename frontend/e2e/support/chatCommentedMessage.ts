@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './corsia';
 import { injectMessage, seedMockResponses, waitForThreadReply } from './mock';
 import { commentEditor, commentEditorClosed, commentOnMessage } from './chatComments';
 
@@ -8,7 +8,7 @@ export const QUOTE = 'selected phrase';
 /** Opens a chat of the given canvas width holding one commented message, and returns its row. */
 export async function commentedMessage(page: Page, request: APIRequestContext, width: number) {
 	const title = `Margin comments ${width} ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	await openAppPastLanding(page);

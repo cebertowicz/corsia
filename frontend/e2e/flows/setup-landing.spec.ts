@@ -29,15 +29,22 @@ async function seedAppLanding() {
 	if (!python || !workspace || !state) throw new Error('setup landing requires the disposable e2e-local environment');
 	// Convert only the harness's unused CLI seed into an app landing. No greeting
 	// is seeded: the real first-model transaction must create and broadcast it.
+	// The page mocks /api/setup/progress, so this also saves the setup facts that finishing
+	// setup saves. Without them the model pick reads them live, web search included.
 	await seedAppLandingProcess(python, ['-c', [
+		'import asyncio',
 		'from infra import config, user_profile',
 		'from infra.corsia_agent import get_corsia_agent',
 		'from infra.database import write_transaction',
 		'from infra.onboarding_events import enqueue_first_run_wake',
-		'from onboarding.app_first_run import seed_initial',
+		'from onboarding import setup_decisions',
+		'from onboarding.app_first_run import cache_completed_facts, read_app_facts, seed_initial',
 		'from plans import public',
 		'profile = user_profile.stage_profile_update(config.WORKSPACE, full_name="First Person")',
 		'if profile is not None: profile.publish()',
+		'async def search_works(): return True',
+		'setup_decisions.web_search_works = search_works',
+		'facts = asyncio.run(read_app_facts(""))',
 		'with write_transaction(None, scope="e2e_app_landing") as db:',
 		'    thread_id = get_corsia_agent(db=db)',
 		'    owner = db.execute("SELECT user_id,model FROM threads WHERE id=?", (thread_id,)).fetchone()',
@@ -54,6 +61,7 @@ async function seedAppLanding() {
 		'    db.execute("DELETE FROM messages WHERE thread_id=? AND seq IS NULL", (thread_id,))',
 		'    seed_initial(thread_id, owner["user_id"], db=db)',
 		'    assert enqueue_first_run_wake(thread_id, first_run_path="app", db=db)',
+		'    cache_completed_facts(thread_id, owner["user_id"], facts, db=db)',
 	].join('\n')], {
 		cwd: resolve('..', 'backend'),
 		env: { ...process.env, CORSIA_WORKSPACE: workspace, CORSIA_STATE_DIR: state, CORSIA_TEST_MODE: '1', CORSIA_ANALYTICS_DISABLE: '1' },
@@ -160,7 +168,7 @@ test.describe('@surface:first-run setup landing', () => {
 			await appSocket;
 			// Setup chose no model: the CORSIA agent waits on the person's pick, and the first-run message is held until then.
 			const chip = page.locator('button.model-chip');
-			await expect(chip).toContainText('Select Model');
+			await expect(chip).toContainText('Select model');
 			await expect(page.getByText('Hi First.', { exact: false })).toHaveCount(0);
 			const planChip = page.getByRole('button', { name: /^Open plan —/ });
 			if (project === 'chromium-mobile') {

@@ -53,7 +53,7 @@ def _load_history(
 ) -> list[dict]:
     if fresh_context:
         logger.info(
-            "build_real_send_prefix: fresh_context=True for session={} — "
+            "build_real_send_prefix: fresh_context=True for thread={} — "
             "skipping history load for isolated-context turn",
             thread_id,
         )

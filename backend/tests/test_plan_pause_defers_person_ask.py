@@ -8,6 +8,8 @@ unpaused sibling ask keeps counting. Every kind pauses alike, a decision include
 
 from __future__ import annotations
 
+import pytest
+
 from api import attention
 from plans import (
     activity_projection,
@@ -26,6 +28,7 @@ from plans import (
 from plans.boundary import PlanActor
 from plans.pause_authority import reaches_paused_agent
 from tests.plan_ask_helpers import document_ask
+from tests.plan_writer_authorizer import raw_plan_seed
 from tests.test_plan_decision_answer import (
     _human,
     _mid,
@@ -104,6 +107,25 @@ def test_ask_deferred_sql_matches_projected_pause_facts(db):
     assert operator_display_state.ask_deferred(plan_paused=True) == sql("paused") == True
 
 
+@pytest.mark.parametrize("later_asks", [False, True])
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize("plan_state", ["active", "paused"])
+def test_ask_deferred_and_its_sql_twin_agree_on_a_later_task(db, plan_state, later, later_asks):
+    from tests.test_plan_decisions import _task
+
+    plan = service.ensure_plan("thread", "owner", db=db)
+    node = _task(plan.id, "Check parity", db=db)
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET later=? WHERE id=?", (int(later), node.id))
+    deferred = db.execute(
+        f"SELECT {operator_display_state.ask_deferred_sql('?2', plan_state_sql='?1', later_asks=later_asks)}",
+        (plan_state, node.id),
+    ).fetchone()[0]
+    assert operator_display_state.ask_deferred(
+        plan_paused=operator_display_state.plan_defers_asks(plan_state), later=later, later_asks=later_asks,
+    ) is bool(deferred)
+
+
 def test_pause_defers_the_decision_count_and_resume_restores_it(db):
     plan, _source, decision = _raised_decision(db)
     assert decision_projection.awaiting_count([plan.id], db=db) == 1
@@ -170,6 +192,29 @@ def test_pause_node_defers_a_decision_and_resume_restores_it(db):
     assert service._node_row(db, decision["node_id"])["state"] == "review_requested"
 
     _node_lifecycle(db, plan.id, decision["node_id"], "resume_node")
+
+    assert _decision_surfaces(db, plan.id, decision, sibling) == both
+
+
+def test_an_item_in_later_defers_its_decision_and_bringing_it_back_restores_it(db):
+    plan = service.ensure_plan("thread", "owner", db=db)
+    item = service.add_node(plan.id, kind="phase", title="One item", acceptance_criteria="done", db=db)
+    _plan, _source, decision = _raised_decision(db, parent_id=item.id)
+    _same_plan, _sibling_source, sibling = _raised_decision(db, title="Keep this decision visible")
+    both = _decision_surfaces(db, plan.id, decision, sibling)
+    assert both[:3] == (2, 2, 2)
+
+    _node_lifecycle(db, plan.id, item.id, "edit", later=True)
+
+    assert _decision_surfaces(db, plan.id, decision, sibling) == (
+        1, 1, 1, [sibling["id"]], {sibling["node_id"]}, [sibling["node_id"]],
+    )
+    # Deferred, not removed: still raised and answerable.
+    assert decision["id"] in {
+        item["id"] for item in decision_projection.raised_decisions([plan.id], db=db)
+    }
+
+    _node_lifecycle(db, plan.id, item.id, "edit", later=False)
 
     assert _decision_surfaces(db, plan.id, decision, sibling) == both
 

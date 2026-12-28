@@ -16,7 +16,7 @@ from events.resolve import Target
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.delegation_scope import WORKSPACE_SCOPE_ID, scope_label
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tools.event_rules import EventRulesTool
 
 
@@ -43,7 +43,7 @@ def _project():
 
 
 def _agent(name, project=None):
-    mk_session(name, project_id=project)
+    mk_thread(name, project_id=project)
     _write('UPDATE threads SET agent_enabled=1 WHERE id=?', name)
 
 

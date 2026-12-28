@@ -90,6 +90,17 @@ export function sidebarThread(page: Page, title: string) {
 	return page.locator('aside.sidebar').getByText(title, { exact: true });
 }
 
+/**
+ * Opens the phone drawer before a press on the sidebar. The phone shell keeps the sidebar under the chat
+ * until the person taps the menu (HomeShell slides `.main` aside only when the drawer is open), so a spec
+ * that presses a rail control as its first move must open the drawer the way `openSettings` does.
+ */
+export async function openSidebar(page: Page) {
+	if ((page.viewportSize()?.width ?? 0) <= 768) {
+		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+	}
+}
+
 export async function openSettings(page: Page) {
 	const settingsButton = page.locator('button[title="Settings"]').first();
 	if ((page.viewportSize()?.width ?? 0) <= 768) {
@@ -143,7 +154,7 @@ export function e2eModel(): string {
 	return model;
 }
 
-export async function createSession(request: APIRequestContext, title: string) {
+export async function createThread(request: APIRequestContext, title: string) {
 	const response = await request.post(`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`, {
 		data: { title, model: e2eModel() },
 	});
@@ -211,17 +222,17 @@ export async function waitForWsConnected(page: Page) {
  * This is not proof of a live session.
  */
 export async function waitForModelListLoaded(page: Page) {
-	await expect(page.locator('.model-chip-name').first()).toHaveText(/^(?!Select Model$)\S.*$/, { timeout: 30_000 });
+	await expect(page.locator('.model-chip-name').first()).toHaveText(/^(?!Select model$)\S.*$/, { timeout: 30_000 });
 }
 
-export interface SessionSubscribeWatcher {
-	waitForSubscribed(sessionId: string, timeoutMs?: number): Promise<void>;
+export interface ThreadSubscribeWatcher {
+	waitForSubscribed(threadId: string, timeoutMs?: number): Promise<void>;
 }
 
 // The backend delivers a session's live events (e.g. injected test messages)
 // only to sockets already registered in its per-session broadcast list, which
-// happens when the server replies to the client's `subscribe_session` frame
-// with `session_snapshot`. A test that injects a message right after clicking
+// happens when the server replies to the client's `subscribe_thread` frame
+// with `thread_snapshot`. A test that injects a message right after clicking
 // into a session races that handshake — the broadcast is best-effort with no
 // replay, so a message sent before the reply lands is silently dropped.
 //
@@ -230,9 +241,9 @@ export interface SessionSubscribeWatcher {
 // a fast local/mock connection the whole connect→auth→subscribe→snapshot
 // handshake can complete before a `page.waitForEvent('websocket')` promise
 // round-trips back through CDP — by then the early frames are already gone.
-export function watchSessionSubscriptions(page: Page): SessionSubscribeWatcher {
+export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 	const subscribed = new Set<string>();
-	const waiters: Array<{ sessionId: string; resolve: () => void }> = [];
+	const waiters: Array<{ threadId: string; resolve: () => void }> = [];
 
 	page.on('websocket', (ws) => {
 		ws.on('framereceived', (frame) => {
@@ -242,20 +253,20 @@ export function watchSessionSubscriptions(page: Page): SessionSubscribeWatcher {
 			} catch {
 				return;
 			}
-			if (data.type !== 'session_snapshot' || !data.thread_id) return;
+			if (data.type !== 'thread_snapshot' || !data.thread_id) return;
 			subscribed.add(data.thread_id);
-			for (const waiter of waiters.filter((w) => w.sessionId === data.thread_id)) {
+			for (const waiter of waiters.filter((w) => w.threadId === data.thread_id)) {
 				waiter.resolve();
 			}
 		});
 	});
 
 	return {
-		waitForSubscribed(sessionId: string, timeoutMs = 10_000): Promise<void> {
-			if (subscribed.has(sessionId)) return Promise.resolve();
+		waitForSubscribed(threadId: string, timeoutMs = 10_000): Promise<void> {
+			if (subscribed.has(threadId)) return Promise.resolve();
 			return new Promise<void>((resolve, reject) => {
 				const entry = {
-					sessionId,
+					threadId,
 					resolve: () => {
 						clearTimeout(timer);
 						resolve();
@@ -263,7 +274,7 @@ export function watchSessionSubscriptions(page: Page): SessionSubscribeWatcher {
 				};
 				const timer = setTimeout(() => {
 					waiters.splice(waiters.indexOf(entry), 1);
-					reject(new Error(`Timed out waiting for session_snapshot for session ${sessionId}`));
+					reject(new Error(`Timed out waiting for thread_snapshot for thread ${threadId}`));
 				}, timeoutMs);
 				waiters.push(entry);
 			});
@@ -312,6 +323,9 @@ export function captureConsoleErrors(page: Page): string[] {
 		// The disposable test token is not a human user, so the lease list (`require_human_user` in
 		// backend/api/host_access.py) answers 403 and HostAccessLeaseControl hides that failure; only the browser logs it.
 		if (msg.text().includes('403 (Forbidden)') && msg.location().url.includes('/api/host-access/leases')) return;
+		// A page reload cuts off the client-timing upload in flight, and the browser reports that as "Failed to fetch".
+		// Only that whole message is set aside; it reads the same when the server can't be reached without a reload.
+		if (/^\[client timing\] post_failed:network \(\w+\): Failed to fetch$/.test(msg.text())) return;
 		errors.push(msg.text());
 	});
 	page.on('pageerror', (err) => {

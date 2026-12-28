@@ -18,9 +18,8 @@ def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-@pytest.mark.integration
 class TestAgentsApi:
-    def _session(self, client, *, title: str, project_id: str | None = None) -> str:
+    def _thread(self, client, *, title: str, project_id: str | None = None) -> str:
         body = {"title": title}
         if project_id:
             body["project_id"] = project_id
@@ -33,7 +32,7 @@ class TestAgentsApi:
         from infra.config import WORKSPACE
         from infra.database import get_db
 
-        sid = self._session(integration_client, title="Release Coordinator")
+        sid = self._thread(integration_client, title="Release Coordinator")
         promoted = integration_client.patch(
             f"/api/agents/{sid}?token={_TOKEN}",
             json={
@@ -85,7 +84,7 @@ class TestAgentsApi:
     ):
         from infra.database import get_db
 
-        sid = self._session(integration_client, title="Inactive Coordinator")
+        sid = self._thread(integration_client, title="Inactive Coordinator")
         db = get_db()
         try:
             before_seq = db.execute(
@@ -121,7 +120,7 @@ class TestAgentsApi:
         )
         assert project.status_code == 200, project.text
         project_id = project.json()["project"]["id"]
-        sid = self._session(
+        sid = self._thread(
             integration_client,
             title="Project Coordinator",
             project_id=project_id,
@@ -176,8 +175,8 @@ class TestAgentsApi:
 
         workspace_title = _unique("Workspace Agent")
         project_title = _unique("Project Agent")
-        workspace_agent = self._session(integration_client, title=workspace_title)
-        project_agent = self._session(
+        workspace_agent = self._thread(integration_client, title=workspace_title)
+        project_agent = self._thread(
             integration_client,
             title=project_title,
             project_id=project_id,
@@ -238,7 +237,7 @@ class TestAgentsApi:
         assert workspace_title not in (project_roster.prompt_content or "")
 
     def test_ordinary_thread_without_responsibility_is_not_agent(self, integration_client):
-        sid = self._session(integration_client, title="Ordinary thread")
+        sid = self._thread(integration_client, title="Ordinary thread")
         listed = integration_client.get(f"/api/agents?token={_TOKEN}")
         assert listed.status_code == 200, listed.text
         assert sid not in {row["thread_id"] for row in listed.json()["agents"]}
@@ -249,7 +248,7 @@ class TestAgentsApi:
         from infra.database import get_db
 
         ids = {
-            state: self._session(integration_client, title=f"Agent {state}")
+            state: self._thread(integration_client, title=f"Agent {state}")
             for state in ("dormancy", "user", "purged")
         }
         for sid in ids.values():
@@ -290,7 +289,7 @@ class TestAgentsApi:
         assert ids["purged"] not in roster_ids
 
     def test_patch_retains_existing_full_replacement_contract(self, integration_client):
-        sid = self._session(integration_client, title="Roster replacement")
+        sid = self._thread(integration_client, title="Roster replacement")
         first = integration_client.patch(
             f"/api/agents/{sid}",
             params={"token": _TOKEN},
@@ -356,7 +355,7 @@ class TestAgentsApi:
         return dict(row)
 
     def test_delete_demote_on_never_promoted_thread_is_a_no_op(self, integration_client):
-        sid = self._session(integration_client, title="Never Promoted")
+        sid = self._thread(integration_client, title="Never Promoted")
         before = self._row(sid)
 
         demoted = integration_client.delete(f"/api/agents/{sid}?token={_TOKEN}")
@@ -371,7 +370,7 @@ class TestAgentsApi:
     def test_delete_demote_keeps_responsibility_paths_and_notes(self, integration_client):
         import json as jsonlib
 
-        sid = self._session(integration_client, title="Kept via Delete")
+        sid = self._thread(integration_client, title="Kept via Delete")
         promoted = integration_client.patch(
             f"/api/agents/{sid}?token={_TOKEN}",
             json={
@@ -397,7 +396,7 @@ class TestAgentsApi:
     def test_patch_demote_keeps_responsibility_paths_and_notes(self, integration_client):
         import json as jsonlib
 
-        sid = self._session(integration_client, title="Kept via Patch")
+        sid = self._thread(integration_client, title="Kept via Patch")
         promoted = integration_client.patch(
             f"/api/agents/{sid}?token={_TOKEN}",
             json={
@@ -429,8 +428,8 @@ class TestAgentsApi:
         from tools.agent_roster_update import AgentRosterUpdateTool
         import json as jsonlib
 
-        sid = self._session(integration_client, title="Human Demoted Coordinator")
-        conductor_id = self._session(integration_client, title="Workspace Conductor")
+        sid = self._thread(integration_client, title="Human Demoted Coordinator")
+        conductor_id = self._thread(integration_client, title="Workspace Conductor")
         assert set_corsia_agent(conductor_id)
 
         promoted = integration_client.patch(

@@ -258,7 +258,9 @@ async def test_actual_surface_locks_authority_and_publishes_after_commit(
     if operation == "rehome":
         kwargs["new_owner_thread_id"] = "owner-b"
     if surface == "http":
-        monkeypatch.setattr(registry_ownership, "authenticate", lambda _token: {"id": user_id})
+        async def _auth_stub(_token):
+            return {"id": user_id}
+        monkeypatch.setattr(registry_ownership, "authenticate_async", _auth_stub)
         app = FastAPI()
         app.include_router(registry_ownership.router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:

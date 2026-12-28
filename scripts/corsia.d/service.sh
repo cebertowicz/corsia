@@ -226,14 +226,65 @@ preserve_unquiesced_service_state() {
         fail "$label restart stopped because old-process teardown was not confirmed; $ingress_state and no service was bootstrapped. Preserved recovery copy: $previous_plist"
         return 1
     fi
-    fail "$label restart stopped because old-process teardown was not confirmed; the prior plist is restored on disk, $ingress_state, and no service was bootstrapped"
+    fail "$label restart stopped because old-process teardown was not confirmed; the prior plist is on disk, $ingress_state, and no service was bootstrapped"
     return 1
 }
 
+# The one bounded launchd bootstrap wait, shared by the restart's forward
+# path and the prior-definition restore (#4655). Returns 0 when launchd
+# loaded the definition, 5 when it answered exit 5 and
+# service_loaded_definition_matches confirms it, 2 when a log-symlink
+# cleanup failed, 3 when evicting a stale loaded definition could not
+# confirm the old service stopped (bootout exit 2), 4 when that bootout
+# failed otherwise, and 1 on an answer it cannot settle or out of
+# attempts. launchd's last status and output stay in bootstrap_status and
+# bootstrap_error, and the attempts used in bootstrap_attempt; when the
+# restart calls, those are its own locals, which Bash shares with callees.
+launchd_bootstrap_wait() {
+    local domain="$1" label="$2" plist="$3" attempts="$4"
+    local bootout_status
+    bootstrap_attempt=0
+    while [ "$bootstrap_attempt" -lt "$attempts" ]; do
+        bootstrap_attempt=$((bootstrap_attempt + 1))
+        remove_service_log_symlinks "$plist" || return 2
+        if bootstrap_error="$(launchctl bootstrap "$domain" "$plist" 2>&1)"; then
+            bootstrap_status=0
+            return 0
+        else
+            bootstrap_status=$?
+        fi
+        if [ "$bootstrap_status" -eq 5 ]; then
+            if service_loaded_definition_matches; then
+                return 5
+            fi
+            if service_is_loaded; then
+                warn "$label still has a stale launchd definition loaded; booting it out before retry"
+                if bootout_service_and_wait "$domain" "$label"; then
+                    :
+                else
+                    bootout_status=$?
+                    if [ "$bootout_status" -eq 2 ]; then
+                        return 3
+                    fi
+                    return 4
+                fi
+            fi
+        fi
+        if [ "$bootstrap_status" -ne 5 ] || [ "$bootstrap_attempt" -eq "$attempts" ]; then
+            return 1
+        fi
+        warn "$label is still being released by launchd; retrying bootstrap ($bootstrap_attempt/$attempts)"
+        sleep 1
+    done
+}
+
+# An empty previous_plist means the prior definition is still the installed one.
 restore_previous_service_definition() {
     local previous_plist="$1" domain="$2" label="$3" plist="$4" drain_attempted="$5"
+    local bootstrap_attempts="$6"
     local bootout_status restore_error restore_status
-    if ! install_preserved_service_definition "$previous_plist" "$plist"; then
+    if [ -n "$previous_plist" ] \
+        && ! install_preserved_service_definition "$previous_plist" "$plist"; then
         fail "Production unavailable: could not atomically reinstall the prior $label service definition; preserved recovery copy: $previous_plist"
         return 1
     fi
@@ -259,17 +310,33 @@ restore_previous_service_definition() {
             return 1
         fi
     fi
-    remove_service_log_symlinks "$plist" || return 1
-    if restore_error="$(launchctl bootstrap "$domain" "$plist" 2>&1)"; then
+    if launchd_bootstrap_wait "$domain" "$label" "$plist" "$bootstrap_attempts"; then
         restore_status=0
     else
         restore_status=$?
-        if [ "$restore_status" -ne 5 ] || ! service_loaded_definition_matches; then
-            [ -n "$restore_error" ] || restore_error="(no error output)"
-            fail "Production unavailable: the replacement failed and the prior $label service definition could not be restored (exit $restore_status): $restore_error"
-            return 1
-        fi
-        warn "$label restore bootstrap returned exit 5, but launchd confirms the prior definition is loaded"
+        case "$restore_status" in
+            2)
+                return 1
+                ;;
+            3)
+                preserve_unquiesced_service_state \
+                    "$previous_plist" "$plist" "$label" "$drain_attempted" true || :
+                return 2
+                ;;
+            4)
+                fail "Production unavailable: could not quiesce the failed $label replacement before restoring the prior definition"
+                return 1
+                ;;
+            5)
+                warn "$label restore bootstrap returned exit 5, but launchd confirms the prior definition is loaded"
+                ;;
+            *)
+                restore_error="$bootstrap_error"
+                [ -n "$restore_error" ] || restore_error="(no error output)"
+                fail "Production unavailable: the replacement failed and the prior $label service definition could not be restored (exit $bootstrap_status): $restore_error"
+                return 1
+                ;;
+        esac
     fi
     if ! wait_for_backend_health; then
         fail "Production unavailable: the prior $label service definition was restored but did not become healthy"
@@ -499,8 +566,14 @@ $(render_env_file_vars)
 EOF
 }
 
-service_install() {
-    local mode="${1:-direct}" plist tmp generation
+# Check ownership, then render and lint the new definition into a file beside
+# the installed one, leaving the installed one alone. The path is returned in
+# _corsia_staged_definition rather than on stdout, where fail and warn print.
+# A caller killed before it moves the file leaves it behind, so the name carries
+# the owner's PID: the next stage removes a file whose owner is gone, never one
+# that another restart still waiting on its drain is about to install.
+stage_service_definition() {
+    local mode="${1:-direct}" plist tmp generation leftover owner
     case "$mode" in
         direct|restart) ;;
         *) fail "Unknown service installation mode: $mode"; return 1 ;;
@@ -524,7 +597,13 @@ service_install() {
         return 1
     fi
     mkdir -p "$LAUNCH_AGENTS_DIR" "$(dirname "$BACKEND_LOG")" || return 1
-    tmp="$(mktemp "${plist}.tmp.XXXXXX")" \
+    for leftover in "${plist}.tmp."*.*; do
+        owner="${leftover#"${plist}.tmp."}"
+        owner="${owner%%.*}"
+        case "$owner" in ''|*[!0-9]*) continue ;; esac
+        kill -0 "$owner" 2>/dev/null || rm -f "$leftover"
+    done
+    tmp="$(mktemp "${plist}.tmp.$$.XXXXXX")" \
         || { fail "Could not create temporary service plist for $plist"; return 1; }
     chmod 600 "$tmp" \
         || { rm -f "$tmp"; fail "Could not secure temporary service plist for $plist"; return 1; }
@@ -544,8 +623,15 @@ service_install() {
         fail "Rendered plist failed plutil lint: $plist"
         return 1
     fi
-    if ! mv -f "$tmp" "$plist"; then
-        rm -f "$tmp"
+    _corsia_staged_definition="$tmp"
+}
+
+service_install() {
+    local mode="${1:-direct}" plist _corsia_staged_definition=""
+    stage_service_definition "$mode" || return 1
+    plist="$(service_definition_path)" || return 1
+    if ! mv -f "$_corsia_staged_definition" "$plist"; then
+        rm -f "$_corsia_staged_definition"
         fail "Could not install service plist: $plist"
         return 1
     fi
@@ -580,8 +666,8 @@ service_uninstall() {
 
 require_no_unmanaged_backend() {
     local port="${1:-$BACKEND_PORT}"
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
-        fail "Installed service is not loaded, but a backend still owns port $port; refusing to race it"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Installed service is not loaded, but port $port is in use or its health check timed out; refusing to race it"
         return 1
     fi
 }
@@ -605,7 +691,7 @@ service_start() {
 
 stop_local_model_before_bootout() {
     local port="$1"
-    curl -sf --max-time 60 -X POST "http://127.0.0.1:$port/api/system/stop-local-model" \
+    loopback_curl -sf --max-time 60 -X POST "http://127.0.0.1:$port/api/system/stop-local-model" \
         -H "Content-Type: application/json" -d '{}' > /dev/null 2>&1
 }
 
@@ -634,9 +720,11 @@ service_stop() {
         drain_attempted=true
         DRAIN_FAILURE_ACTION=hold drain_and_wait "service stop" "$port" \
             || warn "Drain did not complete; stopping anyway"
-        # Opt-in (--stop-local-model): stop the local model CORSIA started only
-        # once in-flight turns have finished, while the service can still
-        # answer. A failure here aborts with the service up and accepting turns.
+        # Opt-in (--stop-local-model): stop the local model CORSIA started
+        # after the drain, while the service can still answer. This runs even
+        # when the drain did not complete, so turns may still be in flight;
+        # the bootout below ends them either way. A failure here cancels the
+        # drain and aborts with the service up and accepting turns.
         if [ "${STOP_LOCAL_MODEL:-false}" = true ] && ! stop_local_model_before_bootout "$port"; then
             cancel_failed_drain "$(current_drain_url "$port")" "$CORSIA_RESTART_OPERATION_ID" || :
             fail "Could not stop the local model; $label is still running"
@@ -645,6 +733,7 @@ service_stop() {
     elif [ "${STOP_LOCAL_MODEL:-false}" = true ]; then
         warn "--stop-local-model skipped: the backend is not answering"
     fi
+    _corsia_update_stopping=1
     if bootout_service_and_wait "$domain" "$label"; then
         :
     else
@@ -667,9 +756,11 @@ service_stop() {
 
 service_restart() {
     local after_teardown="${1:-}" port="$BACKEND_PORT" drain_attempted=false
-    local domain label plist previous_plist
+    local domain label plist previous_plist="" _corsia_staged_definition=""
     local bootstrap_attempt bootstrap_status bootstrap_error bootstrap_attempts
     local attempt_word bootout_status manual_command restore_status
+    local bootstrap_wait_status failed_attempt failed_status failed_error
+    local restored_status
     service_installed || { fail "$(service_label) not installed. Run: corsia service install"; return 1; }
     require_owned_service_definition || return 1
     if ! service_is_loaded; then
@@ -683,7 +774,7 @@ service_restart() {
         service_start
         return $?
     fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
+    if [ "$(backend_listener_state)" != down ]; then
         require_loaded_service_owns_port || return 1
     fi
     domain="$(service_domain)"
@@ -691,22 +782,16 @@ service_restart() {
     plist="$(service_definition_path)"
     bootstrap_attempts="${CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS:-15}"
     case "$bootstrap_attempts" in
-        ""|*[!0-9]*|0)
+        ""|*[!0-9]*|0*)
             fail "Invalid launchd bootstrap attempt bound: $bootstrap_attempts"
             return 1
             ;;
     esac
-    previous_plist="$(mktemp "${plist}.previous.XXXXXX")" \
-        || { fail "Could not preserve the installed $label service definition"; return 1; }
-    if ! cp -p "$plist" "$previous_plist"; then
-        rm -f "$previous_plist"
-        fail "Could not preserve the installed $label service definition"
-        return 1
-    fi
-    if ! service_install restart; then
-        rm -f "$previous_plist"
-        return 1
-    fi
+    # Staged before the drain, so a definition that cannot be rendered is refused
+    # while the old job serves, and moved into place only once that job is gone:
+    # while it is loaded, the installed file is always its own, and a restart
+    # interrupted anywhere in the wait leaves the two matching.
+    stage_service_definition restart || return 1
     if [ "$FORCE" = "false" ] \
         && { is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS" || [ -n "$(backend_pids)" ]; }; then
         # Same guarantee as stop: the drain is bounded courtesy, the bounce is
@@ -722,24 +807,15 @@ service_restart() {
         :
     else
         bootout_status=$?
+        rm -f "$_corsia_staged_definition"
         if [ "$bootout_status" -eq 2 ]; then
             # Teardown is unconfirmed, so the old backend may already be dying.
             # Readmitting work to it is the worse risk: keep the hold and let
             # the next startup settle the operation.
             preserve_unquiesced_service_state \
-                "$previous_plist" "$plist" "$label" "$drain_attempted" || :
+                "" "$plist" "$label" "$drain_attempted" true || :
             return 1
         fi
-        if ! install_preserved_service_definition "$previous_plist" "$plist"; then
-            if [ "$drain_attempted" = "true" ]; then
-                cancel_failed_drain \
-                    "$(current_drain_url "$port")" "$CORSIA_RESTART_OPERATION_ID" \
-                    || :
-            fi
-            fail "Production service definition is inconsistent: the old $label job is still loaded, but its installed plist could not be restored atomically. Preserved recovery copy: $previous_plist"
-            return 1
-        fi
-        rm -f "$previous_plist"
         if [ "$drain_attempted" = "true" ]; then
             cancel_failed_drain \
                 "$(current_drain_url "$port")" "$CORSIA_RESTART_OPERATION_ID" \
@@ -749,74 +825,88 @@ service_restart() {
         return 1
     fi
     if [ -n "$after_teardown" ] && ! "$after_teardown"; then
-        fail "$label restart stopped after confirmed teardown because release activation failed; no service was bootstrapped. Preserved prior definition: $previous_plist"
+        rm -f "$_corsia_staged_definition"
+        fail "$label restart stopped after confirmed teardown because release activation failed; no service was bootstrapped. The prior definition is still installed: $plist"
         return 1
     fi
-    bootstrap_attempt=0
-    while [ "$bootstrap_attempt" -lt "$bootstrap_attempts" ]; do
-        bootstrap_attempt=$((bootstrap_attempt + 1))
-        remove_service_log_symlinks "$plist" || return 1
-        if bootstrap_error="$(launchctl bootstrap "$domain" "$plist" 2>&1)"; then
+    if ! previous_plist="$(mktemp "${plist}.previous.XXXXXX")" \
+        || ! cp -p "$plist" "$previous_plist" \
+        || ! mv -f "$_corsia_staged_definition" "$plist"; then
+        # The prior definition is still installed, so it is started from there.
+        rm -f "$_corsia_staged_definition" "$previous_plist"
+        warn "$label replacement definition could not be installed; starting the prior service definition"
+        if restore_previous_service_definition \
+            "" "$domain" "$label" "$plist" "$drain_attempted" "$bootstrap_attempts"
+        then
+            fail "$label restart did not complete: the replacement definition could not be installed, so the prior one was started again"
+        fi
+        return 1
+    fi
+    # Captured with || so the script's `set -e` cannot end it on a failed
+    # wait before the restore runs (scripts/corsia sets it).
+    bootstrap_wait_status=0
+    launchd_bootstrap_wait "$domain" "$label" "$plist" "$bootstrap_attempts" \
+        || bootstrap_wait_status=$?
+    case "$bootstrap_wait_status" in
+        0)
             rm -f "$previous_plist"
             ok "$label restarted with the installed plist"
             return 0
-        else
-            bootstrap_status=$?
-        fi
-        if [ "$bootstrap_status" -eq 5 ]; then
-            if service_loaded_definition_matches; then
-                rm -f "$previous_plist"
-                warn "$label bootstrap returned exit 5, but launchd confirms the exact replacement generation is loaded"
-                return 0
-            fi
-            if service_is_loaded; then
-                warn "$label still has a stale launchd definition loaded; booting it out before retry"
-                if bootout_service_and_wait "$domain" "$label"; then
-                    :
-                else
-                    bootout_status=$?
-                    if [ "$bootout_status" -eq 2 ]; then
-                        preserve_unquiesced_service_state \
-                            "$previous_plist" "$plist" "$label" "$drain_attempted" || :
-                        return 1
-                    fi
-                    warn "$label restart could not quiesce the stale launchd generation after bootstrap exit 5; restoring the prior definition"
-                    if restore_previous_service_definition \
-                        "$previous_plist" "$domain" "$label" "$plist" "$drain_attempted"
-                    then
-                        rm -f "$previous_plist"
-                        restored_service_restart_result "$after_teardown" "$label"
-                        return $?
-                    fi
-                    return 1
-                fi
-            fi
-        fi
-        if [ "$bootstrap_status" -ne 5 ] || [ "$bootstrap_attempt" -eq "$bootstrap_attempts" ]; then
-            attempt_word=attempt
-            [ "$bootstrap_attempt" -eq 1 ] || attempt_word=attempts
-            [ -n "$bootstrap_error" ] || bootstrap_error="(no error output)"
-            printf -v manual_command 'launchctl bootstrap %q %q' "$domain" "$plist"
-            warn "$label replacement failed after $bootstrap_attempt bootstrap $attempt_word; restoring the prior service definition"
+            ;;
+        5)
+            rm -f "$previous_plist"
+            warn "$label bootstrap returned exit 5, but launchd confirms the exact replacement generation is loaded"
+            return 0
+            ;;
+        3)
+            preserve_unquiesced_service_state \
+                "$previous_plist" "$plist" "$label" "$drain_attempted" || :
+            return 1
+            ;;
+        4)
+            warn "$label restart could not quiesce the stale launchd generation after bootstrap exit 5; restoring the prior definition"
             if restore_previous_service_definition \
-                "$previous_plist" "$domain" "$label" "$plist" "$drain_attempted"
+                "$previous_plist" "$domain" "$label" "$plist" "$drain_attempted" "$bootstrap_attempts"
             then
                 rm -f "$previous_plist"
-                restored_service_restart_result "$after_teardown" "$label"
-                return $?
-            else
-                restore_status=$?
+                restored_status=0
+                restored_service_restart_result "$after_teardown" "$label" \
+                    || restored_status=$?
+                return "$restored_status"
             fi
-            [ "$restore_status" -ne 2 ] || return 1
-            fail "$label restart failed while loading the installed plist after $bootstrap_attempt bootstrap $attempt_word \
-(domain: $domain; plist: $plist). Final launchctl error (exit $bootstrap_status): $bootstrap_error. \
+            return 1
+            ;;
+        2)
+            return 1
+            ;;
+    esac
+    # The restore below reuses the same result variables, so the failing
+    # attempt's own answers are captured before it runs.
+    failed_attempt="$bootstrap_attempt"
+    failed_status="$bootstrap_status"
+    failed_error="$bootstrap_error"
+    attempt_word=attempt
+    [ "$failed_attempt" -eq 1 ] || attempt_word=attempts
+    [ -n "$failed_error" ] || failed_error="(no error output)"
+    printf -v manual_command 'launchctl bootstrap %q %q' "$domain" "$plist"
+    warn "$label replacement failed after $failed_attempt bootstrap $attempt_word; restoring the prior service definition"
+    if restore_previous_service_definition \
+        "$previous_plist" "$domain" "$label" "$plist" "$drain_attempted" "$bootstrap_attempts"
+    then
+        rm -f "$previous_plist"
+        restored_status=0
+        restored_service_restart_result "$after_teardown" "$label" \
+            || restored_status=$?
+        return "$restored_status"
+    else
+        restore_status=$?
+    fi
+    [ "$restore_status" -ne 2 ] || return 1
+    fail "$label restart failed while loading the installed plist after $failed_attempt bootstrap $attempt_word \
+(domain: $domain; plist: $plist). Final launchctl error (exit $failed_status): $failed_error. \
 Prior service restoration also failed; production is unavailable. Preserved recovery copy: $previous_plist. \
 Manual recovery: $manual_command"
-            return 1
-        fi
-        warn "$label is still being released by launchd; retrying bootstrap ($bootstrap_attempt/$bootstrap_attempts)"
-        sleep 1
-    done
+    return 1
 }
 
 service_status() {
@@ -831,7 +921,7 @@ service_status() {
     else
         warn "not loaded"
     fi
-    if curl -sf --max-time 3 "http://127.0.0.1:$port/api/health" > /dev/null 2>&1; then
+    if loopback_curl -sf --max-time 3 "http://127.0.0.1:$port/api/health" > /dev/null 2>&1; then
         ok "healthy on :$port"
     else
         warn "no health response on :$port"

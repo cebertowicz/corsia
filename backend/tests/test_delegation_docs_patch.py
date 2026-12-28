@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from delegation_docs_fixtures import (
     _OTHER,
@@ -14,8 +13,6 @@ from delegation_docs_fixtures import (
     _registrable_roots,
     doc,
 )
-
-pytestmark = pytest.mark.integration
 
 
 def test_patch_empty_body_is_400(integration_client, doc):

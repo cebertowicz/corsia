@@ -569,6 +569,59 @@ def test_a_rebuild_with_identical_ddl_still_checks_the_table(tmp_path, ladder):
     assert 'PRAGMA integrity_check("child")' in statements
 
 
+def _integrity_checks(path: Path) -> list[str]:
+    """Migrate ``path`` from 1 to 2 and return the integrity checks it ran."""
+    statements: list[str] = []
+    with closing(sqlite3.connect(path)) as conn:
+        conn.set_trace_callback(statements.append)
+        assert migrate_to_current(conn, 2).migrated
+    return [
+        statement
+        for statement in statements
+        if statement.startswith("PRAGMA integrity_check(")
+    ]
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        ("CREATE INDEX child_parent_idx ON child(parent_id)",),
+        ("DROP INDEX child_id_idx", "CREATE INDEX child_id_idx ON child(id) WHERE id > 5"),
+    ],
+    ids=["new", "redefined"],
+)
+def test_an_index_only_step_does_not_recheck_its_table(tmp_path, ladder, statements):
+    """Re-reading every row against every index took minutes on a large table.
+
+    SQLite builds the index from the table's own rows inside the migration
+    transaction, so the check had nothing of the step's to verify.
+    """
+    def changes_only_indexes(conn: sqlite3.Connection) -> None:
+        for statement in statements:
+            conn.execute(statement)
+
+    ladder[1] = changes_only_indexes
+    path = _database(tmp_path, 1)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE INDEX child_id_idx ON child(id)")
+        conn.commit()
+
+    assert _integrity_checks(path) == []
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_an_altered_table_is_still_checked(tmp_path, ladder):
+    """A step that changes the table itself keeps its check, indexes or not."""
+    def alters_and_indexes(conn: sqlite3.Connection) -> None:
+        conn.execute("ALTER TABLE child ADD COLUMN note TEXT")
+        conn.execute("CREATE INDEX parent_label_idx ON parent(label)")
+
+    ladder[1] = alters_and_indexes
+
+    assert _integrity_checks(_database(tmp_path, 1)) == ['PRAGMA integrity_check("child")']
+
+
 def test_a_successful_migration_applies_every_step_in_order(tmp_path, ladder):
     """Multi-step ladders run in sequence and land on the target version."""
     applied: list[int] = []
@@ -1019,10 +1072,10 @@ def test_a_backup_that_would_not_fit_refuses_before_copying(
 
     message = str(refusal.value)
     assert "not enough free space" in message
-    # Both numbers and recovery targets, so the condition can be cleared without guesswork.
+    # Both numbers and which disk, so the condition can be cleared without guesswork.
     assert "GB free" in message and "GB required" in message
     assert "GB database" in message
-    assert f"Superseded backups in {tmp_path}" in message
+    assert f"Free space on the disk that holds {tmp_path}" in message
     assert _backups(tmp_path) == []
     assert _digest(path) == before
     conn = sqlite3.connect(path)
@@ -1240,7 +1293,7 @@ def test_short_room_with_only_the_newest_backup_refuses_as_before(
 
 
 def test_pruning_logs_one_info_line_with_bytes_reclaimed(
-    tmp_path, ladder, restart_clock, caplog,
+    tmp_path, ladder, restart_clock, caplog, monkeypatch,
 ):
     ladder[1] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
     path = _database(tmp_path, 1)
@@ -1251,13 +1304,115 @@ def test_pruning_logs_one_info_line_with_bytes_reclaimed(
         "test.db.pre-migration-v12-20260301T000000Z.bak",
     )
 
+    _slow_backup_deletion(monkeypatch, seconds=0.0)
+
     with caplog.at_level("INFO", logger="infra.database_migrations"):
         _attempt(path)
 
-    pruned = [r.getMessage() for r in caplog.records if "Pruned" in r.getMessage()]
-    assert pruned == [
-        "Pruned 2 pre-migration backup(s), reclaimed 20 bytes (retention after migration)"
+    pruned = [(r.levelname, r.getMessage()) for r in caplog.records if "Pruned" in r.getMessage()]
+    assert pruned == [(
+        "INFO",
+        "Pruned 2 pre-migration backup(s), reclaimed 20 bytes in 0.0s (retention after migration)",
+    )]
+
+
+def _slow_backup_deletion(monkeypatch, seconds: float) -> None:
+    """Make each backup deletion take ``seconds`` on the migration module's own clock."""
+    import infra.database_migrations as migrations
+
+    clock = SimpleNamespace(now=0.0)
+    unlink = Path.unlink
+
+    def slow_unlink(self, *args, **kwargs):
+        if self.suffix == ".bak":
+            clock.now += seconds
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(migrations, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(Path, "unlink", slow_unlink)
+
+
+def test_a_slow_deletion_after_the_migration_is_a_warning_with_its_time(
+    tmp_path, ladder, restart_clock, monkeypatch, caplog,
+):
+    ladder[1] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
+    path = _database(tmp_path, 1)
+    _seed_backups(
+        tmp_path,
+        "test.db.pre-migration-v10-20260101T000000Z.bak",
+        "test.db.pre-migration-v11-20260201T000000Z.bak",
+        "test.db.pre-migration-v12-20260301T000000Z.bak",
+    )
+    _slow_backup_deletion(monkeypatch, 36.0)
+
+    _attempt(path)
+
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "Pruned 2 pre-migration backup(s), reclaimed 20 bytes in 72.0s (retention after migration)"
     ]
+
+
+def test_a_slow_deletion_that_makes_room_is_a_warning_with_its_time(tmp_path, monkeypatch, caplog):
+    import infra.database_migrations as migrations
+
+    name = "test.db.pre-migration-v10-20260101T000000Z.bak"
+    _seed_backups(tmp_path, name)
+    old = tmp_path / name
+    monkeypatch.setattr(
+        migrations, "_backup_room_state",
+        lambda _source: (10, 0, [old]) if old.exists() else (10, 10, []),
+    )
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda _path: 10)
+    _slow_backup_deletion(monkeypatch, 72.0)
+
+    migrations._ensure_backup_room(tmp_path / "test.db", 1)
+
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        f"Pruned pre-migration backup {name}, reclaimed 10 bytes in 72.0s (making room for the backup)"
+    ]
+
+
+def _record_deletion_beats(monkeypatch) -> list[None]:
+    """Free backups four bytes at a time and record each startup progress report."""
+    import infra.sqlite_clone as sqlite_clone
+
+    beats: list[None] = []
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 4)
+    monkeypatch.setattr(sqlite_clone.startup_progress, "beat", lambda: beats.append(None))
+    return beats
+
+
+def test_deleting_old_backups_after_the_migration_reports_progress(tmp_path, monkeypatch):
+    import infra.database_migrations as migrations
+
+    names = [f"test.db.pre-migration-v1{n}-2026010{n}T000000Z.bak" for n in (1, 2, 3)]
+    _seed_backups(tmp_path, *names)
+    monkeypatch.setattr(migrations, "_PRE_MIGRATION_BACKUPS_KEEP", 2)
+    beats = _record_deletion_beats(monkeypatch)
+
+    migrations._prune_backups(tmp_path / "test.db", None)
+
+    assert _names(tmp_path) == names[1:]
+    assert len(beats) == 2  # 10 bytes: freed to 6, then to 2, then closed
+
+
+def test_deleting_a_backup_to_make_room_reports_progress(tmp_path, monkeypatch):
+    import infra.database_migrations as migrations
+
+    name = "test.db.pre-migration-v10-20260101T000000Z.bak"
+    _seed_backups(tmp_path, name)
+    old = tmp_path / name
+    monkeypatch.setattr(
+        migrations, "_backup_room_state",
+        lambda _source: (10, 0, [old]) if old.exists() else (10, 10, []),
+    )
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda _path: 10)
+    beats = _record_deletion_beats(monkeypatch)
+
+    migrations._ensure_backup_room(tmp_path / "test.db", 1)
+
+    assert not old.exists()
+    assert len(beats) == 2
 
 
 def test_only_this_databases_backups_match(tmp_path):

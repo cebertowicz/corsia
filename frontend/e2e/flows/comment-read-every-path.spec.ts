@@ -1,6 +1,6 @@
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from '../support/mock';
 import { commentEditor, commentOnMessage, openCommentThread, postedComments } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -55,7 +55,7 @@ async function openChat(page: Page, title: string) {
 async function chatWithHeldAnswer(page: Page, request: APIRequestContext, width: number, opts: { note?: string; second?: boolean } = {}) {
 	await page.setViewportSize({ width, height: width <= 768 ? 852 : 900 });
 	const title = `Read every path ${width} ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	const gate = `read-every-path-${crypto.randomUUID()}`;
@@ -136,7 +136,7 @@ test('chat 1440: a thread nobody engaged with reads nothing when it leaves the s
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
 	const otherTitle = `Read every path other ${crypto.randomUUID()}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const { thread, gate } = await chatWithHeldAnswer(page, request, 1440);
 	await raiseChatMargin(page);
 	await arrive(request, thread, gate);
@@ -268,9 +268,9 @@ test('image file 1440: pressing a comment’s number disc in the list reads its 
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const seeded = await seedImage(page, request, 'read-every-path-file-disc', null);
 	const root = await apiComment(request, seeded.artifactId, 'What is this box?', { x: 0.2, y: 0.25, w: 0.25, h: 0.25 });
-	await agentDocReply(request, root, seeded.sessionId, 'It is the header.');
+	await agentDocReply(request, root, seeded.threadId, 'It is the header.');
 	expect(await threadUnread(request, seeded.artifactId, root), 'setup: the agent reply is unread').toBe(true);
-	await openImageThread(page, seeded.sessionTitle, 1440);
+	await openImageThread(page, seeded.threadTitle, 1440);
 	await page.locator('.image-viewer [data-image-comments-pill]').click();
 	const card = page.locator('[data-comment-card]').filter({ hasText: 'What is this box?' }).first();
 	await expect(card).toBeVisible();
@@ -366,7 +366,6 @@ test('document margin 1440: a suggestion opened by a press on its struck-out tex
 });
 
 // ---------------------------------------------------------------- reading view: a reply that arrives while a card is open
-const READ_ONLY_DOC = ['# Notes', '', 'Intro paragraph above the tables.', '', 'More text below it.', ''].join('\n');
 test('reading view 1440: a reply that arrives while a pressed card is open is read when Escape closes it', async ({ page, request }, info) => {
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
@@ -374,17 +373,18 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	const params = { token: TEST_TOKEN };
 	const stamp = crypto.randomUUID().slice(0, 8);
 	const ownerTitle = `read-every-path-owner-${stamp}`;
-	const ownerId = await createSession(request, ownerTitle);
-	const reviewerId = await createSession(request, `read-every-path-reviewer-${stamp}`);
+	const ownerId = await createThread(request, ownerTitle);
+	const reviewerId = await createThread(request, `read-every-path-reviewer-${stamp}`);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
-	// A file under the workspace's context folder is one the files API reports as not writable: it opens in reading view.
-	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, 'context', `read-every-path-${stamp}.md`);
-	fs.mkdirSync(path.dirname(docPath), { recursive: true });
-	fs.writeFileSync(docPath, READ_ONLY_DOC);
+	// Only the generated System projection under .corsia/context is read-only (#3615). Seed on a projection file the disposable workspace already generated — read it, never write it.
+	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, '.corsia', 'context', '10-HOW-TO-WORK.md');
+	expect(fs.existsSync(docPath), 'the disposable workspace has the generated projection').toBeTruthy();
+	const READ_ONLY_DOC = fs.readFileSync(docPath, 'utf8');
+	const quote = READ_ONLY_DOC.split('\n').find((line) => line.trim().length > 40)!;
 	const registered = await request.post('/api/files/register', { params, data: { path: docPath, thread_id: ownerId } });
 	expect(registered.ok(), await registered.text()).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
-	const created = await request.post('/api/delegation/docs/comments', { params, data: { artifact_id: artifactId, quote: 'Intro paragraph above the tables.', body: 'A note on the prose.', as_session_id: reviewerId } });
+	const created = await request.post('/api/delegation/docs/comments', { params, data: { artifact_id: artifactId, quote, body: 'A note on the prose.', as_session_id: reviewerId } });
 	expect(created.ok(), await created.text()).toBeTruthy();
 	const id = ((await created.json()).comment ?? {}).id as string;
 	// An agent's comment is unread for the person once it answers them: they reply, then the agent does.
@@ -399,7 +399,7 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	}, { ownerId, docPath, artifactId });
 	await openAppPastLanding(page);
 	await chooseThread(page, ownerTitle);
-	await expect(page.locator('.cm-content')).toContainText('Intro paragraph', { timeout: 20_000 });
+	await expect(page.locator('.cm-content')).toContainText(quote.slice(0, 40), { timeout: 20_000 });
 	await expect(page.locator('.cm-content')).toHaveAttribute('aria-readonly', 'true');
 	await widen(page, { artifactId, ids: [id] } as never);
 	expect(await threadUnread(request, artifactId, id), 'setup: the new comment is unread').toBe(true);
@@ -515,7 +515,7 @@ for (const way of ['card', 'tag'] as const) {
 		// The open thread holds the person's writer turn once the server has taken it (it answers with the thread's line),
 		// so an agent's reply waits in the line instead of arriving while the thread is open, as on the document margin.
 		await expect.poll(() => held().includes(id), { message: 'the server holds the thread for the person' }).toBe(true);
-		expect(await agentDocReply(request, id, seeded.sessionId, 'A later answer.'), 'the reply waits while the image thread is open').toBeNull();
+		expect(await agentDocReply(request, id, seeded.threadId, 'A later answer.'), 'the reply waits while the image thread is open').toBeNull();
 		// The person answers in the thread. Sending lets the turn go and the server wakes the waiting agent, whose next call
 		// posts its reply while the image is still open (a saved write is never posted for it). The reply counts as unread:
 		// an agent's reply is the person's to read once they have replied in its thread.
@@ -524,7 +524,7 @@ for (const way of ['card', 'tag'] as const) {
 		await open.getByPlaceholder('Reply…').fill('Which part?');
 		await open.getByRole('button', { name: 'Send reply', exact: true }).click();
 		await expect(open).toContainText('Which part?');
-		await expect.poll(() => agentDocReply(request, id, seeded.sessionId, 'A later answer.'), { message: 'the woken agent posts once sending lets the turn go' }).not.toBeNull();
+		await expect.poll(() => agentDocReply(request, id, seeded.threadId, 'A later answer.'), { message: 'the woken agent posts once sending lets the turn go' }).not.toBeNull();
 		await expect(open).toContainText('A later answer.', { timeout: 15_000 });
 		await expect.poll(() => threadUnread(request, seeded.artifactId, id), { message: 'the reply arrives unread while the image is open' }).toBe(true);
 		await page.waitForTimeout(SEEN_FOR_MS);
@@ -638,7 +638,7 @@ test('chat 1440: loading, scrolling past, switching chats and back, and reloadin
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
 	const otherTitle = `Read every path other ${crypto.randomUUID()}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const stamps = watchStamps(page);
 	const { thread, gate, title } = await chatWithHeldAnswer(page, request, 1440);
 	await raiseChatMargin(page);
@@ -705,7 +705,7 @@ for (const width of [1440, 393] as const) {
 		if (!workspace || !state || !python) throw new Error('Requires disposable mock environment');
 		const narrow = width <= 768;
 		const title = `Read every path counts ${crypto.randomUUID().slice(0, 8)}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const folder = path.join(workspace, `read-every-path-counts-${width}`);
 		fs.mkdirSync(folder, { recursive: true });
 		const saved = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: path.join(folder, 'Launch plan.md'), text: TASK_TEXT, thread_id: threadId, create: true } });
@@ -722,7 +722,8 @@ for (const width of [1440, 393] as const) {
 		const sidebarRow = page.locator('aside.sidebar').getByRole('listitem').filter({ hasText: title });
 		const plan = page.getByRole('list', { name: 'Plan steps' });
 		const taskRow = plan.getByRole('listitem').filter({ hasText: 'Launch plan.md' }).filter({ has: page.locator('.count-text') }).first();
-		const bar = page.locator('.review-bar');
+		// While Details is closed, the count of what waits behind it lives in the Details button's label.
+		const bar = page.getByRole('button', { name: /^Document details · / });
 		const unreadPill = page.getByRole('button', { name: /\d+ comments?, \d+ unread/ }).first();
 
 		// Every count shows it: the workspace (the phone's menu toggle) or the chat's row, the plan's task row, and the document.
@@ -746,7 +747,7 @@ for (const width of [1440, 393] as const) {
 		await taskRow.getByRole('button').first().click();
 		if (narrow) await page.getByRole('button', { name: 'Done', exact: true }).click();
 		await expect(page.locator('.cm-content')).toContainText('Launch plan details');
-		await expect(bar).toContainText('1 comment to review');
+		await expect(bar, 'the Details button names the comment waiting to review').toHaveAttribute('aria-label', 'Document details · 1 comment to review');
 		await expect(unreadPill).toBeVisible();
 		await page.waitForTimeout(SEEN_FOR_MS);
 		expect(await unread(), 'opening the document from its task reads nothing').toBe(true);
@@ -762,8 +763,8 @@ for (const width of [1440, 393] as const) {
 			await expect(page.getByRole('dialog')).toHaveCount(0);
 		} else await page.keyboard.press('Escape');
 
-		// Every count lets it go together.
-		await expect(bar).toHaveCount(0);
+		// Every count lets it go together: the Details button keeps its name but drops the count clause, and the unread pill is gone.
+		await expect(page.getByRole('button', { name: 'Document details', exact: true })).toBeVisible();
 		await expect(unreadPill).toHaveCount(0);
 		if (!(await card.isVisible())) await page.getByRole('button', { name: /^1 comment\b/ }).first().click();
 		await expect(card).toBeVisible();

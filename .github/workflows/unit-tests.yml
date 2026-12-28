@@ -4,9 +4,24 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on a dev commit that can change the source-built wheels or the pip cache, to save them under dev.
+  # A PR reads caches from its own ref and its base branch only, so without a copy on dev
+  # each new PR compiles the same wheels again (about 14 minutes on macOS).
+  push:
+    branches: [dev]
+    paths:
+      - backend/requirements.lock
+      - backend/requirements.txt
+      - backend/requirements-test.txt
+      - backend/requirements_314t.py
+      - .github/workflows/unit-tests.yml
+
+permissions:
+  contents: read
 
 concurrency:
-  group: unit-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's cache save.
+  group: unit-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # The relevance pattern names every path the unit tests read or import, not
@@ -15,7 +30,7 @@ concurrency:
 # tracked .md and .yaml (the source-redaction corpus and the skill-form checks
 # walk them all).
 env:
-  UNIT_TEST_RELEVANCE_PATTERNS: '^backend/|^frontend/|^requirements[^/]*\.txt$|^frontend/package[^/]*\.json$|^\.github/workflows/|^\.github/actions/relevance/action\.yml$|^(scripts|desktop|qa|testdata|bulletins|evals|benchmarks|tools|docs/coordination-models)/|\.(md|yaml)$'
+  UNIT_TEST_RELEVANCE_PATTERNS: '^backend/|^frontend/|^\.github/workflows/|^\.github/actions/relevance/action\.yml$|^(scripts|desktop|qa|testdata|bulletins|evals|benchmarks|tools|docs/coordination-models)/|\.(md|yaml)$'
 
 jobs:
   relevance:
@@ -41,8 +56,8 @@ jobs:
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
     name: Backend unit tests
     runs-on: ubuntu-24.04
-    # 43m test step + 848s cold build + nearly 8m for other setup and reports.
-    timeout-minutes: 65
+    # 62m test step + 848s cold build + nearly 8m for other setup and reports.
+    timeout-minutes: 85
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -72,7 +87,9 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          version: '0.14.0'
 
       # Cache pip's download/wheel cache only, never the venv.
       - uses: actions/cache@v4
@@ -94,7 +111,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
-          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}
 
       - name: Report source-wheel cache restore
         run: echo "Source-wheel cache hit=${{ steps.source-wheels.outputs.cache-hit }} restore=$(( $(date +%s) - WHEEL_CACHE_START ))s"
@@ -126,9 +143,8 @@ jobs:
 
       - name: Install managed Python
         run: |
-          # Temporary: 3.14.11t bundles SQLite 3.55.0, which four backend tests
-          # do not yet handle (#3875). Lift once they pass on the newer runtime.
-          uv venv --python 3.14.10t --managed-python --seed .venv
+          # The version the desktop app bundles (desktop/scripts/build-macos-bundle.sh); move them together.
+          uv venv --python 3.14.11t --managed-python --seed .venv
           .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
           .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           .venv/bin/pip install --upgrade pip
@@ -185,8 +201,8 @@ jobs:
           echo "Backend test state root: $root"
 
       - name: Run backend tests
-        # 41m shard bound + 2m to finish and print bounded logs.
-        timeout-minutes: 43
+        # 60m shard bound + 2m to finish and print bounded logs.
+        timeout-minutes: 62
         run: |
           set -uo pipefail
           # Inventory took 39s in run 47093196308; 120s allows more than 3x headroom.
@@ -205,8 +221,9 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
-              # Slowest observed shard 1263s; 41m is nearly twice that, plus 15s to stop.
-              shard_timeout=(timeout --kill-after=15s 41m)
+              # Stops a hung shard (#4429), not a slow one. Slowest passing shard 2329s in
+              # run 51302362854; 60m is about 1.5 times that, plus 15s to stop.
+              shard_timeout=(timeout --kill-after=15s 60m)
               shard_started=$SECONDS
               set +e
               "${shard_timeout[@]}" .venv/bin/python -X gil=0 -m pytest -c backend/pytest.ini "$@" \
@@ -391,97 +408,6 @@ jobs:
             ${{ runner.temp }}/backend-*.log
             ${{ runner.temp }}/backend-native-imports.jsonl
           if-no-files-found: warn
-
-  backend-macos:
-    needs: relevance
-    if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
-    name: Backend unit tests (macOS-only files)
-    # Run platform-specific files separately on the platform they exercise.
-    runs-on: macos-15
-    # 6m45s tests plus 18m03s of cold setup (run 47144874464: a PR's first
-    # run has no wheel cache, since caches saved under one PR's merge ref are
-    # not visible to another PR) and about 5m headroom.
-    timeout-minutes: 30
-    env:
-      CORSIA_ANALYTICS_DISABLE: '1'
-      CORSIA_CONTRACT_SUITE: '1'
-      CORSIA_TEST_MODE: '1'
-      PYTHONPATH: backend
-      PYTHONUNBUFFERED: '1'
-    steps:
-      - name: Fail when relevance preflight did not succeed
-        if: ${{ needs.relevance.result != 'success' }}
-        run: |
-          echo "::error::relevance preflight ended with '${{ needs.relevance.result }}'; refusing to skip this required context"
-          exit 1
-
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - uses: astral-sh/setup-uv@v6
-
-      - name: Derive source-build dependencies
-        run: python3 backend/requirements_314t.py source-builds > .ci-314t-source-builds.txt
-
-      - name: Restore free-threaded source wheels
-        id: source-wheels
-        uses: actions/cache/restore@v4
-        with:
-          path: .ci-314t-wheelhouse
-          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
-
-      # The jailed-export cases require the real Safehouse sandbox.
-      - name: Install Safehouse
-        run: scripts/install-ci-safehouse
-
-      - name: Install deps
-        run: |
-          # Temporary pin, same as the Linux job (#3875).
-          uv venv --python 3.14.10t --managed-python --seed .venv
-          .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
-          .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
-          .venv/bin/pip install --upgrade pip
-          if [ '${{ steps.source-wheels.outputs.cache-hit }}' != 'true' ]; then
-            .venv/bin/pip wheel --no-deps --no-binary duckdb,fastuuid,pycrdt,zstandard \
-              --wheel-dir .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
-          fi
-          .venv/bin/python backend/requirements_314t.py backend > .ci-314t-backend.txt
-          .venv/bin/python backend/requirements_314t.py litellm > .ci-314t-litellm.txt
-          .venv/bin/pip install --no-deps --no-index --find-links .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
-          .venv/bin/pip install --no-deps -r .ci-314t-backend.txt
-          .venv/bin/pip install --no-deps --ignore-requires-python -r .ci-314t-litellm.txt
-          uv venv --python 3.11 --managed-python --seed .venv-onnx
-          .venv-onnx/bin/pip install -c backend/requirements.lock onnxruntime numpy tokenizers psutil loguru
-          echo "CORSIA_ONNX_PYTHON=$PWD/.venv-onnx/bin/python" >> "$GITHUB_ENV"
-
-      - name: Save free-threaded source wheels
-        if: steps.source-wheels.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .ci-314t-wheelhouse
-          key: ${{ steps.source-wheels.outputs.cache-primary-key }}
-
-      - name: Run macOS-only backend tests
-        run: |
-          set -euo pipefail
-          files=()
-          while IFS= read -r path; do files+=("$path"); done < <(grep -v '^[[:space:]]*#' backend/tests/macos_only_tests.txt | grep -v '^[[:space:]]*$')
-          # Safehouse denies HOME, where RUNNER_TEMP sits, so sandboxed git
-          # tests cannot resolve a path there; use the user temp directory.
-          tmp_parent="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}"
-          tmp_parent="$(cd "$tmp_parent" && pwd -P)"
-          isolated_root="$tmp_parent/corsia-ci-backend/macos"
-          export CORSIA_WORKSPACE="$isolated_root/workspace"
-          export CORSIA_STATE_DIR="$isolated_root/state"
-          mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
-          .venv/bin/python -c "from infra.database import init_db; init_db()"
-          .venv/bin/python -X gil=0 -m pytest -c backend/pytest.ini "${files[@]}" \
-            backend/tests/test_agent_pool.py::PoolTests::test_real_child_priority \
-            -m "not integration and not cloud_required" \
-            --tb=short -vv -o faulthandler_timeout=60 \
-            --basetemp="$isolated_root/pytest" \
-            -o tmp_path_retention_policy=failed
 
   frontend:
     needs: relevance

@@ -14,6 +14,7 @@ import sqlite3
 
 import pytest
 
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 from infra.tool_retention_marker import TOOL_TRIM_MARKER
 from history.types import HistoryBoundary
 
@@ -42,6 +43,7 @@ class _History:
                 ended_at TEXT
             );
             """
+            + SCOPED_HISTORY_INDEX_SQL
         )
         self.db.execute("INSERT INTO threads VALUES (?, ?)", (THREAD, EPOCH))
         self.seq = 0

@@ -8,7 +8,6 @@ from tools.artifacts import ArtifactRegisterTool
 from tools.documents import DocCommentCreateTool, DocCommentUpdateTool
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("order, decisions, expected", [
     ([0, 1], ["accept", "accept"], "Heading one two\n"),
@@ -35,7 +34,6 @@ async def test_two_insertions_are_independently_accepted(integration_client, doc
     assert moved.read_text(encoding="utf-8") == expected
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_two_accepts_at_once_land_in_order(integration_client, doc, _registrable_roots, monkeypatch):
     import asyncio
@@ -65,7 +63,6 @@ async def test_two_accepts_at_once_land_in_order(integration_client, doc, _regis
     assert moved.read_text(encoding="utf-8") == "Heading one two\n"
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_single_accept_and_a_batch_accept_at_once_land_in_order(integration_client, doc, _registrable_roots, monkeypatch):
     import asyncio
@@ -95,7 +92,6 @@ async def test_a_single_accept_and_a_batch_accept_at_once_land_in_order(integrat
     assert moved.read_text(encoding="utf-8") == "Heading one two\n"
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_reject_does_not_read_accepted_siblings(integration_client, doc, _registrable_roots, monkeypatch):
     from doceditor import comments
@@ -117,7 +113,6 @@ async def test_reject_does_not_read_accepted_siblings(integration_client, doc, _
     assert moved.read_text(encoding="utf-8") == "Heading\n"
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_accept_all_skips_insertion_inside_replacement_after_accepted_sibling(
     integration_client, doc, _registrable_roots,
@@ -147,7 +142,6 @@ async def test_accept_all_skips_insertion_inside_replacement_after_accepted_sibl
     assert moved.read_text(encoding="utf-8") == "Heading replacement\n"
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_accept_all_keeps_both_insertions(integration_client, doc, _registrable_roots):
     owner = _mk_thread(integration_client, _OWNER, title="Owner")

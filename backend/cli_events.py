@@ -1,6 +1,6 @@
 """``corsia event emit`` — submit declared local events through the common intake.
 
-For programs on this machine only: the CLI acts as whichever session it is told, like
+For programs on this machine only: the CLI acts as whichever thread it is told, like
 ``corsia artifact``. A remote producer (a CI step elsewhere) uses its connector's webhook receiver.
 """
 from __future__ import annotations
@@ -57,8 +57,8 @@ def _cmd_emit(args: argparse.Namespace) -> int:
     from events.intake import admit_event, emitted_event_id
     from events.intake_errors import failure_code
 
-    session = args.as_thread or os.environ.get("CORSIA_THREAD_ID")
-    if not session:
+    thread_id = args.as_thread or os.environ.get("CORSIA_THREAD_ID")
+    if not thread_id:
         print("error: usage: pass --as-session or set CORSIA_THREAD_ID. Run corsia event emit --help.", file=sys.stderr)
         return 2
     trace = _trace()
@@ -69,7 +69,7 @@ def _cmd_emit(args: argparse.Namespace) -> int:
     try:
         result = asyncio.run(admit_event(
             event_type=args.event_type, facts=facts, origin="emitter",
-            producer=session, event_id=event_id, trace=trace,
+            producer=thread_id, event_id=event_id, trace=trace,
         ))
     except Exception as exc:  # noqa: BLE001 - split into retryable and defect below
         if failure_code(exc) == "internal_error":

@@ -14,6 +14,8 @@ import type { UpdateStatus } from './types';
 import { apiFetch } from '$lib/api/request';
 
 const POLL_MS = 1_000;
+/** One a second, so about ten seconds for the page, the service and the checkout to agree. */
+const MISMATCH_RETRIES = 10;
 export type { UpdateSchedule, UpdateStatus } from './types';
 export const updateStatus = writable<UpdateStatus | null>(null);
 /** The person shrank the progress toast to its pill; it lasts until the operation settles. */
@@ -36,7 +38,10 @@ export const updateRestarting = derived(
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let versionPollTimer: ReturnType<typeof setInterval> | null = null;
 let terminalCheckRunning = false;
-let versionMismatchStartedAt: number | null = null;
+/** The one waiting recheck. Until it fires, other status loads leave the version alone, so readings stay a second apart. */
+let terminalRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+/** Readings in a row that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
+let versionMismatches = 0;
 let noticeToastId: string | null = null;
 let latestNoticeStatus: UpdateStatus | null = null;
 // What this page already showed. The durable record of what any device showed is the operation's `outcome_seen_at`.
@@ -129,17 +134,23 @@ function showTerminal(operation: UpdateOperation): void {
 	}
 }
 
+function recheckTerminal(): void {
+	terminalRecheckTimer = setTimeout(() => {
+		terminalRecheckTimer = null;
+		void loadUpdateStatus();
+	}, POLL_MS);
+}
+
 async function verifyComplete(operation: UpdateOperation): Promise<void> {
-	if (terminalCheckRunning || shownOutcomes.has(operation.operation_id)) return;
+	if (terminalCheckRunning || terminalRecheckTimer !== null || shownOutcomes.has(operation.operation_id)) return;
 	terminalCheckRunning = true;
 	try {
 		const version = await readVersionWithinFiveSeconds();
 		if (!version) {
-			setTimeout(() => { void loadUpdateStatus(); }, POLL_MS);
+			recheckTerminal();
 			return;
 		}
 		if (versionHashesAgree(version)) {
-			versionMismatchStartedAt = null;
 			updateConfirmed.set({ operationId: operation.operation_id, version: operation.target_version ?? get(updateStatus)?.target_version ?? null });
 			// A success greets one device; a page that only follows it confirms its own screen quietly.
 			if (operation.outcome_seen_at) shownOutcomes.add(operation.operation_id);
@@ -147,9 +158,9 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			void loadUpdateStatus();
 			return;
 		}
-		versionMismatchStartedAt ??= Date.now();
-		if (Date.now() - versionMismatchStartedAt < 10_000) {
-			setTimeout(() => { void loadUpdateStatus(); }, POLL_MS);
+		versionMismatches += 1;
+		if (versionMismatches <= MISMATCH_RETRIES) {
+			recheckTerminal();
 			return;
 		}
 		shownOutcomes.add(operation.operation_id);
@@ -189,6 +200,11 @@ export async function loadUpdateStatus(refresh = false): Promise<void> {
 		});
 		if (!response.ok) throw new Error(`Update check returned ${response.status}`);
 		const status = await response.json() as UpdateStatus;
+		// What the last update's versions said is not about this one. Clear it first: the screen reads it as the status lands.
+		if (status.operation?.operation_id !== get(updateStatus)?.operation?.operation_id) {
+			versionMismatches = 0;
+			updateFailureVerdict.set(null);
+		}
 		updateStatus.set(status);
 		const serverTime = status.server_time ? Date.parse(status.server_time) : Number.NaN;
 		if (!Number.isNaN(serverTime)) updateServerClockOffsetMs.set(serverTime - Date.now());
@@ -264,7 +280,9 @@ export function resetUpdateStoreForTests(): void {
 	stopStatusPolling();
 	stopVersionPolling();
 	terminalCheckRunning = false;
-	versionMismatchStartedAt = null;
+	if (terminalRecheckTimer !== null) clearTimeout(terminalRecheckTimer);
+	terminalRecheckTimer = null;
+	versionMismatches = 0;
 	noticeToastId = null;
 	shownOutcomes.clear();
 	followedOperations.clear();

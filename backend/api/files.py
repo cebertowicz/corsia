@@ -18,15 +18,25 @@ from api.files_roots import (
 )
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
 from doceditor.document_save_errors import EDITOR_STALE_CODE, EDITOR_STALE_MESSAGE
+from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
 from doceditor.document_scope import UI_THREAD
+from doceditor import health_records
 from infra import config
-from infra.auth import authenticate, owns_thread
+from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
-from infra.db_async import run_in_db, run_off_db
+from infra.db_async import run_in_db, run_off_db, run_read
 from registry import service as registry_service
 from registry.path_access import path_allowed
 
 router = APIRouter(prefix="/api/files", tags=["files"])
+
+
+# nosniff keeps the declared type authoritative; the sandboxed policy makes a scripted file inert
+# even if someone navigates to its URL directly.
+INERT_FILE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+}
 
 
 class ImageFileResponse(FileResponse):
@@ -47,7 +57,7 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
     A chat link only resolves its target against the root paths, so it asks for
     these and the walk, the artifact index and the annotation never run.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -55,13 +65,20 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
         db = get_db()
         try:
             roots = tree_roots(project_id, db)
+            # An agent's own call (corsia_api) lists no folder its file tools can't open.
+            closed = {}
+            if user.get("token_kind") == "internal":
+                from tools.project_fence import fence_for_thread
+
+                closed = {"closed": fence_for_thread(user["thread_id"], db=db).matching_root}
+                roots = [root for root in roots if not closed["closed"](Path(root["path"]))]
             if not nodes:
                 return {"roots": roots}
             by_path = artifact_index(db)
             project = shared_projector(db, user_id=user["id"])
             for r in roots:
                 path = Path(r["path"])
-                walked, capped = walk(path)
+                walked, capped = walk(path, **closed)
                 annotate(walked, path, by_path, project)
                 r["nodes"] = walked
                 r["capped"] = capped
@@ -74,11 +91,11 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
 
 @router.get("/content")
 async def content(token: str, path: str, project_id: str | None = None, thread_id: str | None = None, raw: bool = False):
-    """One file's text. With ``session_id``, registers the open to that thread.
+    """One file's text. With ``thread_id``, registers the open to that thread.
 
     ``raw`` serves an image file's bytes with its image Content-Type instead.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -86,30 +103,28 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
         from api.files_load import read_image_file
 
         image, media_type = await run_in_db(read_image_file, path, project_id)
-        # nosniff keeps the declared type authoritative; the sandboxed policy makes
-        # a scripted SVG inert even if someone navigates to this URL directly.
         return ImageFileResponse(image, media_type=media_type, headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-            "Cache-Control": "private, no-cache",
+            **INERT_FILE_HEADERS, "Cache-Control": "private, no-cache",
         })
 
     from api.files_load import read_document
 
     result = await run_in_db(read_document, path, user["id"], project_id, thread_id)
-    document = result.pop("_document")
-    if result.pop("_recorded"):
+    recorded = result.pop("_history")
+    # The path CORSIA keeps this file's versions under, or null when it keeps none. The lookup below reads the latest
+    # version only, so the viewer asks the version list when this is set and that found nothing.
+    result["history_path"] = str(recorded[0]) if recorded else None
+    if recorded:
         from infra.document_history import history_offered
 
-        # The repository is read from Git once per workspace; a document's open asks whether HEAD holds
-        # it (one lookup, whatever the history's length), any other file asks Git nothing.
-        result["history"] = await run_off_db(history_offered, Path(config.WORKSPACE), document)
+        # The repository is read from Git once per workspace; the open asks whether HEAD holds the file
+        # (one lookup, whatever the history's length).
+        result["history"] = await run_off_db(history_offered, Path(config.WORKSPACE), recorded)
     else:
         result["history"] = False
     notification = result.pop("_notification")
     if thread_id:
-        # Outside the db worker: the WS nudge needs the running event loop.
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result
 
 
@@ -117,7 +132,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
 async def document_history(token: str, path: str, project_id: str | None = None,
                            thread_id: str | None = None, commit: str | None = None):
     """Recorded versions or the text of one version, without changing the workspace."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from api.files_history import history
@@ -136,7 +151,7 @@ class RestoreBody(BaseModel):
 @router.post("/history/restore")
 async def restore_version(token: str, body: RestoreBody):
     """Record an earlier version as the newest one, if the document is still what the person saw."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from api.files_history import restore
@@ -184,15 +199,19 @@ def document_save_http_exception(exc: DocumentSaveError) -> HTTPException:
     )
 
 
+#: The editor save refusals the health event names, by the save's own kind.
+_REFUSED_SAVE_WORDS = {"stale": "stale_base", "no_such_file": "file_gone"}
+
+
 @router.put("/content")
 async def write_content(token: str, body: WriteBody):
     """Persist the editor's autosave. With ``expected_sha256`` the save is refused
     (409 ``stale_base``) unless the file still holds those bytes, so an outside edit
     is never overwritten; without it (an older client, or a base the client cannot
     hash) the write is a plain overwrite, as it always was. Registers the write to the
-    session when one is in scope (register-on-write, registry §0.0 1.4).
+    thread when one is in scope (register-on-write, registry §0.0 1.4).
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     fields = body.model_dump()
@@ -200,10 +219,12 @@ async def write_content(token: str, body: WriteBody):
     try:
         return await save_document_text(DocumentSave(**fields), user["id"], expected_sha256=expected_sha256)
     except DocumentSaveError as exc:
+        # Recorded before the answer goes out, and a recording failure never changes this refusal.
+        if word := _REFUSED_SAVE_WORDS.get(exc.kind):
+            await run_in_db(health_records.save_refused, body.path, body.project_id, word)
         if exc.kind == "no_such_file":
-            from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
-
-            raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
+            # The tab keys on the code: once the person has read this, closing drops the text, as it says.
+            raise HTTPException(404, {"code": exc.kind, "message": MISSING_SAVE_MESSAGE}) from exc
         if exc.kind == "stale":
             # The writer's own stale lines are worded for suggestion batches and live writes.
             # Typed text is different: nothing retries, the tab keeps it, and the person decides.
@@ -221,9 +242,11 @@ class RegisterBody(BaseModel):
 @router.post("/register")
 async def register(token: str, body: RegisterBody):
     """Materialize an artifact row for a path (first-comment / explicit pin)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
+
+    from api.files_load import missing_file
 
     def _register():
         db = get_db()
@@ -234,7 +257,7 @@ async def register(token: str, body: RegisterBody):
             try:
                 p = Path(body.path).expanduser().resolve(strict=True)
             except OSError as e:
-                raise HTTPException(404, f"No such file: {e}") from e
+                raise missing_file(e) from e
             if not path_allowed(p, bases, db=db):
                 raise HTTPException(400, "Path is outside this scope's roots")
             row = registry_service.register_write_strict(
@@ -256,5 +279,5 @@ async def register(token: str, body: RegisterBody):
     result = await run_in_db(_register)
     notification = result.pop("_notification")
     if body.thread_id:
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result

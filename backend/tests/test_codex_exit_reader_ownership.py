@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from subagents import codex_runtime
+from subagents import codex_turn_settlement
 from subagents.codex_app_server import CodexAppServerSession
 from subagents.codex_inbox_batch import deliver_live_inbox_batch
 from test_codex_inbox_steer import (
@@ -43,7 +44,7 @@ async def test_inbox_preserves_reader_exit_owner_and_queued_successor(isolated_d
         await cleanup_release.wait()
 
     async def on_exit(code, error):
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, code, error, lambda *_args: None,
         )
 
@@ -135,7 +136,7 @@ async def test_transport_exit_quarantines_fenced_input_and_drives_successor(
     live = _install_live(thread_id, admission.batch.identity, session)
     codex_runtime._APP_SESSIONS[thread_id] = session
     try:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, 1, "provider exited", lambda *_args: None,
         )
         assert codex_runtime._LIVE.get(thread_id) is None
@@ -156,13 +157,13 @@ async def test_transport_exit_quarantines_fenced_input_and_drives_successor(
 
 
 @pytest.mark.asyncio
-async def test_rejected_input_quarantines_fenced_input_and_drives_successor(
+async def test_unverified_delivery_quarantines_fenced_input_and_drives_successor(
     isolated_db, monkeypatch,
 ) -> None:
-    """The non-deferred rejection path keeps synchronous successor driving."""
+    """An ending that is not deferred drives the next input itself."""
     from infra.database import get_db
 
-    thread_id = "codex-fenced-rejection"
+    thread_id = "codex-fenced-unverified"
     admission, next_input = _fenced_successor(thread_id)
     driven = []
 
@@ -173,8 +174,8 @@ async def test_rejected_input_quarantines_fenced_input_and_drives_successor(
     session = CodexAppServerSession(binary="codex", task=None)
     live = _install_live(thread_id, admission.batch.identity, session)
     try:
-        await codex_runtime._finish_rejected_input(
-            thread_id, live, admission.batch.identity, "provider rejected", lambda *_args: None,
+        await codex_turn_settlement._finish_unverified_input_delivery(
+            thread_id, live, admission.batch.identity, lambda *_args: None,
         )
     finally:
         _clear_live(thread_id)

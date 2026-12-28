@@ -1,5 +1,5 @@
 import { expect, test } from '../support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses } from '../support/mock';
 import { setDebugVersionOverlay } from '../support/heldComments';
 
@@ -11,7 +11,7 @@ for (const [width, height, project] of [[1440, 900, 'chromium-desktop'], [900, 9
   await page.setViewportSize({ width, height: Math.max(height, 852) });
   await setDebugVersionOverlay(request, false);
   const title = `Chat visibility ${width} ${height} ${theme}`;
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(20), metadata: { for_user: true } }, TEST_TOKEN);
   const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
   await openAppPastLanding(page);

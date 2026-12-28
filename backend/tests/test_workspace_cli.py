@@ -348,40 +348,29 @@ def test_cli_init_rejects_workspace_nested_inside_state_root(
 
 # --- Sandboxed bootstrap stat denial (EPERM, not ENOENT) -------------------
 #
-# Mirrors infra/config.py's own tri-state handling (see
-# test_config_ci_sentinel.py): a hard-denied home directory makes even
-# ``Path.exists()`` raise PermissionError instead of returning False.
+# The same check infra/config.py uses (see test_config_ci_sentinel.py).
 
 
-class _EPERMPath(type(Path())):
-    """A Path whose ``exists()`` raises PermissionError, simulating a sandbox
-    denying even a stat of the real home directory."""
-
-    def exists(self, *args, **kwargs):
-        raise PermissionError(1, "Operation not permitted", str(self))
-
-
-def test_cmd_init_fails_loud_when_bootstrap_stat_denied(tmp_path, monkeypatch, capsys):
+def test_cmd_init_fails_loud_when_bootstrap_stat_denied(
+    tmp_path, monkeypatch, capsys, denied_bootstrap
+):
     import cli
 
-    monkeypatch.setattr(
-        cli, "BOOTSTRAP_PATH", _EPERMPath(str(tmp_path / "config.json"))
-    )
+    monkeypatch.setattr(cli, "BOOTSTRAP_PATH", denied_bootstrap)
 
     result = cli.cmd_init(_init_args(tmp_path / "workspace"))
 
     assert result == 2
     assert "permission denied" in capsys.readouterr().err.lower()
+    assert not (tmp_path / "workspace").exists()
 
 
 def test_runtime_paths_for_workspace_fails_loud_when_bootstrap_stat_denied(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, denied_bootstrap
 ):
     import cli
 
-    monkeypatch.setattr(
-        cli, "BOOTSTRAP_PATH", _EPERMPath(str(tmp_path / "config.json"))
-    )
+    monkeypatch.setattr(cli, "BOOTSTRAP_PATH", denied_bootstrap)
 
     with pytest.raises(RuntimeError, match="permission denied"):
         cli._runtime_paths_for_workspace(tmp_path / "workspace")

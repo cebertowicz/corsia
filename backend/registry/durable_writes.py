@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import logging
 from pathlib import Path
 import re
 from uuid import uuid4
 
-from core.workspace_layout import resolve_project_root, resolve_thread_working_root
+from core.workspace_layout import resolve_thread_working_root
 from doceditor import comment_snapshots
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry.shared_category_index import (
@@ -22,7 +23,7 @@ from registry.durable_write_inputs import source_claim, validate_publication_inp
 from registry.durable_write_preconditions import _publish_stage, checked_file_mode, restore_if_owned
 from registry.durable_write_recovery import recover_intents, recovery_shared_target, remove_created_parent
 from registry import models, registration_writer, service, write_preparation
-from registry.shared_principals import WriteAuthority
+from registry.shared_principals import WriteAuthority, project_roots, require_placed
 from registry.promote_recovery_notice import INTERRUPTED, announce_undone_promote, recovery_path
 from registry.shared_file_scan import similar_files
 from registry.shared_target import SharedTarget
@@ -231,18 +232,18 @@ def _validated_intent_paths(
             f"Durable write intent {row['id']} has an invalid source path."
         )
     if row["operation"] == "promote":
-        session = db.execute(
+        thread_row = db.execute(
             "SELECT project_id FROM threads WHERE id=?",
             (row["actor_thread_id"],),
         ).fetchone()
-        if session is None or source is None:
+        if thread_row is None or source is None:
             raise RuntimeError(
                 f"Durable promotion intent {row['id']} lost its owning thread."
             )
         scope_root, _project_id = _scope_root(
             workspace=workspace,
             thread_id=row["actor_thread_id"],
-            project_id=session["project_id"],
+            project_id=thread_row["project_id"],
             direct_user=False,
             db=db,
         )
@@ -266,11 +267,8 @@ def _validated_intent_paths(
         scope_root = category_root.parent.parent
         valid_scope = scope_root == workspace
         if not valid_scope:
-            project_rows = db.execute("SELECT id FROM projects").fetchall()
-            valid_scope = any(
-                resolve_project_root(workspace, project["id"], db=db) == scope_root
-                for project in project_rows
-            )
+            require_placed(target, workspace=workspace, db=db)
+            valid_scope = any(root == scope_root for root, _id in project_roots(workspace=workspace, db=db))
         if (
             row["operation"] != "write"
             or source is not None
@@ -501,7 +499,7 @@ def write_text(
     origin: registration_writer.RegistrationOrigin | None = None,
     notify: bool = True,
     expected_sha256: str | None = None,
-    suppress_feedback: bool = False,
+    suppress_feedback: bool = False, workflows: Callable | None = None,
 ) -> dict | WriteAuthority | None:
     """Publish governed shared text; for any other write, return the ownership decision to report.
 
@@ -524,8 +522,7 @@ def write_text(
             direct_user=direct_user,
             db=db,
             proposed_content=encoded,
-            owner=owner,
-            update_trigger=update_trigger,
+            owner=owner, update_trigger=update_trigger, workflows=workflows,
         )
         if shared is None:
             return write_authority_unless_promoted(

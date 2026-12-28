@@ -162,7 +162,7 @@ async def test_foreground_cleanup_keeps_loop_responsive_during_process_scan(
 
     monkeypatch.setattr(process_owner, "_owned_group_exists", group_scan)
     monkeypatch.setattr(process_owner, "_owned_marker_processes", marker_scan)
-    monkeypatch.setattr(process_owner, "_set_state", lambda *_args: None)
+    monkeypatch.setattr(process_owner, "_set_state", lambda *_args: asyncio.sleep(0))
     started = time.monotonic()
     cleanup = asyncio.create_task(process_owner._finish_normal_foreground(runtime))
     try:
@@ -393,6 +393,8 @@ async def test_background_cleanup_path_is_removed_on_natural_exit(
     await _wait_until(
         lambda: process_owner.record(started.handle).terminal_state == "exited"
     )
+    # The state is visible before the delete, which runs off the event loop, has finished.
+    await process_owner._runtimes[started.handle].watcher_task
 
     assert not cleanup_path.exists()
 
@@ -899,7 +901,7 @@ async def test_background_timeout_cleanup_failure_is_retained_and_spool_joined(
 
     async def fail_cleanup(runtime, *, reason):
         del reason
-        owner._set_state(runtime, "death_unverified")
+        await owner._set_state(runtime, "death_unverified")
         raise processes.ProcessCleanupError("synthetic timeout cleanup failure")
 
     monkeypatch.setattr(owner, "_spool_background_output", held_spool)
@@ -980,6 +982,7 @@ def test_process_discovery_redacts_arguments_and_signal_revalidates_binding() ->
         assert "literal-secret" not in " ".join(metadata.arguments)
         assert "[REDACTED]" in metadata.arguments
         assert not hasattr(metadata, "environment")
+        assert metadata.executable_fingerprint is not None
 
         with pytest.raises(processes.ProcessBindingError, match="creation"):
             processes.signal_bound_process(
@@ -1033,6 +1036,7 @@ def test_identity_bound_backend_descendant_can_be_signaled() -> None:
     child = _spawn_sleeper()
     try:
         metadata = discover_processes(pid=child.pid)[0]
+        assert metadata.executable_fingerprint is not None
         signal_bound_process(
             pid=child.pid,
             create_time=metadata.create_time,
@@ -1804,7 +1808,7 @@ async def test_death_unverified_remains_outstanding_and_shutdown_retries(
 
     async def retry(candidate, *, reason):
         attempts.append(reason)
-        owner._set_state(candidate, "terminated")
+        await owner._set_state(candidate, "terminated")
         return candidate.record
 
     monkeypatch.setattr(owner, "_terminate_runtime", retry)

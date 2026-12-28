@@ -24,10 +24,10 @@ let component: Record<string, unknown> | null = null;
 beforeEach(() => {
 	token.set('test-token');
 	connectionState.set('connected');
-	activeThreadId.set('session-ctx');
+	activeThreadId.set('thread-ctx');
 	threads.set([
-		{ id: 'session-ctx', title: 'CTX Thread' } as never,
-		{ id: 'another-session', title: 'Another Thread' } as never,
+		{ id: 'thread-ctx', title: 'CTX Thread' } as never,
+		{ id: 'another-thread', title: 'Another Thread' } as never,
 	]);
 	activeModelId.set('model-ready');
 	models.set([{
@@ -101,7 +101,7 @@ const measuredNoSnapshot = {
 	history_tokens: 700, user_tokens: 0, total_used: 720,
 	utilization: 0.72, token_source: 'measured', token_usage_available: true,
 	snapshot_id: 'boundary-720', continuity_mode: 'full', was_trimmed: false,
-	history_messages: 4, thread_id: 'session-ctx',
+	history_messages: 4, thread_id: 'thread-ctx',
 };
 
 /** A reading taken for another thread, which this composer may not show. */
@@ -173,9 +173,9 @@ describe('context sheet preview requests during a multi-step turn', () => {
 		mountControls();
 		await loadFirstPreview(fetches);
 
-		handleTurnActivity({ type: 'turn_activity', thread_id: 'session-ctx', turn_id: 'many-steps', turn_order: 1 });
+		handleTurnActivity({ type: 'turn_activity', thread_id: 'thread-ctx', turn_id: 'many-steps', turn_order: 1 });
 		handleContextUsageUpdated({
-			type: 'context_usage_updated', thread_id: 'session-ctx', turn_id: 'many-steps', turn_order: 1,
+			type: 'context_usage_updated', thread_id: 'thread-ctx', turn_id: 'many-steps', turn_order: 1,
 			context_usage: contextFrame('step-1', 741),
 		});
 		flushSync();
@@ -183,13 +183,13 @@ describe('context sheet preview requests during a multi-step turn', () => {
 
 		for (const [snapshotId, totalUsed] of [['step-2', 742], ['step-3', 743]] as const) {
 			handleContextUsageUpdated({
-				type: 'context_usage_updated', thread_id: 'session-ctx', turn_id: 'many-steps', turn_order: 1,
+				type: 'context_usage_updated', thread_id: 'thread-ctx', turn_id: 'many-steps', turn_order: 1,
 				context_usage: contextFrame(snapshotId, totalUsed),
 			});
 			flushSync();
 		}
 		handleTurnComplete({
-			type: 'turn_complete', thread_id: 'session-ctx', turn_id: 'many-steps', turn_order: 1,
+			type: 'turn_complete', thread_id: 'thread-ctx', turn_id: 'many-steps', turn_order: 1,
 			context_usage: contextFrame('complete', 744),
 		});
 		flushSync();
@@ -207,13 +207,13 @@ describe('context sheet preview requests during a multi-step turn', () => {
 	});
 
 	it('refreshes once after an unmeasured frame invalidates an otherwise identical in-flight read', async () => {
-		setContextUsage('session-ctx', measuredNoSnapshot as never);
+		setContextUsage('thread-ctx', measuredNoSnapshot as never);
 		const fetches = deferredFetches();
 		mountControls();
 		await vi.waitFor(() => expect(fetches.calls()).toBe(1));
 
 		// The unmeasured frame invalidates the in-flight read; it must be replaced.
-		recordMeasuredUsage('session-ctx', {
+		recordMeasuredUsage('thread-ctx', {
 			...measuredNoSnapshot,
 			token_usage_available: false,
 		} as never);
@@ -223,7 +223,7 @@ describe('context sheet preview requests during a multi-step turn', () => {
 		fetches.resolve(0, previewResponse('discarded-preview'));
 		await vi.waitFor(() => expect(fetches.calls()).toBe(2));
 		fetches.resolve(1, previewResponse('fresh-preview'));
-		await vi.waitFor(() => expect(get(contextPreviewByThread).get('session-ctx')?.loading).toBe(false));
+		await vi.waitFor(() => expect(get(contextPreviewByThread).get('thread-ctx')?.loading).toBe(false));
 		expect(host.querySelector('.ctx-headline')?.textContent).toContain('60%');
 	});
 
@@ -231,13 +231,13 @@ describe('context sheet preview requests during a multi-step turn', () => {
 		const fetches = deferredFetches();
 		mountControls(null);
 
-		handleTurnActivity({ type: 'turn_activity', thread_id: 'session-ctx', turn_id: 'closed', turn_order: 1 });
+		handleTurnActivity({ type: 'turn_activity', thread_id: 'thread-ctx', turn_id: 'closed', turn_order: 1 });
 		handleContextUsageUpdated({
-			type: 'context_usage_updated', thread_id: 'session-ctx', turn_id: 'closed', turn_order: 1,
+			type: 'context_usage_updated', thread_id: 'thread-ctx', turn_id: 'closed', turn_order: 1,
 			context_usage: contextFrame('closed-step', 741),
 		});
 		handleTurnComplete({
-			type: 'turn_complete', thread_id: 'session-ctx', turn_id: 'closed', turn_order: 1,
+			type: 'turn_complete', thread_id: 'thread-ctx', turn_id: 'closed', turn_order: 1,
 			context_usage: contextFrame('closed-complete', 744),
 		});
 		flushSync();
@@ -254,7 +254,7 @@ describe('context sheet group expansion across a preview refresh', () => {
 		await openGroup('Project');
 
 		// The previous preview stays visible until the next one lands.
-		setContextUsage('session-ctx', measuredNoSnapshot as never);
+		setContextUsage('thread-ctx', measuredNoSnapshot as never);
 		flushSync();
 		await vi.waitFor(() => expect(fetches.calls()).toBe(2));
 		expect(group('Project').open).toBe(true);
@@ -271,7 +271,7 @@ describe('context sheet group expansion across a preview refresh', () => {
 		mountControls();
 		await vi.waitFor(() => expect(fetches.calls()).toBe(1));
 
-		recordMeasuredUsage('session-ctx', {
+		recordMeasuredUsage('thread-ctx', {
 			...measuredNoSnapshot,
 			context_snapshot: {
 				snapshot_id: 'measured-live',
@@ -292,7 +292,7 @@ describe('context sheet group expansion across a preview refresh', () => {
 		const fetches = deferredFetches();
 		mountControls();
 		await loadFirstPreview(fetches);
-		recordMeasuredUsage('session-ctx', {
+		recordMeasuredUsage('thread-ctx', {
 			...measuredNoSnapshot,
 			context_snapshot: {
 				snapshot_id: 'measured-live',
@@ -310,13 +310,13 @@ describe('context sheet group expansion across a preview refresh', () => {
 
 	it('keeps an opened group open when the reading is null and a checkpoint state holds the sheet', async () => {
 		const fetches = deferredFetches();
-		checkpointsByThread.set(new Map([['session-ctx', { checkpoints: [], loading: false, error: null }]]));
+		checkpointsByThread.set(new Map([['thread-ctx', { checkpoints: [], loading: false, error: null }]]));
 		mountControls();
 		await loadFirstPreview(fetches);
 		await openGroup('Project');
 
 		// The previous preview remains visible while the new reading loads.
-		setContextUsage('session-ctx', foreignReading as never);
+		setContextUsage('thread-ctx', foreignReading as never);
 		flushSync();
 		await vi.waitFor(() => expect(fetches.calls()).toBe(2));
 		expect(host.querySelector('.ctx-headline')?.textContent).toContain('60%');
@@ -333,7 +333,7 @@ describe('context sheet group expansion across a preview refresh', () => {
 		await loadFirstPreview(fetches);
 		await openGroup('Project');
 
-		setContextUsage('session-ctx', foreignReading as never);
+		setContextUsage('thread-ctx', foreignReading as never);
 		flushSync();
 		await vi.waitFor(() => expect(fetches.calls()).toBe(2));
 		expect(host.textContent).toContain('Updating');
@@ -352,7 +352,7 @@ describe('context sheet group expansion resets', () => {
 		await loadFirstPreview(fetches);
 		await openGroup('Project');
 
-		activeThreadId.set('another-session');
+		activeThreadId.set('another-thread');
 		flushSync();
 		await vi.waitFor(() => expect(fetches.calls()).toBe(2));
 		fetches.resolve(1, previewResponse('preview-other'));

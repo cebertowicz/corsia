@@ -135,20 +135,22 @@ def test_turning_tonight_off_clears_the_pending_choice(isolated_db):
     assert get_update_schedule()["tonight_at"] is None
 
 
-def test_scheduled_update_migration_preserves_existing_operation_rows():
-    from infra.migration_114_to_115_scheduled_updates import migrate_114_to_115
+def test_an_upgrade_preserves_existing_update_operations():
+    from infra.database_migrations import migrate_to_current
+    from infra.schema import SCHEMA_VERSION
+    from tests.v041_database import v041_database
 
-    db = sqlite3.connect(":memory:")
+    db = v041_database()
     db.execute(
-        "CREATE TABLE self_restart_requests (id TEXT PRIMARY KEY, status TEXT, kind TEXT, requested_at TEXT)"
+        "INSERT INTO self_restart_requests (id,status,kind,requested_at) "
+        "VALUES ('legacy', 'complete', 'update', '2026-10-14T03:00:00+00:00')"
     )
-    db.execute(
-        "INSERT INTO self_restart_requests VALUES ('legacy', 'complete', 'update', '2026-10-14T03:00:00+00:00')"
-    )
+    db.commit()
 
-    migrate_114_to_115(db)
+    migrate_to_current(db, SCHEMA_VERSION)
 
-    assert db.execute("SELECT status FROM self_restart_requests WHERE id='legacy'").fetchone()[0] == "complete"
+    row = db.execute("SELECT status,kind,requested_at FROM self_restart_requests WHERE id='legacy'").fetchone()
+    assert tuple(row) == ("complete", "update", "2026-10-14T03:00:00+00:00")
     indexes = {row[1] for row in db.execute("PRAGMA index_list(self_restart_requests)")}
     assert "idx_self_restart_requests_update_attempts" in indexes
 
@@ -312,13 +314,14 @@ def test_drain_cap_and_service_token_cover_the_full_authenticated_shell_span(mon
     shell_cap = int(re.search(r'\[ "\$max_wait" -gt (\d+) \]', shell_source).group(1))
     service_ttl = int(re.search(r"SERVICE_TTL = timedelta\(hours=(\d+)\)", accounts_source).group(1)) * 3600
     last_poll_timeout = int(re.search(
-        r'status=\$\(curl -sf --max-time (\d+) "\$drain_url"', shell_source
+        r'status=\$\(loopback_curl -sf --max-time (\d+) "\$drain_url"', shell_source
     ).group(1))
     hard_cap_timeout = int(re.search(
-        r'hard_cap_response=\$\(curl -sf --max-time (\d+)', shell_source
+        r'hard_cap_response=\$\(loopback_curl -sf --max-time (\d+)', shell_source
     ).group(1))
+    # The options may run onto continued lines, but not past the end of the command.
     terminal_cancel_timeout = int(re.search(
-        r'if curl -sf --max-time (\d+) -X DELETE', shell_source
+        r'loopback_curl -sf --max-time (\d+)(?:[^\\\n]|\\\n)*? -X DELETE ', shell_source
     ).group(1))
 
     monkeypatch.setenv("CORSIA_DRAIN_MAX_WAIT", str(backend_cap + 1))
@@ -677,7 +680,7 @@ def test_due_tonight_launches_when_the_packaged_manifest_is_newer(isolated_db, m
     monkeypatch.setattr(update_status.platform_paths, "app_bundle_root", lambda: bundle)
     monkeypatch.setattr(update_status, "_bundle_current_version", lambda: "1.0.0")
     monkeypatch.setattr(update_status, "_tauri_platform_key", lambda: "darwin-aarch64")
-    monkeypatch.setattr(update_status, "urlopen", lambda _endpoint, timeout: Response())
+    monkeypatch.setattr(update_status, "urlopen", lambda _endpoint, **_kwargs: Response())
     launches = []
 
     async def launch(_user, _token, trigger, *, port, claim):

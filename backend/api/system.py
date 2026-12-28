@@ -17,7 +17,7 @@ from api.system_reviewer import (
     reviewer_save_error,
 )
 from infra import bulletins, config
-from infra.auth import authenticate, require_human_user, require_user
+from infra.auth import require_human_user, require_user
 from infra.cpu_sampler import apply_cpu_profiler, cpu_sampler_running
 from infra.db_async import run_in_db
 from infra.host_cpu import usage_pct as host_cpu_usage_pct
@@ -110,11 +110,8 @@ async def security_alert(user: dict = Depends(require_user)):
 
 
 @router.delete("/security/alert")
-async def dismiss_security_alert(token: str):
-    """Dismiss the security alert banner."""
-    user = authenticate(token)
-    if not user:
-        raise HTTPException(401)
+async def dismiss_security_alert(_user: dict = Depends(require_human_user)):
+    """Dismiss the security alert banner; only the signed-in person may hide it."""
     alert_path = _security_alert_path()
     if alert_path.exists():
         alert_path.unlink()
@@ -348,9 +345,6 @@ async def system_status(user: dict = Depends(require_user)):
                 "total_gb": round(total / GIB, 1),
                 "free_mb": round(free / (1024**2)),
                 "free_gb": round(free / GIB, 2),
-                "active_gb": 0.0,
-                "wired_gb": 0.0,
-                "compressed_gb": 0.0,
                 "pressure": "critical"
                 if free < 512 * 1024 * 1024
                 else "warning"

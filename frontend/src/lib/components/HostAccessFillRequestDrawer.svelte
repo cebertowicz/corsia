@@ -2,8 +2,9 @@
 	import { Button, Field } from '$lib/components/ui';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
+	import HostAccessOwnerLine from './HostAccessOwnerLine.svelte';
 	import {
-		approvalReady, casReady, duration, fillDurations, fillStartingChoice, owner, titleBreaks, UNTIL_TURNED_OFF_LABEL,
+		approvalReady, casReady, duration, fillDurations, fillKindLabel, fillStartingChoice, owner, titleBreaks, UNTIL_TURNED_OFF_LABEL,
 	} from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessFill } from '$lib/api/hostAccess';
 
@@ -26,7 +27,7 @@
 		notice = null,
 		onApprove,
 		onReject,
-		onClose,
+		inPane = false,
 	}: {
 		request: HostAccessFill;
 		deciding: boolean;
@@ -35,7 +36,12 @@
 		notice?: string | null;
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		onClose?: () => void;
+		/**
+		 * Whether this sheet opens as the body of Activity's pane instead of in a drawer. In a drawer,
+		 * AdaptiveDrawer's own head carries the kind and Done, so the sheet draws no head and opens on
+		 * the agent's name. In the pane it closes by its own list, so the sheet draws its own head.
+		 */
+		inPane?: boolean;
 	} = $props();
 
 	const ready = $derived(approvalReady(request));
@@ -64,9 +70,17 @@
 	<p class="value">{#each titleBreaks(shown ?? '') as part, at (at)}{#if at}<wbr />{/if}{part}{/each}</p>
 {/snippet}
 
-<div class="pending-drawer">
-	<HostAccessDrawerHead label={request.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login'} title={owner(request)} status="Needs approval" {onClose} />
+<div class="pending-drawer" class:in-drawer={!inPane}>
+	<!-- In a drawer, AdaptiveDrawer's own head carries the kind and Done, and the sheet opens on the agent's
+	     name, as the host-access sheet's body does; in the Activity pane the sheet's own head carries the
+	     kind, the name and the status. -->
+	{#if inPane}
+		<HostAccessDrawerHead label={fillKindLabel(request)} title={owner(request)} status="Needs approval" />
+	{/if}
 	<div class="decision-body fill-body">
+		{#if !inPane}
+			<HostAccessOwnerLine name={owner(request)} />
+		{/if}
 		<p class="explainer">{request.fill_kind === 'item' ? 'CORSIA fills it in on this site for the agent. The agent never sees it.' : 'CORSIA fills in the password on this site for the agent. The agent never sees it.'}</p>
 		<section><span class="section-label">Site</span>{@render value(request.site)}</section>
 		{#if request.fill_kind === 'item'}
@@ -108,8 +122,12 @@
 		font-size: var(--text-footnote);
 		font-weight: var(--fw-semibold);
 	}
-	/* The last control clears the sticky footer by the same step at every width. */
+	/* The last control clears the footer by the same step at every width. */
 	.fill-body { padding-bottom: var(--space-4); }
+	/* In a drawer the decision follows the fields instead of pinning over them: on a screen too short for the
+	   whole sheet, Approve comes after the username and the duration it grants. Where everything fits, nothing
+	   moves. Activity's pane keeps its pinned footer. */
+	.in-drawer .decision-actions { position: static; }
 	.explainer { margin: 0; }
 	/* A long site, username or item breaks only before a dot or after the at-sign (titleBreaks); the sheet's anywhere
 	   stays on its other text, and break-word here is only the fallback for a run with no such place. */

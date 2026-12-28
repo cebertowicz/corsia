@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
-import { agentComment, reviewerSession } from '../support/liveConcurrency';
+import { agentComment, reviewerThread } from '../support/liveConcurrency';
 import { openLiveDocument, seedLiveDocument, serverText } from '../support/liveDocument';
 import { beginComment, insertPrefix } from '../support/liveCommentProof';
 
@@ -38,7 +38,7 @@ for (const kind of ['draft', 'reply'] as const) {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const doc = await seedLiveDocument(request, `steady-${kind}`, text);
 		if (kind === 'reply') {
-			const agent = await reviewerSession(request, `steady-${Date.now()}`);
+			const agent = await reviewerThread(request, `steady-${Date.now()}`);
 			await agentComment(request, doc, agent.id, quote, 'Existing thread');
 		}
 		const writerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });

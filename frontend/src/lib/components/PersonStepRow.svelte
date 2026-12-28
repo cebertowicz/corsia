@@ -167,7 +167,7 @@
 	.more { flex: 0 0 auto; }
 	.sep { flex: 0 0 auto; color: var(--text-tertiary); }
 	/* Where the tile has a chevron: the step's action, in its own word. */
-	.act { flex: 0 0 auto; padding-right: var(--space-2); color: var(--accent); font-size: var(--text-footnote); font-weight: var(--fw-medium); }
+	.act { flex: 0 0 auto; padding-right: var(--space-2); color: var(--accent-text); font-size: var(--text-footnote); font-weight: var(--fw-medium); }
 	@media (prefers-reduced-motion: reduce) {
 		.slot.ready, .slot.ready .slot-layer { transition: none; }
 	}

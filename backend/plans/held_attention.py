@@ -14,9 +14,46 @@ from core.media_fit import IMAGE_LIMIT_PROVIDER_BY_HARNESS
 from core.thread_identity import root_visible_thread_ids
 import infra.held_replies as held_replies
 from infra.held_reply_messages import UNTITLED_CHAT
+from infra.model_switch_inputs import next_input_model
 from plans.attention_detail import HELD_REPLY_PRIORITY
 
 HELD_REPLY_RENDERER = "held-reply"
+
+
+def _models_by_name(db: sqlite3.Connection, names: set[str | None]) -> dict[str, sqlite3.Row]:
+    """The model row each name stands for, by its id or its LiteLLM name; the lowest id wins."""
+    wanted = sorted(name for name in names if name)
+    marks = ",".join("?" for _ in wanted)
+    found: dict[str, sqlite3.Row] = {}
+    for row in db.execute(
+        f"SELECT id, litellm_model, provider, harness FROM models WHERE id IN ({marks}) "
+        f"OR litellm_model IN ({marks}) ORDER BY id",
+        (*wanted, *wanted),
+    ):
+        for name in (row["id"], row["litellm_model"]):
+            if name in wanted:
+                found.setdefault(name, row)
+    return found
+
+
+def _recipients(db: sqlite3.Connection, thread_ids: set[str]) -> dict[str, dict[str, Any]]:
+    """Each recipient's title, with the provider and harness its next message runs on."""
+    ids = sorted(thread_ids)
+    threads = [dict(row) for row in db.execute(
+        "SELECT id, title, model, pending_model, switch_status FROM threads "
+        f"WHERE id IN ({','.join('?' for _ in ids)})",
+        ids,
+    )]
+    models = _models_by_name(db, {next_input_model(thread) for thread in threads})
+    out = {}
+    for thread in threads:
+        model = models.get(next_input_model(thread) or "")
+        out[str(thread["id"])] = {
+            "title": thread["title"],
+            "provider": str(model["provider"] or "") if model else "",
+            "harness": str(model["harness"] or "") if model else "",
+        }
+    return out
 
 
 def pending(db: sqlite3.Connection, user_id: str, *, with_text: bool = True) -> list[dict[str, Any]]:
@@ -48,17 +85,7 @@ def pending(db: sqlite3.Connection, user_id: str, *, with_text: bool = True) -> 
             (*visible_ids, user_id),
         )
     }
-    recipient_ids = sorted({str(row["recipient_thread_id"]) for row in rows})
-    recipients = {
-        str(row["id"]): row for row in db.execute(
-            "SELECT t.id, t.title, m.provider, m.harness FROM threads t "
-            "LEFT JOIN models m ON m.id=(SELECT m2.id FROM models m2 "
-            "WHERE m2.id=COALESCE(t.pending_model,t.model) OR m2.litellm_model=COALESCE(t.pending_model,t.model) "
-            "ORDER BY m2.id LIMIT 1) "
-            f"WHERE t.id IN ({','.join('?' for _ in recipient_ids)})",
-            recipient_ids,
-        )
-    }
+    recipients = _recipients(db, {str(row["recipient_thread_id"]) for row in rows})
     out = []
     for row in rows:
         sender = str(row["sender_thread_id"])
@@ -66,8 +93,8 @@ def pending(db: sqlite3.Connection, user_id: str, *, with_text: bool = True) -> 
         if shown is None:
             continue
         recipient = recipients.get(str(row["recipient_thread_id"]))
-        provider = str(recipient["provider"] or "") if recipient else ""
-        harness = str(recipient["harness"] or "") if recipient else ""
+        provider = recipient["provider"] if recipient else ""
+        harness = recipient["harness"] if recipient else ""
         vendor = IMAGE_LIMIT_PROVIDER_BY_HARNESS.get(harness, provider)
         out.append({
             "id": str(row["id"]),

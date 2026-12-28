@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 import { isolatedDb } from '../support/imageRegionComments';
 
@@ -10,8 +10,8 @@ for (const width of [1440, 393]) {
   test(`Activity keeps document replies and excludes chat replies at ${width}`, async ({ page, request }, info) => {
     test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
     test.setTimeout(120_000);
-    const thread = await createSession(request, `Reply agent ${width}`);
-    const owner = await createSession(request, `Document owner ${width}`);
+    const thread = await createThread(request, `Reply agent ${width}`);
+    const owner = await createThread(request, `Document owner ${width}`);
     const target = await injectMessage(request, thread, { role: 'assistant', content: 'Message being commented on.', metadata: { for_user: true } }, TEST_TOKEN);
     const answer = await injectMessage(request, thread, { role: 'assistant', content: '[c1.1] Chat answer.', metadata: { for_user: true } }, TEST_TOKEN);
     isolatedDb([
@@ -43,9 +43,14 @@ for (const width of [1440, 393]) {
     if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
     await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
     await page.getByRole('tab', { name: /Notifications/ }).click();
-    await expect(page.locator('[data-activity-row]').filter({ hasText: 'activity-reply.md' })).toBeVisible();
+    // The notification row reads the document's context heading ('Document context'), not the file name.
+    await expect(page.locator('[data-activity-row]').filter({ hasText: 'Document context' })).toBeVisible();
     await expect(page.getByText('Chat question', { exact: false })).toHaveCount(0);
-    await page.locator('[data-activity-row]').filter({ hasText: 'activity-reply.md' }).click();
-    await expect(page.getByText('Document context', { exact: false }).first()).toBeVisible();
+    await page.locator('[data-activity-row]').filter({ hasText: 'Document context' }).click();
+    // The region proves the pane opened (its name is the row's title as soon as a row is picked); the document's
+    // own first heading inside the rendered body proves the document did. The body draws the heading as text in
+    // its 'Document text' region (no heading role in the a11y tree), so the text is read from that region.
+    await expect(page.getByRole('region', { name: 'Document context', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document text' })).toContainText('Document context');
   });
 }

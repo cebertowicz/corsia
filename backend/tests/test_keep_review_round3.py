@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 from registry import models
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from infra.database import get_db
 
 
@@ -16,7 +16,7 @@ def db(isolated_db):
 def test_deleting_facts_removes_mappings(db, tmp_path, operation):
     from registry.keep_facts import invalidate
     now = datetime.now(timezone.utc).isoformat()
-    owner = make_session(db, prefix='mapping')
+    owner = make_thread(db, prefix='mapping')
     entry = tmp_path / 'entry'
     child = entry / 'child'
     artifact = models.register_artifact(integration='local', type='document', external_id=str(child),
@@ -26,7 +26,7 @@ def test_deleting_facts_removes_mappings(db, tmp_path, operation):
                (str(entry), str(tmp_path), 1, 0, None, None, 0, now))
     db.execute('INSERT INTO file_keep_paths VALUES (?,?)', (str(child), str(entry)))
     if operation == 'insert':
-        subscriber = make_session(db, prefix='mapping-subscriber')
+        subscriber = make_thread(db, prefix='mapping-subscriber')
         db.execute("INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)", ('extra', artifact['id'], subscriber, now, now))
     elif operation == 'retire':
         db.execute('UPDATE artifact_registrations SET retired_at=? WHERE artifact_id=?', (now, artifact['id']))

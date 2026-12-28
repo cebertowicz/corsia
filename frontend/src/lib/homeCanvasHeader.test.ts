@@ -101,7 +101,7 @@ describe('syncCanvasHeader — no doc', () => {
 		expect(get(canvasHeader)).toBeNull();
 	});
 
-	it('returns null header even when a regular session is active', () => {
+	it('returns null header even when a regular thread is active', () => {
 		const threads = [
 			{ id: 'chat-1', title: 'My Thread', user_id: 'u', profile: 'personal',
 			  model: null, created_at: '2026-01-01', updated_at: '2026-01-01' },
@@ -243,12 +243,12 @@ describe('syncCanvasHeader — long titles (mobile truncation contract)', () => 
 		expect(get(canvasHeader)?.title).toBe(longName);
 	});
 
-	it('passes long session titles through unmodified — Header.svelte truncates via .h-scope', () => {
+	it('passes long thread titles through unmodified — Header.svelte truncates via .h-scope', () => {
 		const threads = [
 			{ id: 's1', title: 'B'.repeat(200), user_id: 'u', profile: 'personal',
 			  model: null, created_at: '2026-01-01', updated_at: '2026-01-01' },
 		];
-		// A regular chat session does NOT set canvasHeader (Header shows activeThread.title directly).
+		// A regular chat thread does NOT set canvasHeader (Header shows activeThread.title directly).
 		syncCanvasHeader(makeInput({ activeView: 'chat', activeThreadId: 's1', threads }));
 		// canvasHeader must be null — title rendering stays with Header's activeThread binding.
 		expect(get(canvasHeader)).toBeNull();

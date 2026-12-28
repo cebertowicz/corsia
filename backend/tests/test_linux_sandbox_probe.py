@@ -184,6 +184,6 @@ async def test_background_failure_reprobes_only_on_bwrap_error(executable, monke
     record = SimpleNamespace(lease_id=lease_id, exit_code=1, log_path=log_path)
     assert probe.sandbox_error() is None
     assert len(calls) == 2
-    await managed_process_events.on_background_transition(record, 'failed')
+    await managed_process_events.on_background_transition(record, 'terminal')
     assert probe.sandbox_error() is None
     assert len(calls) == probes

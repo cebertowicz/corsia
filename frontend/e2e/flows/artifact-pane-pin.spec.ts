@@ -3,7 +3,7 @@ import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { LONG_PRESS_MS } from '../../src/lib/components/ui/rowMenu.svelte';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -18,8 +18,8 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 	test('pins a row to the top, shows it as pinned, and survives reload', async ({ page, request }, testInfo) => {
 		test.slow();
 		const stamp = Date.now();
-		const sessionTitle = `artifact-pin-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-pin-${stamp}`;
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -36,7 +36,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 					path: path.join(workspaceRoot, name),
 					text: `# ${name}\n\nBody.`,
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});
@@ -47,7 +47,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 
 		const names = page.locator('.row-outer .name');
 		await ensurePaneOpen(page);
@@ -75,7 +75,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 		await ensurePaneOpen(page);
 		await expect(names).toHaveText([keeper, churn]);
 

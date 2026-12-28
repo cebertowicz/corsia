@@ -109,7 +109,8 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
 
         async def deliver() -> None:
             if previous is not None:
-                await previous
+                # In order, but whatever became of it: every save writes the whole row.
+                await asyncio.wait({previous})
             for delay in TRANSITION_RETRY_DELAYS:
                 try:
                     await callback(record, kind)
@@ -128,6 +129,9 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
         def transition_done(done: asyncio.Task[None]) -> None:
             if done.cancelled():
                 return
+            if previous is not None:
+                # This result stands for both: a success made an earlier failure good.
+                self._transition_tasks.discard(previous)
             exception = done.exception()
             if exception is not None:
                 log.error(
@@ -173,13 +177,10 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
         while self._transition_tasks:
             batch = tuple(self._transition_tasks)
             results = await asyncio.gather(*batch, return_exceptions=True)
-            failure = next(
-                (result for result in results if isinstance(result, BaseException)),
-                None,
-            )
-            if failure is not None:
-                raise failure
-            self._transition_tasks.difference_update(batch)
+            for task, result in zip(batch, results, strict=True):
+                # A failure that a later save made good meanwhile has left the set.
+                if task in self._transition_tasks and isinstance(result, BaseException):
+                    raise result
 
     def _close_record(self, runtime: _RuntimeProcess) -> None:
         record = runtime.record

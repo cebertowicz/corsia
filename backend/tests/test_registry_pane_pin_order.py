@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from infra.database import get_db  # noqa: E402
 from registry import models, pane_layout, pinning, view  # noqa: E402
 from registry.keep_removals import record_removal  # noqa: E402
-from tests.registry_helpers import make_session  # noqa: E402
+from tests.registry_helpers import make_thread  # noqa: E402
 
 
 def _leave_dates(monkeypatch, values: dict[str, tuple[bool, str | None]]) -> None:
@@ -73,7 +73,7 @@ def _artifact_ids(pane: dict) -> list[str]:
 class TestTopLevelPinnedFirst:
     def test_pinned_row_leads_a_more_recent_unpinned_row(self):
         db = get_db()
-        parent = make_session(db, prefix="pin-order")
+        parent = make_thread(db, prefix="pin-order")
         pinned = _register(db, parent, "prd.md")
         pinning.update_pinned(pinned["id"], pinned=True, parent_thread_id=parent, db=db)
         _age(db, pinned["id"], "2020-01-01T00:00:00+00:00")
@@ -85,7 +85,7 @@ class TestTopLevelPinnedFirst:
 
     def test_recency_still_orders_within_the_pinned_tier(self):
         db = get_db()
-        parent = make_session(db, prefix="pin-tier")
+        parent = make_thread(db, prefix="pin-tier")
         older = _register(db, parent, "older-prd.md")
         newer = _register(db, parent, "newer-prd.md")
         for art in (older, newer):
@@ -99,7 +99,7 @@ class TestTopLevelPinnedFirst:
 
     def test_unpinning_returns_the_row_to_recency_order(self):
         db = get_db()
-        parent = make_session(db, prefix="pin-release")
+        parent = make_thread(db, prefix="pin-release")
         art = _register(db, parent, "was-pinned.md")
         pinning.update_pinned(art["id"], pinned=True, parent_thread_id=parent, db=db)
         _age(db, art["id"], "2020-01-01T00:00:00+00:00")
@@ -117,7 +117,7 @@ class TestPinnedInsideWorktreeGroup:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="pin-group")
+        parent = make_thread(db, prefix="pin-group")
         _register_provider(monkeypatch, tmp_path)
         pinned = _register(db, parent, "notes.md", path=str(tmp_path / "notes.md"))
         pinning.update_pinned(pinned["id"], pinned=True, parent_thread_id=parent, db=db)
@@ -167,7 +167,7 @@ class TestLeavingRowsLast:
         self, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="leave-tier")
+        parent = make_thread(db, prefix="leave-tier")
         stays = _register(db, parent, "kept-report.md")
         _age(db, stays["id"], "2020-01-01T00:00:00+00:00")
         leaves = _register(db, parent, "scratch.md", path="/pane-order/scratch.md")
@@ -181,7 +181,7 @@ class TestLeavingRowsLast:
         self, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="leave-order")
+        parent = make_thread(db, prefix="leave-order")
         soon = _register(db, parent, "soon.md", path="/pane-order/soon.md")
         later = _register(db, parent, "later.md", path="/pane-order/later.md")
         _age(db, soon["id"], "2026-01-01T00:00:00+00:00")
@@ -197,7 +197,7 @@ class TestLeavingRowsLast:
         self, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="pinned-leaving")
+        parent = make_thread(db, prefix="pinned-leaving")
         old = _register(db, parent, "pinned-old.md", path="/pane-order/pinned-old.md")
         recent = _register(db, parent, "pinned-new.md", path="/pane-order/pinned-new.md")
         for art in (old, recent):
@@ -215,7 +215,7 @@ class TestLeavingRowsLast:
 
     def test_rows_with_unknown_keep_answer_stay_in_the_middle_tier(self, monkeypatch):
         db = get_db()
-        parent = make_session(db, prefix="unknown-keep")
+        parent = make_thread(db, prefix="unknown-keep")
         unknown = _register(db, parent, "unreadable.md", path="/pane-order/unreadable.md")
         _age(db, unknown["id"], "2020-01-01T00:00:00+00:00")
         leaving = _register(db, parent, "leaving.md", path="/pane-order/leaving.md")
@@ -234,7 +234,7 @@ class TestGroupPlacement:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="group-leaving")
+        parent = make_thread(db, prefix="group-leaving")
         _register_provider(monkeypatch, tmp_path)
         late = _register(db, parent, "late.md", path=str(tmp_path / "late.md"))
         early = _register(db, parent, "early.md", path=str(tmp_path / "early.md"))
@@ -261,7 +261,7 @@ class TestGroupPlacement:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="group-pinned")
+        parent = make_thread(db, prefix="group-pinned")
         _register_provider(monkeypatch, tmp_path)
         pinned = _register(db, parent, "notes.md", path=str(tmp_path / "notes.md"))
         pinning.update_pinned(pinned["id"], pinned=True, parent_thread_id=parent, db=db)
@@ -278,7 +278,7 @@ class TestGroupPlacement:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        parent = make_session(db, prefix="group-mixed")
+        parent = make_thread(db, prefix="group-mixed")
         _register_provider(monkeypatch, tmp_path)
         stays = _register(db, parent, "faq.md", path=str(tmp_path / "faq.md"))
         leaving = _register(db, parent, "draft.md", path=str(tmp_path / "draft.md"))
@@ -311,7 +311,7 @@ class TestDeletedGroupLast:
 
     def test_nothing_left_means_no_group_at_all(self):
         db = get_db()
-        parent = make_session(db, prefix="deleted-none")
+        parent = make_thread(db, prefix="deleted-none")
         _register(db, parent, "notes.md")
 
         pane = view.pane_for_thread(parent)
@@ -322,7 +322,7 @@ class TestDeletedGroupLast:
         self, tmp_path,
     ):
         db = get_db()
-        parent = make_session(db, prefix="deleted-group")
+        parent = make_thread(db, prefix="deleted-group")
         fresh = _register(db, parent, "current.md")
         older_day, newest_day = _day(-9), _day(-2)
         first = _removed_artifact(db, parent, "scratch-numbers.csv", tmp_path)
@@ -349,7 +349,7 @@ class TestDeletedGroupLast:
 
     def test_a_removal_older_than_thirty_days_is_not_shown(self, tmp_path):
         db = get_db()
-        parent = make_session(db, prefix="deleted-stale")
+        parent = make_thread(db, prefix="deleted-stale")
         path = str(tmp_path / "gone.md")
         stale = _day(-31)
         row = db.execute(
@@ -367,7 +367,7 @@ class TestDeletedGroupLast:
 
     def test_a_folder_that_left_is_a_row_like_a_file(self, tmp_path):
         db = get_db()
-        parent = make_session(db, prefix="deleted-folder")
+        parent = make_thread(db, prefix="deleted-folder")
         folder = tmp_path / "session-work"
         folder.mkdir()
         models.register_artifact(integration="local", type="document", external_id=str(folder),

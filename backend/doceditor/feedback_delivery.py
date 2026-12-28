@@ -5,14 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from doceditor import comment_recipients, image_regions, page_claims
+from doceditor import comment_recipients, image_regions, note_names, page_claims
+from doceditor.feedback_state import USER_AUTHOR_ID
+from doceditor.feedback_withheld import LeftOut
 from infra.passive_changes import append_thread_context_note
 from infra.send_types import SendRejected
 from infra.thread_inputs import thread_admission_state
 from llm.resolution import ModelUnavailableError, resolve_execution_target
 from plans.public import (
+    collect_wake_recipients,
     create_feedback_node,
-    feedback_display,
     feedback_item_counts,
     load_feedback_items,
 )
@@ -29,6 +31,7 @@ class DeliveryResult:
     node_id: str | None = None
     reason: str | None = None
     woken_threads: tuple[str, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
 
 def _value(batch: Any, key: str) -> Any:
@@ -88,7 +91,7 @@ def undelivered_note(
     readable = reason.replace("_", " ")
     artifact_id = str(_value(batch, "artifact_id"))
     artifact = registry_models.get_artifact(artifact_id, db=db)
-    document = (artifact.get("path") or artifact.get("title") or artifact_id) if artifact else artifact_id
+    document = note_names.note_document_name(artifact, artifact_id)
     append_thread_context_note(
         db,
         thread_id=str(_value(batch, "author_id")),
@@ -117,9 +120,9 @@ def _live_document(db, batch: Any, artifact: dict | None, items: list[dict[str, 
     if live_artifact is not None and live_artifact.get("state") == "active":
         db.execute("UPDATE doc_feedback_batches SET artifact_id=? WHERE id=?", (live, _value(batch, "id")))
         return db.execute("SELECT * FROM doc_feedback_batches WHERE id=?", (_value(batch, "id"),)).fetchone(), live_artifact, None
-    if _value(batch, "recipient_id") == "ui":
+    if _value(batch, "recipient_id") == USER_AUTHOR_ID:
         return batch, artifact, None
-    document = (artifact.get("path") or artifact.get("title") or artifact_id) if artifact else artifact_id
+    document = note_names.note_document_name(artifact, artifact_id)
     comment_ids = ", ".join(str(item["id"]) for item in items if item.get("kind") == "comment")
     undelivered_note(
         db, batch,
@@ -127,6 +130,16 @@ def _live_document(db, batch: Any, artifact: dict | None, items: list[dict[str, 
         items=items, final=True,
     )
     return batch, artifact, DeliveryResult(reason=UNREACHABLE)
+
+
+def _drop_comments(db, batch: Any, items: list[dict[str, Any]], comment_ids: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Take these comments out of the batch for good; returns the items left in it."""
+    for comment_id in comment_ids:
+        db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
+                   (_value(batch, "id"), comment_id))
+    db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
+               (len(comment_ids), _value(batch, "id")))
+    return [item for item in items if item.get("kind") != "comment" or str(item["id"]) not in comment_ids]
 
 
 def deliver_claimed(db, batch: Any) -> DeliveryResult:
@@ -139,25 +152,20 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
     batch, artifact, unreachable = _live_document(db, batch, artifact, items)
     if unreachable is not None:
         return unreachable
-    if recipient == "ui":
+    if recipient == USER_AUTHOR_ID:
         return DeliveryResult(outcome="ui")
-    before_filter = items
-    items = comment_recipients.filter_stopped_replies(
+    stopped = comment_recipients.stopped_replies(
         db, items, recipient,
         person_owner=_value(batch, "author_kind") == "user" and bool(artifact)
         and artifact.get("parent_thread_id") == recipient,
     )
-    removed = [item for item in before_filter if item not in items]
-    for item in removed:
-        db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
-                   (_value(batch, "id"), item["id"]))
-    if removed:
-        db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
-                   (len(removed), _value(batch, "id")))
+    left_out = tuple(LeftOut(recipient, (comment_id,), reason) for comment_id, reason in stopped.items())
+    if stopped:
+        items = _drop_comments(db, batch, items, tuple(stopped))
     if not items:
         # Every item was a reply to a thread the recipient left; their item rows are deleted above,
         # so the batch settles as empty, the same as a batch that never had items.
-        return DeliveryResult(outcome="empty")
+        return DeliveryResult(outcome="empty", left_out=left_out)
     problem = recipient_problem(db, recipient)
     refused: list[dict[str, Any]] = []
     if problem is None and _value(batch, "author_kind") == "agent":
@@ -172,24 +180,19 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
                 refusal = item_refusal
                 refused.append(item)
         if refused:
-            remaining = [item for item in items if item not in refused]
-            document = (artifact.get("path") or artifact.get("title") or str(_value(batch, "artifact_id"))) if artifact else str(_value(batch, "artifact_id"))
-            comment_ids = ", ".join(str(item["id"]) for item in refused)
+            refused_ids = tuple(str(item["id"]) for item in refused)
+            document = note_names.note_document_name(artifact, str(_value(batch, "artifact_id")))
             # A Local only refusal can't clear on retry, so the author hears it once and the refused rows
             # leave the batch; a batch left with nothing settles as empty instead of waiting for a retry.
-            undelivered_note(db, batch, f"Comment not delivered: {document}, comment {comment_ids}. {refusal}",
+            undelivered_note(db, batch, f"Comment not delivered: {document}, comment {', '.join(refused_ids)}. {refusal}",
                              items=refused, final=True)
-            for item in refused:
-                db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
-                           (_value(batch, "id"), item["id"]))
-            db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
-                       (len(refused), _value(batch, "id")))
-            if not remaining:
-                return DeliveryResult(outcome="empty")
-            items = remaining
+            items = _drop_comments(db, batch, items, refused_ids)
+            left_out += (LeftOut(recipient, refused_ids, "local_only"),)
+            if not items:
+                return DeliveryResult(outcome="empty", left_out=left_out)
     if problem is not None:
         undelivered_note(db, batch, problem, items=items)
-        return DeliveryResult(reason=problem)
+        return DeliveryResult(reason=problem, left_out=left_out)
     image_regions.annotate_delivery(
         db, items, path=artifact["path"] if artifact else None, reader_thread_id=recipient,
         batch_id=str(_value(batch, "id")),
@@ -200,10 +203,13 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
 
     health_records.received(db, created.node_id, recipient, items)
     # The page's one claim decides which run hears it now; nothing else notes the delivery.
-    page_claims.route(db, recipient, created.node_id, batch, items,
-                      selected=created.created and recipient in created.selected_threads)
+    woken = list(created.selected_threads)
+    with collect_wake_recipients(db, woken):
+        page_claims.route(db, recipient, created.node_id, batch, items,
+                          selected=created.created and recipient in created.selected_threads)
     return DeliveryResult(
         outcome="node",
         node_id=created.node_id,
-        woken_threads=created.selected_threads,
+        woken_threads=tuple(woken),
+        left_out=left_out,
     )

@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+# Imported before any patch lands: a module first imported under one keeps it.
+from core import checkpoint_cold_admission
 from core.fork_native import _window_output
 from history.types import HistoryBoundary
 from llm.resolution import ExecutionTarget

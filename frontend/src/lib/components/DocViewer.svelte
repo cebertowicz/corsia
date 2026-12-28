@@ -42,7 +42,7 @@
 	import type { DocViewerTarget } from '$lib/docViewerTarget';
 	import type { DocState, DocViewerProps } from '$lib/docViewerProps';
 	import { createViewerHeader } from '$lib/docViewerHeader.svelte';
-	import { createViewerSuggestionHistory } from '$lib/docViewerSuggestionHistory.svelte';
+	import { createSuggestionBusy, createViewerSuggestionHistory } from '$lib/docViewerSuggestionHistory.svelte';
 	import { createDocSaveState } from '$lib/docViewerSaveState.svelte';
 	import DocCommentSurface from './DocCommentSurface.svelte';
 	import DocViewerEditorSurface from './DocViewerEditorSurface.svelte';
@@ -86,7 +86,7 @@
 	const focusedComment = $derived($focusedDocComment);
 
 	let editText = $state('');
-	let suggestionBusyId = $state<string | null>(null);
+	const busy = createSuggestionBusy(); const suggestionBusyId = $derived(busy.id); // held until every overlapping decision ends
 	let feedbackStatus = $state<DocViewerStatus>();
 
 	const save = createDocSaveState(() => target);
@@ -123,7 +123,7 @@
 	let docRoot = $state<HTMLElement>(), editorSurface = $state<ReturnType<typeof DocViewerEditorSurface>>();
 	const suggestionHistory = createViewerSuggestionHistory({ target: () => target, artifact: () => loadedArtifactId, unavailable: () => !!liveSession || suggestionBusyId !== null, isLive: () => !!liveSession,
 		accept: (text, eventId, ids) => editorSurface?.acceptSuggestion(text, eventId, ids) ?? false,
-		setText: (text) => editText = text, setBusy: (busy) => suggestionBusyId = busy ? '' : null, reload: () => reload() });
+		setText: (text) => editText = text, setBusy: (held) => busy.hold(held), reload: () => reload() });
 	/** The comments drawer's selected view: resolved threads shown or hidden. The count is the surface's own. */
 	let resolvedOpen = $state(false);
 	let commentSurface = $state<ReturnType<typeof DocCommentSurface>>();
@@ -213,7 +213,7 @@
 	function applyViewerContent(d: DocViewerTarget, content: ViewerContent, seq: number): void {
 		applyDocumentContent(d, content, seq, { loadSeq: () => loadSeq, shown: () => docState === 'ready', signal: onSignal,
 			feedback: () => feedbackStatus, apply: (value, awaiting) => {
-				editText = value.text; loadedArtifactId = value.artifactId; readonly = !value.writable; serverReadOnly = !value.writable; confirming = false; history.setAvailable(value.history === true);
+				editText = value.text; loadedArtifactId = value.artifactId; readonly = !value.writable; serverReadOnly = !value.writable; confirming = false; history.setAvailable(value.history === true, value.historyPath ?? null);
 				header.loaded(d, value); docState = 'ready'; legacyAwaitingSave = awaiting;
 			},
 		});
@@ -229,7 +229,7 @@
 		const key = targetKey;
 		reloadNonce;
 		if (!key) return;
-		untrack(() => {
+		return untrack(() => {
 			const d = target;
 			if (!d) return;
 			const seq = ++loadSeq;
@@ -237,7 +237,7 @@
 			draftController.leave(prevTarget, key);
 			prevTarget = leavePreviousTarget(prevTarget, d);
 			commentUI.closeAll();
-			loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
+			return loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
 				begin: (nextId, opened) => {
 					// These fields describe the mounted target, not its predecessor; a reload of the same file keeps the server's known answer.
 					if (nextId !== loadedArtifactId) serverReadOnly = false;
@@ -307,7 +307,7 @@
 		onReopen={() => reloadNonce += 1}
 		onRead={() => reloadNonce += 1}
 	>
-		{#snippet reviewBar()}<ReviewBar bind:this={reviewBarInstance} bind:capsuleClearance={askReach} emailReview={activityEmailState.active} docked={!activityEmailState.active && ($isMobile || $isShortTouch)} artifactId={loadedArtifactId} bar={reviewBarState} draftOpen={draftController.hasText} suppressed={askSheetHidden} pendingSuggestions={readonly || confirming || suggestionHistory.busy ? 0 : openSuggestionCount(listedComments)} onAcceptAll={async () => { suggestionBusyId = ''; try { return await acceptAllOpen(target, loadedArtifactId ?? '', { onText: suggestionHistory.showAccepted, onDocumentChanged: reload }); } finally { suggestionBusyId = null; } }} onAnswered={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)} />{/snippet}
+		{#snippet reviewBar()}<ReviewBar bind:this={reviewBarInstance} bind:capsuleClearance={askReach} emailReview={activityEmailState.active} docked={!activityEmailState.active && ($isMobile || $isShortTouch)} artifactId={loadedArtifactId} bar={reviewBarState} reading={docState === 'ready'} draftOpen={draftController.hasText} suppressed={askSheetHidden} pendingSuggestions={readonly || confirming || suggestionHistory.busy ? 0 : openSuggestionCount(listedComments)} onAcceptAll={async () => { busy.hold(true); try { return await acceptAllOpen(() => target, loadedArtifactId ?? '', { onText: suggestionHistory.showAccepted, onDocumentChanged: reload }); } finally { busy.hold(false); } }} onAnswered={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)} />{/snippet}
 		{#snippet presence()}<DocPresenceAvatars view={presenceView} artifactId={loadedArtifactId} instanceId={target?.instanceId} ready={docState === 'ready'} />{/snippet}
 	</DocViewerStatus>
 	{#if target}<DocBottomBand artifactId={loadedArtifactId} threads={unreadThreads} root={docRoot} ready={docState === 'ready'} {covered} sheetModalOpen={commentUI.sheetUp} onJump={(thread) => { commentUI.restoreReplyFocus(() => docRoot); replyNavigation.goTo(thread.id); }} onControlGone={() => focusDocumentEditor(docRoot)} />{/if}
@@ -384,7 +384,7 @@
 		artifactId={loadedArtifactId}
 		draftScope={draftController.keepKey}
 		readOnly={readonly || confirming || suggestionHistory.busy}
-		onSuggestionBusy={(busy, id) => suggestionBusyId = busy ? id ?? '' : null}
+		onSuggestionBusy={(held, id) => busy.hold(held, id)}
 		onSuggestionAccepted={suggestionHistory.showAccepted}
 		onDocumentChanged={reload}
 		onSheetModalChange={(open) => commentUI.sheetUp = open}

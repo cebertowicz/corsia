@@ -42,11 +42,13 @@ def _groups(db, bounded: dict[str, Any]) -> list[dict[str, Any]]:
           SUM(CASE WHEN admission='ok' THEN prompt_tokens ELSE 0 END) AS prompt_tokens,
           SUM(CASE WHEN admission='ok' THEN completion_tokens ELSE 0 END) AS completion_tokens,
           SUM(CASE WHEN admission='ok' THEN cache_creation_tokens ELSE 0 END) AS cache_creation_tokens,
-          SUM(CASE WHEN admission='ok' THEN cache_read_tokens ELSE 0 END) AS cache_read_tokens
+          SUM(CASE WHEN admission='ok' THEN cache_read_tokens ELSE 0 END) AS cache_read_tokens,
+          SUM(CASE WHEN admission='ok' THEN cache_creation_1h_tokens ELSE 0 END) AS cache_creation_1h_tokens
         FROM (
           SELECT {server_id_sql('u.model')} AS server_id, substr(u.created_at,1,10) AS day, u.model AS model,
             {ADMISSION_SQL} AS admission, {INPUT_TIER_SQL} AS input_tier, {IDLE_HOURS_SQL} AS idle_hours,
-            u.prompt_tokens, u.completion_tokens, u.cache_creation_tokens, u.cache_read_tokens
+            u.prompt_tokens, u.completion_tokens, u.cache_creation_tokens, u.cache_read_tokens,
+            COALESCE(u.cache_creation_1h_tokens,0) AS cache_creation_1h_tokens
           FROM llm_usage u
           WHERE u.thread_id IN (SELECT id FROM measurement_scope_threads)
             AND u.created_at >= :from_ts AND u.created_at < :to_ts AND u.model >= 'external@' AND u.model < 'external@~'

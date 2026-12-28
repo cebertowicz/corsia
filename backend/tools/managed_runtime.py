@@ -43,13 +43,13 @@ def _pin_record(pin: RuntimePin) -> dict[str, str]:
     return record
 
 
-_NODE_VERSION = "26.12.0"
-_UV_VERSION = "0.13.2"
+_NODE_VERSION = "26.15.1"
+_UV_VERSION = "0.13.17"
 _GH_VERSION = "2.102.0"
 # The agents' Claude Code and Codex: each maker's own per-platform npm package, fetched
 # directly (no npm at run time). Move a version only after the vendor-dependency check.
-_CLAUDE_CODE_VERSION = "2.1.351"
-_CODEX_VERSION = "0.178.0"
+_CLAUDE_CODE_VERSION = "2.1.358"
+_CODEX_VERSION = "0.180.0"
 _NPM = "https:" "//registry.npmjs.org"
 
 
@@ -65,36 +65,36 @@ def _codex_pin(platform_name: str, triple: str, sha512: str) -> RuntimePin:
 # Update pins only in source review: replace URL and maker-published SHA together.
 RUNTIME_PINS: dict[str, dict[str, RuntimePin]] = {
     "node": {
-        "arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-arm64.tar.gz", "2a154d4a5458930e0a2d6a1ecf64eddf5a2b3e1c13636b609c2ecb042e8c4553", "tar.gz", f"node-v{_NODE_VERSION}-darwin-arm64/bin/node"),
-        "x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-x64.tar.gz", "878ecede191c7abc1bff01d3fb81f7ed81aa1161040dba18776b8ff8593614b1", "tar.gz", f"node-v{_NODE_VERSION}-darwin-x64/bin/node"),
-        "linux-x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-x64.tar.xz", "fd47865ecd6391ebb431fc815e01b9135bf83ded5cf373247e9331e196b7aded", "tar.xz", f"node-v{_NODE_VERSION}-linux-x64/bin/node"),
-        "linux-arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-arm64.tar.xz", "fd6cc729fa4448c2ac27c3fca5606019ced63c65a15c152c8df03e0cbce7f4c5", "tar.xz", f"node-v{_NODE_VERSION}-linux-arm64/bin/node"),
+        "arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-arm64.tar.gz", "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515", "tar.gz", f"node-v{_NODE_VERSION}-darwin-arm64/bin/node"),
+        "x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-darwin-x64.tar.gz", "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32", "tar.gz", f"node-v{_NODE_VERSION}-darwin-x64/bin/node"),
+        "linux-x86_64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-x64.tar.xz", "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae", "tar.xz", f"node-v{_NODE_VERSION}-linux-x64/bin/node"),
+        "linux-arm64": RuntimePin(_NODE_VERSION, f"https://nodejs.org/dist/v{_NODE_VERSION}/node-v{_NODE_VERSION}-linux-arm64.tar.xz", "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420", "tar.xz", f"node-v{_NODE_VERSION}-linux-arm64/bin/node"),
     },
     "uv": {
-        "arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-apple-darwin.tar.gz", "4a5d878cd0db3a57d79eec638c275e71c394e10533ae54c77b33d940866f53b7", "tar.gz", "uv-aarch64-apple-darwin/uv"),
-        "x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-apple-darwin.tar.gz", "08f0cb0d63a012ffa07659d1872030c1110fccdd665d49bc3683b0ca262b4a62", "tar.gz", "uv-x86_64-apple-darwin/uv"),
-        "linux-x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz", "e14d48c117ec33601d6f860dda47aa5ea490d77a5a9ef770529c448fa6747d9f", "tar.gz", "uv-x86_64-unknown-linux-gnu/uv"),
-        "linux-arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz", "3143e25fccac6f81b3b400792caa2ec431a5e8824d855cde9550a25f0fac8ea0", "tar.gz", "uv-aarch64-unknown-linux-gnu/uv"),
+        "arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-apple-darwin.tar.gz", "12d7e5283a4107716389940d8b7b9eff3e5e8152edf3cf51b26d3a7b6736b4ab", "tar.gz", "uv-aarch64-apple-darwin/uv"),
+        "x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-apple-darwin.tar.gz", "eb37547e938896bcaa35fb0d7e52b41cb5f62cf4e41f5ea5cc676216e8ef25ff", "tar.gz", "uv-x86_64-apple-darwin/uv"),
+        "linux-x86_64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz", "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c", "tar.gz", "uv-x86_64-unknown-linux-gnu/uv"),
+        "linux-arm64": RuntimePin(_UV_VERSION, f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz", "2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4", "tar.gz", "uv-aarch64-unknown-linux-gnu/uv"),
     },
     "gh": {
         "arm64": RuntimePin(_GH_VERSION, f"https://github.com/cli/cli/releases/download/v{_GH_VERSION}/gh_{_GH_VERSION}_macOS_arm64.zip", "da922c20d1792e5b2cbf375593d7a658acf034c12c84e007e71c76ef959c337e", "zip", f"gh_{_GH_VERSION}_macOS_arm64/bin/gh"),
         "x86_64": RuntimePin(_GH_VERSION, f"https://github.com/cli/cli/releases/download/v{_GH_VERSION}/gh_{_GH_VERSION}_macOS_amd64.zip", "b245f24eb2bf5f75b426b4c26da3651a107f8d5b6f4fddfbfccc5679041378b3", "zip", f"gh_{_GH_VERSION}_macOS_amd64/bin/gh"),
     },
     "claude-code": {
-        "arm64": _claude_pin("darwin-arm64", "48ec8c4e0b4f6ebe489369f399657e738fd9b88fa28caec8efb3f472eb4a6827ac6b1fb7233ec5e64e13a73465859f28b2c902ff27792d664eb1eb200c155a9e"),
-        "x86_64": _claude_pin("darwin-x64", "5f75d9292d992e5dac7e67a2bef76d6f834f6fc40b4693367550a6bb946d5fa41d31cb8a6686a566e2983fe1e43a17299e256721360703e9e311a29aa327893f"),
-        "linux-x86_64": _claude_pin("linux-x64", "fcfdd92c01520c37de12cd94a371d267f83544f39d349e099799fe68636215bbc3c9acf3065523ec03fe097f3bea84700a07d3ba04af473e401bbe202fb25d62"),
-        "linux-arm64": _claude_pin("linux-arm64", "13424b1205cfc5ea9522e9304fb3f346779c603004adf43e3bc49c3518c963615f1f88fa6f6fdbf8e693defacf6ac20be88a17e2258f6fbf5d7bc390b5931a81"),
+        "arm64": _claude_pin("darwin-arm64", "ca00069f604f4a5aebde40028ae3c6e4fde47886f830425a50555621daae1f663eddc4eb23058a0a8c29d47a817d08b75144beab460230ad2fdcbaae70cd10d8"),
+        "x86_64": _claude_pin("darwin-x64", "e3e285877f51c69e6b5137ed194652e1a6cc6f4aed7f286f45577fe8d5a892d201b04fa599f30c54c9868a9ab534a4bea14211472be9a9f901339e0f600f6abb"),
+        "linux-x86_64": _claude_pin("linux-x64", "849ceaecafa85b02d901ee95969080be4d961376502b26f34af7811376bef550f920240792873e279c2ed5a89a6c9b9369f308987112f62f4241823a2df17528"),
+        "linux-arm64": _claude_pin("linux-arm64", "620a7a730050aee0e000124c1ae36a53dbf30647b4e936365e74ba4d6afeecb8107e2292070aabad3166282202755411648c35f99f0e4e8c4032abd4abe71a12"),
     },
     "codex": {
-        "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "ab6f1ae74e3925727be970be6244ff61d060dd46bd564c9c5f184ad9810ee3515e4d6a0503f572a6c776c697e9ebfffe93ca10a7d73e1278646f421eb01d3242"),
-        "x86_64": _codex_pin("darwin-x64", "x86_64-apple-darwin", "989fc33290b952a96a70ee386f4c79d1d35bebbe0c978519038e1be429aaa829be3c570751d40b930a6b5c5fe6a23fba1f43056a93ca3780d7e9e177904eb9b0"),
-        "linux-x86_64": _codex_pin("linux-x64", "x86_64-unknown-linux-musl", "07ffab9d71aa0bae5324edbd3c4dfc4765bfabe7dd51ede5ffe10cb52b4c2f9976fb444758efbef14da7398333dba09821e5cee1bfe6e9e425b866e2f54a5bfa"),
-        "linux-arm64": _codex_pin("linux-arm64", "aarch64-unknown-linux-musl", "8162b46c4e431956e38a14b0a7f802eb48a111d131f92772b61d6647cc688f31642c88c6db8a8ffb9c0a1cf0a6d7cff262fb9d40a89ecb4cfd2b10be66c63991"),
+        "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "d7d206f1f3469b034fa9d90ff44bac7c324a08fd627b1afe5aaa6050c4810f97d2b2d2b6e69e06fa0e30e371b5325bb6f3a3c8fa71440d6c80d5b8d5493c4024"),
+        "x86_64": _codex_pin("darwin-x64", "x86_64-apple-darwin", "01cb5ac96899d6c395402664644305cd1079784622f016a27ac6aff902d94a4c231fc6533cc45554cffd991907457bf42d876c8d8ac4afca242923cd8aa98708"),
+        "linux-x86_64": _codex_pin("linux-x64", "x86_64-unknown-linux-musl", "27834356eb39a264c22bea2737e6bc28551c5e63f675d737141fc53e292b1907c8539789c8c67fe60bb96efa78f7ef696dbbf1d98c0ee950ccaa64fe6ab73242"),
+        "linux-arm64": _codex_pin("linux-arm64", "aarch64-unknown-linux-musl", "f1b881aa3e572eb8df0753ca079fd69598ca506850f24a110558b908847083ded95e571dd37f6f8b327780e7ebff7cffd2c51a23ef51c7c19512d4be7ec439b0"),
     },
     "gws": {
         "arm64": RuntimePin(_GWS_VERSION, f"https://github.com/googleworkspace/cli/releases/download/v{_GWS_VERSION}/google-workspace-cli-aarch64-apple-darwin.tar.gz", GWS_MAC_ARM64_SHA256, "tar.gz", "gws"),
-        # Intel Macs run from a source checkout only (the app is arm64), so this pin is used by scripts/install.sh alone.
+        # Intel Macs run from a source checkout only (the app is arm64), so this pin is used by scripts/install.sh and a source install's start.
         "x86_64": RuntimePin(_GWS_VERSION, f"https://github.com/googleworkspace/cli/releases/download/v{_GWS_VERSION}/google-workspace-cli-x86_64-apple-darwin.tar.gz", "51f9bd731404d4bba26c36e2e30dd68c56dccd1f834c01252cb0b14d6a6544b2", "tar.gz", "gws"),
         "linux-x86_64": RuntimePin(_GWS_VERSION, f"https://github.com/googleworkspace/cli/releases/download/v{_GWS_VERSION}/google-workspace-cli-x86_64-unknown-linux-musl.tar.gz", "4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf8ada9c87e920", "tar.gz", "gws"),
         "linux-arm64": RuntimePin(_GWS_VERSION, f"https://github.com/googleworkspace/cli/releases/download/v{_GWS_VERSION}/google-workspace-cli-aarch64-unknown-linux-musl.tar.gz", "e700fe63524932b10ec2130b47ece90aa850e66005fe52ccfc4cf8767bf9919a", "tar.gz", "gws"),
@@ -130,10 +130,10 @@ def runtime_cache_root(home: Path | None = None) -> Path:
 
 def _pin(kind: str, arch: str | None = None) -> tuple[str, RuntimePin]:
     try:
-        selected = arch or macos_arch()
+        selected = arch or machine_key()
         return selected, RUNTIME_PINS[kind][selected]
     except KeyError as exc:
-        raise ManagedRuntimeError(f"CORSIA has no pinned {kind} runtime for this Mac") from exc
+        raise ManagedRuntimeError(f"CORSIA has no pinned {kind} runtime for this computer") from exc
 
 
 def _install_dir(kind: str, arch: str, pin: RuntimePin, root: Path) -> Path:
@@ -174,7 +174,7 @@ def pinned_executable_path(kind: str, *, root: Path | None = None) -> Path | Non
     None only when no pin exists for this machine.
     """
     try:
-        selected, pin = _pin(kind, machine_key())
+        selected, pin = _pin(kind)
     except ManagedRuntimeError:
         return None
     return _expected_executable(_install_dir(kind, selected, pin, root or runtime_cache_root()), pin)
@@ -183,7 +183,7 @@ def pinned_executable_path(kind: str, *, root: Path | None = None) -> Path | Non
 def remove_other_versions(kind: str, *, root: Path | None = None) -> None:
     """Delete installed versions of ``kind`` other than this machine's current pin."""
     try:
-        _selected, pin = _pin(kind, machine_key())
+        _selected, pin = _pin(kind)
     except ManagedRuntimeError:
         return
     parent = (root or runtime_cache_root()) / kind
@@ -198,8 +198,7 @@ def remove_other_versions(kind: str, *, root: Path | None = None) -> None:
 def installed_runtime_path(kind: str, *, root: Path | None = None) -> Path | None:
     """The verified executable of a pinned runtime for this machine, or None; fetches nothing."""
     try:
-        selected = machine_key()
-        _selected, pin = _pin(kind, selected)
+        selected, pin = _pin(kind)
     except ManagedRuntimeError:
         return None
     install = _install_dir(kind, selected, pin, root or runtime_cache_root())
@@ -207,12 +206,15 @@ def installed_runtime_path(kind: str, *, root: Path | None = None) -> Path | Non
 
 
 def runtime_fetch_plan(command: str, *, path: str | None = None, root: Path | None = None) -> tuple[str, RuntimePin] | None:
-    """Describe a missing pinned download without downloading it."""
+    """Describe a missing pinned download without downloading it; None when no pin exists for this machine."""
     kind = COMMAND_RUNTIME.get(command)
     if kind is None or shutil.which(command, path=path) is not None:
         return None
-    selected, pin = _pin(kind)
-    return None if runtime_is_installed(kind, root=root, arch=selected) else (kind, pin)
+    try:
+        _selected, pin = _pin(kind)
+    except ManagedRuntimeError:
+        return None
+    return None if runtime_is_installed(kind, root=root) else (kind, pin)
 
 
 def _matches_pin(sha256: str, archive: Path, pin: RuntimePin) -> bool:
@@ -380,8 +382,7 @@ def command_bin_dir(command: str, *, root: Path | None = None) -> Path | None:
 def installed_command_path(command: str, *, root: Path | None = None) -> str | None:
     """Return a previously verified CORSIA command without fetching anything."""
     kind = COMMAND_RUNTIME.get(command)
-    if kind is None or not runtime_is_installed(kind, root=root):
+    executable = installed_runtime_path(kind, root=root) if kind else None
+    if executable is None:
         return None
-    _arch, pin = _pin(kind)
-    executable = _expected_executable(_install_dir(kind, macos_arch(), pin, root or runtime_cache_root()), pin)
     return str(executable if command == "node" else executable.with_name(command))

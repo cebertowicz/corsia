@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
 import { openDetails } from '../support/documentBar';
 import { enterDocumentEdit } from '../support/documentReading';
@@ -17,7 +17,7 @@ test('@flow:version-history-real steps through Git versions and restores one', a
 	const width = phone ? 393 : 1440;
 	await page.setViewportSize({ width, height: phone ? 852 : 900 });
 	const title = `history-real-${width}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await (await request.get(`/api/files/tree${authQuery}`)).json();
 	const root = tree.roots.find((entry: { kind: string }) => entry.kind === 'workspace').path as string;
 	execFileSync('git', ['init', '-q', root]);

@@ -16,7 +16,8 @@ import pytest
 
 from connections import account_moves, account_rollover, harness_usage
 from connections.account_evidence import mark_discovery
-from connections.account_policy import chosen_account_id, select_account, set_policy
+from connections.account_policy import chosen_account_id, select_account
+from connections.provider_policy import set_policy
 from connections.account_receipts import capture_receipt
 from connections.models import upsert_connection
 from connections.vendor_accounts import add_account, list_accounts, set_account_state

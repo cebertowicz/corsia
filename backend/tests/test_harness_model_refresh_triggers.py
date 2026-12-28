@@ -52,12 +52,14 @@ async def test_models_endpoint_schedules_the_stale_check_without_waiting(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_session_create_refreshes_unknown_harness_selection_without_rewriting(monkeypatch):
-    import api.threads as sessions
+async def test_thread_create_refreshes_unknown_harness_selection_without_rewriting(monkeypatch):
+    import api.threads as threads
     import connections.harness_refresh as harness_refresh
 
     calls: list[str | None] = []
-    monkeypatch.setattr(sessions, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(threads, "authenticate_async", _auth_stub)
 
     async def _refresh(model: str | None):
         calls.append(model)
@@ -65,27 +67,29 @@ async def test_session_create_refreshes_unknown_harness_selection_without_rewrit
 
     async def _create(**kwargs):
         assert kwargs["model"] == "codex/gpt-5.6-sol"
-        return {"id": "session-1"}
+        return {"id": "thread-1"}
 
     monkeypatch.setattr(harness_refresh, "prepare_selection", _refresh)
-    monkeypatch.setattr(sessions, "create_visible_fresh_thread", _create)
-    monkeypatch.setattr(sessions, "emit_product_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(threads, "create_visible_fresh_thread", _create)
+    monkeypatch.setattr(threads, "emit_product_event", lambda *args, **kwargs: None)
 
-    result = await sessions.create_thread(
+    result = await threads.create_thread(
         "token", {"model": "codex/gpt-5.6-sol", "title": "New Chat"}
     )
 
     assert calls == ["codex/gpt-5.6-sol"]
-    assert result == {"thread_id": "session-1"}
+    assert result == {"thread_id": "thread-1"}
 
 
 @pytest.mark.asyncio
-async def test_session_update_refreshes_requested_harness_selection_without_fallback(monkeypatch):
-    import api.thread_mutations as sessions
+async def test_thread_update_refreshes_requested_harness_selection_without_fallback(monkeypatch):
+    import api.thread_mutations as mutations
     import connections.harness_refresh as harness_refresh
 
     calls: list[str | None] = []
-    monkeypatch.setattr(sessions, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(mutations, "authenticate_async", _auth_stub)
 
     async def _refresh(model: str | None):
         calls.append(model)
@@ -100,8 +104,8 @@ async def test_session_update_refreshes_requested_harness_selection_without_fall
         }
 
     monkeypatch.setattr(harness_refresh, "prepare_selection", _refresh)
-    monkeypatch.setattr(sessions, "run_in_db", _run_in_db)
-    monkeypatch.setattr(sessions, "is_dispatchable_model", lambda _model: True)
+    monkeypatch.setattr(mutations, "run_in_db", _run_in_db)
+    monkeypatch.setattr(mutations, "is_dispatchable_model", lambda _model: True)
     from thread.model_state import ModelSwitchOutcome
 
     # A REAL outcome: the endpoint tells a committed switch from an accepted
@@ -117,16 +121,16 @@ async def test_session_update_refreshes_requested_harness_selection_without_fall
             post_effects_error=None,
         )
     )
-    monkeypatch.setattr(sessions, "switch_model", switch)
+    monkeypatch.setattr(mutations, "switch_model", switch)
 
-    result = await sessions.update_thread(
-        "session-1", "token", {"model": "codex/gpt-5.6-sol"}
+    result = await mutations.update_thread(
+        "thread-1", "token", {"model": "codex/gpt-5.6-sol"}
     )
 
     assert calls == ["codex/gpt-5.6-sol"]
     assert result == {"ok": True, "model": "codex/gpt-5.6-sol"}
     switch.assert_awaited_once_with(
-        "session-1",
+        "thread-1",
         "codex/gpt-5.6-sol",
         user_id="u",
         actor_kind="user",
@@ -141,17 +145,19 @@ async def test_session_update_refreshes_requested_harness_selection_without_fall
     ("waiting", "status", "checkpoint_required"),
     ((True, "waiting_for_turn", False), (False, "preparing", True)),
 )
-async def test_session_update_returns_accepted_for_pending_switch(
+async def test_thread_update_returns_accepted_for_pending_switch(
     monkeypatch, waiting, status, checkpoint_required,
 ):
     import json
 
-    import api.thread_mutations as sessions
+    import api.thread_mutations as mutations
     import connections.harness_refresh as harness_refresh
     from infra.model_switch_types import SwitchRequest
 
-    monkeypatch.setattr(sessions, "authenticate", lambda _token: {"id": "u"})
-    monkeypatch.setattr(sessions, "is_dispatchable_model", lambda _model: True)
+    async def _auth_stub2(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(mutations, "authenticate_async", _auth_stub2)
+    monkeypatch.setattr(mutations, "is_dispatchable_model", lambda _model: True)
 
     async def _refresh(_model: str | None):
         return {"ok": True}
@@ -161,7 +167,7 @@ async def test_session_update_returns_accepted_for_pending_switch(
 
     pending = SwitchRequest(
         operation_id="operation-b",
-        thread_id="session-1",
+        thread_id="thread-1",
         source_model="source/a",
         destination_model="target/b",
         source_execution_epoch=0,
@@ -177,11 +183,11 @@ async def test_session_update_returns_accepted_for_pending_switch(
     )
     switch = AsyncMock(return_value=pending)
     monkeypatch.setattr(harness_refresh, "prepare_selection", _refresh)
-    monkeypatch.setattr(sessions, "run_in_db", _run_in_db)
-    monkeypatch.setattr(sessions, "switch_model", switch)
+    monkeypatch.setattr(mutations, "run_in_db", _run_in_db)
+    monkeypatch.setattr(mutations, "switch_model", switch)
 
-    response = await sessions.update_thread(
-        "session-1",
+    response = await mutations.update_thread(
+        "thread-1",
         "token",
         {"model": "target/b", "checkpoint_model": "current"},
     )
@@ -194,7 +200,7 @@ async def test_session_update_returns_accepted_for_pending_switch(
         "checkpoint_required": checkpoint_required,
     }
     switch.assert_awaited_once_with(
-        "session-1",
+        "thread-1",
         "target/b",
         user_id="u",
         actor_kind="user",
@@ -205,8 +211,8 @@ async def test_session_update_returns_accepted_for_pending_switch(
 
 
 @pytest.mark.asyncio
-async def test_session_list_batches_saved_unknown_selectors_without_rewriting(monkeypatch):
-    import api.threads as sessions
+async def test_thread_list_batches_saved_unknown_selectors_without_rewriting(monkeypatch):
+    import api.threads as threads
     import connections.harness_refresh as harness_refresh
 
     rows = [
@@ -215,7 +221,9 @@ async def test_session_list_batches_saved_unknown_selectors_without_rewriting(mo
         {"id": "s3", "model": "claude-code/claude-fable-5[1m]"},
     ]
     calls: list[list[str | None]] = []
-    monkeypatch.setattr(sessions, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub2(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(threads, "authenticate_async", _auth_stub2)
 
     async def _run_in_db(_fn):
         return rows, []
@@ -223,10 +231,10 @@ async def test_session_list_batches_saved_unknown_selectors_without_rewriting(mo
     def _schedule(models):
         calls.append(list(models))
 
-    monkeypatch.setattr(sessions, "run_read", _run_in_db)
+    monkeypatch.setattr(threads, "run_read", _run_in_db)
     monkeypatch.setattr(harness_refresh, "schedule_refresh_for_selections", _schedule)
 
-    result = await sessions.list_threads("token")
+    result = await threads.list_threads("token")
 
     assert calls == [[row["model"] for row in rows]]
     assert result == {"threads": rows, "coordination": []}

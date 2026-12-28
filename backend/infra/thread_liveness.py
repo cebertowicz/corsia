@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import sqlite3
 
 from infra.database import get_db
+from infra.thread_input_rows import starts_turn
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,14 +45,18 @@ def read_thread_liveness(
     turn_active: bool,
     db: sqlite3.Connection | None = None,
 ) -> ThreadLiveness:
-    """Return running/idle plus the visible queued count and latest terminal."""
+    """Return running/idle, the latest terminal, and how many queued inputs start a Turn.
+
+    Passive context waits for the next real input, so counting it would make an
+    idle thread that owes nothing look stalled.
+    """
     connection = db or get_db()
     try:
-        queued = int(connection.execute(
-            "SELECT COUNT(*) FROM messages WHERE thread_id=? "
+        queued = connection.execute(
+            "SELECT role,metadata FROM messages WHERE thread_id=? "
             "AND input_order IS NOT NULL AND delivery_state='queued'",
             (thread_id,),
-        ).fetchone()[0])
+        ).fetchall()
         latest = _latest_terminal(connection, thread_id)
     finally:
         if db is None:
@@ -59,6 +64,6 @@ def read_thread_liveness(
     return ThreadLiveness(
         state="running" if turn_active else "idle",
         unproductive_turns=0,
-        queued_inputs=queued,
+        queued_inputs=sum(starts_turn(row) for row in queued),
         last_turn=_project_turn(latest),
     )

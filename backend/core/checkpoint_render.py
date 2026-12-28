@@ -34,6 +34,9 @@ def usable_result(raw_body: str) -> bool:
 
 
 INCOMPLETE_UPDATE = "[Incomplete checkpoint update]\n"
+#: The header the installed checkpoint's narrative section carries; the
+#: restart-holds audit read measures the section by it, so it has one home.
+CHECKPOINT_NARRATIVE_HEADER = "[CORSIA checkpoint narrative]\n"
 PARTIAL_UPDATE_END = (
     "[End of incomplete update. It stopped before it was finished: work done after "
     "this point is not recorded here. Before saying something is complete, approved "
@@ -55,19 +58,19 @@ def carry_partial_narrative(previous: str, partial: str) -> str:
     """Keep prior narrative when a cut-off update cannot replace it completely."""
     if not previous:
         return partial
-    suffix = "\n\n" + INCOMPLETE_UPDATE + partial if partial.strip() else ""
-    return previous + suffix
+    return previous + "\n\n" + INCOMPLETE_UPDATE + partial
 
 
 def complete_narrative(previous: CheckpointRecord | None) -> str:
-    """The previous narrative without a partial it carried from a provider error.
+    """The previous narrative without a partial carried from a provider error or truncation.
 
     A carried partial is replaced by the next one, never stacked under it.
     """
     if previous is None:
         return ""
     body = previous.raw_result or ""
-    if is_partial_provider_error(previous.error) and (start := body.rfind(INCOMPLETE_UPDATE)) >= 0:
+    cut_off = previous.error == FORK_CONTEXT_TRUNCATED or is_partial_provider_error(previous.error)
+    if cut_off and (start := body.rfind(INCOMPLETE_UPDATE)) >= 0:
         return body[:start].rstrip("\n")
     return body
 
@@ -77,14 +80,19 @@ def complete_lines(partial: str) -> str:
     return partial[:partial.rfind("\n") + 1].strip("\n")
 
 
+def without_marker_label(output: str) -> str:
+    """Drop copies of the marker from a cut-off update's output before it is carried.
+
+    The fold model sees the marker in its input; a copy in its output would
+    move ``complete_narrative``'s split into the partial. The label is removed
+    with or without its line break, because the cut can fall right after a copy.
+    """
+    return output.replace(INCOMPLETE_UPDATE.rstrip("\n"), "")
+
+
 def carry_provider_error_partial(previous: str, partial: str) -> str:
     """Append assistant output cut short by a provider error after the last complete narrative."""
     head = previous + "\n\n" if previous else ""
-    # The fold model sees the marker in its input; a copy in its output would
-    # move ``complete_narrative``'s split into the partial. The label is removed
-    # with or without its line break: a copy on the partial's last line has lost
-    # it to ``complete_lines`` and gets one back below.
-    partial = partial.replace(INCOMPLETE_UPDATE.rstrip("\n"), "")
     return head + INCOMPLETE_UPDATE + partial + "\n" + PARTIAL_UPDATE_END
 
 
@@ -102,7 +110,7 @@ def render_installed_checkpoint(checkpoint: CheckpointRecord) -> str:
     rendered = (
         warning
         + render_checkpoint_dates(checkpoint.through_at, checkpoint.captured_at)
-        + "[CORSIA checkpoint narrative]\n"
+        + CHECKPOINT_NARRATIVE_HEADER
         + raw_body
         + "\n" + CONTINUITY_ENTRIES_HEADER
         + render_continuity_entries(snapshot)

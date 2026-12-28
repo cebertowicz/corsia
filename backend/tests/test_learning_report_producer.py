@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -18,6 +19,39 @@ def db(isolated_db):
         connection.close()
 
 
+@pytest.fixture
+def computer_zone():
+    """Sets the computer's time zone for one test."""
+    with pytest.MonkeyPatch.context() as patch:
+        def use(name):
+            patch.setenv("TZ", name)
+            time.tzset()
+        yield use
+    time.tzset()
+
+
+@pytest.mark.parametrize("zone_name, day, start, end", [
+    ("America/Los_Angeles", "2026-03-08", "2026-03-08T08", "2026-03-09T07"),  # 23 hours
+    ("America/Los_Angeles", "2026-07-01", "2026-07-01T07", "2026-07-02T07"),
+    ("America/Los_Angeles", "2026-11-01", "2026-11-01T07", "2026-11-02T08"),  # 25 hours
+    ("America/Los_Angeles", "2026-12-20", "2026-12-20T08", "2026-12-21T08"),
+    ("America/Santiago", "2026-09-06", "2026-09-06T04", "2026-09-07T03"),  # its clocks skip midnight
+])
+def test_a_day_runs_between_its_own_local_midnights(computer_zone, zone_name, day, start, end):
+    from datetime import datetime, timedelta
+
+    from jobs import learning_report
+
+    computer_zone(zone_name)
+
+    bounds = learning_report._day_bounds(day)
+
+    assert bounds == (f"{start}:00:00+00:00", f"{end}:00:00+00:00")
+    first, after = (datetime.fromisoformat(bound) for bound in bounds)
+    assert learning_report.report_date_for(first) == day
+    assert learning_report.report_date_for(after - timedelta(seconds=1)) == day
+
+
 def _event(db, *, event_name, ts, project_id=None, agent_thread_id="agent", subject_key="subject", attributes=None):
     db.execute(
         """INSERT INTO outcome_events
@@ -29,16 +63,24 @@ def _event(db, *, event_name, ts, project_id=None, agent_thread_id="agent", subj
     )
 
 
-def _offer_receipt(db, *, usage_id, manifest_id, lessons, created_at="2026-10-22T18:00:00+00:00"):
-    db.execute(
-        "INSERT INTO context_manifests(id,harness,entries_json,entry_count,created_at) VALUES(?,?,?,?,?)",
-        (manifest_id, "native", json.dumps([{"source_id": "dynamic:skills-index", "lessons": lessons}]), 1, created_at),
-    )
-    db.execute(
-        """INSERT INTO llm_usage
-           (id,thread_id,turn_id,model,context_manifest_id,created_at)
-           VALUES(?,'owner','turn','test/model',?,?)""",
-        (usage_id, manifest_id, created_at),
+def _lesson_owner(db):
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
+    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
+               "VALUES ('owner','user','proj','test/model','t','t')")
+    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
+               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
+
+
+def _task_start(db, lesson_id, sha, *, variant="with"):
+    """Record a trial lesson at a task's start, as the delivery itself does."""
+    from pathlib import Path
+
+    from core.guidance_loads import insert_guidance_load
+
+    insert_guidance_load(
+        db, thread_id="owner", turn_id=None, path=Path(f"{lesson_id}.md"), data=b"lesson",
+        returned_text="lesson" if variant == "with" else "", partial=False, node_id=f"task-{lesson_id}",
+        variant=variant, lesson_id=lesson_id, lesson_behavioral_sha256=sha,
     )
 
 
@@ -113,13 +155,12 @@ def test_correction_refs_are_capped_without_losing_the_total_count(db):
     }
 
 
-def test_early_threshold_includes_zero_days_and_uses_history_age_for_its_floor(db, monkeypatch):
+def test_early_threshold_includes_zero_days_and_uses_history_age_for_its_floor(db, monkeypatch, computer_zone):
     from datetime import date, timedelta
-    from zoneinfo import ZoneInfo
 
     from jobs import learning_report
 
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: ZoneInfo("UTC"))
+    computer_zone("UTC")
     report_day = date(2026, 10, 22)
     _event(
         db, event_name="measurement.correction", ts="2026-09-12T12:00:00+00:00", project_id="established",
@@ -158,13 +199,12 @@ def test_early_threshold_includes_zero_days_and_uses_history_age_for_its_floor(d
     assert delivered == []
 
 
-def test_sent_back_corrections_are_shown_separately_but_never_trigger_early_reports(db, monkeypatch):
+def test_sent_back_corrections_are_shown_separately_but_never_trigger_early_reports(db, monkeypatch, computer_zone):
     from datetime import date, timedelta
-    from zoneinfo import ZoneInfo
 
     from jobs import learning_report
 
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: ZoneInfo("UTC"))
+    computer_zone("UTC")
     report_day = date(2026, 10, 22)
     for offset in range(1, 27):
         timestamp = f"{report_day - timedelta(days=offset)}T12:00:00+00:00"
@@ -220,7 +260,7 @@ def test_early_report_uses_floor_then_cap_and_calls_only_the_adapter(db, monkeyp
 
 
 @pytest.mark.parametrize("zone_name", ["Europe/Berlin"])
-def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypatch, zone_name):
+def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypatch, computer_zone, zone_name):
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
@@ -237,7 +277,7 @@ def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypat
     delivered = []
     monkeypatch.setattr(database, "get_db", lambda: db)
     monkeypatch.setattr(learning_report, "deliver_learning_report_sync", delivered.append)
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: zone)
+    computer_zone(zone_name)
 
     delivered_keys = learning_report.emit_daily_reports(now=datetime(2026, 10, 23, 0, 5, tzinfo=zone))
 
@@ -247,7 +287,7 @@ def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypat
     ]
 
 
-def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch):
+def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch, computer_zone):
     from datetime import datetime, timezone
 
     from infra import database
@@ -269,7 +309,7 @@ def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch):
 
     monkeypatch.setattr(database, "get_db", lambda: db)
     monkeypatch.setattr(learning_report, "deliver_learning_report_sync", deliver)
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: timezone.utc)
+    computer_zone("UTC")
 
     delivered = learning_report.emit_daily_reports(now=datetime(2026, 10, 23, tzinfo=timezone.utc))
 
@@ -277,28 +317,24 @@ def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch):
     assert delivered == ["later:2026-10-22:daily"]
 
 
-def test_in_use_matches_recorded_lessons_to_offer_receipts(db):
+def test_in_use_counts_the_lessons_delivered_at_a_task_start_that_day(db):
+    """Not one a task went without, one delivered on another day, or another version (#5370)."""
     from datetime import datetime, timezone
 
     from jobs import learning_report
     from plans import lesson_reviews
 
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
-               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
+    _lesson_owner(db)
     review = {"artifact_id": "art", "title": "Review", "acceptance": "Decide.", "review_after": "2099-01-01T00:00:00+00:00"}
     today = learning_report.report_date_for(datetime.now(timezone.utc))
-    for lesson_id, sha in (("a", "a" * 64), ("b", "b" * 64)):
-        lesson_reviews.ensure_lesson_review(db, "owner", lesson_id=lesson_id, behavioral_sha256=sha, **review)
-    _offer_receipt(db, usage_id="usage:one", manifest_id="manifest:one", lessons=[
-        {"id": "a", "behavioral_sha256": "a" * 64},
-    ], created_at=f"{today}T18:00:00+00:00")
-    _offer_receipt(db, usage_id="usage:two", manifest_id="manifest:two", lessons=[
-        {"id": "a", "behavioral_sha256": "a" * 64},
-        {"id": "b", "behavioral_sha256": "b" * 64},
-    ], created_at=f"{today}T18:00:00+00:00")
+    for lesson_id in ("a", "b", "held-back", "earlier", "reworded"):
+        lesson_reviews.ensure_lesson_review(
+            db, "owner", lesson_id=lesson_id, behavioral_sha256=lesson_id[0] * 64, **review)
+    for lesson_id in ("a", "a", "b", "earlier"):
+        _task_start(db, lesson_id, lesson_id[0] * 64)
+    _task_start(db, "held-back", "h" * 64, variant="without")
+    _task_start(db, "reworded", "0" * 64)
+    db.execute("UPDATE guidance_loads SET created_at='2026-10-22T18:00:00+00:00' WHERE lesson_id='earlier'")
     db.commit()
 
     report = learning_report.build_report(db, scope="proj", report_date=today)
@@ -308,57 +344,13 @@ def test_in_use_matches_recorded_lessons_to_offer_receipts(db):
     }
 
 
-def test_in_use_is_unknown_when_any_dated_offer_receipt_is_unavailable(db):
-    from datetime import datetime, timezone
-
-    from jobs import learning_report
-    from plans import lesson_reviews
-
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
-               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
-    review = {"artifact_id": "art", "title": "Review", "acceptance": "Decide.", "review_after": "2099-01-01T00:00:00+00:00"}
-    today = learning_report.report_date_for(datetime.now(timezone.utc))
-    lesson_reviews.ensure_lesson_review(db, "owner", lesson_id="a", behavioral_sha256="a" * 64, **review)
-    _offer_receipt(db, usage_id="usage:complete", manifest_id="manifest:complete", lessons=[
-        {"id": "a", "behavioral_sha256": "a" * 64},
-    ], created_at=f"{today}T18:00:00+00:00")
-    db.execute(
-        "INSERT INTO llm_usage(id,thread_id,turn_id,model,context_manifest_id,created_at) "
-        "VALUES ('usage:unavailable','owner','turn','test/model',NULL,?)",
-        (f"{today}T18:01:00+00:00",),
-    )
-    db.commit()
-
-    report = learning_report.build_report(db, scope="proj", report_date=today)
-
-    assert report["items"]["lessons"]["in_use"] is None
-
-
-def test_in_use_is_unknown_without_dated_offer_receipts(db):
-    from jobs.learning_report import build_report
-
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.commit()
-
-    assert build_report(db, scope="proj", report_date="2026-10-22")["items"]["lessons"]["in_use"] is None
-
-
 def test_recorded_lessons_count_each_lesson_once_with_a_reference_per_version(db):
     from datetime import datetime, timezone
 
     from jobs import learning_report
     from plans import lesson_reviews
 
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
-               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
+    _lesson_owner(db)
     review = {"artifact_id": "art", "title": "Review", "acceptance": "Decide.", "review_after": "2099-01-01T00:00:00+00:00"}
     today = learning_report.report_date_for(datetime.now(timezone.utc))
 
@@ -367,8 +359,6 @@ def test_recorded_lessons_count_each_lesson_once_with_a_reference_per_version(db
 
     for lesson_id, sha in (("a", "1"), ("a", "2"), ("b", "1")):
         lesson_reviews.ensure_lesson_review(db, "owner", lesson_id=lesson_id, behavioral_sha256=sha, **review)
-    _offer_receipt(db, usage_id="usage:without-lessons", manifest_id="manifest:without-lessons", lessons=[],
-                   created_at=f"{today}T18:00:00+00:00")
     assert (recorded()["count"], len(recorded()["refs"])) == (2, 3)
     assert learning_report.build_report(db, scope="proj", report_date=today)["items"]["lessons"]["in_use"] == {
         "count": 0, "refs": [],

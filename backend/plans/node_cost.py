@@ -25,7 +25,7 @@ from math import inf, nextafter
 from typing import Any
 
 from infra.packed_rows import fetch_all
-from plans import hierarchy, node_span_roll, node_time, node_waiting, service, usage_cost
+from plans import hierarchy, node_span_roll, node_time, node_waiting, recording_price, service, usage_cost
 from plans.status_time import parse as _parse
 
 #: Every ``active_turns.status`` the schema allows; ``_add`` keeps only these.
@@ -56,6 +56,7 @@ def _empty_own() -> dict[str, Any]:
         "tokens": {"known": None, "unknown_rows": 0},
         "model_cost_usd": {"known": None, "unknown_rows": 0},
         "usage_recording_failures": 0,
+        "priceable_recording_failures": 0,
         "execution": {"seconds": 0, "unknown_turns": 0, "turns": dict(_EMPTY_TURNS)},
         "waiting": {"seconds": 0},
     }
@@ -99,6 +100,9 @@ def _add(left: dict, right: dict) -> dict:
         "usage_recording_failures": (
             left["usage_recording_failures"] + right["usage_recording_failures"]
         ),
+        "priceable_recording_failures": (
+            left["priceable_recording_failures"] + right["priceable_recording_failures"]
+        ),
         "execution": {
             "seconds": left["execution"]["seconds"] + right["execution"]["seconds"],
             **({"open_starts": sorted(left["execution"].get("open_starts", []) + right["execution"].get("open_starts", []))}
@@ -115,15 +119,9 @@ def _add(left: dict, right: dict) -> dict:
     }
 
 
-def _own_failures(connection, node_ids: list[str]) -> dict[str, int]:
-    rows = _rows_in(
-        connection,
-        """SELECT node_id,COUNT(*) AS count FROM plan_node_events
-           WHERE event='usage_recording_failed' AND node_id IN ({marks})
-           GROUP BY node_id""",
-        node_ids,
-    )
-    return {str(row["node_id"]): int(row["count"]) for row in rows}
+def _own_failures(connection, node_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """Each node's ``(all, priceable)`` usage-recording failure counts."""
+    return recording_price.GapPrices(connection, _rows_in).node_failures(node_ids)
 
 
 def _own_execution(
@@ -224,7 +222,9 @@ def own_many_timed(
         if found is not None:
             own["tokens"] = found["tokens"]
             own["model_cost_usd"] = found["model_cost_usd"]
-        own["usage_recording_failures"] = failures.get(node_id, 0)
+        total_failures, priceable = failures.get(node_id, (0, 0))
+        own["usage_recording_failures"] = total_failures
+        own["priceable_recording_failures"] = priceable
         exec_found = execution.get(node_id)
         if exec_found is not None:
             own["execution"] = exec_found

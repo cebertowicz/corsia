@@ -204,3 +204,27 @@ describe('jumpTargetLabel', () => {
 		expect(jumpTargetLabel({ anchor: '', regionNumber: null })).toBe('a comment with no text to mark');
 	});
 });
+
+describe('docJumpTargets in a file with Windows line endings', () => {
+	/** A canvas whose scrollport is a real editor holding `raw` as the file stores it. */
+	async function editorCanvas(raw: string, atTop: number): Promise<HTMLElement> {
+		const { EditorState } = await import('@codemirror/state');
+		const { EditorView } = await import('@codemirror/view');
+		const { parseStored, storedTextExtension } = await import('$lib/cm/stored-text');
+		const parsed = parseStored(raw);
+		const view = new EditorView({ state: EditorState.create({ doc: parsed.text, extensions: storedTextExtension(raw) }) });
+		const root = document.createElement('div');
+		paint(root, VIEW.top, VIEW.bottom);
+		root.appendChild(view.dom);
+		view.posAtCoords = () => atTop;
+		document.body.appendChild(root);
+		roots.push(root);
+		return root;
+	}
+	it('points at the side a thread with nothing drawn belongs to, counted the way the reader sees the text', async () => {
+		// 'TARGET' is held at 10 in the file and drawn at 8; the top of the scrollport is at 9, so it is above.
+		const root = await editorCanvas('one\r\ntwo\r\nTARGET\r\n', 9);
+		const result = docJumpTargets(root, [thread('t', { from: 10, to: 16 })]);
+		expect(result.direction).toBe('above');
+	});
+});

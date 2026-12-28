@@ -2,7 +2,7 @@
 
 import pytest
 
-from shared_send_fixtures import _insert_native_model, _insert_session, _install_fake_native_context_agent
+from shared_send_fixtures import _insert_native_model, _insert_thread, _install_fake_native_context_agent
 
 
 @pytest.mark.asyncio
@@ -23,7 +23,7 @@ async def test_real_destination_render_selects_only_the_fitting_prefix(isolated_
 
 
     _insert_native_model("native/target")
-    _insert_session("prefix-switch", model="native/source", spawned_by=None)
+    _insert_thread("prefix-switch", model="native/source", spawned_by=None)
     db = get_db()
     try:
         db.execute("UPDATE models SET context_window=20000 WHERE id='native/target'")
@@ -68,7 +68,7 @@ async def test_duplicate_wake_cannot_fail_the_newer_preparation(isolated_db, mon
     db.commit()
     db.close()
     _insert_native_model("native/target")
-    _insert_session("duplicate-switch", model="native/source", spawned_by=None)
+    _insert_thread("duplicate-switch", model="native/source", spawned_by=None)
     request_switch("duplicate-switch", "native/target", operation_id="duplicate-operation", requested_at="t1")
     accept_thread_input("duplicate-switch", role="user", content="Continue", intent="apply_now", message_id="pending")
     real_prepare = model_pending.prepare_model_switch

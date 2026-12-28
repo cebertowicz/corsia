@@ -46,7 +46,9 @@ def test_http_preview_keeps_lesson_projection_on_a_real_scanned_source(isolated_
     target = _target(harness="cc", model="claude-code/opus")
     # Only identity/catalog selection is a deterministic fixture. No preview,
     # source scan, snapshot, usage projection or JSON response is substituted.
-    monkeypatch.setattr(thread_runtime, "authenticate", lambda _: {"id": "user"})
+    async def _auth_stub(_):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_runtime, "resolve_execution_target", lambda *_a, **_k: target)
     monkeypatch.setattr(context_preview, "resolve_execution_target", lambda *_a, **_k: target)
     monkeypatch.setattr(llm.resolution, "resolve_execution_target", lambda *_a, **_k: target)

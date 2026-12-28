@@ -134,7 +134,7 @@ describe('J2 — the tool block stops spinning when its turn stops', () => {
 		startToolTurn();
 
 		handleMessage({
-			type: 'session_snapshot', thread_id: THREAD_ID,
+			type: 'thread_snapshot', thread_id: THREAD_ID,
 			turn_id: null, turn_order: null, state: null,
 		}, () => {});
 		flushSync();

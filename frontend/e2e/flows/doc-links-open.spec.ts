@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -53,8 +53,8 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 				await saveEvidenceScreenshot(page, testInfo, `doc-links-${width}-${name}-${scheme}`, { fullPage: false });
 			};
 			const stamp = Date.now();
-			const sessionTitle = `doc-links-${width}-${scheme}-${stamp}`;
-			const sessionId = await createSession(request, sessionTitle);
+			const threadTitle = `doc-links-${width}-${scheme}-${stamp}`;
+			const threadId = await createThread(request, threadTitle);
 
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -69,7 +69,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 
 			try {
 				const registered = await request.post(`/api/files/register?${query()}`, {
-					data: { path: indexPath, thread_id: sessionId },
+					data: { path: indexPath, thread_id: threadId },
 				});
 				expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 				const artifact = (await registered.json()).artifact;
@@ -92,12 +92,12 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 							splitWidth: null,
 						}));
 					},
-					{ threadId: sessionId, artifactId: artifact.id, tabPath: indexPath },
+					{ threadId, artifactId: artifact.id, tabPath: indexPath },
 				);
 
 				await loginByUrl(page);
 				if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-				await page.getByText(sessionTitle).first().click();
+				await page.getByText(threadTitle).first().click();
 
 				const content = page.locator('.cm-content');
 				const scroller = page.locator('.cm-scroller');
@@ -209,7 +209,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 			});
 			const page = await context.newPage();
 			const title = `comment-link-${width}-${scheme}-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const workspace = tree.roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 			const dir = path.join(workspace, title);

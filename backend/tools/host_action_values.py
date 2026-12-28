@@ -10,8 +10,9 @@ from typing import Any, Mapping
 from tools.host_access_errors import HostAccessBlocked
 
 
-def text(value: Any, field_name: str) -> str:
-    if not isinstance(value, str) or not value:
+def text(value: Any, field_name: str, *, allow_empty: bool = False) -> str:
+    """A string field; empty only where ``allow_empty`` says it means something (an edit's deletion)."""
+    if not isinstance(value, str) or (not value and not allow_empty):
         raise HostAccessBlocked(f"Host action {field_name} is invalid.")
     return value
 

@@ -64,6 +64,7 @@ warn() { echo "$*"; }
 ok() { echo "$*"; }
 resolve_bind_host() { echo 127.0.0.1; }
 is_backend_running() { return 1; }
+backend_listener_state() { printf down; }
 backend_pids() { :; }
 backend_pid_serves_this_checkout() { [ "${STUB_FOREIGN_PID:-no}" = no ]; }
 source "$SERVICE_SCRIPT"
@@ -91,6 +92,16 @@ def test_install_start_stop_and_idempotent_install(service_env):
     assert calls(service_env).count("--user enable com.corsia.prod.service") >= 1
     assert "--user start com.corsia.prod.service" in calls(service_env)
     assert "--user stop com.corsia.prod.service" in calls(service_env)
+
+
+@pytest.mark.parametrize(("setup", "action", "verb"), [
+    ("", "service_install", "installing"),
+    ("service_install;", "service_start", "starting"),
+])
+def test_unresponsive_port_refusal_explains_what_to_check(service_env, setup, action, verb):
+    result = run_service(service_env, setup + "\nbackend_listener_state() { printf unhealthy; }\n" + action)
+    assert result.returncode != 0
+    assert f"Port :1956 is in use or its health check timed out; check it before {verb} the service" in result.stderr
 
 
 def test_shared_directory_comparison_keeps_literal_and_physical_semantics(tmp_path):

@@ -14,12 +14,16 @@ from typing import Any
 
 from connections.messages import account
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 import tools.messages_texts as texts
 from tools import messages_db
 from tools.base import Tool
 from tools.corsia_api import ApiCallError, conductor_user
 
 log = logging.getLogger(__name__)
+
+#: Every Messages tool's answer off a Mac: nothing was done, though it doesn't start with "Error".
+NOT_A_MAC = ToolResultText(texts.NOT_A_MAC, failed=True)
 
 
 def limit_of(value: object) -> int:
@@ -38,7 +42,7 @@ def _query(job: Callable[..., str], *args: Any) -> str:
 async def read_messages(thread_id: object, job: Callable[..., str], *args: Any) -> str:
     """Run one read job for a thread that may use Messages; every refusal is a fixed sentence."""
     if not messages_db.is_mac():
-        return texts.NOT_A_MAC
+        return NOT_A_MAC
     if await account.usable_for_thread(thread_id) is None:
         return f"Error: {texts.NOT_CONNECTED}"
     try:
@@ -68,7 +72,7 @@ class MessagesConnectTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         thread_id = kwargs.get("_thread_id")
         if not messages_db.is_mac():
-            return texts.NOT_A_MAC
+            return NOT_A_MAC
         if not isinstance(thread_id, str) or not thread_id:
             return "Error: current thread identity is unavailable; retry from a live turn."
         try:

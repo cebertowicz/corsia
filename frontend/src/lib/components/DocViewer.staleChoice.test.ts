@@ -101,7 +101,7 @@ describe('the stale-save chooser inside the viewer', () => {
 		expect(alerts()).not.toContain('edits are still local');
 		expect(alerts()).not.toContain('changed after you started editing');
 		// The pane's own bar, outside Details, says what a no-detail failure says; it is the string a person reads there.
-		expect(host.querySelector('.save-error')?.textContent).toMatch(/^Couldn't save the document \u2014 edits are still local\s*Details\s*$/);
+		expect(host.querySelector('.save-error')?.textContent).toMatch(/^Couldn’t save the document \u2014 edits are still local\s*Details\s*$/);
 		api.writeContent.mockResolvedValueOnce({ revision: 'r3' });
 		buttons('Keep your text')[0].click(); flushSync();
 		confirm('Keep your text');

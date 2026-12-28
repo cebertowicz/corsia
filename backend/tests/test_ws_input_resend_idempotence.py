@@ -117,8 +117,6 @@ async def _send_frame(service, path: str, row: dict, content: str) -> None:
             get_thread_for_user_fn=lambda *_a, **_k: row,
             touch_thread_fn=lambda *_a, **_k: None,
             send_thread_input_fn=service.send_thread_input,
-            handle_cc_main_message_fn=AsyncMock(),
-            handle_codex_main_message_fn=AsyncMock(),
         )
         return
 
@@ -166,7 +164,7 @@ async def test_a_resent_frame_is_one_input(isolated_db, monkeypatch, path):
     assert json.loads(stored["metadata"] or "{}") == {"reply_via_post_update": True}
     assert set(json.loads(stored["delivery_options"] or "{}")) == {
         "native_mode", "attachments", "reasoning_effort", "accepted_effects",
-        "broadcast_input", "touch_session_on_insert",
+        "broadcast_input", "touch_thread_on_insert",
     }
 
 

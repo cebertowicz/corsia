@@ -5,6 +5,7 @@
 	import type { SuggestionHistoryEntry } from '$lib/cm/suggestionHistory';
 	import type { CommentRange, ScrollOrigin } from '$lib/cm/comment-marks';
 	import type { CommentSelection } from '$lib/stores/commentSelection';
+	import { parseStored, storedText } from '$lib/cm/stored-text';
 	import type { PresenceRange } from '$lib/cm/presence-marks';
 	import type { PreviewFrameSource } from '$lib/stores/livePreviewFeed';
 	import type { OpenImageRequest } from '$lib/cm/markdown-image';
@@ -30,6 +31,7 @@
 	import { docSaveDrafts } from '$lib/stores/docSaveQueue';
 	import { EDITOR_STALE_STATUS } from '$lib/stores/docSaveBase';
 	import { showsSaveBar } from '$lib/stores/docSaveBars';
+	import { readsGoneRefusal } from '$lib/stores/docSaveGone';
 	import type { ViewerContent } from '$lib/docViewerLoading';
 
 	type DocState = 'loading' | 'ready' | 'error';
@@ -97,7 +99,7 @@
 		readOnly: boolean;
 		reading?: boolean;
 		touchReading?: boolean;
-		imageBase?: { path: string; projectId: string | null; imageCacheKey?: string } | null;
+		imageBase?: { path: string; projectId: string | null; threadId: string | null; imageCacheKey?: string } | null;
 		onOpenImage?: (request: OpenImageRequest) => void;
 		saveError: string;
 		pendingSel: PendingSelection | null;
@@ -145,7 +147,8 @@
 	const rereads = $derived(!!liveText);
 	let refused = $state<string[]>([]);
 	$effect(() => {
-		const recipients = currentRecipients(draft?.header, headerLayout(value.split('\n')).text);
+		// The server reads the header with plain line breaks, as the editor draws it; `value` is the file's own text.
+		const recipients = currentRecipients(draft?.header, headerLayout(parseStored(value).text.split('\n')).text);
 		refused = draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [];
 	});
 	const loudLines = $derived(email ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
@@ -197,6 +200,8 @@
 		return { top, above: placed.above, below: !placed.above };
 	});
 	const refusedStale = $derived(!!tabInstanceId && !!$docSaveDrafts[tabInstanceId]?.stale);
+	// A live document's bar says only that the save failed; its status above the text says why, and is read there.
+	const saysGone = $derived(!!tabInstanceId && $docSaveDrafts[tabInstanceId]?.failure?.generic === false);
 	const EDGE = 8;
 	let column: HTMLDivElement | undefined = $state();
 	let buttonWidth = $state(0);
@@ -211,10 +216,10 @@
 
 {#snippet editorBlock()}
 	<div class="ed-wrap" use:showsSaveBar={tabInstanceId ?? ''}>
-		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path) : undefined} />
+		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path, imageBase.threadId) : undefined} />
 		<!-- A refusal stays on screen while a choice's write runs (the draft is 'saving' then, with no error), so Details is not closed and rebuilt. -->
 		{#if saveError || refusedStale}
-			<div class="save-error" role="alert">{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
+			<div class="save-error" role="alert" use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
 		{/if}
 	</div>
 {/snippet}
@@ -222,7 +227,7 @@
 <div class="doc-main" class:email-mode={email} class:touch-reading={touchReading} bind:this={column}>
 	{#if docState === 'ready' && draft && artifactId}
 		{#key artifactId}
-			<EmailSendBar {artifactId} draftId={draft.id} text={() => editor?.editorView()?.state.doc.toString() ?? value} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={() => readEmailDraftState(artifactId!)} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
+			<EmailSendBar {artifactId} draftId={draft.id} text={() => { const view = editor?.editorView(); return view ? storedText(view.state) : value; }} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={readEmailDraftState} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
 		{/key}
 	{/if}
 	{#if docState === 'loading' || docState === 'error'}

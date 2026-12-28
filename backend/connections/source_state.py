@@ -157,8 +157,8 @@ async def check_harness_source(provider: str) -> None:
 
     A vendor whose pinned copy is missing (a failed startup download, a moved pin)
     gets a background install, so a re-check recovers without a restart and never
-    waits on the download; the row reads ``not_installed`` until the copy lands. The
-    binary and whether it is installed land on the connection row. Each signed-in
+    waits on the download; until the copy lands the row keeps the previous verified
+    copy, or reads ``not_installed`` when there is none. The binary and whether it is installed land on the connection row. Each signed-in
     account's refresh records its own discovery, which ``harness_state`` reads.
     Any other failure raises.
     """

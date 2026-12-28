@@ -54,7 +54,7 @@ export type CheckResult = { outcome: 'works' | 'key_refused' | 'failed' | 'not_s
 
 /** What sign-in shows after a key write ended this session. */
 export const KEYS_SIGNED_OUT = 'You were signed out after three wrong passwords. Nothing was changed.';
-export const KEYS_NOT_SAVED = "Couldn't save that. Nothing was changed.";
+export const KEYS_NOT_SAVED = "Couldn’t save that. Nothing was changed.";
 
 export class KeyWriteError extends Error {
 	constructor(readonly code: string, message: string, readonly status = 0) {

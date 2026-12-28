@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { installWorkspace, openThread, seedTextDocument, setDebugVersionOverlay, setMockCorsiaAgentModel } from '../support/heldComments';
 import { settled } from '../support/reviewFixtures';
 import { at, commentButton, composer, openThread as openImageThread, seedImage, sheet, tag } from '../support/imageRegionComments';
@@ -65,7 +65,7 @@ for (const view of [{ name: '393', width: 393, height: 852 }, { name: '320', wid
 		await setMockCorsiaAgentModel(request);
 		await setDebugVersionOverlay(request, false);
 		const title = `reply-send-touch-${view.name}-${Date.now()}`;
-		const owner = await createSession(request, title);
+		const owner = await createThread(request, title);
 		const doc = await seedTextDocument(request, owner, title, 'plan', TEXT);
 		const anchor = 'commentable';
 		const from = TEXT.indexOf(anchor);
@@ -96,7 +96,7 @@ for (const view of [{ name: '393', width: 393, height: 852 }, { name: '320', wid
 		test.setTimeout(120_000);
 		const seeded = await seedImage(page, request, `reply-send-image-${view.name}`);
 		await page.setViewportSize({ width: view.width, height: view.height });
-		await openImageThread(page, seeded.sessionTitle, view.width);
+		await openImageThread(page, seeded.threadTitle, view.width);
 		await commentButton(page).tap();
 		const spot = await at(page, 0.3, 0.4);
 		await page.touchscreen.tap(spot.x, spot.y);

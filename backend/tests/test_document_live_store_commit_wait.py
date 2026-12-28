@@ -10,6 +10,7 @@ import types
 import pytest
 
 from doceditor import live_store_journal
+from doceditor.live_document import LiveDocument
 from doceditor.live_store import LiveStore
 
 
@@ -156,6 +157,41 @@ class _CountingCheck:
         return getattr(self._connection, name)
 
 
+class _RefuseOnCheck:
+    """A connection whose integrity check SQLite refuses for one of its own unfinished statements."""
+
+    def __init__(self, connection, error):
+        self._connection, self._error = connection, error
+
+    def execute(self, sql, *args):
+        if "quick_check" in sql:
+            raise self._error
+        return self._connection.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+def test_unfinished_statement_during_conversion_is_not_called_a_busy_store(
+        tmp_path, monkeypatch, caplog, unfinished_statement_refusal):
+    """#3725: nothing else holds this store and a restart clears nothing, so the open names the
+    step that failed instead of promising the conversion happens on the first open after one."""
+    path = tmp_path / "state.sqlite"
+    LiveStore(path)
+    with sqlite3.connect(path, isolation_level=None) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+    error = unfinished_statement_refusal()
+    connect = LiveStore._connect
+    with monkeypatch.context() as patched:
+        patched.setattr(LiveStore, "_connect", lambda self: _RefuseOnCheck(connect(self), error))
+        with caplog.at_level(logging.WARNING, logger="doceditor.live_store_journal"):
+            store = LiveStore(path)  # no exception escapes the open
+        assert store._read("PRAGMA journal_mode")[0][0] == "delete"
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == 1 and str(path) in warnings[0] and "quick_check failed" in warnings[0]
+    assert "busy, will convert on the first open after a restart" not in warnings[0]
+
+
 def test_failing_store_is_scanned_once_per_process(tmp_path, monkeypatch):
     path = tmp_path / "state.sqlite"
     LiveStore(path)
@@ -217,3 +253,43 @@ def test_connection_does_not_wait_for_commit_in_flight(tmp_path, operation):
     reader.join(10)
     assert finished, "a connection blocked behind a commit in flight"
     assert not isinstance(outcome[0], Exception), outcome[0]
+
+
+async def test_an_existing_document_opens_while_another_connection_commits(tmp_path):
+    """#5142: an open with nothing to write takes no write lock, so a slow commit elsewhere can't refuse it."""
+    path = tmp_path / "doc.md"
+    path.write_text("hello")
+    first = await LiveDocument.open(path, tmp_path / "state.sqlite")
+    store_id = first.store.store_id
+    first.close()
+    held, release = threading.Event(), threading.Event()
+    writer = threading.Thread(target=_hold_commit, args=(first.store.path, held, release))
+    writer.start()
+    try:
+        assert held.wait(5)
+        reopened = await LiveDocument.open(path, first.store.path)  # refused here after 1 s before the fix
+    finally:
+        release.set()
+        writer.join(10)
+    assert reopened.text == "hello" and reopened.store.store_id == store_id
+    reopened.close()
+
+
+@pytest.mark.parametrize("step", ["identity", "first text"])
+def test_a_rival_first_open_between_the_read_and_the_write_wins(tmp_path, monkeypatch, step):
+    """The read that finds nothing to write is only a shortcut: the write itself still checks."""
+    path = tmp_path / "state.sqlite"
+    store = LiveStore(path) if step == "first text" else None
+    transaction, rivals = LiveStore._transaction, []
+
+    def after_a_rival(self, action):
+        monkeypatch.setattr(LiveStore, "_transaction", transaction)
+        rivals.append(LiveStore(path))
+        rivals[0].initialize(b"rival", "rival hash")
+        return transaction(self, action)
+
+    monkeypatch.setattr(LiveStore, "_transaction", after_a_rival)
+    store = store or LiveStore(path)
+    store.initialize(b"mine", "my hash")
+    assert store.store_id == rivals[0].store_id
+    assert store.load_updates() == (b"rival",) and store.mirror().file_hash == "rival hash"

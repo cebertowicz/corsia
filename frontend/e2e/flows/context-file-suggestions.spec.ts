@@ -3,7 +3,7 @@ import path from 'node:path';
 import { expectCommentsShown, openComments, showAllThreads } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN, waitForModelListLoaded } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN, waitForModelListLoaded } from '../support/corsia';
 import { chooseThread, setEvidenceViewport } from '../support/docSuggestions';
 
 // A workspace context file follows its owner like any document: the person accepts or rejects an agent's
@@ -14,8 +14,8 @@ test('@flow:context-file-suggestions the person accepts and rejects an agent\'s 
 	const stamp = Date.now();
 	const params = { token: TEST_TOKEN };
 	const viewerTitle = `context-viewer-${stamp}`;
-	const viewerId = await createSession(request, viewerTitle);
-	const reviewerId = await createSession(request, `Context Reviewer ${stamp}`);
+	const viewerId = await createThread(request, viewerTitle);
+	const reviewerId = await createThread(request, `Context Reviewer ${stamp}`);
 	const tree = await request.get('/api/files/tree', { params });
 	expect(tree.ok()).toBeTruthy();
 	const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace')?.path as string;

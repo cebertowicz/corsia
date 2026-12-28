@@ -11,17 +11,18 @@ from host_access.source_redaction import sanitize_source
 from infra.constants import READ_FILE_OUTPUT_CHAR_CAP
 from infra.db_async import run_in_db, run_off_db
 from infra.guidance_targets import history_target
+from registry.removal_needed import opened_missing
 from tools.base import Tool
 from tools.filesystem_binary import open_bound_binary
-from tools.file_write_receipt import write_success_path, write_success_result
+from tools.file_write_receipt import write_success_result
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
-    announce_published_write,
     managed_write,
     note_dropped_banner,
-    save_guided_write_and_announce,
+    save_guided_write,
 )
 from tools.filesystem_gate import _resolve_path_for_action
+import tools.draft_reads as draft_reads
 import tools.pdf_read as pdf_read
 from doceditor.live_tools import record_read_base, write_live
 
@@ -170,6 +171,7 @@ class ReadFileTool(Tool):
 
     async def execute(self, path: str, offset: int | None = None, limit: int | None = None,
                       page: int | None = None, **kwargs: Any) -> str:
+        authorized = None
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,
@@ -189,6 +191,7 @@ class ReadFileTool(Tool):
                 limit,
             )
         except FileNotFoundError:
+            opened_missing(authorized.resolved if authorized else None, "agent")
             return f"Error: File not found: {path}"
         except PermissionError as e:
             return f"Error: {e}"
@@ -198,6 +201,8 @@ class ReadFileTool(Tool):
             return await pdf_read.read_pdf(outcome.data, authorized.resolved, offset, limit, page, kwargs, self._render_lines)
         # The observer touches only loop-owned document and read-base state.
         record_read_base(kwargs.get("_thread_id"), authorized.resolved, outcome.data)
+        # The draft save guard needs the version read of draft files only; other reads return at once.
+        draft_reads.record_read(kwargs.get("_thread_id"), authorized.resolved, outcome.data, outcome.text, offset=offset, limit=limit)
         await self._record_skill_read(authorized.resolved, outcome, kwargs)
         from tools.workflow_task_fields import skill_read_notice
 
@@ -262,7 +267,7 @@ class ReadFileTool(Tool):
 
         if outcome.data is None or not is_skill_file(resolved):
             return
-        from core.guidance_manifest import record_guidance_load
+        from core.guidance_loads import record_guidance_load
         from infra import state as runtime_state
 
         identity = runtime_state._current_turn_identity.get(None)
@@ -387,10 +392,8 @@ class WriteFileTool(Tool):
                 if result is not None:
                     return result
             if target is not None:
-                return await save_guided_write_and_announce(file_path, content, target, kwargs, **write_args)
-            return announce_published_write(
-                await run_off_db(managed_write, file_path, content, kwargs, notify=False, **write_args)
-            )
+                return await run_off_db(save_guided_write, file_path, content, target, kwargs, **write_args)
+            return await run_off_db(managed_write, file_path, content, kwargs, **write_args)
         except PermissionError as e:
             return f"Error: {e}"
         except Exception as e:

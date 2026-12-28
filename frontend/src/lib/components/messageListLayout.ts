@@ -1,44 +1,43 @@
 /**
- * Re-pin the live edge when the composer's floater or the attention rail grows
- * under a transcript the user was pinned to. Returns the observer's cleanup.
+ * Keep the live edge when the composer's floater or the attention rail changes
+ * height under a transcript the user was pinned to. Returns the observer's cleanup.
+ * A shrink counts too: a sent draft collapses the composer, the browser moves the
+ * view up to fit, and rows landing before that scroll event read as the reader leaving (#1973).
+ *
+ * The rail's room is the number `ChatAttentionStack` publishes on `container`, never measured again here:
+ * the plain scroll arrow holds none of it, so its leaving moves nobody just short of the end (#5503).
  */
-export function observeLayoutGrowth(
+export function observeLayoutHeight(
 	container: HTMLElement | null | undefined,
 	wasPinned: () => boolean,
-	followBottom: () => void,
+	followNextFrame: () => void,
 ): (() => void) | undefined {
 	if (typeof ResizeObserver === 'undefined' || !container) return;
 	// This transcript's own reserved band: `container` is the panel holding its composer.
 	// Reading a sibling's floater would re-pin it from another panel (#1949).
-	const layoutOwners = [
-		container?.querySelector<HTMLElement>('.input-floater'),
-		container?.querySelector<HTMLElement>('.chat-attention-stack'),
-	].filter((element): element is HTMLElement => element !== null);
-	if (layoutOwners.length === 0) return;
-	const heights = new Map(layoutOwners.map((element) => [element, element.getBoundingClientRect().height]));
-	// The attention slot publishes its reservation from its own ResizeObserver,
-	// which may run after this one; following now would pin to the old bottom
-	// and leave the last row under the band. Follow once that frame has laid out.
-	let pendingFollow: number | null = null;
-	const observer = new ResizeObserver((entries) => {
-		let grew = false;
-		for (const { target } of entries) {
-			const element = target as HTMLElement;
-			const height = element.getBoundingClientRect().height;
-			const previous = heights.get(element) ?? height;
-			heights.set(element, height);
-			grew ||= height > previous;
-		}
-		if (!grew || !wasPinned() || pendingFollow !== null) return;
-		pendingFollow = requestAnimationFrame(() => {
-			pendingFollow = null;
-			followBottom();
-		});
-	});
-	for (const owner of layoutOwners) observer.observe(owner);
+	const floater = container.querySelector<HTMLElement>('.input-floater');
+	const heights = {
+		floater: () => floater?.getBoundingClientRect().height ?? 0,
+		rail: () => parseFloat(container.style.getPropertyValue('--chat-attention-occupied-height')),
+	};
+	const follower = (height: () => number) => {
+		let previous = height();
+		return () => {
+			const next = height();
+			// NaN until the rail has published: its first number is where it starts, not a change.
+			const changed = !Number.isNaN(previous) && !Number.isNaN(next) && next !== previous;
+			previous = next;
+			// The room may not have laid out yet, so the follow writes a frame later.
+			if (changed && wasPinned()) followNextFrame();
+		};
+	};
+	const composer = new ResizeObserver(follower(heights.floater));
+	if (floater) composer.observe(floater);
+	const rail = new MutationObserver(follower(heights.rail));
+	rail.observe(container, { attributes: true, attributeFilter: ['style'] });
 	return () => {
-		observer.disconnect();
-		if (pendingFollow !== null) cancelAnimationFrame(pendingFollow);
+		composer.disconnect();
+		rail.disconnect();
 	};
 }
 

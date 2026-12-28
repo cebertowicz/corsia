@@ -28,7 +28,7 @@ function show(request: HostAccessLease) {
 	component = mount(HostAccessPendingRequestDrawer, { target: host, props: {
 		lease: request, deciding: false, rejectDisabled: false,
 		approveDisabled: !approvalReady(request),
-		onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+		onApprove: vi.fn(), onReject: vi.fn(),
 	} });
 	flushSync();
 }

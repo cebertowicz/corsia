@@ -23,6 +23,7 @@ from connections import github_agent
 from connections.github_agent import AgentAccountView
 from connections.github_person import person_forwarder_credential
 from host_access.socket_peer import in_script_run
+from infra.db_async import run_off_db
 from tools.unix_socket_policy import corsia_temp_root, corsia_temp_root_for_bind
 
 
@@ -33,13 +34,10 @@ class ScriptSandboxError(RuntimeError):
 _CLIENT = Path(__file__).resolve().parents[1] / "cli_github.py"
 
 
-def install_client(stack: ExitStack | AsyncExitStack, thread_id: str, prefix: str) -> Path:
-    """A fresh folder holding only the ``corsia`` client (mode 0700), removed when ``stack`` closes.
-
-    :class:`ScriptSandboxError` when it can't be made.
-    """
+def _write_client(made: ExitStack, thread_id: str, prefix: str) -> Path:
+    """Blocking. See :func:`install_client`; closing ``made`` removes the folder."""
     try:
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+        directory = Path(made.enter_context(tempfile.TemporaryDirectory(
             prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
         client = directory / "corsia"
         client.write_bytes(_CLIENT.read_bytes())
@@ -49,25 +47,48 @@ def install_client(stack: ExitStack | AsyncExitStack, thread_id: str, prefix: st
     return directory
 
 
+async def install_client(stack: AsyncExitStack, thread_id: str, prefix: str) -> Path:
+    """A fresh folder holding only the ``corsia`` client (mode 0700), removed when ``stack`` closes.
+
+    :class:`ScriptSandboxError` when it can't be made.
+    """
+    made = ExitStack()
+    stack.push_async_callback(run_off_db, made.close)
+    return await run_off_db(_write_client, made, thread_id, prefix)
+
+
+def _make_socket_dir(made: ExitStack) -> Path:
+    """Blocking. Create the run's private socket folder under CORSIA's private temp root."""
+    return Path(made.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
+
+
+async def install_socket_dir(stack: AsyncExitStack) -> Path:
+    """A fresh run-private folder for the run's sockets, removed when ``stack`` closes.
+
+    The folder's creation, with ``corsia_temp_root()``, and its removal both run off the event
+    loop. The removal is pushed before the create starts, so a cancel that ``run_off_db`` raises
+    after the job has finished cannot lose the folder; at the stack's first position, the sockets
+    entered after it still close first.
+    """
+    made = ExitStack()
+    stack.push_async_callback(run_off_db, made.close)
+    return await run_off_db(_make_socket_dir, made)
+
+
 @asynccontextmanager
 async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None, repo: str):
     """The repository-scoped read channel for rule-started scripts that are not authenticated.
 
-    A bridge with one exit: Agent Substrate deletes it, the read socket, its environment
+    A bridge with one exit: its owner deletes it, the read socket, its environment
     name and ``cli_github``'s legacy branch in one change once the scripts that read through
     it (the GitHub screen's) run as authenticated scripts.
     """
-    stack = AsyncExitStack()
-    try:
-        socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
-        directory = install_client(stack, thread_id, "github-client-")
-    except OSError as exc:
-        await stack.aclose()
-        raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
-    except ScriptSandboxError:
-        await stack.aclose()
-        raise
-    async with stack:
+    async with AsyncExitStack() as stack:
+        try:
+            socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
+            directory = await install_client(stack, thread_id, "github-client-")
+        except OSError as exc:
+            raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
         yield socket, directory
 
 
@@ -82,10 +103,10 @@ async def _authenticated_client(
     sockets answer only processes of the script run ``run_id``.
     """
     async with AsyncExitStack() as stack:
-        socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
+        socket_dir = await install_socket_dir(stack)
         tool_socket = socket_dir / "t"
         await stack.enter_async_context(tool_channel(tool_socket, thread_id))
-        client_dir = install_client(stack, thread_id, "script-client-")
+        client_dir = await install_client(stack, thread_id, "script-client-")
         config_dir = None
         github_socket = None
         if view.ready or (view.absent and await asyncio.to_thread(_host_login_available)):

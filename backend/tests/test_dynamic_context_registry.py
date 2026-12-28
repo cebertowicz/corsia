@@ -5,6 +5,8 @@ import sqlite3
 
 import pytest
 
+from infra.learning_schema import LEARNING_INDEX_SQL
+
 
 def _db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
@@ -92,6 +94,7 @@ def _db() -> sqlite3.Connection:
             UNIQUE(artifact_id, parent_thread_id)
         );
         """
+        + LEARNING_INDEX_SQL
     )
     conn.execute(
         "INSERT INTO threads (id, user_id, project_id, updated_at) "
@@ -539,7 +542,7 @@ async def test_project_agent_roster_includes_only_workspace_conductor(monkeypatc
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "workspace-conductor"}),
+            json.dumps({"thread_id": "workspace-conductor"}),
             "t",
         ),
     )
@@ -585,7 +588,7 @@ def test_project_roster_lists_designated_conductor_that_is_not_a_registered_agen
     conn = _db()
     _insert_workspace_conductor(conn, agent_enabled=0)
     _designate_workspace_conductor(
-        conn, json.dumps({"session_id": "workspace-conductor"}),
+        conn, json.dumps({"thread_id": "workspace-conductor"}),
     )
 
     current, rows = agent_rows("sess-1", conn)
@@ -606,7 +609,7 @@ def test_project_roster_lists_designated_conductor_that_is_not_a_registered_agen
     ("setting", "overrides", "reason"),
     [
         (None, None, "none designated"),
-        (json.dumps({"session_id": None}), None, "none designated"),
+        (json.dumps({"thread_id": None}), None, "none designated"),
         ("{not-json", None, "the CORSIA agent setting is malformed"),
         (None, {}, "none designated"),
         ("designated", None,
@@ -640,7 +643,7 @@ def test_project_roster_names_why_workspace_conductor_is_missing(
     if overrides is not None:
         _insert_workspace_conductor(conn, **overrides)
     if setting == "designated":
-        setting = json.dumps({"session_id": "workspace-conductor"})
+        setting = json.dumps({"thread_id": "workspace-conductor"})
     if setting is not None:
         _designate_workspace_conductor(conn, setting)
 
@@ -668,6 +671,71 @@ def test_workspace_roster_has_no_conductor_gap_line():
     assert "Workspace conductor:" not in current_responsibility_map_snapshot(
         "sess-1", conn,
     )["content"]
+
+
+def test_workspace_roster_lists_designated_conductor_without_responsibility():
+    from core.agent_context_sources import _full_roster_content
+    from core.agent_context_sources import current_responsibility_map_snapshot
+    from core.agent_roster_queries import agent_rows
+
+    conn = _db()
+    conn.execute("UPDATE threads SET project_id=NULL WHERE id='sess-1'")
+    _insert_workspace_conductor(conn, agent_enabled=0)
+    _designate_workspace_conductor(
+        conn, json.dumps({"thread_id": "workspace-conductor"}),
+    )
+
+    current, rows = agent_rows("sess-1", conn)
+    content = _full_roster_content(current, rows)
+    listed = [row for row in rows if row["id"] == "workspace-conductor"]
+    assert len(listed) == 1
+    assert listed[0]["agent_responsibility"] == "Designated CORSIA agent."
+    assert "corsia_agent_gap" not in current
+    assert "No active Agents are registered in this scope." not in content
+    assert (
+        "Workspace conductor (workspace-conductor); scope=workspace; "
+        "responsibility=Designated CORSIA agent." in content
+    )
+    assert (
+        "Workspace conductor (workspace-conductor) [workspace] — "
+        "Designated CORSIA agent."
+        in current_responsibility_map_snapshot("sess-1", conn)["content"]
+    )
+
+
+def test_workspace_roster_lists_registered_conductor_once():
+    from core.agent_roster_queries import agent_rows
+
+    conn = _db()
+    conn.execute("UPDATE threads SET project_id=NULL WHERE id='sess-1'")
+    _insert_workspace_conductor(
+        conn, agent_enabled=1, agent_responsibility="Keeps the workspace.",
+    )
+    _designate_workspace_conductor(
+        conn, json.dumps({"thread_id": "workspace-conductor"}),
+    )
+
+    _, rows = agent_rows("sess-1", conn)
+
+    listed = [row for row in rows if row["id"] == "workspace-conductor"]
+    assert len(listed) == 1
+    assert listed[0]["agent_responsibility"] == "Keeps the workspace."
+
+
+def test_workspace_roster_does_not_list_the_caller_as_its_own_contact():
+    from core.agent_roster_queries import agent_rows
+
+    conn = _db()
+    conn.execute("UPDATE threads SET project_id=NULL WHERE id='sess-1'")
+    _designate_workspace_conductor(conn, json.dumps({"thread_id": "sess-1"}))
+
+    current, rows = agent_rows("sess-1", conn)
+
+    assert all(
+        row["agent_responsibility"] != "Designated CORSIA agent."
+        for row in rows
+    )
+    assert "corsia_agent_gap" not in current
 
 
 def test_context_registry_rejects_corrupt_workspace_conductor_setting(tmp_path):
@@ -771,7 +839,7 @@ def test_context_registry_composes_agent_then_conductor_context(tmp_path):
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "sess-1"}),
+            json.dumps({"thread_id": "sess-1"}),
             "t",
         ),
     )

@@ -13,12 +13,14 @@ const ACTIVITY_SYSTEM_TYPES = new Set([
 	'artifact_removed', 'model_switch', 'account_switch',
 ]);
 
-// System rows the transcript never draws: a `seed` is a session's starting context.
+// System rows the transcript never draws: a `seed` is a thread's starting context.
 // One is not visible, so it never closes a block, and no block holds or counts it.
 const NEVER_DRAWN_SYSTEM_TYPES = new Set(['seed']);
 // Events the transcript never draws: the continue input that re-runs a Turn its
 // provider refused for size is the agent's, and the checkpoint row already shows it.
-const NEVER_DRAWN_EVENT_TYPES = new Set(['context_overflow.continue', 'vendor_usage_limit_refusal']);
+const NEVER_DRAWN_EVENT_TYPES = new Set([
+	'context_overflow.continue', 'vendor_usage_limit_refusal', 'account_login_ended',
+]);
 
 // Rows that end a turn with an error. One stays a notice until the agent's next turn
 // starts with nothing to read in between; that start writes `recovered: true` on it.

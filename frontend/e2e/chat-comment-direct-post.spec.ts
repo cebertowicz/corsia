@@ -1,5 +1,5 @@
 import { expect, test } from './support/test';
-import { chatComposer, createSession, openAppPastLanding, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses } from './support/mock';
 import { commentEditor, commentOnMessage, openCommentThread, postedComments } from './support/chatComments';
 
@@ -7,7 +7,7 @@ test.use({ seedPerTest: true, viewport: { width: 1440, height: 900 } });
 test('posts from the comment box and keeps answers out of chat', async ({ page, request }) => {
   test.setTimeout(120_000);
   test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires disposable mock instance');
-  const thread = await createSession(request, 'Direct comment post');
+  const thread = await createThread(request, 'Direct comment post');
   const id = await injectMessage(request, thread, { role: 'assistant', content: 'Selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
   await seedMockResponses(request, [
     { content: '', tool_calls: [{ id: 'update-1', name: 'post_update', arguments: JSON.stringify({ text: 'Text for the chat.\n\n[c2.1] Answer in the comment.' }) }], finish_reason: 'tool_calls' },

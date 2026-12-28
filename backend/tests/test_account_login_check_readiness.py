@@ -164,7 +164,7 @@ async def test_a_new_sign_in_clears_a_failed_check(claude):
 async def _settle_detached_verify():
     """The sign-in verify runs after the check answers; wait for it on this loop."""
     import asyncio
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     loop = asyncio.get_running_loop()
     await asyncio.gather(*[t for t in list(background_tasks) if t.get_loop() is loop and not t.done()])
@@ -571,6 +571,16 @@ async def test_the_picker_and_the_release_sweep_both_recheck_it(claude):
     assert mark_check(subject, receipt, ok=True, db=db)
     db.commit()
     assert ("claude-code", subject) not in limited_accounts(db=db)
+    assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
+
+    # A limit on a scope that names none of the account's models holds nothing, so it asks nothing.
+    listed = next(iter(discovery_record(get_account(subject, db=db))["discovery"]["models"]))
+    for scope, asked in (("overage_included", False), (listed.removeprefix("claude-code/"), True)):
+        harness_usage.record_limited(provider="claude-code", reason="usage_limited", source="turn_error",
+                                     resets_at="2100-01-01T00:00:00+00:00", scope_model=scope, receipt=receipt, db=db)
+        db.commit()
+        # One listed model's limit on a usable account: opening the picker asks again.
+        assert (("claude-code", subject) in limited_accounts(db=db)) is asked
     assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
 
 

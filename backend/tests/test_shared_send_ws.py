@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from shared_send_fixtures import _insert_session, _thread_row
+from shared_send_fixtures import _insert_thread, _thread_row
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
@@ -36,7 +36,7 @@ async def test_external_agent_send_keeps_raw_user_and_provider_framing(
         "from_thread": "sender-thread",
         "from_title": "Planner",
     }
-    _insert_session(thread_id, model=model, spawned_by=None)
+    _insert_thread(thread_id, model=model, spawned_by=None)
     envelope = render_agent_envelope(raw_user, metadata)
 
     async def accept_cc(*_args, **kwargs):

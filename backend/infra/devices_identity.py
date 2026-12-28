@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from infra.config import STATE_ROOT
+from infra.fs_durability import fsync_directory
 
 
 def _key_paths(state_root: Path = STATE_ROOT) -> tuple[Path, Path]:
@@ -143,7 +144,10 @@ def _write_private_file(path: Path, content: bytes) -> None:
     try:
         with os.fdopen(descriptor, "wb") as output:
             output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
         os.replace(temporary, path)
+        fsync_directory(path.parent)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

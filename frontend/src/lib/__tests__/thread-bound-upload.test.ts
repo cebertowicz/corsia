@@ -50,7 +50,7 @@ describe('thread-bound composer uploads', () => {
 		expect(String(uploadCalls[0][0])).toContain('thread_id=new-thread');
 	});
 
-	it('does not upload when session creation leaves no durable thread', async () => {
+	it('does not upload when thread creation leaves no durable thread', async () => {
 		const ensureThread = vi.fn(async () => {});
 		const fetchMock = vi.fn();
 		vi.stubGlobal('fetch', fetchMock);
@@ -63,7 +63,7 @@ describe('thread-bound composer uploads', () => {
 
 		expect(result).toEqual({
 			attachment: null,
-			error: 'Could not create a conversation for this attachment',
+			error: 'Couldn’t create a conversation for this attachment',
 		});
 		expect(fetchMock).not.toHaveBeenCalled();
 	});

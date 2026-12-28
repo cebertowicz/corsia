@@ -119,7 +119,7 @@ export async function setMockDeliveryDelay(request: APIRequestContext, seconds: 
 
 export async function injectMessage(
     request: APIRequestContext,
-    sessionId: string,
+    threadId: string,
     message: {
         role?: string;
         content: string;
@@ -129,7 +129,7 @@ export async function injectMessage(
 ): Promise<string> {
     const resp = await request.post(
         `${BASE_URL}/api/test/inject-message?token=${encodeURIComponent(token)}`,
-        { data: { thread_id: sessionId, message } },
+        { data: { thread_id: threadId, message } },
     );
     if (!resp.ok()) {
         const body = await resp.text();
@@ -165,12 +165,12 @@ export async function failQueuedInput(
 
 export async function seedPressuredHistory(
     request: APIRequestContext,
-    sessionId: string,
+    threadId: string,
     token: string,
 ): Promise<{ contextWindow: number; userMessageCount: number }> {
     const resp = await request.post(
         BASE_URL + '/api/test/seed-pressured-history?token=' + encodeURIComponent(token),
-        { data: { thread_id: sessionId } },
+        { data: { thread_id: threadId } },
     );
     if (!resp.ok()) {
         const body = await resp.text();

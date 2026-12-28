@@ -45,10 +45,11 @@ def prerequisite_state_sql(connection: sqlite3.Connection, alias: str) -> str:
     """The state the ``plan_nodes`` row ``alias`` reads as to work waiting on it, as SQL (#3145).
 
     A phase's stored state never moves when its work ends (it reads as its
-    children), so a pending workflow run (``run_end._run_phase``) reads as its
-    one recorded end, the first ``workflow_run_ended`` row as
+    children), so an unsettled workflow run (``run_end._run_phase``) reads as
+    its one recorded end, the first ``workflow_run_ended`` row as
     ``run_end.records`` reads it: completed reads as accepted, failed as
-    failed. That record is written once and never undone, so a waiter freed by
+    failed. Whether someone started the run's phase makes no difference
+    (#5163). That record is written once and never undone, so a waiter freed by
     it stays free. Every other row, a plain phase included, reads as its
     stored state. Written by nobody: waits, the
     writer-side deltas and the cross-plan notice all read it here; waiting
@@ -69,8 +70,9 @@ def prerequisite_state_sql(connection: sqlite3.Connection, alias: str) -> str:
         f"(SELECT json_extract(ended.payload_json,'$.outcome') FROM plan_node_events ended WHERE"
         f" ended.node_id={alias}.id AND ended.event='{EVENT}' ORDER BY ended.created_at,ended.rowid LIMIT 1)"
     )
+    settled = ",".join(f"'{state}'" for state in sorted(node_states._TERMINAL_STATES))
     return (
-        f"(CASE WHEN {alias}.kind<>'phase' OR {alias}.state<>'pending' THEN {alias}.state"
+        f"(CASE WHEN {alias}.kind<>'phase' OR {alias}.state IN ({settled}) THEN {alias}.state"
         f" WHEN {run} THEN COALESCE((CASE {outcome}"
         f" WHEN 'completed' THEN 'accepted' WHEN 'failed' THEN 'failed' END),{alias}.state)"
         f" ELSE {alias}.state END)"
@@ -215,6 +217,18 @@ def armed_watches(
         ):
             found[str(row["plan_node_id"])].append(row)
     return dict(found)
+
+
+def has_armed_watch(connection: sqlite3.Connection, node_id: str) -> bool:
+    """Whether the node has an armed watch: ``armed_watches``'s predicate for one node.
+
+    Acceptance refuses a node while this holds, so a writer that settles work
+    asks it before accepting rather than keeping its own copy of the query.
+    """
+    return connection.execute(
+        "SELECT 1 FROM expected_event_watches WHERE plan_node_id=? AND status='armed' LIMIT 1",
+        (str(node_id),),
+    ).fetchone() is not None
 
 
 def armed_in_plans(connection: sqlite3.Connection, plan_ids) -> dict[str, list[tuple]]:

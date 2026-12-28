@@ -102,6 +102,7 @@ async def finish_interrupted_if_still_owned(
 ) -> bool | tuple[bool, TerminalSettlement | None]:
     """Terminalize only while one fenced generation retains the live slot."""
     from subagents import codex_runtime as runtime
+    from subagents import codex_turn_settlement
 
     current = runtime._LIVE.get(thread_id)
     if current is None:
@@ -109,7 +110,7 @@ async def finish_interrupted_if_still_owned(
     if current is not live:
         log.error("codex_runtime: %s live owner changed before terminal", thread_id)
         return (False, None) if defer_drive else False
-    terminal = await runtime._finish_interrupted_turn(
+    terminal = await codex_turn_settlement._finish_interrupted_turn(
         thread_id, live, cause, bcast, db, defer_drive=defer_drive, stop_error=stop_error,
     )
     settlement = terminal if isinstance(terminal, TerminalSettlement) else None

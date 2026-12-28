@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from infra import agent_pool, agent_pool_route
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_lesson_report_adapters import report_target  # noqa: F401 (fixture)
 
 
@@ -84,9 +84,9 @@ def scope(isolated_db, monkeypatch):
         "INSERT INTO projects (id,name,path,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
         (project, name, f"workspace://{config.WORKSPACE_SELECTION.workspace_id}/projects/{name}", "active", "t", "t"),
     )
-    owner = make_session(db, project_id=project, title="Documents", prefix="owner")
-    other = make_session(db, project_id=project, title="Other Lane", prefix="other")
-    worker = make_session(db, project_id=project, title="Worker", prefix="worker")
+    owner = make_thread(db, project_id=project, title="Documents", prefix="owner")
+    other = make_thread(db, project_id=project, title="Other Lane", prefix="other")
+    worker = make_thread(db, project_id=project, title="Worker", prefix="worker")
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id IN (?,?)", (owner, other))
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (owner, worker))
     db.commit()
@@ -413,7 +413,7 @@ def report_caller(isolated_db):
     from infra.database import get_db
 
     db = get_db()
-    caller = make_session(db, title="Reporter", prefix="reporter")
+    caller = make_thread(db, title="Reporter", prefix="reporter")
     db.commit()
     return caller
 

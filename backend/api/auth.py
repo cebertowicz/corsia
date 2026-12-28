@@ -41,7 +41,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from infra import account_validation, accounts, token_admin
-from infra.auth import authenticate, token_from_request
+from infra.auth import authenticate_async, token_from_request
 from infra.db_async import run_in_db
 from infra.time import utc_storage_iso_to_api
 
@@ -218,7 +218,7 @@ async def login(body: LoginRequest) -> dict:
 async def logout(authorization: str | None = Header(None)) -> dict:
     """Revoke the exact token presented in the ``Authorization`` header."""
     token = token_from_request(None, authorization)
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401, "Invalid or expired session")
     await run_in_db(token_admin.revoke_token, token)
     return {"ok": True}

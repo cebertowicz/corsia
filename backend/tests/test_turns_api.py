@@ -46,11 +46,10 @@ def test_turn_monitoring_routes_are_owner_scoped(isolated_db, monkeypatch):
     from api import turns
 
     _seed_turns(isolated_db)
-    monkeypatch.setattr(
-        turns,
-        "authenticate",
-        lambda token: {"id": "owner"} if token == "owner-token" else None,
-    )
+    async def _auth(token):
+        return {"id": "owner"} if token == "owner-token" else None
+
+    monkeypatch.setattr(turns, "authenticate_async", _auth)
     app = FastAPI()
     app.include_router(turns.router)
     client = TestClient(app)

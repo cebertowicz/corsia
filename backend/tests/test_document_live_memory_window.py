@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from doceditor import writer_turns
 from doceditor.live_lane import Operation
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_text import clone
@@ -30,6 +31,24 @@ def pin_memory(entry, monkeypatch):
         await original()
     monkeypatch.setattr(live_document, "yield_loop_pass", pinned)
     return entered, release, asyncio.sleep
+
+
+# The pinned live apply runs only after the save's history commit, which took
+# 2.3 s on a loaded CI runner (#4055). Wait on the point itself; the bound only
+# limits how long a regression that never reaches it takes to fail. 30 s is about
+# 13 times that slowest measured commit, so a slow runner never trips it, and a
+# hang still fails well inside the job's timeout.
+SAVE_BOUND = 30
+
+
+async def pinned_after_save(entered, writer):
+    reached = asyncio.ensure_future(entered.wait())
+    try:
+        done, _ = await asyncio.wait({reached, writer}, timeout=SAVE_BOUND, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        reached.cancel()
+    assert reached in done, (f"the write ended before the pinned live apply: {writer.result()!r}" if writer.done()
+                             else f"the write did not reach the pinned live apply within {SAVE_BOUND} s")
 
 
 def user(scope):
@@ -74,7 +93,7 @@ async def test_memory_checkpoint_stop_and_queued_same_author_write_converge(owne
     monkeypatch.setattr(PROCESS_OWNER, "terminate_turn", AsyncMock())
     queued = stop = None
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        await pinned_after_save(entered, call)
         assert entry.live.path.read_text() == str(entry.live.durable["text"]) == expected
         assert entry.live.text == "a b\nsecond\n"
         queued = asyncio.create_task(tool.execute(**args, **context))
@@ -94,7 +113,7 @@ async def test_memory_checkpoint_stop_and_queued_same_author_write_converge(owne
         assert json.loads(rows[0]["metadata"])["synthetic_reason"] == "provider_missing_result"
         terminal = tuple(tuple(row) for row in db.execute("SELECT * FROM messages WHERE thread_id=? ORDER BY id", (sid,)).fetchall())
         release.set()
-        receipt = await asyncio.wait_for(queued, 2)
+        receipt = await asyncio.wait_for(queued, SAVE_BOUND)
         await entry.lane._worker
         assert entry.live.text == str(entry.live.durable["text"]) == entry.live.path.read_text() == expected
         assert "No changes needed" in receipt
@@ -138,7 +157,7 @@ async def test_actual_join_routes_receive_later_delta_and_keep_unacked_local_edi
     expected = "a B\nsecond\n"
     call = asyncio.create_task(entry.lane.submit(Operation("replace", content=expected, actor=WriteActor(scope["owner"], "project-alpha"))))
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        await pinned_after_save(entered, call)
         assert str(entry.live.durable["text"]) == expected
         assert entry.live.text == "a b\nsecond\n"
         if route == "doc_opened":
@@ -170,3 +189,6 @@ async def test_actual_join_routes_receive_later_delta_and_keep_unacked_local_edi
         await asyncio.gather(call, return_exceptions=True)
         await asyncio.gather(*tuple(control._commits.values()), return_exceptions=True)
         await manager.close()
+        # This test's writer turn is its own; left held, it makes every later
+        # test that releases an unhashable page raise instead of finding nothing.
+        writer_turns.reset()

@@ -24,6 +24,8 @@ erDiagram
     doc_comments ||--o{ doc_comment_recipient_state : root_id
     doc_comments ||--o{ doc_comment_tags : comment_id
     doc_comments ||--o{ doc_comment_thread_views : root_id
+    doc_comment_snapshots ||--o{ doc_comment_typed_places : snapshot_id
+    doc_comments ||--o| doc_comment_typed_places : comment_id
     doc_comment_snapshots o|--o{ doc_comments : snapshot_id
     doc_comments o|--o{ doc_comments : parent_id
 ```
@@ -78,7 +80,7 @@ Source: `backend/infra/schema.py`.
 | `reason` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_artifact_reconcile_receipts_session` (thread_id, created_at), `sqlite_autoindex_artifact_reconcile_receipts_1` (id, unique), `sqlite_autoindex_artifact_reconcile_receipts_2` (artifact_id, identity_version, thread_id, unique).
+Indexes: `idx_artifact_reconcile_receipts_thread` (thread_id, created_at), `sqlite_autoindex_artifact_reconcile_receipts_1` (id, unique), `sqlite_autoindex_artifact_reconcile_receipts_2` (artifact_id, identity_version, thread_id, unique).
 
 ### `artifact_registration_events`
 
@@ -122,7 +124,7 @@ Source: `backend/infra/artifact_registration_schema.py`.
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_artifact_registrations_artifact` (artifact_id, relationship_state), `idx_artifact_registrations_thread` (parent_thread_id, updated_at), `sqlite_autoindex_artifact_registrations_1` (id, unique), `sqlite_autoindex_artifact_registrations_2` (artifact_id, parent_thread_id, unique).
+Indexes: `idx_artifact_registrations_artifact` (artifact_id, relationship_state), `idx_artifact_registrations_origin_node` (origin_plan_node_id), `idx_artifact_registrations_thread` (parent_thread_id, updated_at), `sqlite_autoindex_artifact_registrations_1` (id, unique), `sqlite_autoindex_artifact_registrations_2` (artifact_id, parent_thread_id, unique).
 
 ### `artifact_relocation_intents`
 
@@ -235,6 +237,22 @@ Source: `backend/infra/doc_feedback_schema.py`.
 
 Indexes: `sqlite_autoindex_doc_comment_thread_views_1` (user_id, root_id, unique).
 
+### `doc_comment_typed_places`
+
+Source: `backend/infra/doc_comments_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `comment_id` | TEXT | Yes | No | — | doc_comments.id |
+| `snapshot_id` | INTEGER | No | Yes | — | doc_comment_snapshots.id |
+| `from_off` | INTEGER | No | Yes | — | — |
+| `to_off` | INTEGER | No | Yes | — | — |
+| `anchor_text` | TEXT | No | Yes | — | — |
+| `anchor_prefix` | TEXT | No | No | — | — |
+| `anchor_suffix` | TEXT | No | No | — | — |
+
+Indexes: `idx_doc_comment_typed_places_snapshot` (snapshot_id), `sqlite_autoindex_doc_comment_typed_places_1` (comment_id, unique).
+
 ### `doc_comment_writer_line`
 
 Source: `backend/infra/doc_comments_schema.py`.
@@ -296,6 +314,7 @@ Source: `backend/infra/doc_comments_schema.py`.
 | `tagged_user_id` | TEXT | No | No | — | — |
 | `closed_by_agreement` | INTEGER | No | Yes | 0 | — |
 | `snapshot_id` | INTEGER | No | No | — | doc_comment_snapshots.id |
+| `anchor_moves` | INTEGER | No | Yes | 0 | — |
 
 Indexes: `idx_doc_comments_artifact` (artifact_id, created_at), `idx_doc_comments_decision_event` (decision_event_id), `idx_doc_comments_parent` (parent_id), `idx_doc_comments_region_number` (artifact_id, expression, region_number, partial unique), `idx_doc_comments_snapshot` (snapshot_id), `idx_doc_comments_user_created` (created_at, id), `sqlite_autoindex_doc_comments_1` (id, unique).
 

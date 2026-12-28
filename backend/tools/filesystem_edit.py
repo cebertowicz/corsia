@@ -13,12 +13,12 @@ from infra.db_async import run_in_db, run_off_db
 from infra.guidance_targets import history_target
 from infra.guidance_history_paths import read_regular
 from registry.promoted_path import moved_message
+from registry.removal_needed import opened_missing
 from tools.base import Tool
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
-    announce_published_write,
     managed_write,
-    save_guided_write_and_announce,
+    save_guided_write,
 )
 from tools.filesystem_effects import list_bound_directory, open_bound_text
 from tools.filesystem_gate import _resolve_path_for_action
@@ -29,6 +29,7 @@ from doceditor.live_tools import write_live
 
 async def _not_found(path: str, resolved: Path | None) -> str:
     """The missing-file error; for a path a promote moved, it points at where the document went."""
+    opened_missing(resolved, "agent")
     moved = None if resolved is None else await run_in_db(moved_message, resolved, "edit")
     return f"Error: {moved or f'File not found: {path}'}"
 
@@ -128,14 +129,11 @@ class EditFileTool(Tool):
                     return success
                 write_args = {"reviewed": authorized.reviewed, "producer": self.name, "success": success}
                 if target is None:
-                    return announce_published_write(
-                        await run_off_db(
-                            managed_write, file_path, new_content, kwargs,
-                            notify=False, handle=handle, **write_args,
-                        )
+                    return await run_off_db(
+                        managed_write, file_path, new_content, kwargs, handle=handle, **write_args,
                     )
-            return await save_guided_write_and_announce(
-                file_path, new_content, target, kwargs, expected=expected, **write_args,
+            return await run_off_db(
+                save_guided_write, file_path, new_content, target, kwargs, expected=expected, **write_args,
             )
         except FileNotFoundError:
             return await _not_found(path, file_path)
@@ -234,14 +232,11 @@ class MultiEditTool(Tool):
                     return success
                 write_args = {"reviewed": authorized.reviewed, "producer": self.name, "success": success}
                 if target is None:
-                    return announce_published_write(
-                        await run_off_db(
-                            managed_write, file_path, content, kwargs,
-                            notify=False, handle=handle, **write_args,
-                        )
+                    return await run_off_db(
+                        managed_write, file_path, content, kwargs, handle=handle, **write_args,
                     )
-            return await save_guided_write_and_announce(
-                file_path, content, target, kwargs, expected=expected, **write_args,
+            return await run_off_db(
+                save_guided_write, file_path, content, target, kwargs, expected=expected, **write_args,
             )
         except FileNotFoundError:
             return await _not_found(path, file_path)
@@ -289,6 +284,7 @@ class ListDirTool(Tool):
         }
 
     async def execute(self, path: str, **kwargs: Any) -> str:
+        authorized = None
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,
@@ -314,6 +310,7 @@ class ListDirTool(Tool):
 
             return "\n".join(items)
         except FileNotFoundError:
+            opened_missing(authorized.resolved if authorized else None, "agent")
             return f"Error: Directory not found: {path}"
         except PermissionError as e:
             return f"Error: {e}"

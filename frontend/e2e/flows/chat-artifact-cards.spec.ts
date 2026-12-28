@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { expectAskPlacement } from '../support/askPlacement';
 import { syntheticPng } from '../support/syntheticImages';
@@ -28,7 +28,7 @@ type Artifact = {
 
 async function seedArtifact(request: APIRequestContext, baseTitle: string, image = false): Promise<Artifact> {
 	const title = `${baseTitle} ${Math.random().toString(36).slice(2, 7)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 	const name = `${title}.${image ? 'png' : 'md'}`;
@@ -50,7 +50,7 @@ async function seedArtifact(request: APIRequestContext, baseTitle: string, image
 /** Nine registered references on one message exercise desktop wrap and the phone scroll cue. */
 async function seedChipArtifacts(request: APIRequestContext, baseTitle: string): Promise<Artifact> {
 	const title = `${baseTitle} ${Math.random().toString(36).slice(2, 7)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 	const artifacts: Artifact[] = [];

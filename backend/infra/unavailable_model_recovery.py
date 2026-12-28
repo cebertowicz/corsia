@@ -8,12 +8,13 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from infra.db_async import run_in_db
+from infra import send_target
 from infra.send_target import (
     SELECTED_MODEL_UNAVAILABLE,
     TargetUnavailable,
     classify_target_admission,
 )
-from infra.send_types import DeliveryFailureSide
+from infra.send_types import DeliveryFailureSide, InputReceipt
 from llm.locality import LOCALITY_REFUSALS
 
 if TYPE_CHECKING:
@@ -84,7 +85,7 @@ async def hold_unavailable_model_input(
     from core.turn_core import settle_turn_terminal
     from infra.input_writes import release_batch_before_write
     from infra.send_broadcast import broadcast_claimed_batch
-    from infra.send_types import InboxQueuedInput, InputReceipt
+    from infra.send_types import InboxQueuedInput
 
     cause = hold_cause(target)
     await run_in_db(release_batch_before_write, batch, hold_error=cause)
@@ -165,7 +166,6 @@ async def resolve_or_hold(
     model: str, batch: ClaimedBatch,
 ) -> ExecutionTarget | InboxQueuedInput:
     """Resolve ``model`` with the one resolver, then apply the admission seam."""
-    from infra import send_target
 
     return await hold_unless_runnable(
         await send_target.resolve_target(model, thread_id=batch.thread_id), batch,
@@ -204,7 +204,7 @@ def _schedule_on_loop() -> None:
     if _TASK is not None and not _TASK.done():
         _RERUN = True
         return
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     _TASK = asyncio.create_task(_drain())
     track_background_task(_TASK)

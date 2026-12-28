@@ -50,11 +50,16 @@ def has_seen_the_work(db, step, worker: str) -> bool:
 
     The plan's own thread is never a worker here: attaching a thread to a node requires
     the plan's owner to have spawned it.
+
+    Read inside the write that settles the step, so it costs the run's own nodes: a node and
+    its parent share a plan, and naming that plan finds children through ``idx_plan_nodes_tree``.
+    By ``parent_id`` alone, every node of the run scanned every plan's nodes.
     """
     return db.execute(
         "WITH RECURSIVE work(id) AS ("
-        " SELECT :root UNION ALL SELECT n.id FROM plan_nodes n JOIN work ON n.parent_id=work.id)"
-        " SELECT 1 FROM plan_nodes n JOIN work ON n.id=work.id"
+        " SELECT :root UNION ALL"
+        " SELECT n.id FROM work CROSS JOIN plan_nodes n ON n.plan_id=:plan AND n.parent_id=work.id)"
+        " SELECT 1 FROM work CROSS JOIN plan_nodes n ON n.id=work.id"
         " WHERE NOT (COALESCE(n.parent_id,'')=:parent AND COALESCE(n.workflow_step,'')=:step)"
         " AND (n.spawned_thread_id=:w OR n.executor_thread_id=:w"
         "  OR EXISTS (SELECT 1 FROM plan_node_attempts a WHERE a.node_id=n.id AND a.executor_thread_id=:w)"
@@ -62,7 +67,8 @@ def has_seen_the_work(db, step, worker: str) -> bool:
         "   AND e.event='spawned_thread_attached' AND json_valid(e.payload_json)"
         "   AND json_extract(e.payload_json,'$.spawned_thread_id')=:w))"
         " LIMIT 1",
-        {"root": _work_root(db, step), "parent": step["parent_id"], "step": step["workflow_step"], "w": worker},
+        {"root": _work_root(db, step), "plan": step["plan_id"], "parent": step["parent_id"],
+         "step": step["workflow_step"], "w": worker},
     ).fetchone() is not None
 
 

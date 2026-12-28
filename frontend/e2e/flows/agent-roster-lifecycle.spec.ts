@@ -1,11 +1,11 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 
 test.describe('@flow:agent-roster-lifecycle @surface:navigation', () => {
 	test('a saved Agent can be deactivated without losing its conversation', async ({ page, request }, testInfo) => {
 		const title = `Roster owner ${testInfo.project.name} ${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const promoted = await request.patch(`/api/agents/${threadId}?token=${encodeURIComponent(TEST_TOKEN)}`, {
 			data: { responsibility: 'Owns release verification.', active: true },
 		});

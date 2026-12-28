@@ -106,6 +106,21 @@ def test_a_lock_refusal_is_classified_by_its_code_as_well_as_its_text():
     assert is_lock_refusal(sqlite3.OperationalError("database is locked"))
     assert not is_lock_refusal(_locked(sqlite3.SQLITE_ERROR, "no such table: x"))
     assert not is_lock_refusal(RuntimeError("bridge error: OperationalError: database is locked"))
+    # A commit SQLite refuses while the writer's own statement is still running (#3725).
+    assert not is_lock_refusal(_locked(
+        sqlite3.SQLITE_BUSY, "cannot commit transaction - SQL statements in progress"))
+
+
+def test_a_commit_refused_for_an_unfinished_statement_is_not_a_lock_refusal(unfinished_statement_refusal):
+    """#3725: the real refusal carries SQLITE_BUSY, which is all the code alone matched on,
+    but the statement belongs to the writer that hit it, so nothing clears it by waiting."""
+    from infra.database import is_lock_refusal
+
+    error = unfinished_statement_refusal()
+
+    assert (getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+            and str(error) == "cannot commit transaction - SQL statements in progress")
+    assert not is_lock_refusal(error)
 
 
 @pytest.mark.asyncio
@@ -264,3 +279,46 @@ async def test_any_other_database_error_is_the_callers_at_once(isolated_db, monk
     with pytest.raises(sqlite3.OperationalError) as raised:
         await asyncio.wait_for(turn_core.commit_turn_terminal("turn-1", "error"), 5)
     assert raised.value is error and attempts == [1]
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_statement_is_the_callers_at_the_terminal(unfinished_statement_refusal, monkeypatch):
+    """#3725: no wait clears this writer's own statement, so the terminal says so at once
+    instead of retrying a refusal that can only commit once the code that left it open changes."""
+    from core import turn_core
+
+    error = unfinished_statement_refusal()
+    attempts = []
+
+    def broken(*_args, **_kwargs):
+        attempts.append(1)
+        raise error
+
+    monkeypatch.setattr(turn_core, "persist_turn_settlement", broken)
+
+    with pytest.raises(sqlite3.OperationalError) as raised:
+        await asyncio.wait_for(turn_core.commit_turn_terminal("turn-1", "error"), 5)
+    assert raised.value is error and attempts == [1]
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_statement_is_the_callers_at_the_turn_end(unfinished_statement_refusal, monkeypatch):
+    """The same answer at the write every harness's Turn end goes through: it fails at once
+    rather than retrying until it commits (#3725)."""
+    from automation import turn_end_effects
+    from automation.plan_liveness_terminal import on_thread_turn_complete
+
+    error = unfinished_statement_refusal()
+    attempted: list[str] = []
+
+    def refused(db, *, scope):
+        attempted.append(scope)
+        raise error
+
+    monkeypatch.setattr(turn_end_effects, "write_transaction", refused)
+
+    with pytest.raises(sqlite3.OperationalError) as raised:
+        await asyncio.wait_for(
+            turn_end_effects.record_turn_end(on_thread_turn_complete, "thread-1", outcome="completed"), 5,
+        )
+    assert raised.value is error and attempted == ["record_turn_end"]

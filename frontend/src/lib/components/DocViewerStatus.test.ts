@@ -15,6 +15,7 @@ import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
 import { deliveryConfirmation } from '$lib/stores/deliveryConfirmation';
 import { canvasCompact } from '$lib/stores/artifactCanvas';
+import { paneOpen } from '$lib/stores/paneOpen';
 import { patchDraft, seedDraft } from '$lib/stores/docSaveDrafts';
 import { clearDraft } from '$lib/stores/docSaveQueue';
 
@@ -380,7 +381,7 @@ describe('DocViewerStatus toolbar', () => {
 
 	it('carries a comment task in Details: named on the entry while closed, Dismiss all in the panel once open', () => {
 		const step = { node_id: 'task-1', node_title: 'Launch plan.md', node_revision: 1, plan_id: 'plan-1', owner_thread_id: 'agent-1', owner_name: 'Docs agent', comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 0, system_task: true } };
-		const commentTaskBar = { read: { person_step: step }, artifactId: 'doc-1', load: vi.fn() };
+		const commentTaskBar = { read: { comment_task: step }, artifactId: 'doc-1', load: vi.fn() };
 		render(value(), vi.fn().mockResolvedValue(undefined), { commentTaskBar });
 		const entry = host.querySelector<HTMLButtonElement>('[data-document-details]')!;
 		expect(entry.getAttribute('aria-label')).toBe('Document details · 2 comments to review');
@@ -524,6 +525,26 @@ describe('DocViewerStatus held comments', () => {
 		component!.$destroy(); host.remove();
 		render(value(), undefined, { historyAvailable: false, onOpenHistory });
 		expect(host.querySelector('.history-tool')).toBeNull();
+	});
+
+	it.each([['a phone, where it waits for the next opening', true], ['a wide window, where no row is below it', false]])(
+		'adds a History found with Details open without moving a row: %s', (_where, phone) => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: phone && query === '(max-width: 768px)', addEventListener: () => {}, removeEventListener: () => {} }));
+		canvasCompact.set(phone);
+		paneOpen.set(false);
+		try {
+			render(value(), undefined, { historyAvailable: false, onOpenHistory: vi.fn() });
+			const entry = host.querySelector<HTMLButtonElement>('[data-document-details]')!;
+			const rows = () => [...host.querySelectorAll('.doc-panel button.p-row')].map(row => row.textContent?.trim()).filter(name => name === 'History' || name === 'Show panel');
+			entry.click(); flushSync();
+			const before = rows();
+			expect(before).toEqual(phone ? ['Show panel'] : []);
+			component!.$set({ historyAvailable: true }); flushSync();
+			expect(rows()).toEqual(phone ? before : ['History']);
+			entry.click(); flushSync();
+			entry.click(); flushSync();
+			expect(rows()).toEqual(phone ? ['History', 'Show panel'] : ['History']);
+		} finally { vi.unstubAllGlobals(); }
 	});
 });
 

@@ -6,7 +6,7 @@
 backend/
 ├── main.py              # FastAPI app init, router mounts, error references, static files
 ├── app_*.py             # Lifespan: app_lifecycle (order), app_startup_* (init, runtime loops), app_shutdown_* (drain)
-├── api/                 # REST routers: sessions, delegation, files/docs, registry, models/providers, costs, system, webhooks
+├── api/                 # REST routers: threads, delegation, files/docs, registry, models/providers, costs, system, webhooks
 ├── core/                # Native turn loop, context builder, message format/pruning, agent/tool bootstrap
 ├── doceditor/           # Revisioned markdown edits, anchors, document comments
 ├── events/              # v2 event ingress/routing/delivery/dead-letter

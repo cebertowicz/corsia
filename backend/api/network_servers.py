@@ -7,6 +7,7 @@ so the route layer stays provider-runtime agnostic.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,9 +19,8 @@ from api.network_server_lifecycle import router as network_server_lifecycle_rout
 from api.key_session_guard import audit_key_write, require_person_for_key
 from api.locality_policy_guard import require_person_for_locality
 from api.providers import mask_key
-from api.network_daemon_models import (
-    list_daemon_models, notify_cached_model_unloaded,
-)
+from api.local_model_guard import require_person_for_model
+from api.network_daemon_models import list_daemon_models, notify_cached_model_unloaded
 from llm.network_discovery import notify_cached_model_loaded
 from api.network_server_helpers import (
     _add_omlx_server,
@@ -28,6 +28,7 @@ from api.network_server_helpers import (
     update_external_server,
     update_omlx_key,
 )
+from infra.background_tasks import track_background_task
 from infra.auth import require_user
 from infra.db_async import run_in_db
 from infra.key_store_servers import server_keys
@@ -130,7 +131,7 @@ class AddServerBody(BaseModel):
     # never sent, and nothing schedules against it yet (a native warm idle fold
     # is follow-up work). Bounded at 24h, the longest retention offered today.
     cache_warm_seconds: int | None = Field(default=None, ge=1, le=86_400)
-    agent_use_restriction: Literal["allowed", "interactive_only"] | None = None
+    agent_use_restriction: Literal["allowed", "interactive_only"] | None = None  # only the mail screen reads it
     # Ids to catalog when the endpoint does not list its models (Alibaba's plans).
     model_ids: list[str] | None = None
     api_key: str | None = None  # optional admin token (--api-key)
@@ -144,7 +145,7 @@ class UpdateServerBody(BaseModel):
     # Declarative only: this remains endpoint metadata and does not schedule a
     # cache warm or alter managed-server cache behavior.
     cache_warm_seconds: int | None = Field(default=None, ge=1, le=86_400)
-    agent_use_restriction: Literal["allowed", "interactive_only"] | None = None
+    agent_use_restriction: Literal["allowed", "interactive_only"] | None = None  # only the mail screen reads it
     # None keeps the stored ids; a list (even empty) replaces them.
     model_ids: list[str] | None = None
     # oMLX on another computer only: remove its saved key.
@@ -240,19 +241,19 @@ def _refuse_external(server: dict) -> None:
 
 
 @router.post("/{server_id}/models/load")
-async def load_model(server_id: str, body: ModelBody):
+async def load_model(server_id: str, body: ModelBody, user: dict = Depends(require_user)):
     server = await run_in_db(nd.get_server, server_id)
     if not server:
         raise HTTPException(404, detail="Server not found")
     _refuse_external(server)
-
-    forget_failure(server_id, body.model)
     cfg = {"server_id": server_id}
     pv = for_provider(server["provider"])
     from llm.local_model_load import seat_lock
     from llm.server_observation import observation_generation
 
     async with seat_lock(server_id):
+        await require_person_for_model(server, body.model, user)
+        forget_failure(server_id, body.model)
         generation = observation_generation(server_id)
         result = await pv.load_model(cfg, body.model)
 
@@ -270,8 +271,7 @@ async def load_model(server_id: str, body: ModelBody):
         raise HTTPException(status, detail=result.get("message", "Load failed"))
 
     notify_cached_model_loaded(server_id, body.model, generation)
-    import asyncio
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
 
     emit_product_event(
         "model", "load.completed",
@@ -306,17 +306,8 @@ async def unload_model(server_id: str, body: ModelBody):
             "server_id": server_id,
         },
     )
-    import asyncio
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
     return result
-
-
-@router.delete("/{server_id}")
-async def remove_server(server_id: str):
-    removed = await run_in_db(nd.remove_server, server_id)
-    if not removed:
-        raise HTTPException(404, detail="Server not found")
-    return {"ok": True, "server_id": server_id}
 
 
 class EnabledBody(BaseModel):

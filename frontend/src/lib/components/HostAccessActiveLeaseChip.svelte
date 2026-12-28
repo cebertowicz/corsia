@@ -1,7 +1,7 @@
 <script lang="ts">
 	import AdaptiveDrawer from '$lib/components/ui/AdaptiveDrawer.svelte';
 	import HostAccessActiveLeaseDrawer from './HostAccessActiveLeaseDrawer.svelte';
-	import { owner, remaining } from '$lib/hostAccess/leaseFormat';
+	import { fillKindLabel, owner, remaining } from '$lib/hostAccess/leaseFormat';
 	import type { HostAccessTimed } from '$lib/api/hostAccess';
 
 	/**
@@ -71,7 +71,13 @@
 		<span class="countdown" aria-hidden="true">{remaining(lease, nowMs)}</span>
 	</button>
 	{#key lease.id}
-		<AdaptiveDrawer ariaLabel={`${fill ? kindName : 'Host access'} — ${owner(lease)}`} flushBottom opaque headless {open} onClose={onClose}>
+		<AdaptiveDrawer
+			ariaLabel={`${fill ? kindName : 'Host access'} — ${owner(lease)}`}
+			flushBottom opaque
+			heading={lease.kind === 'fill' ? fillKindLabel(lease) : 'Temporary host access'}
+			{open}
+			onClose={onClose}
+		>
 			<HostAccessActiveLeaseDrawer
 				{lease}
 				{nowMs}
@@ -79,7 +85,6 @@
 				{disabled}
 				{notice}
 				onRevoke={onRevoke}
-				{onClose}
 			/>
 		</AdaptiveDrawer>
 	{/key}

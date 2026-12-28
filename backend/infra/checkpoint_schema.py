@@ -87,4 +87,18 @@ CREATE INDEX IF NOT EXISTS checkpoint_entry_search_identity
     ON checkpoint_entry_search(thread_id, history_epoch, entry_id);
 """
 
-CHECKPOINT_SCHEMA_SQL += CHECKPOINT_ENTRY_SEARCH_SCHEMA_SQL
+# How big each installed checkpoint is, as numbers (infra.checkpoint_sizes).
+# Beside the checkpoint and not on it, because reading a late column there
+# passes that row's large text. thread_id is a copy: a checkpoint never changes
+# thread. delete_thread_checkpoints removes these rows first.
+CHECKPOINT_SIZES_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS checkpoint_sizes (
+    generation_order INTEGER PRIMARY KEY,  -- the checkpoint's own
+    thread_id TEXT NOT NULL,
+    installed_at TEXT NOT NULL,
+    sizes_json TEXT  -- NULL until the save after the install
+);
+CREATE INDEX IF NOT EXISTS checkpoint_sizes_installed ON checkpoint_sizes(installed_at);
+"""
+
+CHECKPOINT_SCHEMA_SQL += CHECKPOINT_ENTRY_SEARCH_SCHEMA_SQL + CHECKPOINT_SIZES_SCHEMA_SQL

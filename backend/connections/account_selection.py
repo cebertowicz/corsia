@@ -2,6 +2,12 @@
 from __future__ import annotations
 
 from connections.account_policy import AccountAdmissionError, select_account
+from connections.account_policy import (
+    account_reason,
+    admit_account,
+    thread_project_scopes,
+    thread_scope,
+)
 from infra.database import write_transaction
 
 
@@ -25,7 +31,6 @@ def _bind_model_account(thread_id, model, *, account_id, actor_thread_id, defer_
                           "WHERE thread_id=? AND provider=?", (thread_id, provider)).fetchone()
     # A person's held choice never rolls over; the claim moves to it.
     if account_id is None and existing is not None and existing['pending_account_id'] is None:
-        from connections.account_policy import thread_scope
         from connections.account_rollover import rollover_destination
         from connections.provider_policy import effective_policy
         from llm.model_status import harness_base_row
@@ -48,7 +53,6 @@ def _bind_model_account(thread_id, model, *, account_id, actor_thread_id, defer_
         # An agent's explicit choice for a thread already bound elsewhere moves it through the one mover, which
         # refuses a thread with a running turn or an in-flight write as account_change_requires_idle. The mover
         # admits only the target chat's project, so the acting agent's project is admitted here too.
-        from connections.account_policy import admit_account, thread_project_scopes
 
         admit_account(provider, account_id, thread_project_scopes(thread_id, actor_thread_id, db=db),
                       execution=False, db=db)
@@ -67,7 +71,6 @@ def _move_reason(source_id: str, provider: str, project: str | None, *, db) -> s
     A bound account that was signed out, removed or turned off for the project is
     named as that, never as a limit; otherwise it is limited.
     """
-    from connections.account_policy import account_reason
     from connections.vendor_accounts import get_account
 
     reason = account_reason(get_account(source_id, db=db), provider=provider, project_ids=[project],
@@ -85,7 +88,7 @@ def retire_provider_sessions(thread_id: str, provider: str, *, db) -> None:
     transaction, so no turn can claim between the move and the retirement.
     """
     if provider == "codex":
-        from subagents.codex_runtime import _retire_registered_thread_artifacts
+        from subagents.codex_runtime_retire import _retire_registered_thread_artifacts
 
         _retire_registered_thread_artifacts(thread_id, db=db)
     elif provider == "claude-code":
@@ -113,7 +116,6 @@ def rebind_idle_account(thread_id: str, account_id: str, *, user_id: str, expect
     later claim (held behind a running turn, or until the thread runs that vendor).
     """
     from connections.account_moves import commit_move, hold_pending_account, movable_thread
-    from connections.account_policy import admit_account, thread_project_scopes
     from connections.vendor_accounts import get_account
     from infra.vendor_turn_binding import model_vendor
 

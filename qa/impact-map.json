@@ -50,7 +50,7 @@
         "frontend/src/lib/components/InputBar.svelte",
         "frontend/src/lib/components/MessageList.svelte",
         "frontend/src/lib/components/*Message*.svelte",
-        "frontend/src/lib/stores/sessions.ts",
+        "frontend/src/lib/stores/threads.ts",
         "backend/api/threads.py",
         "backend/api/thread_messages.py",
         "backend/core/turns.py",
@@ -58,7 +58,7 @@
       ],
       "commands": [
         "cd frontend && npm run e2e -- --grep \"@surface:chat\"",
-        "cd backend && ../.venv/bin/python -m pytest tests/test_ws_session_snapshot.py tests/test_turn_buffers.py -q"
+        "cd backend && ../.venv/bin/python -m pytest tests/test_ws_thread_snapshot.py tests/test_turn_buffers.py -q"
       ]
     },
     {

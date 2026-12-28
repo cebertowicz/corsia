@@ -25,10 +25,12 @@ from typing import Any
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 from infra import saved_login_fills, saved_login_scope, saved_logins
 from infra.key_store_values import KeyStoreError
-from infra.saved_fill_identity import FillApprovalError, duration, own_thread
+from infra.own_sites import is_own_site
+from infra.saved_fill_identity import FillApprovalError, context_thread, duration, for_corsia_itself, own_thread
 from infra.saved_login_fills import ITEM
 
 _NOT_SECURE = "A saved item is filled only on a site whose address starts with https://."
+_OWN_SITE = "{label} wasn't filled: this page is CORSIA itself, where only the person enters saved items."
 _UNSET = 'The saved item "{label}" has no value yet. The person sets it in Settings › Credentials.'
 
 
@@ -51,7 +53,8 @@ def usable_item(thread_id: str, name: str, *, db=None) -> saved_items.SavedItem:
 def request_item_fill(thread_id: str, name: str, site: str, *, requested_seconds: object = None) -> dict[str, Any]:
     """Ask the person to approve this thread filling this saved item on ``site``; return the request.
 
-    ``site`` is the https origin of the frame holding the field, read by the fill executor. The duration
+    ``site`` is the https origin of the frame holding the field, read by the fill executor. CORSIA's own
+    address is refused (C8), before the person is asked. The duration
     rules are :func:`infra.saved_login_fills.request_fill`'s: an agent never asks for a standing grant.
     """
     requested = None if requested_seconds is None else duration(requested_seconds)
@@ -64,6 +67,8 @@ def request_item_fill(thread_id: str, name: str, site: str, *, requested_seconds
         clean_site = saved_logins.normalized_site(site)
     except KeyStoreError:
         raise FillApprovalError(_NOT_SECURE) from None
+    if for_corsia_itself(clean_site):
+        raise FillApprovalError(_OWN_SITE.format(label=item.label))
     if not item.is_set:
         raise FillApprovalError(_UNSET.format(label=item.label))
     return saved_login_fills.open_request(
@@ -74,10 +79,10 @@ def request_item_fill(thread_id: str, name: str, site: str, *, requested_seconds
 
 
 def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None) -> str | None:
-    """A standing site or exact-thread timed grant, while the item is still fillable."""
+    """A standing site or exact-thread timed grant, while the item is still fillable; never CORSIA's own address (C8).
+    The approval is left as it is, for the person to end."""
     from infra import credential_scope
     from infra.database import get_db
-    from infra.saved_fill_identity import context_thread
 
     if not isinstance(name, str) or not name or not isinstance(thread_id, str) or not thread_id:
         return None
@@ -100,13 +105,15 @@ def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None)
         return None
     if clean_site is None:
         return None
-    if decision.standing:
-        return clean_site
-    grant = saved_login_scope.live_grant(
+    if not decision.standing and saved_login_scope.live_grant(
         thread_id, lambda approval: _same(name)(approval) and approval.site == clean_site,
         db=conn,
-    )
-    return grant.site if grant else None
+    ) is None:
+        return None
+    try:
+        return None if is_own_site(clean_site, db=conn) else clean_site
+    except KeyStoreError:
+        return None
 
 
 def stage_end_for_item(db, name: str) -> None:

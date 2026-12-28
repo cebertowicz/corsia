@@ -73,7 +73,7 @@ assert terminal.successor is None
 
 async def scenario_retry(client: BackendClient) -> tuple[list[str], str | None]:
     """Real Retry admits and delivers one new input, preserving the failed audit."""
-    thread_id = await client.create_session("contract matrix retry")
+    thread_id = await client.create_thread("contract matrix retry")
     message_id = _seed_failed_input(client, thread_id)
     before = _input_row(client, thread_id, message_id)
     assert before["delivery_state"] == "failed"
@@ -153,7 +153,7 @@ async def scenario_checkpoint_unavailable(
     client: BackendClient,
 ) -> tuple[list[str], str | None]:
     """An actual unfittable send fails visibly; after the fix, Retry delivers it once."""
-    thread_id = await client.create_session("contract matrix checkpoint unavailable")
+    thread_id = await client.create_thread("contract matrix checkpoint unavailable")
     window = await client.seed_pressured_history(thread_id)
     prior_ids = {row["id"] for row in await client.messages(thread_id) if row["role"] == "user"}
     content = _unfittable_but_recoverable_content(window)

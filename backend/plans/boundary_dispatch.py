@@ -6,12 +6,14 @@ from dataclasses import asdict
 from typing import Any
 
 import plans.admission as admission
+import plans.ask_due as ask_due
 import plans.boundary_after as after
 import plans.boundary_delegation as boundary_delegation
 import plans.boundary_edges as boundary_edges
 import plans.boundary_fields as fields
 import plans.bulk_fields as bulk_fields
 import plans.bulk_nodes as bulk_nodes
+import plans.errors as errors
 import plans.handoff_brief as handoff_brief
 import plans.later_fields as later_fields
 import plans.lifecycle as lifecycle
@@ -245,12 +247,10 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
         mutations.fail_node(node_id, **fields.expected(params), **common)
         return after.after_close(node_id, "failed", params, common, executor=acting)
     if operation == "close_node":
-        from plans import closure, run_end
+        from plans import run_end
         workflow_fields.refuse_required_skip(db, node_id)
         reason = fields.text(params, "reason")
-        below = run_end.close_run(node_id, reason, common, **fields.expected(params))
-        # The nested closes moved the step's revision; it was checked before them.
-        closure.close_node(node_id, reason=reason, **({} if below else fields.expected(params)), **common)
+        _closed, below = run_end.close_run(node_id, reason, common, **fields.expected(params))
         return after.after_close(
             node_id, service.CLOSED, params, common, executor=acting, closed_below=below,
         )
@@ -334,7 +334,23 @@ def dispatch(
     pause or resume of a task takes the same path an agent's does;
     ``user_steering`` only fills and checks it first, moves the worker's plan
     instead for a delegated task, and tells the owner after.
+
+    A raise that puts an ask on the person also stores its asker's ``due`` and ends its
+    result with where the ask now sits (``plans.ask_due``), in the same write.
     """
+    asked = ask_due.take(db, operation, params, actor)
+    if asked is not None and asked.only:  # a date-only edit writes no node, but a stale revision still refuses
+        if params.get("expected_revision") is not None:
+            node = db.execute("SELECT id, revision FROM plan_nodes WHERE id=?", (params["node_id"],)).fetchone()
+            if node is not None:
+                errors.require_node_revision(node, params["expected_revision"])
+        result: Any = admission.result(params["node_id"], db=db)
+    else:
+        result = _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps)
+    return ask_due.placed(db, plan_id, operation, params, result, asked)
+
+
+def _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps):
     common = {"actor_id": actor.audit_id, "provenance": provenance, "db": db}
     workflow = (workflow_version, workflow_steps)
     if actor.kind != "user" or operation not in user_steering.STEERING_OPERATIONS:

@@ -12,7 +12,7 @@ from registry.bootload import sync_bootload_documents
 from registry.instruction_owner_rows import default_owner_rows, run_startup_backfill
 from registry.instruction_owners import assign_missing_owners, classify, default_owner, is_allowed_owner, recorded_owner
 from registry.registration_origin import RegistrationOrigin
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_instruction_owners import _lead, _project, workspace  # noqa: F401
 
 
@@ -84,7 +84,7 @@ def test_cleanup_takes_out_only_the_first_pass_rows_and_owners_still_read(worksp
     lead = _lead()
     _project(root, "solo", conductor=None)
     _project(root, "led", conductor="led-conductor")
-    a, b = mk_session("agent-a"), mk_session("agent-b")
+    a, b = mk_thread("agent-a"), mk_thread("agent-b")
 
     early = _write(root / "context" / "EARLY.md")  # owned before the first pass shipped
     _db(lambda db: registry_service.register_write_strict(lead, str(early), db=db))

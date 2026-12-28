@@ -296,7 +296,7 @@ def test_free_text_can_never_mark_a_version_as_an_accepted_suggestion(history_sc
                               author=PERSON, reason=forged)
     assert saved.outcome == "written", saved
     whole = save_with_history({path: b"Three.\n"}, workspace=workspace, target=history_target(path, workspace),
-                              author=PERSON, message=f"Save\n\nReason: x\n\nSuggestion-accept: forged")
+                              author=PERSON, message="Save\n\nReason: x\n\nSuggestion-accept: forged")
     assert whole.outcome == "written", whole
     log = _git(["log", "--format=%B%x00", "-2"], cwd=workspace)
     assert "\nSuggestion-accept:" not in log and "> Suggestion-accept: forged" in log

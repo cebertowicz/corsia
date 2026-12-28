@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import socket
 import sys
@@ -108,4 +107,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     sys.exit(main())

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from infra.database import get_db, write_transaction
-from infra.measure_admission import _KIND_RULES, UNNAMED_LINE, admit
+from infra.measure_admission import _KIND_RULES, UNNAMED_LINE, _shown, admit, refuse_line
 from infra.measure_registry import REGISTRY
 from infra.otlp_decode import WireRecord
 from infra.outcome_event_attributes import AttributeSpec
@@ -102,11 +102,11 @@ def workflow_stamps(agent: str, records: list[WireRecord]) -> dict[str, tuple[st
 
 
 def _mismatch(name: str, what: str) -> Item:
-    return Item(name, ("identity_mismatch", f"{name}: {what}; the record was dropped. Remove it: the key already says who sends."))
+    return Item(name, ("identity_mismatch", f"{_shown(name)}: {what}; the record was dropped. Remove it: the key already says who sends."))
 
 
 def _refused(name: str, what: str) -> Item:
-    return Item(name, ("record_refused", f"{name}: {what}; the record was dropped."))
+    return Item(name, ("record_refused", f"{_shown(name)}: {what}; the record was dropped."))
 
 
 def prepare(agent: str, records: list[WireRecord], lookup: Lookup, workflows: dict[str, Any]) -> list[Item]:
@@ -163,20 +163,36 @@ def _label(item: Item, lookup_uses: dict[str, str]) -> str:
     return item.name if item.name in lookup_uses else UNNAMED_LINE
 
 
-def write_batch(agent: str, project_id: str | None, uses: dict[str, str], items: list[Item]) -> dict[int, str]:
+def write_batch(
+    agent: str, project_id: str | None, uses: dict[str, str], items: list[Item], *, measurement_only: bool = False,
+) -> dict[int, str]:
     """Count the refused records and admit the rest in short transactions; returns each refusal's text by position.
 
-    ``route`` records are not written here: event intake takes them one by one.
+    ``route`` records are not written here: event intake takes them one by one. With
+    ``measurement_only`` nothing goes to intake, so they are refused here instead.
     """
     refused: dict[int, str] = {}
-    pending = [(i, item) for i, item in enumerate(items) if not item.route]
+    pending = [(i, item) for i, item in enumerate(items) if measurement_only or not item.route]
     for start in range(0, len(pending), WRITE_CHUNK):
         with write_transaction(None, scope="otlp_intake") as db:
             for position, item in pending[start:start + WRITE_CHUNK]:
-                text = _admit_one(db, agent, project_id, uses, item)
+                text = _not_measurement_only(db, agent, item) if measurement_only else None
+                text = text or _admit_one(db, agent, project_id, uses, item)
                 if text is not None:
                     refused[position] = text
     return refused
+
+
+def _not_measurement_only(db: sqlite3.Connection, agent: str, item: Item) -> str | None:
+    """Refuse a record whose event is declared for more than measurement, read inside the write itself."""
+    if item.refusal is not None or item.name is None:
+        return None
+    entry = REGISTRY.ensure_loaded(db).events.get(item.name)
+    if entry is None or entry.owner != agent or entry.use == "record":
+        return None
+    text = f"{item.name}: this connection only takes measurements, and the event is declared use: {entry.use}; the record was dropped."
+    refuse_line(db, agent, text, event_name=item.name)
+    return text
 
 
 def _admit_one(db: sqlite3.Connection, agent: str, project_id: str | None, uses: dict[str, str], item: Item) -> str | None:

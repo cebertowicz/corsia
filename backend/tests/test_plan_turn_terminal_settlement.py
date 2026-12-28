@@ -15,7 +15,7 @@ from infra.input_admission import accept_thread_input
 from infra.thread_driver import TerminalResult, finish_turn
 from plans import admission, service
 from plans.boundary import PlanActor, mutate
-from tests.test_clean_turn_terminal import _db, _running_turn, _session
+from tests.test_clean_turn_terminal import _db, _running_turn, _insert_thread
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 THREAD = "thread-1"
@@ -423,7 +423,7 @@ def _stop(db, turn_id: str):
 
 def _stopped_selection(db, thread_id: str, *, call_open: bool) -> dict:
     """Stop a Turn working a selected task, with or without an open call."""
-    _session(db, thread_id)
+    _insert_thread(db, thread_id)
     _plan, node, attempt_id = _selected_task(db, thread_id)
     turn_id = f"{thread_id}-turn"
     db.commit()
@@ -474,7 +474,7 @@ def test_stop_mid_call_under_a_real_user_pause_keeps_the_pause_and_its_release()
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan, task, attempt_id = _selected_task(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "turn-1")
@@ -505,8 +505,8 @@ def test_terminal_settles_only_the_ending_turns_open_calls() -> None:
     """
     db = _db()
     try:
-        _session(db, THREAD)
-        _session(db, "thread-2")
+        _insert_thread(db, THREAD)
+        _insert_thread(db, "thread-2")
         _plan, _task_1, attempt_1 = _selected_task(db, THREAD)
         _plan_2, task_2, attempt_2 = _selected_task(db, "thread-2")
         db.commit()
@@ -540,7 +540,7 @@ def test_settling_a_mid_call_hands_its_slot_on_and_terminal_carries_b(operation)
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan, task_a, attempt_a = _selected_task(db, THREAD)
         task_b = _task(db, plan.id, "Task B", 1)
         # B is active but queued: A's attempt holds this executor's slot.
@@ -579,7 +579,7 @@ def test_a_requirements_edit_mid_call_reselects_the_task_at_once() -> None:
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan, task, stale_attempt = _selected_task(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "turn-1")
@@ -631,7 +631,7 @@ def test_an_edited_task_keeps_its_slot_ahead_of_earlier_queued_work() -> None:
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan = service.ensure_plan("thread", THREAD, db=db)
         task_a = _task(db, plan.id, "Task A", 0)
         task_b = _task(db, plan.id, "Task B", 1)

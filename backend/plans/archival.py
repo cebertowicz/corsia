@@ -183,9 +183,9 @@ def release_held(connection, node, *, actor_id: str | None,
     """Drop a closed node's dependency edges and settle its armed watches.
 
     The one release every close shares, past whatever guards its caller runs:
-    ``release_closed`` for a runtime close, a send-back (``plans.rejection``),
-    and schemas 49 -> 50 and 56 -> 57 for the nodes they close, so a migrated
-    close holds exactly what a runtime one does.
+    ``release_closed`` for a runtime close and a send-back
+    (``plans.rejection``), so every close leaves the node's edges and watches
+    settled exactly as a runtime close does.
     """
     dependencies.drop_edges_for_node(
         connection, node["id"], actor_id=actor_id, provenance=provenance,

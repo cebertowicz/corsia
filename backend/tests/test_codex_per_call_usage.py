@@ -337,7 +337,7 @@ async def test_a_turn_that_failed_before_its_first_call_writes_no_usage(monkeypa
 @pytest.mark.asyncio
 async def test_the_failed_terminal_settles_usage_before_its_marker(monkeypatch) -> None:
     from core.turn_core import TurnTerminalResult
-    from infra.thread_inputs import TurnIdentity
+    from infra.thread_input_types import TurnIdentity
 
     order: list[str] = []
 
@@ -388,7 +388,7 @@ async def test_result_passes_quiet_usage_only_for_an_error_without_output(
     monkeypatch, is_error, last_assistant_message_id, expected_quiet, expected_announce,
 ) -> None:
     from core.turn_core import TurnTerminalResult
-    from infra.thread_inputs import TurnIdentity
+    from infra.thread_input_types import TurnIdentity
 
     captured: list[bool] = []
     announcements: list[bool] = []

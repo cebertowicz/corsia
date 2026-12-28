@@ -6,6 +6,7 @@ from typing import Any
 
 from loguru import logger
 
+from infra.cache_write_split import split_columns, split_from_columns
 from infra.llm_usage import (
     PlanUsagePersistenceError,
     UsageReceiptConflictError,
@@ -57,6 +58,7 @@ def _log_llm_usage(
         "cache_read_tokens": measured.get("cache_read_tokens"),
         "total_tokens": measured.get("total_tokens"),
         "cost_usd": measured.get("cost_usd"),
+        **split_columns(split_from_columns(measured)),
     }
     try:
         from plans.public import record_call_usage

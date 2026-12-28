@@ -22,11 +22,11 @@ from registry.observer import observe_record  # noqa: E402
 from tests.registry_helpers import (  # noqa: E402
     artifact_rows_for_thread,
     cc_child,
-    make_session,
+    make_thread,
 )
 
-def _mk_session(db) -> str:
-    return make_session(db, prefix="obs")
+def _mk_thread(db) -> str:
+    return make_thread(db, prefix="obs")
 
 
 def _workspace() -> Path:
@@ -66,7 +66,7 @@ async def _native_call(sh: StepHandler, name: str, args: dict, result: str,
 class TestNativeSource:
     async def test_write_file_success_registers_with_description(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / "notes" / f"{uuid.uuid4().hex[:6]}.md"
         await _native_call(_handler(sid), "write_file",
                            {"path": str(p), "content": "x", "description": "a doc"},
@@ -81,7 +81,7 @@ class TestNativeSource:
         from tools.file_write_receipt import BANNER_DROPPED_NOTE
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / "notes" / f"{uuid.uuid4().hex[:6]}.md"
         # The requested path is relative, so only the path read from the receipt can place the file.
         await _native_call(_handler(sid), "write_file",
@@ -95,7 +95,7 @@ class TestNativeSource:
         from tools.tool_surface import dispatch_metadata
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / "notes" / f"{uuid.uuid4().hex[:6]}.md"
         args = {
             "name": "write_file",
@@ -121,7 +121,7 @@ class TestNativeSource:
 
     async def test_workspace_relative_path_resolves(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         rel = f"notes/{uuid.uuid4().hex[:6]}.md"
         await _native_call(_handler(sid), "write_file",
                            {"path": rel, "content": "x"},
@@ -134,7 +134,7 @@ class TestNativeSource:
 
     async def test_basename_write_registers_materialized_thread_working_path(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         basename = f"scratch-{uuid.uuid4().hex[:6]}.md"
         target = _workspace() / ".threads" / sid / "working" / basename
         target.parent.mkdir(parents=True)
@@ -155,7 +155,7 @@ class TestNativeSource:
 
     async def test_edit_file_registers_pending(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / f"{uuid.uuid4().hex[:6]}.py"
         await _native_call(_handler(sid), "edit_file",
                            {"path": str(p), "old_string": "a", "new_string": "b"},
@@ -165,7 +165,7 @@ class TestNativeSource:
 
     async def test_multi_edit_registers_pending(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / f"{uuid.uuid4().hex[:6]}.py"
         await _native_call(
             _handler(sid),
@@ -178,7 +178,7 @@ class TestNativeSource:
 
     async def test_error_warning_and_cancelled_results_do_not_register(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = str(_workspace() / "x.md")
         for i, result in enumerate([
             f"Error: File not found: {p}",
@@ -192,7 +192,7 @@ class TestNativeSource:
 
     async def test_non_writer_tool_ignored(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         await _native_call(_handler(sid), "read_file",
                            {"path": str(_workspace() / "x.md")}, "contents...")
         assert _artifacts(db, sid) == []
@@ -214,7 +214,7 @@ class TestCCSource:
 
     async def test_cc_write_registers_to_child_session(self):
         db = get_db()
-        parent = _mk_session(db)
+        parent = _mk_thread(db)
         child, on_event = await self._cc(db, parent)
         p = _workspace() / "working" / f"{uuid.uuid4().hex[:6]}.md"
         await self._start(
@@ -233,7 +233,7 @@ class TestCCSource:
 
     async def test_cc_error_result_does_not_register(self):
         db = get_db()
-        parent = _mk_session(db)
+        parent = _mk_thread(db)
         child, on_event = await self._cc(db, parent)
         await self._start(
             on_event,
@@ -247,7 +247,7 @@ class TestCCSource:
 
     async def test_cc_mcp_warning_result_does_not_register(self):
         db = get_db()
-        parent = _mk_session(db)
+        parent = _mk_thread(db)
         child, on_event = await self._cc(db, parent)
         p = _workspace() / f"runbook-{uuid.uuid4().hex[:6]}.md"
         await self._start(
@@ -263,7 +263,7 @@ class TestCCSource:
 
     async def test_cc_mcp_write_registers_notebook_path(self):
         db = get_db()
-        parent = _mk_session(db)
+        parent = _mk_thread(db)
         child, on_event = await self._cc(db, parent)
         p = _workspace() / f"{uuid.uuid4().hex[:6]}.ipynb"
         await self._start(
@@ -283,7 +283,7 @@ class TestCCSource:
 class TestRootPolicy:
     def test_structurally_synthetic_writer_result_never_registers(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         path = _workspace() / f"synthetic-{uuid.uuid4().hex[:6]}.md"
         step_id = f"step-{uuid.uuid4().hex[:8]}"
         db.execute(
@@ -325,7 +325,7 @@ class TestRootPolicy:
 
     def test_authoritative_step_selects_exact_args_when_call_id_is_reused(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         old_path = _workspace() / f"old-{uuid.uuid4().hex[:6]}.md"
         new_path = _workspace() / f"new-{uuid.uuid4().hex[:6]}.md"
         for step_id, path, created_at in [
@@ -377,7 +377,7 @@ class TestRootPolicy:
 
     def test_registry_managed_receipt_is_not_observed_twice(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         target = _workspace() / ".threads" / sid / "working" / "already-registered.md"
         target.parent.mkdir(parents=True, exist_ok=True)
         artifact = service.register_write_strict(sid, str(target), db=db)
@@ -409,14 +409,14 @@ class TestRootPolicy:
 
     def test_out_of_roots_is_a_loud_skip(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         ok = service.register_write(sid, "/tmp/elsewhere/never.md", db=db, notify=False)
         assert ok is None
         assert _artifacts(db, sid) == []
 
     def test_project_source_link_is_not_an_agent_repo_zone(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         repo = tmp_path / "ext-repo"
         (repo / ".worktrees" / "wt").mkdir(parents=True)
         proj = _workspace() / "projects" / f"p-{uuid.uuid4().hex[:6]}"
@@ -430,7 +430,7 @@ class TestRootPolicy:
 
     def test_observer_missing_call_record_skips(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         observation = observe_record(
             sid,
             "tool",
@@ -444,7 +444,7 @@ class TestRootPolicy:
 
     def test_replay_accepts_json_metadata(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / f"replay-{uuid.uuid4().hex[:6]}.md"
         now = datetime.now(timezone.utc).isoformat()
         db.execute(
@@ -473,7 +473,7 @@ class TestRootPolicy:
         from registry import observer as obs_mod
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _workspace() / f"anchor-{uuid.uuid4().hex[:6]}.md"
 
         def _row(role, meta, ts):
@@ -512,7 +512,7 @@ class TestInToolHooksDeleted:
         from tools.filesystem_rw import WriteFileTool
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         tool = WriteFileTool(workspace=_workspace())
         target = _workspace() / ".threads" / sid / "working" / (
             f"hookless-{uuid.uuid4().hex[:6]}.md"
@@ -551,7 +551,7 @@ class TestObserverDoesNotOwnBootloaderChangeNotice:
 
     async def test_native_observer_does_not_late_journal_bootloader_path(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         name = f"{uuid.uuid4().hex[:6]}.md"
         p = _workspace() / "context" / name
         # A persisted result alone cannot be proof of a confirmed file-tool
@@ -568,7 +568,7 @@ class TestObserverDoesNotOwnBootloaderChangeNotice:
 
     async def test_claude_code_observer_does_not_late_journal_bootloader_path(self):
         db = get_db()
-        parent = _mk_session(db)
+        parent = _mk_thread(db)
         child, on_event = cc_child(db, parent)
         name = f"{uuid.uuid4().hex[:6]}.md"
         p = _workspace() / "context" / name
@@ -589,7 +589,7 @@ class TestObserverDoesNotOwnBootloaderChangeNotice:
 
     async def test_an_ordinary_write_journals_no_context_change(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         name = f"{uuid.uuid4().hex[:6]}.md"
         p = _workspace() / "working" / name
         sh = _handler(sid)

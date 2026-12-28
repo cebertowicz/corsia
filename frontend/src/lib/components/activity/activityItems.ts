@@ -7,7 +7,6 @@ import type {
 	ActivityTaskDetail,
 } from '$lib/api/activityQueue';
 import { isPickAny, OTHER_OPTION_ID, type DecisionDetail, type HeldReplyDetail } from '$lib/api/attentionQueue';
-export { findDocument } from '$lib/findDocument';
 import { parseWsTimestamp } from '$lib/time';
 
 export const KIND_LABEL: Record<ActivityKind, string> = {
@@ -23,8 +22,10 @@ export const KIND_LABEL: Record<ActivityKind, string> = {
 /** Activity's two lists. A document with unread replies is a notification; everything else is a task. */
 export type ActivityTab = 'tasks' | 'notifications';
 export const EMPTY_LINE: Record<ActivityTab, string> = { tasks: 'Nothing needs you.', notifications: 'No unread replies.' };
+export const EMPTY_TODAY = 'Nothing needs you today.';
 /** The pane's line when nothing is open: an empty list says so; a list with rows asks for a pick. */
-export const paneLine = (tab: ActivityTab, rows: number) => (rows === 0 ? EMPTY_LINE[tab]
+export const paneLine = (tab: ActivityTab, rows: number, today = rows) => (rows === 0 ? EMPTY_LINE[tab]
+	: tab === 'tasks' && today === 0 ? EMPTY_TODAY
 	: tab === 'tasks' ? 'Select a task to open it.' : 'Select a notification to open it.');
 export type DecisionDraft = { selected: string | null; picked: string[]; other: string };
 export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'document' ? 'notifications' : 'tasks');
@@ -32,7 +33,7 @@ export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'd
 /** "1 unread reply", "5 unread replies". */
 export const unreadRepliesLabel = (count: number) => `${count} unread repl${count === 1 ? 'y' : 'ies'}`;
 
-/** Who replied, for the opened document's bar: "Governance & Scopes", "A and B", "A and 2 others". */
+/** Who replied, for the opened document's bar: "Greenhouses & Soils", "A and B", "A and 2 others". */
 export function agentsLabel(agents: readonly string[]): string {
 	if (agents.length <= 1) return agents[0] ?? 'An agent';
 	if (agents.length === 2) return `${agents[0]} and ${agents[1]}`;
@@ -124,6 +125,9 @@ export function documentOf(item: ActivityQueueItem): { artifactId: string | null
 	return { artifactId: item.open.artifact_id, commentId: item.open.comment_id };
 }
 
+/** The chat an open item's pane shows: the one it came from, or the browser's own when a browser step names none. */
+export const paneThread = (item: ActivityQueueItem): string | null =>
+	item.source.thread_id ?? taskOf(item)?.browser_thread_id ?? null;
 
 /** Find a rekeyed row for the same open document and reply. */
 export function matchingDocumentRows(lastOpen: ActivityQueueItem, current: readonly ActivityQueueItem[]): ActivityQueueItem[] {
@@ -155,6 +159,27 @@ export function answerIsReady(decision: DecisionDetail | null, selected: string 
 	if (isPickAny(decision)) return true;
 	if (!selected) return false;
 	return selected !== OTHER_OPTION_ID || other.trim().length > 0;
+}
+
+/** What an answer sends: the one option chosen, the options chosen, or what the person wrote. */
+export function answerBody(
+	decision: DecisionDetail, selected: string | null, picked: readonly string[], other: string,
+) {
+	return { selected: isPickAny(decision) ? null : selected, picked: isPickAny(decision) ? [...picked] : null, other };
+}
+
+/** The option an agent recommends, read in the order the options are shown; a decision may recommend none. */
+export function recommendedOptionId(decision: DecisionDetail | null): string | null {
+	if (!decision) return null;
+	const recommended = decision.recommendation;
+	return decision.options.find((option) =>
+		Array.isArray(recommended) ? recommended.includes(option.id) : recommended === option.id)?.id ?? null;
+}
+
+/** Where the person is in a document's replies: its count, and the bar's line for them. */
+export function replyLines(at: number, of: number, read: boolean): { count: string; bar: string } {
+	const count = of === 1 ? '1 reply' : `${at} of ${of} replies`;
+	return { count, bar: read ? 'All replies read.' : of === 1 ? '1 reply to your comment' : `${count} to your comments` };
 }
 
 export { titleBreaks } from '$lib/hostAccess/leaseFormat';
@@ -190,6 +215,3 @@ export function taskSteps(text: string): TaskSteps {
 	if (lines.length && bulleted.every(Boolean)) return { kind: 'bulleted', items: bulleted.map((match) => match![1]) };
 	return { kind: 'text', text };
 }
-
-
-export type { DocumentLookup } from '$lib/findDocument';

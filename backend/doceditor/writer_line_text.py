@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from doceditor import comments as store, writer_turns
+from doceditor.comment_visibility import NOT_SHOWN, withheld_authors
 from doceditor.note_names import document_name
 from registry import models as registry_models
 
@@ -53,16 +54,19 @@ def wake_text(db, row) -> str:
     artifact = registry_models.get_artifact(str(row["artifact_id"]), db=db)
     where = f'the comment thread on "{root.get("anchor_text")}"' if root.get("anchor_text") else "a comment thread"
     since = db.execute(
-        """SELECT author, body, created_at FROM doc_comments WHERE (id=? OR parent_id=?) AND created_at>?
+        """SELECT author, author_kind, author_thread_id, body, created_at FROM doc_comments WHERE (id=? OR parent_id=?) AND created_at>?
            ORDER BY created_at, id""",
         (root_id, root_id, row["saved_at"]),
     ).fetchall()
     lines = [f"The writer turn is yours on {where} in {document_name(artifact)}."]
     if since:
         lines.append("Posted on the thread since you saved your write:")
-        lines += [f'- {item["author"]}: "{item["body"]}"' for item in since[:SINCE_LIMIT]]
+        withheld = withheld_authors(db, since, str(row["agent_thread_id"]))
+        lines += [f'- {item["author"]}: ' + (NOT_SHOWN if item["author_thread_id"] in withheld else f'"{item["body"]}"')
+                  for item in since[:SINCE_LIMIT]]
         if len(since) > SINCE_LIMIT:
-            lines.append(f'- and {len(since) - SINCE_LIMIT} more; read them with doc_comments_list(comment_id="{root_id}").')
+            lines.append(f'- and {len(since) - SINCE_LIMIT} more; read them with '
+                         f'doc_comments_list(artifact_id="{row["artifact_id"]}", comment_id="{root_id}").')
     else:
         lines.append("Nothing was posted on the thread since you saved your write.")
     if root.get("decision"):

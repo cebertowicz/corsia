@@ -30,6 +30,19 @@ Source: `backend/infra/checkpoint_schema.py`.
 
 Indexes: `checkpoint_entry_search_identity` (thread_id, history_epoch, entry_id), `sqlite_autoindex_checkpoint_entry_search_1` (thread_id, history_epoch, entry_id, revision, unique).
 
+### `checkpoint_sizes`
+
+Source: `backend/infra/checkpoint_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `generation_order` | INTEGER | Yes | No | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `installed_at` | TEXT | No | Yes | — | — |
+| `sizes_json` | TEXT | No | No | — | — |
+
+Indexes: `checkpoint_sizes_installed` (installed_at).
+
 ### `checkpoint_staged_edits`
 
 Source: `backend/infra/continuity_staging.py`.
@@ -123,7 +136,7 @@ Source: `backend/infra/context_change_schema.py`.
 | `actor_thread_id` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_context_changes_object` (object_kind, object_id, seq).
+Indexes: `idx_context_changes_correction_note` (expression, created_at), `idx_context_changes_object` (object_kind, object_id, seq).
 
 ### `continuity_entries`
 
@@ -147,7 +160,7 @@ Source: `backend/infra/continuity_schema.py`.
 | `placement_detail` | TEXT | No | No | — | — |
 | `reviewed_at` | TEXT | No | No | — | — |
 
-Indexes: `idx_continuity_entries_active` (thread_id, history_epoch, field, state), `sqlite_autoindex_continuity_entries_1` (thread_id, history_epoch, entry_id, unique).
+Indexes: `idx_continuity_entries_active` (thread_id, history_epoch, field, state), `idx_continuity_entries_selected` (thread_id, history_epoch, revision, placement_revision), `sqlite_autoindex_continuity_entries_1` (thread_id, history_epoch, entry_id, unique).
 
 ### `continuity_store`
 

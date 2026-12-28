@@ -238,8 +238,8 @@ def test_the_hash_of_a_lease_without_items_is_unchanged(world):
     lease = request_lease(OWNER, db=db, **_application())
     policy_hash = lease["repo_policy_hash"]
     expected = {
-        "version": 3,
-        "requesting_session_id": OWNER,
+        "version": 4,
+        "requesting_thread_id": OWNER,
         "requesting_project_id": None,
         "user_id": PERSON,
         "application": {

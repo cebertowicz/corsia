@@ -29,7 +29,7 @@ class PendingProcessExit:
 class _Live(LiveBase):
     """In-memory handle for one live Claude Code subprocess.
 
-    The shared `LiveBase` carries `session` / `parent_session_id` / `name` plus
+    The shared `LiveBase` carries `session` / `parent_thread_id` / `name` plus
     the turn-streaming buffers; CC adds its own fields below. (`session` is a
     `CCStreamSession` at runtime; typed loosely as `object | None` on the base.)
     """
@@ -190,7 +190,7 @@ def settle_resume_verdict(live: _Live, verdict: object) -> bool:
     return True
 
 
-# CC's live-process handles and per-session transition locks.
+# CC's live-process handles and per-thread transition locks.
 _LIVE: LiveRegistry[_Live] = LiveRegistry()
 
 _SPAWN_LOCK_TIMEOUT_S: float = 30.0
@@ -200,7 +200,7 @@ _CLOSE_LIVE_TIMEOUT_S: float = 35.0
 # (quiesce/preempt/close then rebuild) revokes the current token and installs a
 # fresh one on the successor. A tool call already issued under the previous
 # token would otherwise land mid-transition as an undescriptive 401 and be
-# lost (issue #825). Each session remembers exactly its immediately-previous
+# lost (issue #825). Each thread remembers exactly its immediately-previous
 # token for this window so the bridge can keep authenticating those calls and
 # can name later rejections precisely.
 _TOOL_TOKEN_GRACE_WINDOW_S: float = 30.0
@@ -215,16 +215,16 @@ TOOL_TOKEN_ROTATED_DETAIL = "Claude Code tool token rotated"
 
 @dataclass(frozen=True)
 class _RotatedToolToken:
-    """One session's immediately-previous tool token and its expiry."""
+    """One thread's immediately-previous tool token and its expiry."""
 
     token: str
     expires_at: float
 
 
-# session_id -> the single remembered predecessor token. Bounded by design:
-# one record per session, overwritten on every rotation (so a grandparent
+# thread_id -> the single remembered predecessor token. Bounded by design:
+# one record per thread, overwritten on every rotation (so a grandparent
 # token dies the moment its successor rotates); expired entries are swept on
-# every read and write; a terminal close purges the session's record.
+# every read and write; a terminal close purges the thread's record.
 _TOOL_TOKEN_GRACE: dict[str, _RotatedToolToken] = {}
 
 
@@ -244,7 +244,7 @@ def record_tool_token_rotation(
     *,
     now: float | None = None,
 ) -> None:
-    """Remember ``token`` as ``session_id``'s immediately-previous tool token.
+    """Remember ``token`` as ``thread_id``'s immediately-previous tool token.
 
     Called at the exact moment a token stops being current (revocation or
     in-place reconfiguration). Empty tokens are ignored; an existing record is
@@ -266,7 +266,7 @@ def is_grace_tool_token(
     *,
     now: float | None = None,
 ) -> bool:
-    """Whether ``token`` is the session's predecessor, inside its window.
+    """Whether ``token`` is the thread's predecessor, inside its window.
 
     Expired records are swept on this read path, so a token past its window
     is indistinguishable from a foreign token.
@@ -279,18 +279,18 @@ def is_grace_tool_token(
     return compare_digest(token, record.token)
 
 
-def session_recently_rotated(
+def thread_recently_rotated(
     thread_id: str,
     *,
     now: float | None = None,
 ) -> bool:
-    """Whether this session holds an unexpired tool-token rotation record."""
+    """Whether this thread holds an unexpired tool-token rotation record."""
     _sweep_expired_tool_tokens(time.monotonic() if now is None else now)
     return thread_id in _TOOL_TOKEN_GRACE
 
 
 def purge_tool_token_grace(thread_id: str) -> None:
-    """Forget a session's rotation record at its terminal close.
+    """Forget a thread's rotation record at its terminal close.
 
     Only genuinely-terminal paths (user stop, destructive retirement) call
     this; replacement transitions must keep the record so the successor can

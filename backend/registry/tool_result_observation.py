@@ -7,11 +7,11 @@ from infra.tool_result_errors import is_error_result
 from registry.observer import ToolResultArtifactRegistrationError, observe_tool_result
 from registry.registration_writer import RegistrationOrigin
 from registry.service import notify_changed
-from tools.mcp_stamp import result_stamp
+from tools.mcp_stamp import result_stamp, restamp
 from tools.shell_output import registration_warning as build_registration_warning
 
 async def observe_in_db(result: object, args: dict) -> object:
-    """Observe on the DB pool, which doesn't carry context variables, so read the turn first."""
+    """Observe on the DB pool, for the thread and turn that are current here."""
     from infra import state
     from infra.db_async import run_in_db
 
@@ -23,7 +23,6 @@ async def observe_in_db(result: object, args: dict) -> object:
 def observe_current_result(result: object, args: dict, thread_id: str | None, turn_id: str | None) -> object:
     """Observe the clean result before any tool notices are appended."""
     from events.self_caused import record_result
-    from tools.mcp_stamp import restamp
 
     notices = []
     try:

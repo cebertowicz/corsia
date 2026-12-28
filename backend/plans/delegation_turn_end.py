@@ -160,7 +160,7 @@ def _step_failed(connection, plan_id: str, parent_plan_id: str, worker: str, ste
 
     On a review step the wake offers no fail, since only the reviewer's verdict settles it.
     """
-    from plans import fresh_reviewer, node_states, projections, workflow_fields
+    from plans import fresh_reviewer, projections, workflow_fields
     from plans.delegation_notice import _wake_parent
 
     turn = latest_turn(connection, worker)

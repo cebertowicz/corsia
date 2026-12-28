@@ -63,7 +63,9 @@ async def test_spending_from_the_rollup_equals_the_raw_ledger(isolated_db, monke
     from api.usage_rollup import refresh_step, rollup_through
     from infra.database import get_db
 
-    monkeypatch.setattr(costs, "authenticate", lambda _: {"id": "steve"})
+    async def _auth_stub(_):
+        return {"id": "steve"}
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     monkeypatch.setattr(costs, "schedule_refresh", lambda: None)
     monkeypatch.setattr(costs, "utc_now", lambda: NOW)
     db = get_db()

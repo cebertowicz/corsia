@@ -120,6 +120,40 @@ def test_omlx_manual_add_skips_metadata_when_no_api_key(monkeypatch):
     assert metadata_calls == []
 
 
+async def test_manual_add_discovery_is_kept_and_drained_at_shutdown(monkeypatch) -> None:
+    """The discovery started by manual oMLX registration lives in the
+    background-task keeper, so shutdown's drain ends it."""
+    from infra.background_tasks import background_tasks, drain, remaining
+    from api import network_server_helpers
+    from api.network_servers import AddServerBody
+    from llm import network_discovery
+
+    router = _Router({
+        ("GET", "/health"): _resp(200, {"status": "ok"}),
+        ("GET", "/v1/models"): _resp(200, {"data": []}),
+    })
+    _patch_httpx(monkeypatch, router)
+    monkeypatch.setattr(network_discovery, "upsert_server", lambda **kw: "ns-keeper-1")
+
+    never = asyncio.Event()
+
+    async def hanging_discovery(_sid):
+        await never.wait()
+
+    monkeypatch.setattr(network_discovery, "discover_and_notify", hanging_discovery)
+
+    body = AddServerBody(name="x", hostname="h", port=1, provider="omlx", api_key=None)
+    await network_server_helpers._add_omlx_server(body)
+    keepers = [
+        task for task in background_tasks
+        if task.get_coro().cr_code is hanging_discovery.__code__
+    ]
+    assert len(keepers) == 1 and not keepers[0].done()
+    assert keepers[0].get_name() == "network_servers:discover_and_notify:ns-keeper-1"
+    await drain()
+    assert keepers[0].cancelled()
+    assert remaining() == 0
+
 
 def test_resolve_endpoint_uses_rich_cfg_directly():
     h, p = omlx._resolve_endpoint({"host": "127.0.0.1", "port": 8000})

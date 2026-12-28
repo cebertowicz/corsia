@@ -21,7 +21,7 @@ def _db() -> sqlite3.Connection:
     return db
 
 
-def _session(db, thread_id: str, spawned_by: str | None = None) -> None:
+def _thread(db, thread_id: str, spawned_by: str | None = None) -> None:
     db.execute(
         "INSERT INTO threads (id,user_id,spawned_by,model,created_at,updated_at) "
         "VALUES (?, 'u', ?, 'test/model', 't', 't')",
@@ -42,7 +42,7 @@ def _task(db, plan_id: str, title: str, **kwargs):
 
 def test_signal_uses_only_active_unarchived_actionable_owned_leaves():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     phase = service.add_node(
         plan.id,
@@ -85,7 +85,7 @@ def test_signal_uses_only_active_unarchived_actionable_owned_leaves():
 
 def test_user_assigned_leaf_is_not_agent_actionable():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     _task(db, plan.id, "User work", assignee="user")
 
@@ -97,7 +97,7 @@ def test_user_assigned_leaf_is_not_agent_actionable():
 
 def test_root_owner_review_requested_leaf_arms_the_owner_wake():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     task = _task(db, plan.id, "Root-owned review")
     service.transition_node(task.id, "active", actor_id="owner", db=db)
@@ -121,8 +121,8 @@ def test_harvested_delegated_step_arms_parent_not_child(monkeypatch):
     which arms the parent's wake and leaves the finished child with nothing live.
     """
     db = _db()
-    _session(db, "parent")
-    _session(db, "child", spawned_by="parent")
+    _thread(db, "parent")
+    _thread(db, "child", spawned_by="parent")
     plan = service.ensure_plan("thread", "parent", db=db)
     delegated = _task(db, plan.id, "Delegated work", spawn_kind="claude-code")
     service.transition_node(delegated.id, "active", actor_id="parent", db=db)
@@ -149,7 +149,7 @@ def test_harvested_delegated_step_arms_parent_not_child(monkeypatch):
 
 def test_user_review_requested_leaf_never_arms_agent_wake():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     task = _task(db, plan.id, "Human review", assignee="user")
     service.transition_node(task.id, "active", actor_id="owner", db=db)
@@ -163,7 +163,7 @@ def test_user_review_requested_leaf_never_arms_agent_wake():
 
 def test_blocked_leaf_does_not_arm_and_signal_hash_changes_at_equal_count():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     prerequisite = _task(db, plan.id, "Prerequisite")
     dependent = _task(db, plan.id, "Dependent")
@@ -183,7 +183,7 @@ def test_blocked_leaf_does_not_arm_and_signal_hash_changes_at_equal_count():
 
 def _turn_bound_to_settled_first_task(db):
     """Bind a running Turn to a first task that then fails and releases."""
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     first = _task(db, plan.id, "First commitment")
     second = _task(db, plan.id, "Second commitment")
@@ -223,7 +223,7 @@ def test_ready_task_counts_while_the_turn_accounts_to_a_settled_task():
 def test_ready_task_behind_an_occupied_slot_stays_excluded_with_a_bound_turn():
     """Ready work queued behind an occupied slot is still not counted."""
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     first = _task(db, plan.id, "Selected commitment")
     queued = _task(db, plan.id, "Queued commitment")
@@ -243,7 +243,7 @@ def test_ready_task_behind_an_occupied_slot_stays_excluded_with_a_bound_turn():
 
 def test_paused_complete_or_archived_plan_has_no_live_signal():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     _task(db, plan.id, "Task")
 
@@ -255,7 +255,7 @@ def test_paused_complete_or_archived_plan_has_no_live_signal():
 
 def test_turn_complete_queries_structured_signal_and_ignores_unrelated_watches():
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     task = _task(db, plan.id, "Task")
     service.transition_node(task.id, "active", db=db)
@@ -288,7 +288,7 @@ def test_turn_complete_queries_structured_signal_and_ignores_unrelated_watches()
 
 def test_equal_count_changed_hash_is_churn_and_does_not_reset_backoff(monkeypatch):
     db = _db()
-    _session(db, "owner")
+    _thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     first_node = _task(db, plan.id, "First")
     _task(db, plan.id, "Second")

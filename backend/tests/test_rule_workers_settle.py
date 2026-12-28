@@ -420,7 +420,7 @@ async def test_script_consumes_worker_event_on_unowned_artifact(world, monkeypat
 async def _result_on_a_prs_artifact(world, monkeypatch, took: bool):
     """A valid result for a PR's start, with the rule owner's own script taking it or not;
     the PR's owner and what reached it, as (thread, facts)."""
-    from tests.event_routing_helpers import mk_session, pr_payload, register_pr, route
+    from tests.event_routing_helpers import mk_thread, pr_payload, register_pr, route
 
     repo = "o/r"
     monkeypatch.setattr("events.connectors.github_notifications_feed.tracked_github_repositories",
@@ -432,7 +432,7 @@ async def _result_on_a_prs_artifact(world, monkeypatch, took: bool):
     # A PR webhook carries no staging_path; the worker's one read path is its staging directory.
     monkeypatch.setattr("automation.worker_inputs.staging_dir",
                         lambda _root, _value: str(world["staging"].resolve()))
-    pr_owner = mk_session("rw-pr-owner", project_id=world["project"])
+    pr_owner = mk_thread("rw-pr-owner", project_id=world["project"])
     register_pr(repo, 7, pr_owner)
     if took:
         await _script_rule(owner_script(world, monkeypatch, "took.sh"), "result")
@@ -478,7 +478,7 @@ async def test_a_result_its_rule_owners_script_took_does_not_reach_the_items_own
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tracked, expected", [(True, "o/r"), (False, None)])
 async def test_a_script_on_a_pr_result_gets_the_prs_repository_channel(world, monkeypatch, tracked, expected):
-    from tests.event_routing_helpers import mk_session, pr_payload, register_pr, route
+    from tests.event_routing_helpers import mk_thread, pr_payload, register_pr, route
 
     repo = "o/r"
     monkeypatch.setattr("events.connectors.github_notifications_feed.tracked_github_repositories",
@@ -489,7 +489,7 @@ async def test_a_script_on_a_pr_result_gets_the_prs_repository_channel(world, mo
                         else frozenset())
     monkeypatch.setattr("automation.worker_inputs.staging_dir",
                         lambda _root, _value: str(world["staging"].resolve()))
-    register_pr(repo, 7, mk_session("rw-pr-owner", project_id=world["project"]))
+    register_pr(repo, 7, mk_thread("rw-pr-owner", project_id=world["project"]))
     await _script_rule(owner_script(world, monkeypatch, "publish.sh"), "result")
     created = await atool(OWNER, operation="create", connector="github", event_type="pr.synchronize",
                           action="start_worker", workflow_id="worker-flow", request_identity_fact="sha",

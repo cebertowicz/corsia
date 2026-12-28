@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { reviewerSession, suggest } from '../support/liveConcurrency';
+import { reviewerThread, suggest } from '../support/liveConcurrency';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { setDebugVersionOverlay } from '../support/heldComments';
 
@@ -13,7 +13,7 @@ test('the suggestion row is pinned in the one-thread popover and in no card of t
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await setDebugVersionOverlay(request, false);
 	const doc = await seedLiveDocument(request, 'suggestion-pin-scope', text);
-	const reviewer = await reviewerSession(request, 'suggestion-pin-scope');
+	const reviewer = await reviewerThread(request, 'suggestion-pin-scope');
 	for (const quote of quotes) await suggest(request, doc, reviewer.id, quote, `${quote} reworded`, 'Prefer this wording. '.repeat(8));
 	await openLiveDocument(page, doc, 'document line 0');
 	const positions = (within: string) => page.evaluate((root) => [...document.querySelectorAll<HTMLElement>(`${root} .ct-suggestion-pin`)].map((row) => getComputedStyle(row).position), within);

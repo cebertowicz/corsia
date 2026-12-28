@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from loguru import logger
 
 from core.skill_scanning import scan_scope
 from core.skill_validation import (
@@ -21,6 +22,8 @@ from core.skill_validation import (
     validate_skill_text,
 )
 from core.skills_registry import SkillResolution
+from infra import guidance_git
+from infra.guidance_states import GitFault, HistoryOff, NoRepository
 from tools import workflow_task_fields
 from tools.workflow_task_fields import _workflow_version, effective_workflows
 from tests.skill_sidecar_helpers import POINTER
@@ -206,6 +209,45 @@ def test_editable_version_of_an_unborn_repository_is_unavailable(monkeypatch, tm
     path = _skills_root(tmp_path, "plain", "---\nname: plain\ndescription: Plain.\n---\n") / "skills/plain/SKILL.md"
 
     assert workflow_task_fields._editable_workflow_version(path) is None
+
+
+@pytest.fixture
+def warnings():
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING", format="{message}")
+    yield lines
+    logger.remove(sink)
+
+
+@pytest.mark.parametrize("failing", ["log", "status"])
+def test_editable_version_logs_the_git_fault_it_records_as_unavailable(monkeypatch, tmp_path, warnings, failing):
+    path = _skills_root(tmp_path, "plain", "---\nname: plain\ndescription: Plain.\n---\n") / "skills/plain/SKILL.md"
+    monkeypatch.setattr(workflow_task_fields, "workspace_repository", lambda _root: (tmp_path, None))
+
+    def git(_repo, command, *_args, **_kwargs):
+        if command == failing:
+            raise GitFault(f"git {command}: timed out")
+        return "c1\n"
+
+    monkeypatch.setattr(guidance_git, "_git", git)
+
+    assert workflow_task_fields._editable_workflow_version(path) is None
+    assert warnings == [f"workflow version unavailable for {path}: git {failing}: timed out\n"]
+
+
+@pytest.mark.parametrize(("why", "logged"), [
+    ("git rev-parse: timed out", True),
+    (NoRepository("the workspace has no repository yet"), False),
+    (HistoryOff("the workspace is inside an enclosing repository"), False),
+])
+def test_editable_version_logs_a_repository_fault_but_not_a_workspace_without_history(
+    monkeypatch, tmp_path, warnings, why, logged,
+):
+    monkeypatch.setattr(workflow_task_fields, "workspace_repository", lambda _root: (None, why))
+    path = tmp_path / "SKILL.md"
+
+    assert workflow_task_fields._editable_workflow_version(path) is None
+    assert warnings == ([f"workflow version unavailable for {path}: {why}\n"] if logged else [])
 
 
 def test_editable_version_covers_the_sidecar_commit(monkeypatch, tmp_path):

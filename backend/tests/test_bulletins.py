@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from infra import bulletin_fetch, bulletin_ledger, bulletin_live, bulletins
 from infra.database import get_db, write_transaction
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tools.bulletins import BulletinDispositionTool
 
 # The ledger and designation these tests read live in the database; without an
@@ -140,7 +140,7 @@ async def test_verified_live_bulletin_reaches_real_event_delivery(monkeypatch: p
     monkeypatch.setattr(bulletins, "PUBLIC_KEYS", (public,))
     fields = _verified(content, signature)
     assert fields is not None
-    mk_session("conductor")
+    mk_thread("conductor")
     received: list[str] = []
 
     async def send(*args, **_kwargs):
@@ -166,7 +166,7 @@ async def test_system_change_reaches_real_event_delivery(monkeypatch: pytest.Mon
     monkeypatch.setattr(bulletins, "system_identity", lambda: identity)
     assert await bulletin_live.check_live_bulletins() is False
     identity = second
-    mk_session("system-conductor")
+    mk_thread("system-conductor")
     monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: "system-conductor")
     received: list[str] = []
 
@@ -229,7 +229,7 @@ def test_fetch_preserves_signed_bulletins_over_the_delivery_batch_limit(monkeypa
 @pytest.mark.asyncio
 async def test_reconcile_delivers_pending_bulletins_in_bounded_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_ledger()
-    mk_session("chunk-conductor")
+    mk_thread("chunk-conductor")
     body = "x" * bulletins.MAX_BULLETIN_BODY_BYTES
     candidates = [
         {
@@ -259,7 +259,7 @@ async def test_reconcile_delivers_pending_bulletins_in_bounded_chunks(monkeypatc
 @pytest.mark.asyncio
 async def test_reconcile_skips_delivered_bodies_before_chunking(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_ledger()
-    mk_session("delivered-conductor")
+    mk_thread("delivered-conductor")
     body = "x" * bulletins.MAX_BULLETIN_BODY_BYTES
     candidates = [
         {
@@ -395,7 +395,7 @@ def test_new_system_change_supersedes_an_older_pending_row(monkeypatch: pytest.M
     identity = second
     assert asyncio.run(bulletin_live.check_live_bulletins()) is False
     identity = third
-    mk_session("supersede-conductor")
+    mk_thread("supersede-conductor")
     monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: "supersede-conductor")
     _recording_delivery(monkeypatch)
     assert asyncio.run(bulletin_live.check_live_bulletins()) is True
@@ -423,7 +423,7 @@ def test_acknowledging_older_system_change_leaves_current_one_pending(monkeypatc
     monkeypatch.setattr(bulletins, "system_identity", lambda: identity)
     assert asyncio.run(bulletin_live.check_live_bulletins()) is False
     identity = second
-    mk_session("ack-conductor")
+    mk_thread("ack-conductor")
     monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: "ack-conductor")
     _recording_delivery(monkeypatch)
     assert asyncio.run(bulletin_live.check_live_bulletins()) is True
@@ -461,7 +461,7 @@ def test_reverting_to_a_superseded_system_change_reclaims_it(monkeypatch: pytest
     identity = third
     assert asyncio.run(bulletin_live.check_live_bulletins()) is False
     identity = second
-    mk_session("revert-conductor")
+    mk_thread("revert-conductor")
     monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: "revert-conductor")
     _recording_delivery(monkeypatch)
     assert asyncio.run(bulletin_live.check_live_bulletins()) is True

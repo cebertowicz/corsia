@@ -7,8 +7,6 @@ import pytest
 from auth_fixtures import OTHER_TOKEN, OWNER_TOKEN, OWNER_USER
 from delegation_docs_fixtures import _OWNER, _mk_thread, _post, _registrable_roots, doc
 
-pytestmark = pytest.mark.integration
-
 
 def _listed(integration_client, artifact_id: str, token: str = OWNER_TOKEN) -> dict[str, dict]:
     listed = integration_client.get(f"/api/artifacts/{artifact_id}/comments", params={"token": token})

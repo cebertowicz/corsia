@@ -15,7 +15,6 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 
 from core.system_projection_cache import (
     ProjectionState,
@@ -27,6 +26,7 @@ from core.system_projection_cache import (
 )
 from core.workspace_layout import resolve_workspace_root
 from infra.context_preview_timing import record_projection_lock_wait
+from infra.fs_durability import write_atomic
 from infra.system_package import (
     COORDINATION_MODELS_ROOT,
     system_package_dir,
@@ -282,18 +282,15 @@ def _projection_is_owned_or_empty(projection: Path) -> bool:
 def _materialize(
     projection: Path, resources: tuple[_Resource, ...], changed: set[PurePosixPath] | None
 ) -> None:
-    """Synchronize the projection from the manifest-verified package bytes."""
+    """Synchronize the projection from the manifest-verified package bytes.
+
+    The manifest lands before any content file: it is what marks the projection
+    as CORSIA's own, so a write that stops partway is finished by the next call
+    instead of being refused as content someone else put there.
+    """
     _ensure_directory(projection)
     package = system_package_dir()
     expected = {item.path for item in resources}
-    for item in resources:
-        if changed is not None and item.path not in changed:
-            continue
-        target = _target(projection, item.path)
-        raw = system_resource_source(item.path).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != item.sha256:
-            raise ValueError(f"System source digest mismatch for {item.path}")
-        _write_verified(target, raw, item.sha256)
     generated = {
         PurePosixPath(_MANIFEST_NAME): (package / _MANIFEST_NAME).read_bytes(),
         PurePosixPath(_README_NAME): _GENERATED_README,
@@ -302,6 +299,14 @@ def _materialize(
     for path, raw in generated.items():
         if changed is None or path in changed:
             _write_generated(projection / Path(*path.parts), raw)
+    for item in resources:
+        if changed is not None and item.path not in changed:
+            continue
+        target = _target(projection, item.path)
+        raw = system_resource_source(item.path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != item.sha256:
+            raise ValueError(f"System source digest mismatch for {item.path}")
+        _write_verified(target, raw, item.sha256)
     _remove_undeclared(projection, expected)
 
 
@@ -345,25 +350,14 @@ def _write_generated(target: Path, raw: bytes) -> None:
 
 
 def _atomic_write(target: Path, raw: bytes) -> None:
-    """Write bytes beside their target, atomically replace it, and make it read-only."""
-    with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
-        handle.write(raw)
-        temporary = Path(handle.name)
-    try:
-        os.replace(temporary, target)
-        target.chmod(0o444)
-    finally:
-        temporary.unlink(missing_ok=True)
+    """Write bytes through the shared safe write and land the target read-only.
 
-
-def _non_read_only(projection: Path, expected: tuple[PurePosixPath, ...]) -> set[PurePosixPath]:
-    """Return generated files whose permissions no longer match the projection."""
-    return {
-        path
-        for path in expected
-        if (projection / Path(*path.parts)).exists()
-        and (projection / Path(*path.parts)).stat().st_mode & 0o777 != 0o444
-    }
+    ``write_atomic`` stages a fresh exclusive temp beside the target, flushes the
+    file and its folder, renames over the target, and removes the temp on failure.
+    The read-only mode is set before the rename, so the target is never visible
+    writable.
+    """
+    write_atomic(target, raw, mode=0o444)
 
 
 def _has_undeclared(projection: Path, resources: set[_Resource]) -> bool:

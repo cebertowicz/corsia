@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { expect, test, type APIRequestContext, type Locator, type Page } from './support/test';
-import { createSession, openAppPastLanding, sendChatMessage, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { createThread, openAppPastLanding, sendChatMessage, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { failQueuedInput, injectMessage, readMockCallCount, seedMockResponses } from './support/mock';
 import { commentEditor, commentOnMessage, openCommentThread, postedComments } from './support/chatComments';
 import { capture, framesDirectory, selectPhrase } from './support/chatCommentFrames';
@@ -26,11 +26,12 @@ const REFUSAL = `Couldn’t send this comment. Try again. Reference: ${REFERENCE
 
 const UNDELIVERED = 'The accepted input did not reach a Turn.';
 
-/** Answer the comment post carrying `note()` with the route's refusal, while `note()` names one. */
+/** Answer the comment post carrying `note()` with the route's refusal, while `note()` names one.
+ *  400 is a permanent error, so #3445's rule shows the reason at once; a 5xx would silently retry instead. */
 async function refuse(page: Page, note: () => string | null) {
   await page.route(/\/api\/threads\/[^/]+\/chat-comments$/, async route => {
     const now = note();
-    if (now && (route.request().postData() ?? '').includes(now)) await route.fulfill({ status: 503, json: { detail: 'comment_not_sent', reference: REFERENCE } });
+    if (now && (route.request().postData() ?? '').includes(now)) await route.fulfill({ status: 400, json: { detail: 'comment_not_sent', reference: REFERENCE } });
     else await route.fallback();
   });
 }
@@ -91,7 +92,7 @@ for (const width of [1440, 393]) test(`a failed comment post keeps its text and 
   let refused: string | null = null;
   await refuse(page, () => refused);
   const title = `Comment failure ${width}`;
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const id = await injectMessage(request, thread, { role: 'assistant', content: MESSAGE, metadata: { for_user: true } }, TEST_TOKEN);
   // The retried comment's turn is held open, so the second comment is queued behind it.
   await seedMockResponses(request, [{ content: 'Holding the turn.', response_gate: `held-${width}` }, { content: 'Finished.' }]);
@@ -194,7 +195,7 @@ test('on a phone the passage of the last message stays above the sheet after a r
   let refused: string | null = null;
   await refuse(page, () => refused);
   const title = 'Comment passage above sheet 393';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   // Enough rows before it that the transcript scrolls and the message is its last row, at the end of the scroll.
   for (let row = 0; row < 12; row++) await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.', metadata: { for_user: true } }, TEST_TOKEN);
   const id = await injectMessage(request, thread, { role: 'assistant', content: MESSAGE, metadata: { for_user: true } }, TEST_TOKEN);
@@ -241,7 +242,7 @@ test('a comment stopped after its turn began writing reads uncertain and retries
   if (framesDirectory) fs.mkdirSync(framesDirectory, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   const title = 'Comment uncertain 1440';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const id = await injectMessage(request, thread, { role: 'assistant', content: MESSAGE, metadata: { for_user: true } }, TEST_TOKEN);
   // The turn reads a file, takes the comment at the boundary after that call, and is stopped while its next model call is open.
   await seedMockResponses(request, [
@@ -285,7 +286,7 @@ test('the comment popover leaves its passage uncovered, keeps focus until Escape
   test.skip(process.env.CORSIA_E2E_MOCK !== '1' || test.info().project.name !== 'chromium-desktop', 'Requires a disposable mock instance');
   await page.setViewportSize({ width: 900, height: 900 });
   const title = 'Comment popover focus';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const id = await injectMessage(request, thread, { role: 'assistant', content: MESSAGE, metadata: { for_user: true } }, TEST_TOKEN);
   await openAppPastLanding(page);
   await sidebarThread(page, title).click();

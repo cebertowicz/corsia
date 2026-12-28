@@ -8,7 +8,6 @@ never delivers an event or changes Gmail state.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from connections.google import client
 from connections.google import gmail_read

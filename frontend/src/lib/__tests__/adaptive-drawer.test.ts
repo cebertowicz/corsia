@@ -83,6 +83,18 @@ describe("AdaptiveDrawer", () => {
     expect(host.querySelector(".drawer-body")?.classList.contains("fill")).toBe(true);
   });
 
+  it("makes its text a Tab stop, named as the drawer is, once it holds more than it shows", async () => {
+    component = mount(AdaptiveDrawerHarness, { target: host, props: { onClose: vi.fn() } });
+    await settle();
+    const body = host.querySelector(".drawer-body") as HTMLElement;
+    expect(body.hasAttribute("tabindex")).toBe(false);
+    Object.defineProperties(body, { scrollHeight: { value: 1400 }, clientHeight: { value: 600 } });
+    host.querySelector(".drawer-done")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(body.tabIndex).toBe(0);
+    expect(body.getAttribute("role")).toBe("region");
+    expect(body.getAttribute("aria-label")).toBe("Focused action");
+  });
+
   it("sits on the visible part of the screen only when asked to follow the keyboard", async () => {
     component = mount(AdaptiveDrawerHarness, { target: host, props: { onClose: vi.fn() } });
     await settle();
@@ -387,6 +399,32 @@ describe("AdaptiveDrawer", () => {
       vi.useRealTimers();
       Element.prototype.animate = instant;
       document.documentElement.style.removeProperty("--dur-tight");
+    }
+  });
+
+  it.each([
+    { reduce: true },
+    { reduce: false },
+  ])("eases a content height change, or cuts it with nothing fading (reduced motion: $reduce)", async ({ reduce }) => {
+    const observers: Array<{ node: Element; notify: () => void }> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private notify: () => void) {}
+      observe(node: Element) { observers.push({ node, notify: this.notify }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      reduced.current = reduce;
+      component = mount(AdaptiveDrawerHarness, { target: host, props: { onClose: vi.fn() } });
+      await settle();
+      const panel = host.querySelector(".drawer-panel") as HTMLElement;
+      const animated = vi.spyOn(Element.prototype, "animate");
+      panel.getBoundingClientRect = () => ({ height: 240 }) as DOMRect;
+      for (const { node, notify } of observers) if (node === panel) notify();
+      const inPanel = animated.mock.contexts.filter((node) => panel.contains(node as Node));
+      expect(inPanel).toEqual(reduce ? [] : [panel]);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

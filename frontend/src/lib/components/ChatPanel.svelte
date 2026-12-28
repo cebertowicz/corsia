@@ -39,6 +39,7 @@
 	import PlanDrawerControl from './plans/PlanDrawerControl.svelte';
 	import { isMobile } from '$lib/stores/viewport';
 	import { createPlanDestinations } from './chatPlanDestinations';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import {
 		createPager,
 		refreshPager,
@@ -59,7 +60,7 @@
 		artifactPaneOpen = false,
 	}: {
 		isDraggingOver?: boolean;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		/** The document whose own header Send is on screen, so this chat does not offer a second sender for it. */
 		visibleDocumentArtifactId?: string | null;
 		artifactPaneOpen?: boolean;
@@ -77,6 +78,7 @@
 	const MSG_PAGE_SIZE = 50;
 	let pager = $state(createPager());
 	let pagerGeneration = 0;
+	let transcriptGeneration = 0; // counts replaced transcripts only: a re-read of the newest page keeps the rows a reply jump is going to
 	let firstLoadFailed = $state(false);
 	// Keep first-page in-flight truth visible to the transcript.
 	let firstLoadPending = $state(false);
@@ -92,7 +94,7 @@
 
 	/** Drop the shown thread's pages, load state, summaries and run stubs: an open replaces them, and a new chat has none. */
 	function clearThreadTranscript(): void {
-		pagerGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
+		pagerGeneration++; transcriptGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
 		turnSummaries = {}; focusRuns = []; runLoads = {};
 	}
 	$effect(() => { if ($activeThreadId === null) untrack(clearThreadTranscript); });
@@ -106,6 +108,7 @@
 	export const restoreBottomOffset = () => messageListRef?.restoreBottomOffset();
 	/** Warm the active thread's cache. Lives in `$lib/chatWarm`. */
 	export const triggerWarm = warmActiveThread;
+	export const hasUnsentDraft = () => inputBarRef?.hasUnsentDraft() ?? false;
 	export async function selectThread(
 		id: string,
 		source: ThreadOpenSource = 'other',
@@ -196,9 +199,9 @@
 	};
 	const loadRun = (stub: RunStub) => void loadRunRange(stub, runLoader);
 	const jumpToChatReply = useChatReplyJumper({
-		pager: () => pager, runs: () => focusRuns, loads: () => runLoads,
+		pager: () => pager, firstPageMissing: () => firstLoadPending || firstLoadFailed, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
-		generation: () => pagerGeneration,
+		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {
@@ -318,7 +321,7 @@
 			bind:userIsNearBottom
 			bind:ignoreScrollEvents
 			hideScrollFab
-			onOpenLightbox={(url) => onOpenLightbox(url)}
+			{onOpenLightbox}
 			{hasMoreMessages}
 			{loadingOlderMessages}
 			{olderLoadFailed}

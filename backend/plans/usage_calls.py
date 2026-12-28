@@ -19,7 +19,9 @@ persists the answer, so ``infra`` still never imports ``plans``.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import json
 import logging
+import uuid
 from typing import Any
 
 from infra import database
@@ -240,21 +242,17 @@ def _measured(usage: Mapping[str, Any] | None) -> bool:
     return usage.get("prompt_tokens") is not None and usage.get("completion_tokens") is not None
 
 
-def _receipt_exists(db, thread_id: str, payload: dict) -> bool:
-    """Whether the owner already holds this exact defect's receipt.
+def _receipt_id(thread_id: str, payload: dict) -> str | None:
+    """The one message id this exact defect's receipt can have, or None when nothing identifies the call.
 
-    One defect is one (turn, call, reason): usage keys such as
-    ``provider-call:1`` repeat on every Turn, so the Turn is part of the key.
+    One defect is one (thread, turn, call, reason): usage keys such as
+    ``provider-call:1`` repeat on every Turn, so the Turn is part of the key,
+    and a call that names no Turn or no key has a receipt for each report.
     """
-    return db.execute(
-        """SELECT 1 FROM messages WHERE thread_id=? AND metadata LIKE ?
-           AND metadata LIKE ? AND metadata LIKE ? AND metadata LIKE ? LIMIT 1""",
-        (
-            thread_id, '%"event_type": "usage.recording_failed"%',
-            f'%"turn_id": "{payload["turn_id"]}"%',
-            f'%"usage_key": "{payload["usage_key"]}"%', f'%"reason": "{payload["reason"]}"%',
-        ),
-    ).fetchone() is not None
+    if payload["turn_id"] is None or payload["usage_key"] is None:
+        return None
+    key = json.dumps([thread_id, payload["turn_id"], payload["usage_key"], payload["reason"]])
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"corsia:usage-defect:{key}"))
 
 
 def _report_defect(
@@ -286,7 +284,9 @@ def _report_defect(
             if node_id is None and reason not in {"attribution_unreadable", "checkpoint_usage_failed"}:
                 return  # no task was involved: nothing to mark, nobody to tell
             # Dedupe and both visible effects share the report's transaction.
-            if _receipt_exists(db, thread_id, payload):
+            # By key: reading the thread's messages here held every other writer.
+            receipt_id = _receipt_id(thread_id, payload)
+            if receipt_id and db.execute("SELECT 1 FROM messages WHERE id=?", (receipt_id,)).fetchone():
                 return
             if node_id is not None:
                 runner_events.record(
@@ -300,6 +300,7 @@ def _report_defect(
                     "type": "activity_receipt", "event_type": "usage.recording_failed",
                     "origin": "plan", "plan_node_id": node_id, **payload,
                 },
+                msg_id=receipt_id,
                 db=db,
             )
     except Exception as exc:

@@ -12,6 +12,7 @@ from typing import Any
 
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_anchoring import anchored_threads
+from doceditor.comment_visibility import withheld_authors
 
 
 def is_open_thread(row: dict[str, Any]) -> bool:
@@ -38,13 +39,14 @@ def suggestions_overlap(first: dict, first_span: tuple[int, int], second: dict, 
 
 def check_agent_suggestion_fits(
     db: sqlite3.Connection, artifact_id: str, path: str | None, start: int, end: int,
-    *, insert_after: bool = False,
+    *, insert_after: bool = False, agent_id: str | None = None, reader: dict | None = None,
 ) -> None:
     """Refuse an agent's suggestion over ``[start, end)`` (UTF-16 offsets) that overlaps an open one.
 
     Open suggestions are located the way the person's view locates them, against the
     live text when the document is open and the file otherwise, so a suggestion whose
-    text changed (orphaned) no longer blocks. Adjacent spans do not overlap.
+    text changed (orphaned) no longer blocks. Adjacent spans do not overlap. One whose words
+    this agent is not shown still blocks, and the refusal doesn't name it.
     """
     if not path:
         return
@@ -56,6 +58,11 @@ def check_agent_suggestion_fits(
             continue
         if suggestions_overlap({"insert_after": insert_after}, (start, end), row,
                                (row["from_off"], row["to_off"])):
+            if agent_id is not None and withheld_authors(db, [row], agent_id, reader=reader):
+                raise CommentActionError(
+                    "suggestion_overlaps",
+                    "This overlaps an open suggestion. Wait until it is accepted or rejected.",
+                )
             raise CommentActionError(
                 "suggestion_overlaps",
                 f"This overlaps an open suggestion ({row['id']}) by {row['author']}. "

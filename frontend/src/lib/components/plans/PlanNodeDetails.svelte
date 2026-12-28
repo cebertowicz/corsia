@@ -155,7 +155,7 @@
 	.prefix, .note { color: var(--text-tertiary); }
 	/* Only the status word carries tone, and red only where something failed or needs the user. */
 	.word { color: var(--text-primary); font-weight: var(--fw-medium); }
-	.word.failed, .word.blocked { color: var(--red); }
+	.word.failed, .word.blocked { color: var(--red-text); }
 	.word.human-review { color: var(--amber); }
 	/* Lifecycle actions stay in the row menu; details are read-only facts. */
 	@media (max-width: 620px) {

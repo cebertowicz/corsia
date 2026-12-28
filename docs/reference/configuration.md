@@ -9,7 +9,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | Variable | Default | What it does | Named in |
 |---|---|---|---|
 | `BACKEND_LOG` | — | Sets the backend log path in the launcher. | `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/runtime.sh` |
-| `BACKEND_PORT` | — | Sets the backend port. | `backend/api/setup.py`, `backend/api/system_admin_helpers.py`, `backend/automation/update_schedule.py`, `backend/cli_sources.py`, `backend/connections/google/oauth.py`, `backend/infra/own_sites.py`, `backend/subagents/harness_tool_bridge.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh` |
+| `BACKEND_PORT` | — | Sets the backend port. | `backend/api/setup.py`, `backend/api/system_admin_helpers.py`, `backend/automation/update_schedule.py`, `backend/cli_sources.py`, `backend/connections/google/oauth.py`, `backend/infra/own_sites.py`, `backend/infra/service_log_rotation.py`, `backend/subagents/harness_tool_bridge.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh` |
 | `CORSIA_ANALYTICS_DISABLE` | `'0'` | Disables product analytics when set to 1. | `backend/infra/product_events.py` |
 | `CORSIA_ANALYTICS_PROJECT` | — | Sets the project identifier for product events. | `backend/infra/product_events.py` |
 | `CORSIA_API_BASE` | — | Sets the CORSIA API base URL for CLI clients. | `backend/cli_sources.py`, `backend/scripts/corsia_api.py` |
@@ -49,11 +49,11 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `CORSIA_SILENT_CHILD_SECONDS` | `'1200'` | Sets how many seconds a delegated worker can go quiet before its parent is notified. | `backend/plans/delegation_child_lifecycle.py` |
 | `CORSIA_STARTUP_CEILING_SECONDS` | `'900'` | Sets the maximum startup wait in seconds. | `scripts/corsia.d/runtime.sh` |
 | `CORSIA_STARTUP_SECONDS_PER_GIB` | `'60'` | Sets the startup allowance per GiB in seconds. | `scripts/corsia.d/runtime.sh` |
-| `CORSIA_STATE_DIR` | — | Selects the runtime state directory. | `backend/cli.py`, `backend/eval/host_access_action_review.py`, `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_ops.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/infra/platform_paths.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/runtime.sh`, `scripts/corsia.d/service.sh` |
+| `CORSIA_STATE_DIR` | — | Selects the runtime state directory. | `backend/cli.py`, `backend/eval/host_access_action_review.py`, `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_ops.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/infra/platform_paths.py`, `backend/jobs/file_cleanup_job.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/runtime.sh`, `scripts/corsia.d/service.sh` |
 | `CORSIA_T1_DEFAULT_BUDGET_SECONDS` | `'3600'` | Sets how many seconds an active task can run before its agent is prompted to check it. | `backend/automation/continuation/sources/watchdog.py` |
 | `CORSIA_THREAD_ID` | — | Identifies the current chat for CLI calls. | `backend/cli_events.py`, `backend/core/fork_cc.py`, `backend/llm/isolated_structured.py`, `backend/scripts/delegate_cli.py`, `backend/scripts/doc_cli.py`, `backend/subagents/cc_stream.py`, `backend/tools/shell_environment.py` |
 | `CORSIA_VERDICT_OWED_SECONDS` | `'1800'` | Sets how many seconds a returned worker's result can await review before its parent is reminded. | `backend/plans/delegation_owed_verdict.py` |
-| `CORSIA_WORKSPACE` | — | Selects the workspace directory. | `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_ops.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/service.sh` |
+| `CORSIA_WORKSPACE` | — | Selects the workspace directory. | `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_ops.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/jobs/file_cleanup_job.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/service.sh` |
 | `HERMES_HOME` | — | Selects the Hermes Agent directory for import. | `backend/tools/mcp_import_agents.py` |
 | `OPENCLAW_CONFIG_PATH` | — | Selects the OpenClaw configuration file for import. | `backend/tools/mcp_import_agents.py` |
 | `OPENCLAW_HOME` | — | Selects the OpenClaw home directory for import. | `backend/tools/mcp_import_agents.py` |
@@ -112,6 +112,8 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `PATH` | — | Provides executable search paths. | `backend/cli_github.py`, `backend/tools/mcp_local_transport.py`, `backend/tools/shell_sandbox.py` |
 | `PYTHONPATH` | — | Provides Python import paths; helper processes keep it after the backend directory. | `backend/infra/agent_pool_worker.py` |
 | `SHELL` | — | Selects the user's shell. | `backend/cli_location.py` |
+| `SSL_CERT_DIR` | — | Selects a folder of certificate authorities to trust in place of the default folder, which is `/etc/ssl/certs` on a Mac. Some connections, such as those to Microsoft, then trust only this folder, unless `SSL_CERT_FILE` is set too. | `backend/infra/https_context.py` |
+| `SSL_CERT_FILE` | — | Selects a file of certificate authorities to trust in place of the default list. | `backend/infra/https_context.py` |
 | `TIKTOKEN_CACHE_DIR` | — | Selects the tokenization cache directory. | `backend/core/token_estimation.py` |
 | `TZ` | — | Provides the timezone for provider usage limits. | `backend/subagents/provider_usage_limits.py` |
 | `XDG_CONFIG_HOME` | — | Selects the XDG configuration directory. | `backend/automation/script_sandbox.py`, `backend/infra/git_state_cache.py` |
@@ -151,4 +153,5 @@ These variables are used internally or for tests.
 - `CORSIA_SYSTEMD_SERVICE`
 - `CORSIA_TOKEN`
 - `CORSIA_TOOL_INVOCATION_ID`
+- `DEFER_PYDANTIC_BUILD`
 - `SPIKE_CC_MODEL`

@@ -24,14 +24,15 @@ import re
 
 from core.workspace_layout import THREADS_DIR, thread_tray_owners
 from tools.filesystem_effects import expanded_globs
-from tools.grep_content import SEPARATOR, GrepLine, SourceLines, read_source, render
+from infra.tool_result_errors import ToolResultText
+from tools.grep_content import SEPARATOR, GrepLine, SourceLines, no_matches, read_source, render
+from tools.ripgrep_program import ripgrep_command
 from tools.search_scope import (
     SKIPPED_NAMES, SearchScope, included_filter, keep_path, path_components,
 )
 
 TIMEOUT_SECONDS = 30
 _ERROR_CHARS = 1_000
-_RIPGREP = ("rg", "--no-config", "--no-follow", "--hidden")
 _SKIP_GLOBS = ("!.*", *(f"!{name}" for name in sorted(SKIPPED_NAMES)))
 _GLOB_ESCAPE = str.maketrans({char: f"\\{char}" for char in "\\*?[]{}!"})
 # After the NUL that ends the path: the line number, then ':' for a match or
@@ -69,7 +70,7 @@ async def search_ripgrep(
             exclusions = await asyncio.to_thread(scope.fence.ripgrep_globs, cwd) if cwd and scope.fence else []
             roots, listing = await _search_roots(search_dir, glob_filter, scope, cwd, exclusions)
             search = await _run([
-                *_RIPGREP,
+                *ripgrep_command(),
                 "--no-heading",
                 *_mode_arguments(output_mode, case_insensitive, context),
                 *_glob_arguments(_search_globs(glob_filter) + exclusions),
@@ -97,7 +98,8 @@ async def search_ripgrep(
             output_cap, header,
         )
     rendered = _render(pattern, search_dir, search.output, max_results, scope, output_cap, output_mode)
-    return f"{header}{rendered}"
+    # Paths and counts never report failure, whatever they say; partial results say INCOMPLETE.
+    return ToolResultText(f"{header}{rendered}", failed=False)
 
 
 def _render(
@@ -115,7 +117,7 @@ def _render(
     lines = _kept_lines(output, scope, output_mode, errors)
     header = _invalid_record_header(errors)
     if not lines:
-        return f"{header}No matches for pattern '{pattern}'"
+        return no_matches(pattern, header)
     lines = lines[:max_results]
     prefix = _display(f"{search_dir}/")
     if output_mode == "count" and search_dir.is_file():
@@ -168,7 +170,7 @@ async def _search_roots(
     if not scope.current_thread_id and not scope.all_threads:
         return roots, _Ripgrep("")
     listing = await _run([
-        *_RIPGREP,
+        *ripgrep_command(),
         "--files",
         *_glob_arguments(_thread_listing_globs(glob_filter, scope) + exclusions),
         "--", str(search_dir),
@@ -274,7 +276,7 @@ def _render_content(
     parsed = _first_matches(_content_lines(output, search_dir, scope, errors), max_results)
     header += _invalid_record_header(errors)
     if not parsed:
-        return f"{header}No matches for pattern '{pattern}'"
+        return no_matches(pattern, header)
     source = SourceLines()
     safe: list[str | None] = []
     for path, group in itertools.groupby(parsed, key=lambda item: item[0]):

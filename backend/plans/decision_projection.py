@@ -34,8 +34,12 @@ _BODY_REQUIRED = (
 _OPEN_NODES = " AND n.folded=0"
 
 # A question on closed work leaves the attention surface with it (#1887).
-def _rows_sql(marks: str, *, compact: bool = False, open_nodes: bool = False) -> str:
+def _rows_sql(
+    marks: str, *, compact: bool = False, open_nodes: bool = False, has_later: bool = True,
+) -> str:
     """Same eligible linked identities for full and narrow lifecycle consumers.
+
+    ``has_later`` is ``node_states.later_ready``: before that column nothing is in Later.
 
     CROSS JOIN pins the join order to the named plans' nodes, then their links,
     then the identity. Left to itself SQLite starts from every decision
@@ -44,7 +48,8 @@ def _rows_sql(marks: str, *, compact: bool = False, open_nodes: bool = False) ->
     """
     columns = (
         "i.id AS artifact_id,i.metadata,n.plan_id,l.node_id,"
-        f"{operator_display_state.node_paused_sql('n.id')} AS node_paused"
+        f"{operator_display_state.node_paused_sql('n.id')} AS node_paused,"
+        f"{'n.later' if has_later else '0'} AS node_later"
     )
     columns += ",p.owner_id,t.spawned_by" if compact else ",i.external_id,i.created_at"
     open_clause = _OPEN_NODES if open_nodes else ""
@@ -150,13 +155,16 @@ def rows_for_plans(plan_ids, *, db, open_nodes: bool = False) -> list[dict]:
         return []
     marks = ",".join("?" for _ in unique)
     open_nodes = open_nodes and aggregates.ready(db)
-    rows = fetch_all(db, _rows_sql(marks, open_nodes=open_nodes), (DECISION_TYPE, *unique))
+    sql = _rows_sql(marks, open_nodes=open_nodes, has_later=node_states.later_ready(db))
+    rows = fetch_all(db, sql, (DECISION_TYPE, *unique))
     projected = []
     for row in rows:
         body = _body(row)
         if body is not None:
-            # Not on the wire: the person paused this decision, which defers it.
-            projected.append(project(row, body) | {"node_paused": bool(row["node_paused"])})
+            # Not on the wire: a pause or Later on this decision's node defers it.
+            projected.append(project(row, body) | {
+                "node_paused": bool(row["node_paused"]), "node_later": bool(row["node_later"]),
+            })
     return projected
 
 
@@ -294,6 +302,7 @@ def activity_facts(plan_ids, *, db) -> list[dict]:
             } | {
                 "decision_state": body["state"], "source_node_id": body["source_node_id"],
                 "attention_state": _attention_state(row), "node_paused": bool(row["node_paused"]),
+                "node_later": bool(row["node_later"]),
             })
     raised = {
         item["artifact_id"]: item["source_node_id"]
@@ -335,9 +344,9 @@ def awaiting_count(plan_ids, *, db) -> int:
     the read asks for the open rows alone (``idx_plan_nodes_open``) and costs the
     open work, not the plan's history.
 
-    A paused plan or a paused decision defers its ask until resume
-    (``operator_display_state.ask_deferred``), so it contributes none; the
-    decision stays raised and answerable meanwhile.
+    A paused plan, or a decision paused or in Later, defers its ask until it
+    comes back (``operator_display_state.ask_deferred``), so it contributes
+    none; the decision stays raised and answerable meanwhile.
     """
     rows = hierarchy.descendants(db, plan_ids)
     live = [
@@ -345,7 +354,7 @@ def awaiting_count(plan_ids, *, db) -> int:
         if not operator_display_state.plan_defers_asks(row["state"])
     ]
     return sum(
-        not operator_display_state.ask_deferred(node_paused=item["node_paused"])
+        not operator_display_state.ask_deferred(node_paused=item["node_paused"], later=item["node_later"])
         for item in raised_decisions(live, db=db, open_nodes=True)
     )
 

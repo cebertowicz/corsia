@@ -1,5 +1,5 @@
 import { test, expect } from '../support/test';
-import { createSession, loginByUrl, sendChatMessage, sidebarThread } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, sidebarThread } from '../support/corsia';
 import { seedMockResponses } from '../support/mock';
 import { startProbeServer } from '../support/probeServer';
 import { revealWorked } from '../support/documentOpen';
@@ -12,7 +12,7 @@ test('Activity opens the browser step', async ({ page, request }, info) => {
 	const probe = await startProbeServer();
 	try {
 		const title = `activity-browser-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await loginByUrl(page);
 		if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await sidebarThread(page, title).click();

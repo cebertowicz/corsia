@@ -83,7 +83,9 @@ async def test_upload_registers_off_the_loop_under_strict(main_db, monkeypatch, 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _auth_input: {"id": "steve"})
+    async def _auth_stub(_auth_input):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
     monkeypatch.setenv(db_loop_guard.LOOP_WRITE_STRICT_ENV, "1")
 
     uploaded = await uploads.upload_file(

@@ -22,7 +22,7 @@ from thread.model_state import (
     ModelSwitchPreparationError,
     _model_switch_gate,
 )
-from thread.model_runtime import post_model_switch_effects
+from thread.model_runtime import post_model_switch_effects, publish_first_model_selection
 
 log = logging.getLogger(__name__)
 
@@ -208,7 +208,6 @@ async def _apply_first_selection(
     """Commit a thread's first model directly, then publish and wake it."""
     from infra.db_async import run_in_db
     from infra.thread_execution import drive_thread
-    from thread.model_runtime import publish_first_model_selection
 
     first_run_wake = await _inline_first_run_wake(thread_id, destination_model.strip())
     async with _model_switch_gate(thread_id):
@@ -271,6 +270,7 @@ async def switch_model(
 ) -> ModelSwitchOutcome | SwitchRequest | object:
     """Freeze one FIFO cut, then resolve it now or at its next natural wake."""
     from infra.db_async import run_in_db
+    from infra.local_only import names_ready_models
     from infra.model_switches import request_switch
     from thread.model_runtime import broadcast_pending_switch, broadcast_switch_inputs
 
@@ -284,7 +284,7 @@ async def switch_model(
     choice = "target" if checkpoint_override == "target" else "current"
     try:
         request = await run_in_db(
-            request_switch,
+            names_ready_models(request_switch),
             thread_id,
             destination_model,
             operation_id=str(uuid.uuid4()),

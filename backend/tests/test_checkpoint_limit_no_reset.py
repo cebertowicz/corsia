@@ -98,13 +98,15 @@ async def _sweep() -> None:
     from connections import harness_usage_check as checks
     from infra.connection_limit_drive import drive_limit_releases
 
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
+    loop = asyncio.get_running_loop()
     await drive_limit_releases(datetime.now(timezone.utc))
     await asyncio.gather(*checks._CHECKS.values(), return_exceptions=True)
     for _ in range(5):  # the release is handed to the app loop, then reads the DB off-loop
         await asyncio.sleep(0)
-        await asyncio.gather(*tuple(background_tasks), return_exceptions=True)
+        await asyncio.gather(
+            *[task for task in background_tasks if task.get_loop() is loop], return_exceptions=True)
 
 
 def _input_state() -> str:

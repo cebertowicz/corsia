@@ -3,13 +3,13 @@
 	import { backOut } from 'svelte/easing';
 	import { onMount, tick } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { focusStillOurs } from '$lib/actions/focusTrap';
+	import { focusableElements, focusStillOurs } from '$lib/actions/focusTrap';
 	import { portal } from '$lib/actions/portal';
 	import { updateScreenVisible } from '$lib/update/screenStore';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import IconButton from './IconButton.svelte';
 
-	interface Props {
+	interface Options {
 		title?: string;
 		size?: 'sm' | 'md' | 'lg';
 		/** A solid sheet in place of glass, for a task sheet read over busy content (as AdaptiveDrawer's `opaque`). */
@@ -26,6 +26,8 @@
 		foot?: Snippet;
 		children: Snippet;
 	}
+	/** A screen reader announces the dialog by name, so every caller gives one. The title is the name unless a label is passed. */
+	type Props = Options & ({ title: string } | { ariaLabel: string } | { ariaLabelledBy: string });
 
 	const {
 		title, size = 'md', opaque = false, role = 'dialog',
@@ -37,21 +39,13 @@
 	let modalElement: HTMLElement;
 	let scrimElement: HTMLElement;
 
-	function focusableElements(root: HTMLElement | undefined = modalElement): HTMLElement[] {
-		if (!root) return [];
-		return Array.from(root.querySelectorAll<HTMLElement>(
-			'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), '
-			+ 'textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-		));
-	}
-
 	function onKeydown(e: KeyboardEvent) {
 		if ($updateScreenVisible) return;
 		// The dialog is the top layer: the page's own Escape (pane, navigation) skips a prevented one.
 		if (closeOnEscape && e.key === 'Escape') { e.preventDefault(); onClose(); }
 		if (e.key !== 'Tab') return;
 
-		const focusable = focusableElements();
+		const focusable = focusableElements(modalElement);
 		if (!focusable.length) {
 			e.preventDefault();
 			modalElement.focus();
@@ -143,7 +137,7 @@
 			transition:fade={motion}
 			{role}
 			aria-modal="true"
-			aria-label={ariaLabel}
+			aria-label={ariaLabel ?? (ariaLabelledBy ? undefined : title)}
 			aria-labelledby={ariaLabelledBy}
 			tabindex="-1"
 			onkeydown={onKeydown}

@@ -15,7 +15,7 @@
 		if (!threadId || !authToken || pending) return;
 		pending = true;
 		try {
-			await requestDeliveryAction('retry', { threadId, messageId: msg.id, failureText: 'Could not retry this wake' });
+			await requestDeliveryAction('retry', { threadId, messageId: msg.id, failureText: 'Couldn’t retry this wake' });
 		} finally {
 			pending = false;
 		}
@@ -23,7 +23,7 @@
 </script>
 
 <div class="wake-retry" data-wake-retry>
-	<span class="text">Couldn't deliver: {wakeSummary(msg)} ·</span>
+	<span class="text">Couldn’t deliver: {wakeSummary(msg)} ·</span>
 	<button
 		type="button"
 		class="retry"

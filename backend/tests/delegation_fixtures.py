@@ -13,8 +13,8 @@ from auth_fixtures import seed_account
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from infra.schema import SCHEMA_SQL
 from tests.conftest import _reset_db_pool
+from tests.schema_template import new_database
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _BACKEND_DIR not in sys.path:
@@ -66,9 +66,9 @@ def deleg_db(tmp_path, monkeypatch):
     # seed this fixture has not committed is still visible to the code under
     # test, and savepoint nesting behaves as it does in production. That shared
     # identity is what ``write_transaction``'s declared ownership uses.
+    new_database(db_path)
     conn = database.get_db()
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA_SQL)
     conn.executemany(
         "INSERT INTO model_profiles (model_id, context_window) VALUES (?, ?)",
         [
@@ -137,14 +137,12 @@ def deleg_db(tmp_path, monkeypatch):
     seed_signed_in_defaults(conn)  # no ambient login: each harness has a signed-in Default
     conn.commit()
     from core import agent as agent_mod
-    from infra import settings as settings_mod
     import llm.model_status as model_status
     monkeypatch.setattr(model_status, "_cloud_providers_active", lambda: {"anthropic"})
     import api.delegation as deleg
     import api.delegation_model as deleg_model
     import infra.delegation_markers as delegation_markers
     import infra.fresh_threads as fresh_threads
-    import infra.delegation as deleg_resolve
     fake_native_agent = SimpleNamespace(
         max_tokens=0,
         tools=SimpleNamespace(get_definitions=lambda: []),
@@ -165,8 +163,6 @@ def deleg_db(tmp_path, monkeypatch):
         "get_agent",
         AsyncMock(return_value=fake_native_agent),
     )
-    monkeypatch.setattr(deleg_resolve, "get_setting", settings_mod.get_setting)
-    monkeypatch.setattr(deleg_resolve, "set_setting", settings_mod.set_setting)
     from infra import db_async
     for pool in ("_pool", "_read_pool", "_bulk_pool"):
         monkeypatch.setattr(db_async, pool, _InlineExecutor())
@@ -198,9 +194,11 @@ def client(deleg_db, monkeypatch):
     seed_account("u-test", _TOKEN)
     import api.delegation as deleg
     import api.delegation_model as deleg_model
-    _auth_stub = lambda t: {"id": "u-test"} if t == _TOKEN else None
-    monkeypatch.setattr(deleg, "authenticate", _auth_stub)
-    monkeypatch.setattr(deleg_model, "authenticate", _auth_stub)
+    async def _auth_stub(t):
+        return {"id": "u-test"} if t == _TOKEN else None
+
+    monkeypatch.setattr(deleg, "authenticate_async", _auth_stub)
+    monkeypatch.setattr(deleg_model, "authenticate_async", _auth_stub)
     app = FastAPI()
     app.include_router(deleg.router)
     app.include_router(deleg_model.router)

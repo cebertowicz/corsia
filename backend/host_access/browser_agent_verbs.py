@@ -24,6 +24,15 @@ EVAL_REFUSAL = ("browser_eval is unavailable in a browser session with a saved s
                 "To read the page, use browser_snapshot (its text, controls and their refs; its list_tabs option "
                 "gives each tab's title and URL) or browser_screenshot (what the page shows, a canvas or chart included). "
                 "To act on it, use browser_click, browser_fill or browser_input.")
+# With launch scripts set up, every command in a session with a saved sign-in or saved login is refused, so this names
+# that cause and says to stop: pointing at other browser tools would only send the agent to the next refusal. Only an
+# agent's command gets it; the pane shows its own refusal to the person, who keeps the text it had.
+LAUNCH_SCRIPTS_REFUSAL = (
+    "No browser command can run in this session. The browser is set up to load scripts, extensions, plugins or extra "
+    "launch arguments when it starts (in an agent-browser config file or AGENT_BROWSER_ settings on the CORSIA server), "
+    "and a session with a saved sign-in or saved login refuses every command while they are set up. Nothing was done. "
+    "Don't try other browser tools: they are refused the same way. Stop the website step and tell the person that "
+    "the browser's launch scripts, extensions or plugins must be removed before agents can use this sign-in.")
 ACKNOWLEDGED = "Done."
 # What agent-browser 0.31.2 says for a target that isn't there: it names nothing from the page.
 NOT_FOUND = ("Error: agent-browser command failed: Element not found. "
@@ -99,9 +108,12 @@ def admitted(args: Sequence[str]) -> bool:
     return False
 
 
-def refusal(args: Sequence[str], *, read_tools: bool = False) -> str | None:
+def refusal(args: Sequence[str], *, read_tools: bool = False, launch_scripts: bool = False) -> str | None:
     """Why a press outside the key list is refused, so the agent learns the list; with read_tools (a saved sign-in
-    with no launch scripts, where other commands still run), why eval is, naming the tools that read the page."""
+    with no launch scripts, where other commands still run), why eval is, naming the tools that read the page;
+    with launch_scripts, that no command runs at all."""
+    if launch_scripts:
+        return LAUNCH_SCRIPTS_REFUSAL
     if args[0] == "eval" and read_tools:
         return EVAL_REFUSAL
     return KEY_REFUSAL if args[0] == "press" and not admitted(args) else None

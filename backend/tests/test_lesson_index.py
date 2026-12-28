@@ -274,7 +274,7 @@ def test_a_settled_or_foreign_review_does_not_offer_a_trial(db, workspace):
 
 
 def test_a_trial_past_its_date_leaves_the_next_index_and_keeps_its_bytes(db, workspace):
-    path, _node = _activate(db, workspace, due=_due(seconds=2))
+    path, _node = _activate(db, workspace, due=_due(hours=1))
     before = path.read_bytes()
     assert len(_task_offers(db, workspace)) == 1
 

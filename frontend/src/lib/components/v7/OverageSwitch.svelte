@@ -18,7 +18,7 @@
 		saving = true;
 		const result = await setVendorAccountOverage(account, next);
 		// The cards' existing toggle-failure template, so every switch fails the same way.
-		if (!result.ok) error = `Could not turn ${OVERAGE_SWITCH_LABEL} ${next ? 'on' : 'off'}: ${result.error}`;
+		if (!result.ok) error = `Couldn’t turn ${OVERAGE_SWITCH_LABEL} ${next ? 'on' : 'off'}: ${result.error}`;
 		await loadModels();
 		saving = false;
 	}

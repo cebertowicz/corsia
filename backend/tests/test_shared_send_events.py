@@ -8,7 +8,7 @@ import pytest
 
 from core.turn_core import TurnIdentity
 from shared_send_fixtures import (
-    _insert_session,
+    _insert_thread,
     _install_fake_native_context_agent,
     _messages,
     _thread_row,
@@ -24,7 +24,7 @@ def _native_context_agent(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_routed_events_are_idempotent_on_stable_event_payload(isolated_db):
-    _insert_session(
+    _insert_thread(
         "cx-main-idem",
         user_id="user-1",
         model="codex/gpt-5-codex",
@@ -77,7 +77,7 @@ async def test_routed_events_are_idempotent_on_stable_event_payload(isolated_db)
 
 @pytest.mark.asyncio
 async def test_routed_events_distinguish_github_delivery_instances(isolated_db):
-    _insert_session(
+    _insert_thread(
         "cx-main-delivery-id",
         user_id="user-1",
         model="codex/gpt-5-codex",
@@ -149,7 +149,7 @@ async def test_routed_events_distinguish_github_delivery_instances(isolated_db):
 async def test_native_routed_event_binds_turn_then_persists_before_inference(
     isolated_db,
 ):
-    _insert_session(
+    _insert_thread(
         "native-event",
         user_id="user-1",
         model="opus",
@@ -189,7 +189,7 @@ async def test_native_routed_event_binds_turn_then_persists_before_inference(
 async def test_native_event_failure_after_turn_acceptance_preserves_input(
     isolated_db,
 ):
-    _insert_session(
+    _insert_thread(
         "native-event-accepted-error",
         user_id="user-1",
         model="opus",
@@ -235,7 +235,7 @@ async def test_native_event_failure_after_turn_acceptance_preserves_input(
 async def test_native_event_request_cancel_after_acceptance_preserves_input(
     isolated_db,
 ):
-    _insert_session(
+    _insert_thread(
         "native-event-accepted-cancel",
         user_id="user-1",
         model="opus",
@@ -285,7 +285,7 @@ async def test_native_event_request_cancel_after_acceptance_preserves_input(
 
 @pytest.mark.asyncio
 async def test_routed_event_rejects_user_archive_without_row_or_dispatch(isolated_db):
-    _insert_session(
+    _insert_thread(
         "archived-event-target",
         user_id="user-1",
         model="codex/gpt-5-codex",

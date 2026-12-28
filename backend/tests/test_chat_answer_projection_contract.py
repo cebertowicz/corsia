@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 
 from infra.chat_comment_ids import CID_PATTERN, could_start_cid, format_cid
-from test_chat_comment_answers import focus_off  # noqa: F401  (fixture)
 
 _GRAMMAR_HOMES = {'infra/chat_comment_ids.py', 'infra/chat_comment_answers.py'}
 
@@ -40,8 +39,8 @@ def test_text_that_cannot_become_a_cid_fails_the_prefix_check():
         assert not could_start_cid(text), text
 
 
-def test_stream_sends_the_same_chat_text_however_the_reply_is_chunked(focus_off):
-    from infra.chat_comment_answers import VisibleAnswerStream
+def test_stream_sends_the_same_chat_text_however_the_reply_is_chunked():
+    from infra.chat_comment_answers import AnswerStepText
 
     cases = {
         'Intro\n\n[c1.1] secret\n\n[c12.3] more': 'Intro',
@@ -53,6 +52,6 @@ def test_stream_sends_the_same_chat_text_however_the_reply_is_chunked(focus_off)
     for text, shown in cases.items():
         for first in range(len(text) + 1):
             for second in range(first, len(text) + 1):
-                stream = VisibleAnswerStream()
+                stream = AnswerStepText()
                 sent = ''.join(stream.feed(chunk) for chunk in (text[:first], text[first:second], text[second:]))
                 assert sent == shown, (text, first, second, sent)

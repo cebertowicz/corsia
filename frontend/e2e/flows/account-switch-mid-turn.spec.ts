@@ -3,7 +3,7 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSession, openAppByUrl, waitForModelListLoaded } from '../support/corsia';
+import { createThread, openAppByUrl, waitForModelListLoaded } from '../support/corsia';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const provider = 'codex';
@@ -36,12 +36,11 @@ function seedRunningHarnessTurn(threadId: string): Seed {
 	return JSON.parse(runFixture(`
 import json
 import sys
-from connections.account_evidence import mark_discovery
 from connections.account_policy import select_account
-from connections.account_receipts import capture_receipt
 from connections.models import upsert_connection
 from connections.provider_policy import effective_policy, set_policy
-from connections.vendor_accounts import add_account, default_account, set_account_state
+from connections.vendor_accounts import default_account
+from e2e_mock_harnesses import publish_discovery, sign_in_default, signed_in_account
 from infra.database import get_db
 
 thread_id = sys.argv[1]
@@ -55,14 +54,14 @@ try:
        VALUES (?,?,?,?,?,?,?, 'e2e',1,1,128000,0,1,0,8192,?,?)""",
        ('codex/e2e-account-switch','codex','codex','e2e-account-switch','codex/e2e-account-switch',
         'E2E account switch','codex',now,now))
+    rows = [('codex/e2e-account-switch', 'codex', 'e2e-account-switch', 'codex/e2e-account-switch',
+             'E2E account switch', 'codex', 128000)]
+    sign_in_default('codex', rows, db=db)
     first = default_account('codex', db=db)
-    second = add_account('codex', 'Account B', db=db)
-    second = set_account_state(second['id'], 'signed_in', expected_revision=second['revision'], db=db)
+    second = signed_in_account('codex', 'Account B', db=db)
+    # The default may be from an earlier test on this instance, so it lists this test's model too.
     for account in (first, second):
-        receipt = capture_receipt('codex', account_id=account['id'], db=db)
-        assert receipt is not None
-        assert mark_discovery(account['id'], receipt=receipt, status='ready',
-                              models={'codex/e2e-account-switch': {'available': True}}, db=db)
+        publish_discovery(account, rows, db=db)
     project = db.execute('SELECT project_id FROM threads WHERE id=?', (thread_id,)).fetchone()['project_id']
     policy = effective_policy(project, 'codex', db=db)
     set_policy(project, 'codex', rollover=False, disabled=[],
@@ -145,7 +144,7 @@ test('@flow:chat @surface:picker account choice during a running turn moves on t
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state.');
 
 	const title = `e2e account switch ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const { first, second } = seedRunningHarnessTurn(threadId);
 	try {
 		await page.setViewportSize({ width: 1280, height: 900 });

@@ -9,6 +9,7 @@ the runner must not settle as a script that failed."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -49,12 +50,21 @@ def cut(runs, monkeypatch):
     return runs
 
 
-def _lose_the_runs_in_flight() -> int:
-    """Start what is queued, then lose the process under it; return how many runs were lost."""
+def _lose_the_runs_in_flight(world: dict) -> int:
+    """Start what is queued, wait until each run has reached its script, then lose the process
+    under it; return how many runs were lost."""
 
     async def go() -> int:
+        reached = len(world["calls"])
         started = await script_runner.drive(datetime.now(timezone.utc).isoformat())
-        await asyncio.sleep(0.05)  # each run reaches its script
+        # Wait for the runs, not for a length of time: a started run reaches its script a few
+        # milliseconds after the drive returns, and on a busy machine over 100 ms after it
+        # (measured for #4992, where a 50 ms sleep here lost a CI run). The ten seconds only keep
+        # a run that never arrives from hanging the test; the asserts after it then fail on it.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(10):
+                while len(world["calls"]) < reached + started:
+                    await asyncio.sleep(0.005)
         tasks = list(script_runner._in_flight.values())
         for task in tasks:
             task.cancel()
@@ -100,7 +110,7 @@ def test_a_run_cut_by_a_restart_fails_and_wakes_its_rules_owner_once_naming_it(c
     cut["hanging"].add("cut.sh")
     event_id = _emit()
 
-    assert _lose_the_runs_in_flight() == 1 and _outcomes(rule["id"]) == [("running", None)]
+    assert _lose_the_runs_in_flight(cut) == 1 and _outcomes(rule["id"]) == [("running", None)]
     assert _wakes() == []
     _sweep()  # the next process's first sweep
 
@@ -135,7 +145,7 @@ def test_two_runs_cut_by_one_restart_reach_their_owner_as_one_wake_with_each_run
     _write("UPDATE event_route_decisions SET artifact_integration='qa', artifact_type='thing', "
            "artifact_external_id='shelf/box#7' WHERE rule_id=?", first["id"])
 
-    assert _lose_the_runs_in_flight() == 2
+    assert _lose_the_runs_in_flight(cut) == 2
     _sweep()
 
     [(summary, details)] = _wakes()
@@ -158,7 +168,7 @@ def test_a_cut_run_still_wakes_on_a_day_its_script_already_failed(cut):
 
     cut["hanging"].add("twice.sh")
     event_id = _emit(code="second")
-    assert _lose_the_runs_in_flight() == 1
+    assert _lose_the_runs_in_flight(cut) == 1
     _sweep()
 
     assert [outcome for outcome, _ in _outcomes(rule["id"])] == ["failed", "failed"]
@@ -185,7 +195,7 @@ def test_a_cut_run_whose_owner_is_gone_is_parked_and_the_sweep_goes_on(cut):
     rule = _rule(_script(cut, "orphan.sh"))
     cut["hanging"].add("orphan.sh")
     event_id = _emit()
-    assert _lose_the_runs_in_flight() == 1
+    assert _lose_the_runs_in_flight(cut) == 1
     _write("UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id=?", OWNER)
     _sweep()
 

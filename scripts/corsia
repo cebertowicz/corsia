@@ -89,6 +89,22 @@ BACKEND_DIR="$CORSIA_DIR/backend"
 PYTHON="${_CORSIA_REQUEST_PYTHON:-$CORSIA_DIR/.venv/bin/python}"
 BOOTSTRAP_CONFIG="$HOME/.corsia/config.json"
 ENV_FILE="${_CORSIA_REQUEST_ENV_FILE:-$CORSIA_DIR/.env}"
+unset SELF_CHECKOUT
+# A side checkout that names both folders hands that pair to every child, as
+# absolute paths: some children run from backend/, so a relative folder is
+# anchored to the caller's directory. `~` forms are left for expanduser.
+if ! is_app_mode && ! is_canonical_checkout \
+    && [ -n "${CORSIA_WORKSPACE:-}" ] && [ -n "${CORSIA_STATE_DIR:-}" ]; then
+    case "$CORSIA_WORKSPACE" in
+        /*|"~"*) ;;
+        *) CORSIA_WORKSPACE="$PWD/$CORSIA_WORKSPACE" ;;
+    esac
+    case "$CORSIA_STATE_DIR" in
+        /*|"~"*) ;;
+        *) CORSIA_STATE_DIR="$PWD/$CORSIA_STATE_DIR" ;;
+    esac
+    export CORSIA_WORKSPACE CORSIA_STATE_DIR
+fi
 if is_app_mode; then
     [ "$#" -gt 0 ] || set -- help
     app_mode_checkout || exit 1
@@ -339,11 +355,21 @@ status() {
     echo "CORSIA Status"
     echo ""
 
-    if is_backend_running; then
-        ok "CORSIA backend :$BACKEND_PORT"
-    else
-        fail "CORSIA backend not running"
-    fi
+    case "$(backend_listener_state)" in
+        healthy) ok "CORSIA backend :$BACKEND_PORT" ;;
+        unhealthy)
+            local pid
+            pid="$(backend_pids | head -1)"
+            if [ -n "$pid" ] && backend_pid_serves_this_checkout "$pid"; then
+                warn "CORSIA is running on :$BACKEND_PORT but not answering its health check"
+            elif [ -n "$pid" ]; then
+                warn "Port :$BACKEND_PORT is in use by a process that is not answering CORSIA's health check"
+            else
+                warn "The health check on :$BACKEND_PORT timed out"
+            fi
+            ;;
+        down) fail "CORSIA backend not running" ;;
+    esac
 
     echo ""
     print_endpoints
@@ -438,15 +464,15 @@ case "${1:-status}" in
         require_no_extra_lifecycle_args stop "${stop_args[@]}" || exit 1
         echo "Stopping CORSIA..."
         if service_managed; then
-            service_stop   # drains internally
+            run_owned_restart_lifecycle service_stop   # drains internally
         elif [ "$STOP_LOCAL_MODEL" = true ] && [ "$(uname -s)" = Linux ]; then
-            stop_direct_backend
+            run_owned_restart_lifecycle stop_direct_backend
             echo "No local model runs on Linux; only the server is stopped."
         elif [ "$STOP_LOCAL_MODEL" = true ]; then
             fail "--stop-local-model needs the installed service"
             exit 1
         else
-            stop_direct_backend
+            run_owned_restart_lifecycle stop_direct_backend
         fi
         ;;
     restart)
@@ -476,7 +502,7 @@ case "${1:-status}" in
         case "${2:-status}" in
             install|uninstall|start|stop|restart)
                 [ -z "${3:-}" ] || { fail "Unexpected instance selector: $3"; exit 1; }
-                "service_$2"
+                run_owned_restart_lifecycle "service_$2"
                 ;;
             status)
                 [ -z "${3:-}" ] || { fail "Unexpected instance selector: $3"; exit 1; }

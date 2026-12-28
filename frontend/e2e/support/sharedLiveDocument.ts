@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_SESSION_TOKEN, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_SESSION_TOKEN, TEST_TOKEN } from './corsia';
 import type { LiveDocument } from './liveDocument';
 import { readMockCallCount, readUnmatchedThreads, seedMockResponses } from './mock';
 
@@ -10,7 +10,7 @@ export const SHARED_CATEGORY = 'live-typing';
 
 /** A new agent thread shown on a new page in `beside`'s browser context; `promoted` collects it for the spec's demote when given. */
 export async function openAgentBeside(request: APIRequestContext, beside: Page, title: string, promoted?: string[]): Promise<{ id: string; title: string; page: Page }> {
-	const id = await createSession(request, title);
+	const id = await createThread(request, title);
 	promoted?.push(id);
 	const page = await beside.context().newPage();
 	await loginByUrl(page);

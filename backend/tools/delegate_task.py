@@ -7,7 +7,6 @@ looked up through the module so one patch point serves every tool.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -17,6 +16,7 @@ from infra.db_async import run_in_db
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
+from infra.tool_result_errors import ToolResultText
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
@@ -115,7 +115,7 @@ class DelegateTaskTool(Tool):
     async def execute(self, task: str, **kwargs: Any) -> str:
         from plans import public
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         parent_thread_id, parent = context
@@ -168,14 +168,15 @@ async def _spawn(
     if isinstance(confined, str):
         return confined
     confinement, read_paths = confined
-    scope = dispatch_scope(kwargs, parent.get("project_id"))
+    scope = dispatch_scope(kwargs, parent.get("project_id"), started_by=(parent_thread_id,))
     # A rule-started worker's level was checked with its workflow's settings.
     effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else parse_effort(kwargs)
     if effort_error:
         return effort_error
     receipt: dict[str, str] = {}
     if effort is None or rule_start is not None:
-        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
+        own = rule_start is not None and requested_model == parent.get("model")  # its chat's, not a choice
+        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, own=own, **scope))
         refusal = refusal and f"Error: {refusal}"
     else:
         model, receipt, refusal = await admit_effort(requested_model, effort, scope)
@@ -392,7 +393,7 @@ async def _spawn_claude_code_child(
             effort=effort, max_turns=max_turns,
         )
     except CCWorkingDirMissing as e:
-        return f"Cannot delegate to Claude Code: {e}"
+        return ToolResultText(f"Cannot delegate to Claude Code: {e}", failed=True)
     except Exception as e:
         return f"Error delegating to Claude Code: {e}"
     return {"ok": True, "thread_id": child_id, "model": target.catalog_id}

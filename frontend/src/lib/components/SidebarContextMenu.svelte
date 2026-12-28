@@ -225,7 +225,7 @@
 		transition: background var(--dur-tight);
 	}
 	.context-menu-item:hover { background: var(--bg-hover); }
-	.context-menu-item.danger { color: var(--red); }
+	.context-menu-item.danger { color: var(--red-text); }
 	.context-menu-item.danger:hover { background: rgba(239, 68, 68, 0.1); }
 	.context-menu-item.deactivate { color: var(--amber); }
 	.context-menu-item.deactivate:hover { background: color-mix(in srgb, var(--amber) 12%, transparent); }

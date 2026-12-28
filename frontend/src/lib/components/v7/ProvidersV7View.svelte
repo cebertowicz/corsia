@@ -120,7 +120,7 @@
 			: await updateProvider(p.name, { enabled: !enabled });
 		if (!result.ok) {
 			const reason = result.message ?? result.error;
-			toggleError = `Could not turn ${p.label} ${enabled ? 'off' : 'on'}: ${reason ?? 'try again.'}`;
+			toggleError = `Couldn’t turn ${p.label} ${enabled ? 'off' : 'on'}: ${reason ?? 'try again.'}`;
 		}
 		await loadHostGroups();
 		loadModels();

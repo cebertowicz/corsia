@@ -46,7 +46,7 @@ describe('saveThreadModel', () => {
 
 	afterEach(() => vi.restoreAllMocks());
 
-	it('updates the session only after the PATCH succeeds', async () => {
+	it('updates the thread only after the PATCH succeeds', async () => {
 		seed('model-before');
 		let resolvePatch!: (response: Response) => void;
 		const patch = new Promise<Response>((resolve) => {
@@ -108,7 +108,7 @@ describe('saveThreadModel', () => {
 		const saving = saveThreadModel('thread-1', 'model-after');
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-1',
 			model: 'newer-model-truth',
 			updated_at: '2026-07-17T10:00:02.000000',
@@ -124,7 +124,7 @@ describe('saveThreadModel', () => {
 		expect(get(activeModelId)).toBe('newer-model-truth');
 	});
 
-	it('surfaces the server detail and preserves the session when the PATCH is rejected', async () => {
+	it('surfaces the server detail and preserves the thread when the PATCH is rejected', async () => {
 		seed('model-before');
 		vi.stubGlobal('fetch', vi.fn(async () => new Response(
 			JSON.stringify({ detail: 'Destination context does not fit' }),
@@ -136,7 +136,7 @@ describe('saveThreadModel', () => {
 		expect(currentModel()).toBe('model-before');
 	});
 
-	it('propagates network failures without changing the session', async () => {
+	it('propagates network failures without changing the thread', async () => {
 		seed('model-before');
 		vi.stubGlobal('fetch', vi.fn(async () => {
 			throw new Error('network down');
@@ -147,7 +147,7 @@ describe('saveThreadModel', () => {
 		expect(currentModel()).toBe('model-before');
 	});
 
-	it('returns a committed post-switch warning without rolling back the session', async () => {
+	it('returns a committed post-switch warning without rolling back the thread', async () => {
 		seed('model-before');
 		vi.stubGlobal('fetch', vi.fn(async () => modelResponse(
 			'model-after',

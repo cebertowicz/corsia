@@ -93,6 +93,8 @@ describe('DocCommentSurface suggestions', () => {
 			render({ state, target: { ...target, path: '/workspace/shared/conductor/x.md' } });
 			const body = document.body.querySelector('.md-content');
 			expect(body?.closest('[data-doc-path]')?.getAttribute('data-doc-path')).toBe('/workspace/shared/conductor/x.md');
+			// The pane's chat goes with it, so a link pressed in a comment opens in that pane.
+			expect(body?.closest('[data-link-thread]')?.getAttribute('data-link-thread')).toBe(target.threadId);
 		},
 	);
 
@@ -566,7 +568,7 @@ describe('DocCommentSurface suggestions', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		render({ state: { kind: 'list' }, comments: [], load: { state: 'error', error: 'Failed to fetch' }, onRetry });
 		// It says what to do; the raw transport error goes to the log.
-		expect(document.body.textContent).toContain("Couldn't load comments. Check the connection and retry.");
+		expect(document.body.textContent).toContain("Couldn’t load comments. Check the connection and retry.");
 		expect(document.body.textContent).not.toContain('Failed to fetch');
 		expect(warn).toHaveBeenCalledWith('Could not load comments', 'Failed to fetch');
 		warn.mockRestore();
@@ -655,7 +657,7 @@ describe('DocCommentSurface suggestions', () => {
 		expect(onSuggestionAccepted).toHaveBeenCalledWith('new document');
 		// An Accept names its suggestion, so the editor can mark that one busy.
 		expect(onSuggestionBusy).toHaveBeenCalledWith(true, 'comment-1');
-		expect(onSuggestionBusy).toHaveBeenLastCalledWith(false);
+		expect(onSuggestionBusy).toHaveBeenLastCalledWith(false, 'comment-1');
 	});
 
 	it('shows a 409 reason and leaves the suggestion open', async () => {

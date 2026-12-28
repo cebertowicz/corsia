@@ -45,7 +45,11 @@ def index():
 
 
 def effective(owner_id: str, project_id: str | None, workspace: Path, db, scope: str = "thread"):
-    """Return the owner's effective skills and the local skills at one scope (its own, or its project's)."""
+    """Return the owner's effective skills and the local skills at one scope (its own, or its project's).
+
+    A skill linked to a file the owner can't open is in neither, so nothing here changes it through the link.
+    """
+    from core.context_links import LEFT_OUT
     from core.skill_resolution import local_skill_inventory, resolve_effective_skills
 
     resolution = resolve_effective_skills(
@@ -54,7 +58,8 @@ def effective(owner_id: str, project_id: str | None, workspace: Path, db, scope:
     local = local_skill_inventory(
         scope=scope, thread_id=owner_id, project_id=project_id, workspace=workspace, db=db,
     )
-    return resolution.included, local
+    closed = {row.found_at for row in resolution.omitted if LEFT_OUT in row.errors}
+    return resolution.included, [row for row in local if row.found_at not in closed]
 
 
 def installed_library_origins(owner_id: str, db, project_id: str | None = None) -> dict[str, dict[str, Any]]:

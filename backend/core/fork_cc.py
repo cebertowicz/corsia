@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from llm.resolution import ExecutionTarget
 from core import fork_cc_commands
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation
 
-from core.fork_runtime import ForkKind
+from core.fork_runtime import ForkKind, running_fork
 from core.fork_failures import ForkBinaryResolutionError
 from core.fork_types import (
     ProviderForkRejected,
@@ -26,6 +27,7 @@ from core.fork_types import (
 )
 from core.fork_types import ColdInputCallback
 from core.fork_capture import warm_capture_refused
+from infra.db_async import run_in_db, run_off_db
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,8 +170,9 @@ async def capture_or_refusal(
 
     disabled = await ensure_registered_git_snapshot(thread_id, provider_id, invocation)
     invocation = replace(invocation, binary=binary, disable_git_snapshot=disabled)
-    launch_files = invocation.seed_file, invocation.mcp_config
-    if not all(path and Path(path).is_file() for path in launch_files):
+    from subagents.cc_runtime_quiescence import launch_file_present
+
+    if not all(map(launch_file_present, (invocation.seed_file, invocation.mcp_config))):
         return "launch_files_missing"
     restored_seed_text = None
     return CCWarmSource(
@@ -192,7 +195,6 @@ def _fork_env(source: CCWarmSource | None, request: ProviderForkRequest):
     env = clean_claude_env()
     env["CORSIA_THREAD_ID"] = request.thread_id
     env["CORSIA_FORK_ID"] = request.fork_id
-    from core.fork_runtime import running_fork
 
     handle = running_fork(request.thread_id, request.fork_id)
     if handle is not None:
@@ -241,6 +243,27 @@ def _snapshot(source: CCWarmSource) -> tuple[str, Path]:
     return snapshot_id, snapshot
 
 
+def _warm_files(source: CCWarmSource, thread_id: str, made: list[Path]) -> tuple[CCWarmSource, str]:
+    """Blocking. Write the fork's transcript copy, and its restored seed if it has one.
+
+    Each file is added to ``made`` once written, for the caller to delete. Returns the source
+    naming that seed, and the copy's session id.
+    """
+    from subagents.cc_runtime_helpers import _write_seed_file
+
+    if source.restored_seed_text is not None:
+        made.append(Path(_write_seed_file(thread_id, source.restored_seed_text)))
+        source = replace(source, invocation=replace(source.invocation, seed_file=str(made[0])))
+    snapshot_id, snapshot = _snapshot(source)
+    made.append(snapshot)
+    return source, snapshot_id
+
+
+def _delete_files(made: list[Path]) -> None:
+    """Blocking. Delete the files one fork wrote for itself."""
+    for path in made:
+        path.unlink(missing_ok=True)
+
 
 from core import fork_cc_result
 
@@ -250,7 +273,7 @@ async def invoke_fork(request, cancel_event, *, kind: ForkKind,
     from core.fork_cc_bridge import bind_bridge
 
     kind.step_limit("claude-code", request)
-    with bind_bridge(request, kind, cancel_event) as (request, handle):
+    async with bind_bridge(request, kind, cancel_event) as (request, handle):
         async def bind_executor(executor):
             handle.tool_executor = executor
             if on_tool_executor is not None:
@@ -275,7 +298,7 @@ async def _invoke_fork(
         raise TypeError("Claude adapter requires a Claude Code target")
     from core.fork_account import admit_fork
 
-    request = admit_fork(request)
+    request = await run_in_db(admit_fork, request)
     source = request.warm_source
     if source is not None and not isinstance(source, CCWarmSource):
         raise TypeError(f"Claude {kind.name} received another harness's warm source")
@@ -283,10 +306,8 @@ async def _invoke_fork(
     from connections.account_operation import require_same_operation_home
 
     require_same_operation_home(request, source.claude_dir if source else None)
-    require_fork_write(request)
-    snapshot = None
-    restored_seed = None
-    try:
+    await run_in_db(require_fork_write, request)
+    async with AsyncExitStack() as stack:
         if source is None:
             from subagents.managed_launch import workspace_git_snapshot_disabled
 
@@ -294,17 +315,9 @@ async def _invoke_fork(
             argv = fork_cc_commands.cold_command(request, kind, disable_git_snapshot=disabled)
             cwd = request.working_dir
         else:
-            if source.restored_seed_text is not None:
-                from subagents.cc_runtime_helpers import _write_seed_file
-
-                restored_seed = Path(_write_seed_file(
-                    request.thread_id, source.restored_seed_text,
-                ))
-                source = replace(
-                    source,
-                    invocation=replace(source.invocation, seed_file=str(restored_seed)),
-                )
-            snapshot_id, snapshot = _snapshot(source)
+            made: list[Path] = []
+            stack.push_async_callback(run_off_db, _delete_files, made)
+            source, snapshot_id = await run_off_db(_warm_files, source, request.thread_id, made)
             argv = fork_cc_commands.warm_command(source, request, kind, snapshot_id)
             cwd = source.invocation.working_dir or request.working_dir
         spawned_at = time.monotonic()
@@ -319,6 +332,7 @@ async def _invoke_fork(
             cancel_event,
             on_cold_input,
             on_tool_executor=on_tool_executor,
+            kind=kind,
             spawned_at=spawned_at,
         )
         from core.fork_cc_limit import record_fork_limit
@@ -336,8 +350,3 @@ async def _invoke_fork(
             if unrecorded is None or type(error) is not ProviderForkRejected:
                 raise
             raise ProviderForkRejected(f"{error} ({unrecorded})") from error
-    finally:
-        if snapshot is not None:
-            snapshot.unlink(missing_ok=True)
-        if restored_seed is not None:
-            restored_seed.unlink(missing_ok=True)

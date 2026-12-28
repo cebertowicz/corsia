@@ -139,9 +139,9 @@ def test_normalized_outside_pr_and_comment_contain_no_text():
 async def test_existing_webhook_route_normalizes_outside_content(main_db, monkeypatch, kind, event_type, action):
     from events.connectors.github_rules import RuleScope
     from events.connectors.github_webhook import dispatch_github_webhook_for_replay
-    from tests.event_routing_helpers import mk_session, register_pr
+    from tests.event_routing_helpers import mk_thread, register_pr
 
-    mk_session("outside-owner")
+    mk_thread("outside-owner")
     register_pr("o/r", 7, "outside-owner")
     captured = []
     monkeypatch.setattr("events.connectors.github_rules.rule_scope", lambda *args: RuleScope())
@@ -163,9 +163,9 @@ async def test_delivery_identity_reads_by_author_and_declaration(main_db, monkey
     from connections import github_agent
     from events.connectors import github_content_facts, github_ownership, github_rules
     from events.connectors.github_webhook import dispatch_github_webhook_for_replay
-    from tests.event_routing_helpers import mk_session, register_pr
+    from tests.event_routing_helpers import mk_thread, register_pr
 
-    mk_session("count-owner")
+    mk_thread("count-owner")
     register_pr("o/r", 7, "count-owner")
     monkeypatch.setattr(guard, "_configured_self_authors", lambda: set())
     monkeypatch.setattr(github_content_facts, "is_own", github_ownership.is_own)

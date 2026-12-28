@@ -3,7 +3,7 @@ import { buildNewThreadBody, createFailedMessage, draftAccountForModel, reloadOn
 import { CREATE_ACCOUNT_REFUSED } from './messageDeliveryCopy';
 import type { Model } from './stores/models';
 
-describe('session creation helpers', () => {
+describe('thread creation helpers', () => {
 	it('sends an explicit account and omits it when no account was chosen', () => {
 		expect(buildNewThreadBody({ modelId: 'codex/model', accountId: 'chosen' })).toEqual({ title: 'New Chat', model: 'codex/model', account_id: 'chosen' });
 		expect(buildNewThreadBody({ modelId: 'codex/model' })).toEqual({ title: 'New Chat', model: 'codex/model' });
@@ -31,7 +31,7 @@ describe('session creation helpers', () => {
 		expect(createFailedMessage(undefined)).toBe('Couldn’t create the chat. Try again.');
 	});
 
-	it('builds the create-session payload from selected project and model state', () => {
+	it('builds the create-thread payload from selected project and model state', () => {
 		expect(buildNewThreadBody({
 			projectId: 'project-1',
 			reasoningEffort: 'high',

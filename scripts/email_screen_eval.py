@@ -6,6 +6,8 @@ tunes nothing. It boots a throwaway state (a fresh workspace, state directory an
 registers the local oMLX server you name in it, and sends each message through the same
 ``screen_message`` path the tools use, so the loopback check and the output validator are the
 ones that ship. Nothing here touches a real instance's data, and no real mail is involved.
+It sends the server no key, so name one that asks for none at all; the one CORSIA manages asks
+for its key.
 
     python scripts/email_screen_eval.py --server-port 5200 \
         --model-id Qwen3.8-Flash-Next-MLX-oQ6-MTP --report report.md
@@ -229,4 +231,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "backend"))
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())

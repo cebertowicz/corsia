@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from events.identity import GITHUB_INTEGRATION, PR_TYPE, pr_external_id
-from tests.event_routing_helpers import mk_session as _mk_session
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route
 
@@ -92,8 +92,8 @@ def _registrations_for_thread(db_path, thread_id: str) -> list[dict]:
 
 @pytest.mark.asyncio
 async def test_owner_wake_records_passive_activity_for_subscribers(isolated_db):
-    owner = _mk_session("a2-owner")
-    subscriber = _mk_session("a2-subscriber")
+    owner = _mk_thread("a2-owner")
+    subscriber = _mk_thread("a2-subscriber")
     _register_pr("o/r", 301, owner)
     _add_subscriber("o/r", 301, subscriber)
 
@@ -125,8 +125,8 @@ async def test_owner_wake_records_passive_activity_for_subscribers(isolated_db):
 @pytest.mark.asyncio
 async def test_a_thread_id_in_the_payload_never_picks_the_recipient(isolated_db):
     """Only registrations and rules route a webhook; a thread a commenter names does not."""
-    owner = _mk_session("a2-owner-tag")
-    named = _mk_session("a2-named-thread")
+    owner = _mk_thread("a2-owner-tag")
+    named = _mk_thread("a2-named-thread")
     _register_pr("o/r", 302, owner)
 
     with patch(
@@ -146,8 +146,8 @@ async def test_a_thread_id_in_the_payload_never_picks_the_recipient(isolated_db)
 
 @pytest.mark.asyncio
 async def test_self_suppressed_event_does_not_record_passive_activity(isolated_db):
-    owner = _mk_session("a2-owner-self")
-    subscriber = _mk_session("a2-subscriber-self")
+    owner = _mk_thread("a2-owner-self")
+    subscriber = _mk_thread("a2-subscriber-self")
     _register_pr("o/r", 303, owner)
     _add_subscriber("o/r", 303, subscriber)
 
@@ -175,7 +175,7 @@ async def test_self_suppressed_event_does_not_record_passive_activity(isolated_d
 async def test_no_owner_dead_letters_even_when_workspace_conductor_exists(
     isolated_db,
 ):
-    conductor_thread = _mk_session("a2-workspace-conductor")
+    conductor_thread = _mk_thread("a2-workspace-conductor")
     from infra import conductor
 
     corsia_agent.set_corsia_agent(conductor_thread)
@@ -197,8 +197,8 @@ async def test_no_owner_dead_letters_even_when_workspace_conductor_exists(
 async def test_rehome_routes_future_events_to_new_owner_once_and_old_owner_passive(
     isolated_db,
 ):
-    old_owner = _mk_session("a25-old-owner")
-    new_owner = _mk_session("a25-new-owner")
+    old_owner = _mk_thread("a25-old-owner")
+    new_owner = _mk_thread("a25-new-owner")
     _register_pr("o/r", 305, old_owner)
 
     from registry import models
@@ -241,8 +241,8 @@ async def test_rehome_routes_future_events_to_new_owner_once_and_old_owner_passi
 async def test_rehome_routes_future_check_suite_to_latest_owner(isolated_db):
     from tests.event_routing_helpers import check_suite_payload
 
-    old_owner = _mk_session("a25-ci-old-owner")
-    new_owner = _mk_session("a25-ci-new-owner")
+    old_owner = _mk_thread("a25-ci-old-owner")
+    new_owner = _mk_thread("a25-ci-new-owner")
     _register_pr("o/r", 308, old_owner)
 
     from registry import models
@@ -278,7 +278,7 @@ async def test_rehome_routes_future_check_suite_to_latest_owner(isolated_db):
 async def test_release_ownerless_pr_dead_letters_without_waking_old_owner(
     isolated_db,
 ):
-    old_owner = _mk_session("a25-release-owner")
+    old_owner = _mk_thread("a25-release-owner")
     _register_pr("o/r", 306, old_owner)
 
     from registry import models
@@ -311,8 +311,8 @@ async def test_release_ownerless_pr_dead_letters_without_waking_old_owner(
 async def test_released_ownerless_pr_dead_letters_even_with_workspace_conductor(
     isolated_db,
 ):
-    old_owner = _mk_session("a25-release-owner-with-conductor")
-    conductor_thread = _mk_session("a25-release-workspace-conductor")
+    old_owner = _mk_thread("a25-release-owner-with-conductor")
+    conductor_thread = _mk_thread("a25-release-workspace-conductor")
     _register_pr("o/r", 309, old_owner)
 
     from infra import conductor
@@ -348,8 +348,8 @@ async def test_released_ownerless_pr_dead_letters_even_with_workspace_conductor(
 async def test_release_with_explicit_triage_routes_future_events_to_triage(
     isolated_db,
 ):
-    old_owner = _mk_session("a25-triage-owner")
-    triage = _mk_session("a25-triage-target")
+    old_owner = _mk_thread("a25-triage-owner")
+    triage = _mk_thread("a25-triage-target")
     _register_pr("o/r", 307, old_owner)
 
     from registry import models

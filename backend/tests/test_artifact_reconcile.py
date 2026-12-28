@@ -2,7 +2,7 @@
 
 Apply must never mutate lifecycle except on an authoritative ENOENT/ENOTDIR
 result revalidated immediately before mutation, must produce a durable
-idempotent receipt per (artifact, identity version, session), and must call
+idempotent receipt per (artifact, identity version, thread), and must call
 ``notify_changed`` only after commit for applied identities.
 """
 
@@ -13,11 +13,11 @@ import uuid
 
 from infra.database import get_db
 from registry import models, reconcile
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
-def _mk_session(db) -> str:
-    return make_session(db, prefix="reconcile")
+def _mk_thread(db) -> str:
+    return make_thread(db, prefix="reconcile")
 
 
 def _register_missing(db, sid: str, path, *, retention: str = "durable") -> dict:
@@ -31,7 +31,7 @@ def _register_missing(db, sid: str, path, *, retention: str = "durable") -> dict
 class TestPreview:
     def test_preview_is_read_only_and_reports_correct_action_by_retention(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         ephemeral = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
         durable = _register_missing(db, sid, tmp_path / "d.md", retention="durable")
 
@@ -49,7 +49,7 @@ class TestPreview:
 
     def test_preview_ignores_present_files(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         present = tmp_path / "present.md"
         present.write_text("here")
         models.register_artifact(
@@ -63,7 +63,7 @@ class TestPreview:
 
     def test_preview_ignores_url_identities(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         models.register_artifact(
             integration="github", type="pull-request",
             external_id=f"o/r#{uuid.uuid4().hex[:4]}", parent_thread_id=sid,
@@ -78,7 +78,7 @@ class TestPreview:
 class TestApply:
     def test_apply_tombstones_ephemeral_and_archives_durable(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         ephemeral = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
         durable = _register_missing(db, sid, tmp_path / "d.md", retention="durable")
 
@@ -97,7 +97,7 @@ class TestApply:
 
     def test_apply_never_touches_present_files(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         present = tmp_path / "present.md"
         present.write_text("here")
         art = models.register_artifact(
@@ -116,7 +116,7 @@ class TestApply:
 
     def test_apply_writes_a_durable_receipt(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
 
         reconcile.apply_for_thread(sid)
@@ -132,7 +132,7 @@ class TestApply:
 
     def test_apply_is_idempotent_on_replay_after_success(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
 
         first = reconcile.apply_for_thread(sid)
@@ -152,7 +152,7 @@ class TestApply:
         applied receipt for the current identity version is honored without
         touching artifact_identities again."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
         identity = db.execute(
             "SELECT updated_at FROM artifact_identities WHERE id=?", (art["id"],),
@@ -195,7 +195,7 @@ class TestApply:
         identity version immediately before mutation; skip with receipt on
         mismatch."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
 
         real_candidates = reconcile._owner_scoped_candidates
@@ -231,7 +231,7 @@ class TestApply:
         """File reappears between the initial screen and the revalidation
         check — must skip, never mutate."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         target = tmp_path / "reappears.md"
         art = _register_missing(db, sid, target, retention="ephemeral")
         # Recreate the file before apply runs at all — apply's own first
@@ -250,7 +250,7 @@ class TestApply:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "denied.md", retention="ephemeral")
 
         real_stat = os.stat
@@ -282,7 +282,7 @@ class TestApply:
     ):
         """One bad row must not abort repair for the rest of the thread."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         first = _register_missing(db, sid, tmp_path / "aaa.md", retention="ephemeral")
         second = _register_missing(db, sid, tmp_path / "bbb.md", retention="ephemeral")
 
@@ -318,8 +318,8 @@ class TestApply:
         self, tmp_path,
     ):
         db = get_db()
-        owner = _mk_session(db)
-        subscriber = _mk_session(db)
+        owner = _mk_thread(db)
+        subscriber = _mk_thread(db)
         ghost = tmp_path / "ghost.md"
         art = models.register_artifact(
             integration="workspace", type="document", external_id=str(ghost),
@@ -344,7 +344,7 @@ class TestApply:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         applied_art = _register_missing(db, sid, tmp_path / "e.md", retention="ephemeral")
         present = tmp_path / "present.md"
         present.write_text("here")
@@ -383,7 +383,7 @@ class TestUnresolvedReceiptNeverBlocksRepair:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "flaky.md", retention="durable")
         version = db.execute(
             "SELECT updated_at FROM artifact_identities WHERE id=?", (art["id"],),
@@ -421,7 +421,7 @@ class TestUnresolvedReceiptNeverBlocksRepair:
         self, tmp_path, monkeypatch,
     ):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "recreated.md", retention="durable")
 
         real_stat = os.stat
@@ -460,7 +460,7 @@ class TestUnresolvedReceiptNeverBlocksRepair:
 
     def test_applied_receipt_is_terminal_and_never_overwritten(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = _register_missing(db, sid, tmp_path / "done.md", retention="durable")
         version = db.execute(
             "SELECT updated_at FROM artifact_identities WHERE id=?", (art["id"],),
@@ -510,7 +510,7 @@ class TestHealthyCandidateClearsStaleAttention:
         from registry import view
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         art = self._present(db, sid, tmp_path / "present.md")
 
         real_stat = os.stat
@@ -543,7 +543,7 @@ class TestHealthyCandidateClearsStaleAttention:
         """A repaired artifact whose path is later recreated keeps its audit
         trail: ``applied`` is terminal in both directions."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         path = tmp_path / "gone.md"
         art = _register_missing(db, sid, path, retention="durable")
 
@@ -565,12 +565,12 @@ class TestHealthyCandidateClearsStaleAttention:
         ).fetchall()
         assert [r["status"] for r in rows] == ["applied"]
 
-    def test_a_healthy_pass_does_not_clear_another_sessions_receipt(
+    def test_a_healthy_pass_does_not_clear_another_threads_receipt(
         self, tmp_path,
     ):
         db = get_db()
-        owner = _mk_session(db)
-        other = _mk_session(db)
+        owner = _mk_thread(db)
+        other = _mk_thread(db)
         art = self._present(db, owner, tmp_path / "shared.md")
         version = db.execute(
             "SELECT updated_at FROM artifact_identities WHERE id=?", (art["id"],),
@@ -600,7 +600,7 @@ class TestApplyCountsReportOnlyThisPassesWork:
 
     def test_a_pass_with_nothing_to_repair_reports_zero(self, tmp_path):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         present = tmp_path / "present.md"
         present.write_text("here")
         models.register_artifact(

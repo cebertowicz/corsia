@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -11,11 +12,18 @@ import socket
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.request import urlopen
 
 import psutil
 
 from host_access import browser_launch, browser_ports
+
+if TYPE_CHECKING:
+    from host_access.browser_frame_watch import FrameWatch
+    from host_access.browser_ua_hints import PageKeeper
+
+logger = logging.getLogger(__name__)
 
 LISTENER_UNVERIFIED = "managed browser listener ownership could not be verified"
 ENDPOINT_MISMATCH = "managed browser endpoint did not match its reserved listener"
@@ -24,11 +32,14 @@ CHROME_NOT_STARTED = "managed Chrome did not start its reserved listener"
 
 # agent-browser 0.31.2 native Chrome defaults, captured from a normal launch.
 # Keep the normal flags here: managed sessions attach rather than launching again.
+# DeclarativePerformanceObserver is ours: Chrome opens that store at its lowest priority, and the first delete of a
+# site's data after a start waited for it. A site clear deletes the store's file (browser_launch.delete_page_reports).
 CHROME_FLAGS = (
     "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
     "--disable-backgrounding-occluded-windows", "--disable-component-update", "--disable-default-apps",
     "--disable-hang-monitor", "--disable-popup-blocking", "--disable-prompt-on-repost", "--disable-sync",
-    "--disable-features=Translate", "--enable-features=NetworkService,NetworkServiceInProcess",
+    "--disable-features=Translate,DeclarativePerformanceObserver",
+    "--enable-features=NetworkService,NetworkServiceInProcess",
     "--metrics-recording-only", "--password-store=basic", "--use-mock-keychain",
 )
 
@@ -45,7 +56,28 @@ def chrome_argv(executable: str, port: int, profile: Path, *, headless: bool, ua
         # Headless Chrome sizes its window from the screen; keep the size it had on its 800x600 one (#3897).
         if not browser_launch.has_switch(flags, "window-size"):
             flags.append("--window-size=756,556")
-    return [executable, *flags]
+    return [executable, *_one_disabled_list(flags)]
+
+
+def _one_disabled_list(flags: list[str]) -> list[str]:
+    """Join every ``--disable-features`` into one, so that an inherited one can't replace ours.
+
+    ``browser_launch.inherited_args`` splits at commas, so an inherited list's later names follow it as bare words.
+    """
+    names: list[str] = []
+    others: list[str] = []
+    in_list = False
+    for flag in flags:
+        switch, _, value = flag.partition("=")
+        if switch in {"--disable-features", "-disable-features"}:
+            names.append(value)
+            in_list = True
+        elif in_list and not flag.startswith("-"):
+            names.append(flag)
+        else:
+            others.append(flag)
+            in_list = False
+    return [f"--disable-features={','.join(name for name in names if name)}", *others]
 
 
 def require_listener(pid: int, port: int) -> None:
@@ -64,6 +96,15 @@ def browser_endpoint(port: int) -> str:
     return endpoint
 
 
+async def _ended_while_starting(child: asyncio.subprocess.Process) -> RuntimeError:
+    """Log how a Chrome that has already ended did so; a negative status is the signal that ended it.
+
+    Its own output is discarded, so this is all that is left to tell a crash from a refusal to start.
+    """
+    logger.warning("managed Chrome ended while starting (exit status %s)", await child.wait())
+    return RuntimeError(CHROME_EXITED)
+
+
 @dataclass
 class ChromeProcess:
     """Own the child handle, group, reserved stream socket and temporary profile."""
@@ -75,11 +116,17 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
+    keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897) and keeps the passkey dialog off.
+    frames: FrameWatch | None = None  # Records the frames of sites recorded on the session's saved profile.
+    saved_profile: str | None = None  # The saved profile it runs on; None for a throwaway one.
 
     @classmethod
     async def launch(cls, executable: str, *, profile: str | None, headless: bool, ua: str | None,
-                     record: tuple[Path, str]) -> ChromeProcess:
-        """Start Chrome and write its record to ``record`` (socket directory, session) before any wait."""
+                     record: tuple[Path, str], site_profile: str | None = None) -> ChromeProcess:
+        """Start Chrome and write its record to ``record`` (socket directory, session) before any wait.
+
+        ``site_profile`` is the profile its sites are recorded on; a throwaway browser has one and no ``profile``.
+        """
         cdp, stream = browser_ports.reserve_pair()
         temporary = None
         child = None
@@ -88,14 +135,9 @@ class ChromeProcess:
         try:
             browser_launch.inherited_args()  # Reject unsafe switches before creating private state.
             if profile is None:
-                from host_access.browser_copy_sweep import lock_profile_root
+                from host_access.browser_copy_sweep import share_folder
                 root = browser_launch.profile_root()
-                locking = asyncio.create_task(asyncio.to_thread(lock_profile_root, root, exclusive=False))
-                try:
-                    copy_lock = await asyncio.shield(locking)
-                except asyncio.CancelledError:
-                    os.close(await locking)
-                    raise
+                copy_lock = await share_folder(root)
                 temporary = Path(tempfile.mkdtemp(prefix="session-", dir=root))
             target = Path(profile) if profile else temporary
             assert target is not None
@@ -112,7 +154,7 @@ class ChromeProcess:
             except asyncio.CancelledError:
                 child = await spawning
                 raise
-            owned = cls(child, cdp_port, stream_port, stream, temporary)
+            owned = cls(child, cdp_port, stream_port, stream, temporary, saved_profile=profile)
             # Record the child before the first wait: a backend that dies from here on leaves a Chrome
             # the dead-owner sweep can find. Only the milliseconds since the spawn are unrecorded.
             from host_access.browser_identity import BrowserPidAbsent
@@ -125,17 +167,18 @@ class ChromeProcess:
                 except asyncio.CancelledError:
                     await recording
                     raise
-            except BrowserPidAbsent as exc:
-                raise RuntimeError(CHROME_EXITED) from exc  # it exited before it could be recorded
+            except BrowserPidAbsent as exc:  # it exited before it could be recorded
+                raise await _ended_while_starting(child) from exc
             if copy_lock is not None:
                 os.close(copy_lock)
                 copy_lock = None
             for _ in range(100):
                 if child.returncode is not None:
-                    raise RuntimeError(CHROME_EXITED)
+                    raise await _ended_while_starting(child)
                 try:
                     await asyncio.to_thread(require_listener, child.pid, cdp_port)
                     owned.endpoint = await asyncio.to_thread(browser_endpoint, cdp_port)
+                    await owned._watch(ua if headless else None, site_profile, hidden=headless)
                     return owned
                 except (OSError, ValueError, RuntimeError, psutil.Error):
                     await asyncio.sleep(0.1)
@@ -146,13 +189,23 @@ class ChromeProcess:
             if owned is not None:
                 await asyncio.shield(owned.close())
             elif child is not None:
-                await asyncio.shield(cls(child, 0, 0, None, temporary).close())
+                await asyncio.shield(cls(child, 0, 0, None, temporary, saved_profile=profile).close())
             elif temporary is not None:
                 shutil.rmtree(temporary)
             raise
         finally:
             if copy_lock is not None:
                 os.close(copy_lock)
+
+    async def _watch(self, ua: str | None, site_profile: str | None, *, hidden: bool) -> None:
+        """Connect to every page before any agent does, so the first one is covered too."""
+        if site_profile and self.frames is None:
+            from host_access.browser_frame_watch import FrameWatch
+            self.frames = FrameWatch(site_profile)
+            await self.frames.start()
+        if hidden or self.frames is not None:
+            from host_access.browser_ua_hints import PageKeeper
+            self.keeper = await PageKeeper.start(self.endpoint, ua, self.frames, hidden=hidden)
 
     @property
     def exited(self) -> bool:
@@ -169,6 +222,12 @@ class ChromeProcess:
         if self.closed:
             return
         self.release_stream()
+        if self.keeper is not None:
+            await self.keeper.stop()
+            self.keeper = None
+        if self.frames is not None:
+            await self.frames.stop()
+            self.frames = None
         if self.endpoint and self.process.returncode is None:
             from host_access.browser_cdp import CdpClient
             with contextlib.suppress(Exception):
@@ -191,10 +250,25 @@ class ChromeProcess:
                 if self.temporary_profile is not None:
                     shutil.rmtree(self.temporary_profile)
                     self.temporary_profile = None
+                self._forget_open_pages()
                 self.closed = True
                 return
             await asyncio.sleep(0.1)
         raise RuntimeError("managed Chrome process group has not exited")
+
+    def _forget_open_pages(self) -> None:
+        """Delete the saved profile's record of the pages this browser had open, once its whole group has gone.
+
+        Run here, not in a thread, so that it is normally over before another browser starts on the profile. If one has
+        started (a launch cancelled twice allows it), all it loses is this record, which every launch deletes before
+        Chrome starts. That is also why a failure here doesn't fail the close.
+        """
+        if self.saved_profile is None:
+            return
+        try:
+            browser_launch.forget_open_pages(self.saved_profile)
+        except OSError as exc:
+            logger.warning("the closed browser's record of its open pages was not deleted (%s)", type(exc).__name__)
 
     def _signal_group(self, selected: signal.Signals, *, unbounded_next: bool = False) -> None:
         """Signal the group; a macOS denial is settled by close()'s next bounded step.

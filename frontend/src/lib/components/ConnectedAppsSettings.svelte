@@ -113,7 +113,7 @@
 			// Keep the last successful rows in component state for an offline retry.
 		} catch {
 			if (rows.length) offline = true;
-			else error = "Couldn't load connected apps.";
+			else error = "Couldn’t load connected apps.";
 		} finally { loading = false; }
 	}
 	async function refresh(): Promise<void> {
@@ -134,7 +134,7 @@
 				if (next.removed) rows = rows.filter((row) => row.id !== app.id); else replaceApp(next);
 			} else if (action === 'reconnect') { replaceApp(await reconnectConnectedApp(app.id)); void refresh(); }
 			else { await removeConnectedApp(app.id); rows = rows.filter((row) => row.id !== app.id); }
-		} catch (cause) { actionError = cause instanceof Error ? cause.message : "Couldn't update this app. Try again."; }
+		} catch (cause) { actionError = cause instanceof Error ? cause.message : "Couldn’t update this app. Try again."; }
 		finally { setBusy(app.id, action, false); }
 	}
 	async function startSignIn(account: ConnectedAccount): Promise<void> {
@@ -144,11 +144,11 @@
 		try {
 			const started = await startAccountSignIn(account);
 			if (!started.url) { page?.close(); await refresh(); }
-			else if (page?.desktop) { if (!await page.open(started.url)) actionError = "Couldn't open your browser. Try again."; }
+			else if (page?.desktop) { if (!await page.open(started.url)) actionError = "Couldn’t open your browser. Try again."; }
 			else if (!(page && await page.open(started.url))) window.location.assign(started.url);
 		} catch (cause) {
 			page?.close();
-			actionError = cause instanceof Error ? cause.message : "Couldn't start the sign-in. Try again.";
+			actionError = cause instanceof Error ? cause.message : "Couldn’t start the sign-in. Try again.";
 		} finally { actionId = null; }
 	}
 	function adminApprovalMessage(account: ConnectedAccount): string {
@@ -164,7 +164,7 @@
 			copiedAdminMessageId = account.id;
 		} catch {
 			errorId = account.id;
-			actionError = "Couldn't copy the message. Try again.";
+			actionError = "Couldn’t copy the message. Try again.";
 		}
 	}
 	async function signOut(account: ConnectedAccount): Promise<void> {
@@ -174,7 +174,7 @@
 			const row = { ...result.row, kind: 'account' as const };
 			replace(row); signedOut = new Set(signedOut).add(account.id);
 			manualStep = needsManualAccountStep(row, result.revocation) ? row : null;
-		} catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn't change this ${account.provider_display_name} account. Try again.`; }
+		} catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn’t change this ${account.provider_display_name} account. Try again.`; }
 		finally { confirmingOut = null; actionId = null; }
 	}
 	async function remove(account: ConnectedAccount): Promise<void> {
@@ -184,7 +184,7 @@
 			rows = rows.filter((row) => row.id !== account.id);
 			removedManualStep = needsManualAccountStep(account, result.revocation) ? account : null;
 		}
-		catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn't change this ${account.provider_display_name} account. Try again.`; }
+		catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn’t change this ${account.provider_display_name} account. Try again.`; }
 		finally { confirmingRemove = null; actionId = null; }
 	}
 	function capabilityLabels(account: ConnectedAccount): string { return account.capabilities.map((capability) => ({ mail: 'Email', calendar: 'Calendar', files: 'Files', messages: 'Texts' }[capability])).join(', '); }
@@ -303,7 +303,7 @@
 </section>
 {#if removedManualStep}<AccountManualNotice account={removedManualStep} removed onDismiss={() => removedManualStep = null} />{/if}
 {#if whereRow}<WhereItWorks app={whereRow} approve={whereApprove} onClose={() => whereRow = null} onSaved={(row) => { if (whereApprove && !isAccount(row)) approved(row); else replace(row); whereRow = null; }} />{/if}
-{#if connectAppOpen}<ConnectAppFlow onClose={() => connectAppOpen = false} onConnected={(app) => { rows = [...rows, { ...app, kind: 'hosted_app' }]; }} onSignIn={(app) => { openId = app.id; signInAfterApprove = app.id; }} />{/if}
+{#if connectAppOpen}<ConnectAppFlow onClose={() => connectAppOpen = false} onSaved={(app) => { rows = [...rows.filter((row) => row.id !== app.id), { ...app, kind: 'hosted_app' }]; }} onRemoved={(id) => { rows = rows.filter((row) => row.id !== id); }} onSignIn={(app) => { openId = app.id; signInAfterApprove = app.id; }} />{/if}
 {#if confirmingOut}<ConfirmDialog open title={confirmingOut.provider === 'messages' ? 'Turn off Messages on this computer?' : `Sign out of ${accountName(confirmingOut)}?`} description={confirmingOut.provider === 'messages' ? 'Agents will no longer read or send your texts, including in chats already running. You can enable it again any time.' : 'Agents will no longer be able to use this account, including in chats already running. You can sign in again any time.'} confirmLabel={confirmingOut.provider === 'messages' ? 'Turn off' : 'Sign out'} onConfirm={() => signOut(confirmingOut!)} onCancel={() => confirmingOut = null} />{/if}
 {#if confirmingRemove}<ConfirmDialog open title={`Remove ${accountName(confirmingRemove)}?`} description={confirmingRemove.provider === 'messages' ? 'Agents will no longer read or send your texts. Nothing in Messages on this computer is deleted.' : confirmingRemove.provider === 'mailhost' ? `Agents lose access to it. The app password still works until you delete it in your ${confirmingRemove.provider_display_name} account settings.` : confirmingRemove.provider === 'microsoft' ? 'Agents will no longer be able to use this account. CORSIA deletes its sign-in from this computer. Microsoft may still list CORSIA as allowed; remove it on Microsoft’s page.' : confirmingRemove.provider === 'google' ? 'Agents will no longer be able to use this account, including in chats already running. This signs CORSIA out and revokes CORSIA’s access to this Google account.' : ''} confirmLabel="Remove" destructive onConfirm={() => remove(confirmingRemove!)} onCancel={() => confirmingRemove = null} />{/if}
 
@@ -323,7 +323,6 @@
 	.line { display: block; }
 	.details { padding: var(--space-1) var(--space-2) var(--space-3); }
 	.actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-left: calc(-1 * var(--button-pad-x-sm)); }
-	.row-action :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }
 	.key-detail { color: var(--text-secondary); font-size: var(--text-subhead); line-height: 1.5; margin: 0 0 var(--space-2); }
 	.error { color: var(--red-text); margin: 0 0 var(--space-2); font-size: var(--text-footnote); }

@@ -7,15 +7,21 @@
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { activityOpenRequest } from '$lib/stores/activityOpen';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import { isTabChanged, mutateWorkspace } from '$lib/stores/artifactWorkspace';
+	import { retryUnsaved } from '$lib/activityVisit';
+	import { landOnChat } from '$lib/artifactVisitTabs';
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
-	import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
-	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import { emitProductEvent } from '$lib/product_events';
-	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, readThrough, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { isLater } from './activityPlace';
+	import { createPlacing } from './activityPlacing.svelte';
+	import { createNoteActions } from './activityNoteActions.svelte';
+	import { createFinish } from './activityFinish';
+	import ActivityHeadAside from './ActivityHeadAside.svelte';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
 	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents where agents answered the person's
@@ -27,36 +33,38 @@
 		projectId = null,
 		onSelectThread,
 		onHeaderInset = () => {},
+		onOpenLightbox,
 	}: {
 		projectId?: string | null;
 		onSelectThread: (threadId: string) => void | Promise<void>;
 		/** The item pane's width, published as the chat's document column is, so the app header gives that segment to the pane's tab and tools. */
 		onHeaderInset?: (width: number | null) => void;
+		/** Shows an attachment pressed in one of the chat's agent tabs. */
+		onOpenLightbox?: OpenLightbox;
 	} = $props();
 
 	let paneWidth = $state(0);
+	let paneCol = $state<HTMLElement>();
 	$effect(() => {
 		onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null);
 		return () => onHeaderInset(null);
 	});
 
 	const store = createActivityQueue(() => projectId);
-	const workspaceKey = $derived(activityWorkspaceKey(projectId));
 	/** The item open in the pane; on a phone, the item marked in the list until it is tapped open. */
 	let openKey = $state<string | null>(null);
 	/** Phone only: the item is on screen instead of the list. */
 	let phoneOpen = $state(false);
 	let phoneTabsOpen = $state(false);
+	let itemPane = $state<ActivityItemPane | undefined>(undefined);
+	/** The tabs the open item's pane lists; null while it shows a panel of its own. */
+	const leafTabs = $derived(itemPane?.leafTabs() ?? null);
 	/** The tab showing; the open item may belong to the other one. */
 	let tab = $state<ActivityTab>('tasks');
 	/** Each list's order as the person last saw it, so an item that leaves is followed by what came after it. */
 	let seen: Record<ActivityTab, string[]> = { tasks: [], notifications: [] };
 	/** Each tab's own scroll, restored when the person comes back to it. */
 	const scrolls: Record<ActivityTab, number> = { tasks: 0, notifications: 0 };
-	/** Rows whose dismiss failed, with the line they show; Mark all read's own failure line. */
-	let dismissFailed = $state<Record<string, string>>({});
-	let markAllFailed = $state(false);
-	let markingAll = $state(false);
 	/** The open item, kept where it was while the person reads why the server let it go; released when they move on. */
 	let kept = $state<ActivityQueueItem | null>(null);
 	let arrived = false;
@@ -75,8 +83,7 @@
 			phoneOpen = false;
 			tab = 'tasks';
 			seen = { tasks: [], notifications: [] };
-			dismissFailed = {};
-			markAllFailed = false;
+			notes.reset();
 			kept = null;
 			lastOpen = null;
 			refusedKeep = false;
@@ -90,14 +97,21 @@
 	});
 
 	const keptIn = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
+	// The person's moves, sent to the server and read back; setting aside the open item moves on to the next Today item.
+	const placing = createPlacing({
+		queue: () => store.queue, reload: () => store.reload(), openKey: () => openKey,
+		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => item.key !== key), key); },
+	});
+	const todayCount = $derived(store.queue?.count ?? 0);
+	const notes = createNoteActions({ notifications: () => notifications, openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
+	const finish = createFinish({ openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
 	const tasks = $derived(keepInPlace(store.queue?.items ?? [], keptIn('tasks'), seen.tasks));
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
 	const openItem = $derived([...tasks, ...notifications].find((item) => item.key === openKey) ?? null);
-	const workspace = $derived($threadWorkspaces[workspaceKey] ?? emptyWorkspace());
-	const activeTab = $derived(getActiveTab(workspace));
 	// The phone's tab sheet only makes sense over open tabs, as in a thread: closing the last one closes it.
-	$effect(() => { if (workspace.tabs.length === 0) phoneTabsOpen = false; });
+	$effect(() => { if (!leafTabs?.strip.tabs.length) phoneTabsOpen = false; });
+	$effect(() => { void paneInstance; untrack(() => retryUnsaved(openItem ? documentOf(openItem)?.artifactId ?? null : null)); });
 	/** The open item has left the server's lists and is kept where it was while the person stays on it. */
 	const openGone = $derived(!!kept && kept.key === openKey
 		&& ![...(store.queue?.items ?? []), ...(store.queue?.notifications.items ?? [])].some((item) => item.key === openKey));
@@ -139,7 +153,7 @@
 			}
 			if (!arrived) {
 				arrived = true;
-				openKey = lists.tasks[0]?.key ?? null;
+				openKey = (lists.tasks.find((item) => !isLater(item)) ?? null)?.key ?? null;
 			} else if (openKey && !keys.includes(openKey) && advancing === openKey && lastOpen) {
 				advance(lists[tabOf(lastOpen)], openKey);
 			} else if (openKey && !keys.includes(openKey) && lastOpen) {
@@ -148,7 +162,7 @@
 					openKey = matches[0].key;
 					kept = null;
 				} else kept = lastOpen;
-			} else if (!openKey && lists[tab].length && !holdOpen) openKey = lists[tab][0].key;
+			} else if (!openKey && !holdOpen) openKey = (lists[tab].find((item) => !isLater(item)) ?? null)?.key ?? null;
 			else if (openKey && keys.includes(openKey)) kept = null;
 			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
 			seen = {
@@ -156,9 +170,7 @@
 				notifications: keepInPlace(lists.notifications, keptFor('notifications'), seen.notifications).map((item) => item.key),
 			};
 			const listed = new Set(keys);
-			if (Object.keys(dismissFailed).some((key) => !listed.has(key))) {
-				dismissFailed = Object.fromEntries(Object.entries(dismissFailed).filter(([key]) => listed.has(key)));
-			}
+			notes.keepListed(listed);
 			if (row && top !== undefined && row.getClientRects().length) void tick().then(() => {
 				if (paneInstance !== instance) return;
 				const updated = listScroll?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
@@ -167,25 +179,30 @@
 		});
 	});
 
-	/** After the open item leaves, focus that went with it lands on the row now open, never on the page. */
+	/**
+	 * After the open item leaves, focus that went with it lands on the row now open, never on the page. A phone
+	 * showing the next item hides the list behind it, so there focus lands on that item's own heading.
+	 */
 	async function refocus() {
 		await tick();
 		const active = typeof document === 'undefined' ? null : document.activeElement;
-		if (!active || active === document.body) list?.focusOpen();
+		if (active && active !== document.body) return;
+		if (get(isMobile) && phoneOpen && openKey) (paneCol?.querySelector<HTMLElement>('h1[tabindex]') ?? paneCol)?.focus();
+		else list?.focusOpen();
 	}
 
-	/** Opening another row is moving on: a kept item is let go. */
+	/** Opening another row is moving on: a kept item is let go. Pressing the open one brings its own tab back in front. */
 	function moveTo(key: string) {
 		if (key !== openKey) {
 			advancing = null; holdOpen = false;
 			refusedKeep = false;
 			kept = null;
 			paneInstance += 1;
-		}
+		} else itemPane?.show();
 		openKey = key;
 	}
 
-	/** Keep an approved review's unread document open; otherwise advance within its list. */
+	/** Keep an approved review's unread document open; otherwise advance within its list. A Later item opens only when picked. */
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
@@ -193,7 +210,7 @@
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current.filter((item) => !isLater(item)));
 		if (following) moveTo(following);
 		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();
@@ -227,7 +244,7 @@
 	}
 
 	function open(key: string) {
-		markAllFailed = false;
+		notes.clearMarkAllFailed();
 		const kind = [...tasks, ...notifications].find((item) => item.key === key)?.kind;
 		moveTo(key);
 		if (get(isMobile)) phoneOpen = true;
@@ -239,61 +256,25 @@
 		if (to === tab) return;
 		scrolls[tab] = listScroll?.scrollTop ?? 0;
 		tab = to;
-		const first = (to === 'tasks' ? tasks : notifications)[0];
+		const first = (to === 'tasks' ? tasks : notifications).find((item) => !isLater(item));
 		if (!openKey && first && !holdOpen) moveTo(first.key);
 		emitProductEvent('activity', 'tab_opened', { tab: to });
 		await tick();
 		if (listScroll) listScroll.scrollTop = scrolls[to];
 	}
 
-	/** × or a swipe: the same call as Done, without opening the document. The open one is acted on as Done is. */
-	async function dismiss(key: string) {
-		markAllFailed = false;
-		const item = notifications.find((row) => row.key === key);
-		const read = item && readThrough(item);
-		if (!read) return;
-		const { [key]: _, ...rest } = dismissFailed;
-		dismissFailed = rest;
-		try {
-			await markDocumentsRead([read]);
-		} catch {
-			dismissFailed = { ...dismissFailed, [key]: 'Couldn’t mark these replies read. Try again.' };
-			return;
-		}
-		emitProductEvent('activity', 'dismissed');
-		if (key === openKey) await acted(paneInstance);
-		else await store.reload();
-	}
-
-	/** Every listed document in one call; the open one stays open, reading "All replies read." */
-	async function markAllRead() {
-		if (markingAll) return;
-		const documents = notifications.map(readThrough).filter((read) => read !== null);
-		if (!documents.length) return;
-		markingAll = true;
-		markAllFailed = false;
-		try {
-			await markDocumentsRead(documents);
-			emitProductEvent('activity', 'marked_all_read', { count: documents.length });
-			await store.reload();
-		} catch {
-			markAllFailed = true;
-		} finally {
-			markingAll = false;
-		}
-	}
-
 	function openChat(threadId: string) {
+		mutateWorkspace(threadId, landOnChat);
 		void onSelectThread(threadId);
 	}
+
+	// The open item's set-aside control, in the app header; a phone's list screen has none (its rows open the menu).
+	const asideItem = $derived(openItem && openItem.kind !== 'document' && !openGone && (!$isMobile || phoneOpen) ? openItem : null);
 
 	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
 	$effect(() => {
 		const showing = $isMobile && phoneOpen && openItem !== null;
-		const document = showing && openItem && documentOf(openItem);
-		const browserThread = openItem?.kind === 'task' && 'browser_thread_id' in openItem.detail ? openItem.detail.browser_thread_id : null;
-		const tabForItem = document && activeTab?.kind === 'document' && activeTab.artifactId === document.artifactId
-			? activeTab : browserThread && activeTab?.kind === 'browser' && activeTab.threadId === browserThread ? activeTab : null;
+		const front = leafTabs?.front, listed = leafTabs?.strip.tabs ?? [];
 		activityPhoneItem.set(showing
 			? {
 				backLabel: tab === 'notifications' ? 'Notifications' : 'Your tasks',
@@ -303,9 +284,9 @@
 					phoneOpen = false;
 					void tick().then(() => { if (listScroll) listScroll.scrollTop = scrolls[tab]; });
 				},
-				...(tabForItem ? { artifact: {
-					title: emailTabTitle(tabForItem.artifactId ? $emailDraftHeaders[tabForItem.artifactId] : undefined, tabForItem.title), tabCount: workspace.tabs.length,
-					anyChanged: hasChangedTab(workspace), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
+				...(front ? { artifact: {
+					title: emailTabTitle(front.artifactId ? $emailDraftHeaders[front.artifactId] : undefined, front.title), tabCount: listed.length,
+					anyChanged: listed.some(isTabChanged), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
 				} } : {}),
 			}
 			: null);
@@ -318,58 +299,58 @@
 
 	onDestroy(() => {
 		activityPhoneItem.set(null);
-		// Activity's pane closes with it; each document is closed the ordinary way, so a pending edit saves.
-		const key = untrack(() => workspaceKey);
-		for (const tab of get(threadWorkspaces)[key]?.tabs ?? []) void requestArtifactTabClose(key, tab, () => {});
 	});
 </script>
 
+{#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => void placing.choose(item, choice)} />{/if}
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
-		<div class="list-scroll" bind:this={listScroll}>
+		<div class="list-scroll" data-notice-scroll bind:this={listScroll}>
 			<ActivityList
 				bind:this={list}
 				{tab}
 				{tasks}
 				{notifications}
-				taskCount={store.queue?.count ?? 0}
+				taskCount={todayCount}
+				today={placing.today}
+				onSetAside={(item, choice) => placing.choose(item, choice)}
+				onFinish={finish}
 				notificationCount={store.queue?.notifications.count ?? 0}
 				ranker={store.queue?.ranker ?? null}
 				{openKey}
 				{allReadKey}
-				{dismissFailed}
-				{markingAll}
-				markAllFailed={markAllFailed ? 'Couldn’t mark these read. Try again.' : null}
+				dismissFailed={notes.dismissFailed}
+				markingAll={notes.markingAll}
+				markAllFailed={notes.markAllFailed ? 'Couldn’t mark these read. Try again.' : null}
 				{loading}
 				failure={store.status === 'error' ? store.failure : null}
 				stale={store.status === 'ready' && store.failure !== null}
 				onTab={(to) => void switchTab(to)}
 				onOpen={open}
-				onDismiss={(key) => void dismiss(key)}
-				onMarkAllRead={() => void markAllRead()}
+				onDismiss={(key) => void notes.dismiss(key)}
+				onMarkAllRead={() => void notes.markAllRead()}
 				onOpenRanker={() => { const ranker = store.queue?.ranker; if (ranker) openChat(ranker.thread_id); }}
 				onRetry={() => void store.reload()}
 			/>
 		</div>
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
-	<section class="pane-col" bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+	<section class="pane-col" tabindex="-1" data-notice-clear={$isMobile ? undefined : ''} bind:this={paneCol} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				{@const mountedKey = openItem.key}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane bind:this={itemPane} item={openItem} phone={$isMobile} shown={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} {onOpenLightbox} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
-			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length)}</div>
+			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
 		{/if}
 	</section>
 </div>
 
-{#if $isMobile && phoneOpen && phoneTabsOpen}
-	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
-		onSelect={(id) => setActiveTab(workspaceKey, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+{#if $isMobile && phoneOpen && phoneTabsOpen && leafTabs}
+	<ArtifactTabSheet tabs={leafTabs.strip.tabs} activeKey={leafTabs.front?.instanceId ?? null}
+		onSelect={leafTabs.strip.onSelect}
+		onClose={(id) => leafTabs.strip.onClose(id, () => { phoneTabsOpen = false; })}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 
@@ -379,7 +360,7 @@
 		display: flex; flex-direction: column; flex: none; width: clamp(320px, 36%, 455px); min-height: 0;
 		border-right: 1px solid var(--border-subtle);
 		/* The app's header names Activity in the band above the list. */
-		padding-top: var(--header-bottom); box-sizing: border-box;
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); box-sizing: border-box;
 	}
 	.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
 	/* One footer position on every tab: under the list, outside its scroll. */
@@ -395,6 +376,6 @@
 	.phone .pane-col { display: none; }
 	.phone.phone-item .list-col { display: none; }
 	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
-	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item .pane-col { display: flex; margin-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); }
 	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>

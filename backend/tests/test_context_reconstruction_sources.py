@@ -5,6 +5,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 from tests.registry_helpers import ARTIFACT_REGISTRY_DDL, seed_artifact
 
 
@@ -255,6 +256,7 @@ def _summary_db():
         );
 
         """
+        + SCOPED_HISTORY_INDEX_SQL
     )
     now = datetime.now(timezone.utc).isoformat()
     current = "current-summary-target"
@@ -476,7 +478,7 @@ def test_cc_reconstructed_transcript_uses_exact_portable_tail_boundary(tmp_path)
     )
 
     text = (tmp_path / "cc-bounded-proof.jsonl").read_text(encoding="utf-8")
-    assert transcript.line_count == 3
+    assert transcript.line_count == 4  # the three rows of the tail, then the closing row
     assert "current request" not in text
     assert "old user 7" not in text
     assert "recent anchor" in text

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../support/test';
 import type { Locator, Page } from '@playwright/test';
 import { LONG_PRESS_MS } from '../../src/lib/components/ui/rowMenu.svelte';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 
 // LOOK ONLY, MOCKED LIST. This spec exists to draw the Files list for design review
 // with several different leave dates on screen at once, which a machine cannot produce
@@ -99,7 +99,7 @@ function payload(keptInstead = false) {
 				],
 			},
 			row('k2', 'q4-budget.csv', { changedDaysAgo: 2, kept: true, leavesInDays: null }),
-			// Deliberately out of product range: no real entry of this session's waits a year, and
+			// Deliberately out of product range: no real entry of this thread's waits a year, and
 			// an unkept entry leaves 7 days after it last changed. It is here because the leave day
 			// falls in the next calendar year, so the list is ordered across a year boundary in
 			// front of the camera and the assertion below compares the drawn order against parsed
@@ -138,11 +138,11 @@ async function openRowMenu(page: Page, target: Locator): Promise<void> {
 }
 
 /**
- * This session's Files list, opened the way a person opens it: sign in, find the chat in
+ * This thread's Files list, opened the way a person opens it: sign in, find the chat in
  * the rail, open the pane. On a phone the rail is closed at first and the pane starts shut.
  * Re-run after a reload, which lands back on the landing rather than on this chat.
  */
-async function openSessionList(page: Page, title: string, width: number): Promise<void> {
+async function openThreadList(page: Page, title: string, width: number): Promise<void> {
 	await loginByUrl(page);
 	if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await sidebarThread(page, title).click();
@@ -227,12 +227,12 @@ for (const scheme of ['light', 'dark'] as const) {
 				let answer = payload();
 				// Each test names its own chat: several tests in this file draw the same list, so a
 				// shared title would let a click land on another one's pane.
-				const sessionTitle = `Look prep ${w} ${scheme}`;
-				const sessionId = await createSession(request, sessionTitle);
-				await page.route(`**/api/threads/${sessionId}/artifacts**`, (route) => route.fulfill({ json: answer }));
+				const threadTitle = `Look prep ${w} ${scheme}`;
+				const threadId = await createThread(request, threadTitle);
+				await page.route(`**/api/threads/${threadId}/artifacts**`, (route) => route.fulfill({ json: answer }));
 
 				await page.setViewportSize({ width: w, height: h });
-				await openSessionList(page, sessionTitle, w);
+				await openThreadList(page, threadTitle, w);
 				const shot = async (name: string, deletedOpen = false) => {
 					await assertDrawnAsListed(page, answer.nodes, deletedOpen);
 					const file = path.join(framesOut, `${name}-${w}-${scheme}.png`);
@@ -263,7 +263,7 @@ for (const scheme of ['light', 'dark'] as const) {
 				// The pane re-reads on a fresh open, because a reload lands on the landing, not here.
 				answer = payload(true);
 				await page.reload();
-				await openSessionList(page, sessionTitle, w);
+				await openThreadList(page, threadTitle, w);
 				await expect(rowOf('pricing-comparison.md').locator('.meta')).not.toHaveText(/Leaves/);
 				await page.mouse.move(0, 0);
 				await shot('c-kept');

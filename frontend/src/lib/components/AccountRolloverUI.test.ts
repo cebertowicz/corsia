@@ -22,7 +22,7 @@ function account(provider: string, identity: string, name: string): VendorAccoun
 	return { id: identity, provider, name, is_default: false, state: 'signed_in', revision: 2, identity: {}, label: { name, email: null, text: name }, hold_reason: null };
 }
 function frame(epoch: number, identity: string) {
-	return { type: 'session_updated', thread_id: id, model: selector, updated_at: `2026-10-02T20:00:${String(epoch).padStart(2, '0')}Z`,
+	return { type: 'thread_updated', thread_id: id, model: selector, updated_at: `2026-10-02T20:00:${String(epoch).padStart(2, '0')}Z`,
 		pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null,
 		account_id: identity, previous_account_id: 'work', account_switch_reason: 'account_limit', runtime_context_epoch: epoch };
 }

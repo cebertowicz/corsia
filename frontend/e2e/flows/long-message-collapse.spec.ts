@@ -1,7 +1,7 @@
 
 import { test } from '../support/test';
 import { expect, type Locator } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, TEST_TOKEN, waitForWsConnected, sidebarThread } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 import { setFocusMode } from '../support/focusMode';
 import { settled } from '../support/reviewFixtures';
@@ -37,19 +37,19 @@ test.describe('@flow:long-message-collapse @surface:chat long message readabilit
         async ({ page, request }, testInfo) => {
             const consoleErrors = captureConsoleErrors(page);
 
-            const sessionTitle = `e2e long-message-collapse ${Date.now()}`;
-            const sessionId = await createSession(request, sessionTitle);
+            const threadTitle = `e2e long-message-collapse ${Date.now()}`;
+            const threadId = await createThread(request, threadTitle);
             await setFocusMode(request, false);
 
             await injectMessage(
                 request,
-                sessionId,
+                threadId,
                 { role: 'assistant', content: LONG_TEXT, metadata: {} },
                 TEST_TOKEN,
             );
             await injectMessage(
                 request,
-                sessionId,
+                threadId,
                 {
                     role: 'user',
                     content: LONG_TEXT,
@@ -63,7 +63,7 @@ test.describe('@flow:long-message-collapse @surface:chat long message readabilit
             );
             await injectMessage(
                 request,
-                sessionId,
+                threadId,
                 {
                     role: 'system',
                     content: LONG_TEXT,
@@ -84,7 +84,7 @@ test.describe('@flow:long-message-collapse @surface:chat long message readabilit
                 await page.getByRole('button', { name: 'Toggle sidebar' }).click();
             }
 
-            await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+            await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
             await waitForWsConnected(page);
 
             const assistantRow = page.locator('.message.assistant').first();

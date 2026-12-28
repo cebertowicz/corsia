@@ -6,7 +6,7 @@ import { closeComments } from '../support/commentDrawer';
 import { togglePanel } from '../support/documentBar';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type Route } from '@playwright/test';
-import { createSession, loadPastFirstRunLanding, loginByUrl, replacePreviousFixtureThread, sidebarThread, TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding, loginByUrl, replacePreviousFixtureThread, sidebarThread, TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -66,9 +66,9 @@ test.afterEach(async ({ page }) => {
 const READER = 'Jordan Lee';
 const REPLIER = 'Maya Chen';
 const THREAD_TITLE = 'Launch plan review';
-// One backend serves every test in the run, so a fixed session title leaves several sidebar rows with the same
+// One backend serves every test in the run, so a fixed thread title leaves several sidebar rows with the same
 // words by the later tests, and opening a thread by title can land on another test's document. Each test titles
-// its own session, so a collision fails visibly instead of reading somebody else's state.
+// its own thread, so a collision fails visibly instead of reading somebody else's state.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;
 let threadTitle = '';
@@ -428,7 +428,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await page.setViewportSize({ width, height: 900 });
 			await page.emulateMedia({ colorScheme: theme });
 			const title = `reply-waiting-${theme}-${width}-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const roots = await request.get(`/api/files/tree?token=${TEST_TOKEN}`);
 			const workspace = ((await roots.json()).roots as Array<{ kind: string; path: string }>).find((root) => root.kind === 'workspace')?.path;
 			expect(workspace).toEqual(expect.any(String));
@@ -482,7 +482,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const scenario = await seedScenario(page, request, threadId, `arrival-${theme}-${width}`, []);
 			await stageWorkspace(page, threadId, scenario.docPath, scenario.name, 'chat', false);
@@ -525,7 +525,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const scenario = await seedScenario(page, request, threadId, `passive-${theme}-${width}`);
 			await stageDocument(page, threadId, scenario.docPath, scenario.name, width);
@@ -575,7 +575,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const scenario = await seedScenario(page, request, threadId, `before-${width}`, []);
 		await stageDocument(page, threadId, scenario.docPath, scenario.name, width);
@@ -601,7 +601,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			await seedScenario(page, request, threadId, `backdrop-${theme}-${width}`, []);
 			const longBubble = Array(80).fill('Please check the launch owners, the release schedule, and the support coverage before the announcement.').join(' ');

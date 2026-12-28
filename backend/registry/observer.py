@@ -15,7 +15,6 @@ from infra.product_events import emit_product_event
 from registry.observation_result import (
     ObservationResult,
     observation_result,
-    observe_settled_tool_result,
 )
 from registry import models
 from registry.command_match import command_matches_rule
@@ -56,7 +55,7 @@ def observe_record(
     try:
         return _observe(thread_id, role, content, metadata, db, created_at, origin)
     except Exception as e:
-        logger.warning(f"registry observer failed for session {thread_id}: {e}")
+        logger.warning(f"registry observer failed for thread {thread_id}: {e}")
         return None
 
 
@@ -118,7 +117,7 @@ def _observe(
         if args is None:
             logger.warning(
                 f"registry observer: no call record for tool result "
-                f"{name}/{tool_call_id} in session {thread_id}; skipping"
+                f"{name}/{tool_call_id} in thread {thread_id}; skipping"
             )
             return None
         args = resolve_dispatch(meta.get("name"), args)[1]
@@ -137,7 +136,7 @@ def _observe(
         except Exception as error:
             logger.warning(
                 f"document activity observation failed for {name}/{tool_call_id} "
-                f"in session {thread_id}: {error}"
+                f"in thread {thread_id}: {error}"
             )
             activity = None
 

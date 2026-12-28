@@ -8,12 +8,13 @@ import httpx
 from loguru import logger
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.mcp_config import (
-    MCPConfigError, _active_auth, allowed_names, http_options, protect_transport_logs, public_name, safe_error,
-    timeout_seconds, url_origin,
+    RESULT_REFUSED, MCPConfigError, MCPConnectionError, _active_auth, allowed_names, http_options,
+    protect_transport_logs, public_name, result_refused, safe_error, timeout_seconds, url_origin,
 )
-from tools.mcp_local_transport import _mcp_denial_guidance, _mcp_denied_paths_in, prepare_managed_runtime
+from tools.mcp_local_transport import _mcp_denial_guidance, prepare_managed_runtime
 from tools.mcp_stamp import build_stamp
 from tools.registry import ToolRegistry, _is_reserved_execution_param
 
@@ -51,14 +52,6 @@ class _StoredHeadersAuth(httpx.Auth):
         if isinstance(value, list):
             return [self.redact(item) for item in value]
         return value
-
-
-class MCPConnectionError(MCPConfigError):
-    """A safe connection error retaining the fixed runtime failure class."""
-
-    def __init__(self, message: str, failure_class: str) -> None:
-        super().__init__(message)
-        self.failure_class = failure_class
 
 
 class MCPConnectionFailure(str):
@@ -160,13 +153,15 @@ class MCPToolWrapper(Tool):
         try:
             result = await self._call(arguments)
         except Exception as error:
-            return f"Error: MCP tool '{self._name}': {safe_error(error)}."
+            reason = RESULT_REFUSED if result_refused(error) else safe_error(error)
+            return f"Error: MCP tool '{self._name}': {reason}."
         parts = [block.text if isinstance(block, types.TextContent) else str(block)
                  for block in result.content]
         output = self._redact("\n".join(parts) or "(no output)")
+        # The server says whether the call failed; its text's first word does not.
         if not getattr(result, "isError", False):
-            return output
-        return f"Error: {_mcp_denial_guidance(output) or output}"
+            return ToolResultText(output, failed=False)
+        return ToolResultText(f"Error: {_mcp_denial_guidance(output) or output}", failed=True)
 
     async def _authorized_user(self):
         if self._allowed_user_ids is None:
@@ -200,7 +195,7 @@ class MCPToolWrapper(Tool):
 
 
 async def _open_session(name: str, config: dict, stack: AsyncExitStack):
-    from mcp import ClientSession, StdioServerParameters
+    from mcp import ClientSession
 
     from tools.mcp_oauth_auth import OAuthGrantAuth
     from tools.mcp_secrets import header_schemes, resolve

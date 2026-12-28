@@ -4,22 +4,24 @@ It is a System phase of the continuation sweep, not a trigger source: a script
 run never becomes a ``TriggerRequest`` and never reaches ``deliver_to_thread``,
 because admission is shaped around a model Turn and a script run has none.
 
-Each sweep this phase (1) marks any run the row says is in flight but this
-process no longer holds as interrupted, and (2) claims due runs up to the
-concurrency cap. A claim moves the row to its next slot before the run starts,
-so a restart or a slow run never replays and a missed period never piles up.
-The runs themselves are tasks, so a 5-minute script never holds the sweep.
-A run that ends wakes the sweep, so the slot it frees is filled then, not at the
-next interval. Runs ``run_script`` event rules queued share the same cap, after due ones,
-take the same per-script claim, so one run of a script is in flight at a time,
-and settle the same way (``automation.script_rule_runs``).
+Each sweep this phase fills the free run slots, up to the concurrency cap, in
+this order: (1) queued workflow-step runs (``automation.step_script_runs``),
+(2) due scheduled runs, (3) runs ``run_script`` event rules queued
+(``automation.script_rule_runs``). All three take the same per-script claim, so
+one run of a script is in flight at a time, and settle the same way. A script
+whose row says a run is in flight that this process no longer holds is marked
+interrupted in (2); until then it stays claimed, so on the first pass after a
+restart a queued step run of that script starts one pass later. A due
+claim moves the row to its next slot before the run starts, so a restart or a
+slow run never replays and a missed period never piles up. The runs themselves
+are tasks, so a 5-minute script never holds the sweep. A run that ends wakes the
+sweep, so the slot it frees is filled then, not at the next interval.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
-import sqlite3
 import uuid
 from functools import partial
 from pathlib import Path
@@ -83,13 +85,21 @@ def _live() -> set[str]:
 
 
 async def drive(now: str, *, db=None) -> int:
-    """Recover interrupted runs and start due ones, then queued rule runs; return how many started."""
+    """Start queued step runs, then due runs, then queued rule runs, so full rule queues never
+    hold a workflow step's check back (#4981); return how many started.
+
+    Each claim ends its own lost runs. A lost run's hold on its script is cleared in
+    ``claim_due``, after the step claim: see the module docstring for the restart pass."""
     for key, task in tuple(_in_flight.items()):
         if task.done():
             _forget(key, task)
-    capacity = SCRIPT_RUN_CAP - len(_in_flight)
+    step_claims = await run_in_db_unless_owned(
+        db, step_script_runs.claim, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
+    )
+    for schedule, step_run in step_claims:
+        _start(step_run.key, run_claimed(schedule, now, step_run=step_run), holds=schedule.id)
     claims = await run_in_db_unless_owned(
-        db, claim_due, now, capacity, _live(), db,
+        db, claim_due, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
     )
     for schedule in claims:
         _start(schedule.id, run_claimed(schedule, now))
@@ -98,11 +108,6 @@ async def drive(now: str, *, db=None) -> int:
     )
     for schedule, rule_run in rule_claims:
         _start(rule_run.key, run_claimed(schedule, now, rule_run=rule_run), holds=schedule.id)
-    step_claims = await run_in_db_unless_owned(
-        db, step_script_runs.claim, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
-    )
-    for schedule, step_run in step_claims:
-        _start(step_run.key, run_claimed(schedule, now, step_run=step_run), holds=schedule.id)
     return len(claims) + len(rule_claims) + len(step_claims)
 
 
@@ -167,7 +172,7 @@ async def run_claimed(
         logger.error("script schedule {} failed unexpectedly: {}", schedule.id, type(exc).__name__)
         approved = ((schedule.payload or {}).get("authentication") or {}).get("state") == "approved"
         report = await _blanked_error(schedule, f"the runner failed: {exc}", approved)
-    report = await _stamped(schedule, report)
+    report = await _stamped(schedule, report, step=step_run is not None)
     report = await script_event_lines.admit_events(
         schedule, report, rule_run.trace if rule_run else (), rule_run.decision_id if rule_run else None,
         started_by=rule_run.started_by if rule_run else None,
@@ -187,30 +192,36 @@ async def run_claimed(
         await _drive_owner(schedule.thread_id)
 
 
-async def _stamped(schedule: Schedule, report: RunReport) -> RunReport:
+async def _stamped(schedule: Schedule, report: RunReport, *, step: bool = False) -> RunReport:
     """Resolve the workflow stamp before settling, off the database pool (it reads Git).
 
-    The owner rule is read live; a failure to resolve records the rows unversioned.
+    The owner rule is read live; a failure to resolve records the rows unversioned. A step's
+    script (``step``) also resolves the workflow its file is kept in; unresolved, its lines are
+    admitted as the registrant's, so another agent's event stays refused.
     """
     workflow = (schedule.payload or {}).get("workflow")
-    if not workflow or not (report.measures or report.events):
+    if not (report.measures or report.measure_refusals or report.events) or not (workflow or step):
         return report
 
+    project = None if schedule.scope_id == WORKSPACE_SCOPE else schedule.scope_id
+
     def resolve():
-        from tools.workflow_owners import workflow_stamp
+        from tools.workflow_owners import script_workflow_stamp, workflow_stamp
 
         db = get_db()
         try:
-            return workflow_stamp(schedule.thread_id, str(workflow), db)
+            return {
+                "workflow_stamp": workflow_stamp(schedule.thread_id, str(workflow), db) if workflow else None,
+                "step_workflow": script_workflow_stamp(schedule.script_path or "", schedule.thread_id, project, db) if step else None,
+            }
         finally:
             db.close()
 
     try:
-        stamp = await run_off_db(resolve)
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):  # unresolved: unversioned, never a failed run
-        logger.exception("script schedule {} could not resolve workflow {}", schedule.id, workflow)
-        stamp = None
-    return dataclasses.replace(report, workflow_stamp=stamp)
+        return dataclasses.replace(report, **await run_off_db(resolve))
+    except Exception:  # noqa: BLE001 - unresolved: unversioned, never a failed run or a step's lost verdict
+        logger.exception("script schedule {} could not resolve its workflow {}", schedule.id, workflow or "folder")
+        return report
 
 
 def _record_settle_failure(

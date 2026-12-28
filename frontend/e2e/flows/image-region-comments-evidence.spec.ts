@@ -116,10 +116,10 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 		try {
 			await page.setViewportSize({ width: 1440, height: 900 });
 			await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'no-preference' });
-			await openThread(page, seeded.sessionTitle, 1440);
+			await openThread(page, seeded.threadTitle, 1440);
 			const ids = await seedDense(page, request, seeded);
 			await page.reload();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await expect(pill(page)).toHaveAttribute('aria-label', /^13 comments(, |$)/);
 			await rest(page);
 			await expectEveryTagReachable(page, 12);
@@ -235,7 +235,7 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 		await page.emulateMedia({ colorScheme: 'dark' });
 		const seeded = await seedImage(page, request, 'region-failures', 1200);
 		try {
-			await openThread(page, seeded.sessionTitle, 1440);
+			await openThread(page, seeded.threadTitle, 1440);
 
 			// A comment that fails to post keeps its text and says so in its box, the one place, as the box is on screen; sending again posts it.
 			await failNextPost(page, seeded);
@@ -256,7 +256,7 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 			// Moving a stale pin: the new place shows pending with its number, the old one dashed, until the move lands or fails.
 			newRevision(seeded);
 			await page.reload();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await tag(page, 1).click();
 			await page.locator('[data-popover]').getByRole('button', { name: 'Move pin' }).click();
 			await expect(commentButton(page)).toContainText('Move pin');
@@ -299,7 +299,7 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 			// An image that cannot load says why; nothing can be drawn on it.
 			await failImage(page, seeded);
 			await page.reload();
-			await page.getByText(seeded.sessionTitle).first().click();
+			await page.getByText(seeded.threadTitle).first().click();
 			await expect(viewer(page).locator('.load-error')).toBeVisible();
 			await expect(viewer(page).getByRole('button', { name: 'Retry' })).toBeVisible();
 			await expect(commentButton(page)).toHaveCount(0);
@@ -341,11 +341,11 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 		try {
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ colorScheme: 'dark' });
-			await openThread(page, seeded.sessionTitle, 393);
+			await openThread(page, seeded.threadTitle, 393);
 			await seedDense(page, request, seeded);
 			await page.reload();
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await expect(pill(page)).toHaveAttribute('aria-label', /^13 comments(, |$)/);
 			await expectEveryTagReachable(page, 12);
 			await shoot(page, testInfo, '393-06-dense-rest', true);
@@ -364,7 +364,7 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 			newRevision(seeded);
 			await page.reload();
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await tag(page, 1).tap();
 			await sheet(page).getByRole('button', { name: 'Move pin' }).tap();
 			await expect(sheet(page)).toHaveCount(0);
@@ -399,7 +399,7 @@ test.describe('@flow:image-region-comments @surface:documents image comment revi
 			await failImage(page, seeded);
 			await page.reload();
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-			await page.getByText(seeded.sessionTitle).first().click();
+			await page.getByText(seeded.threadTitle).first().click();
 			await expect(viewer(page).locator('.load-error')).toBeVisible();
 			await shoot(page, testInfo, '393-13-image-failed', true);
 		} finally {

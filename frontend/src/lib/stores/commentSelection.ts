@@ -136,7 +136,7 @@ export function captureComment(selection: CommentSelection, seq: number, signal:
 					vector, digest, text_length_utf16: text.length, quote: range.quote });
 				if (!requestId) { finish(undefined, failed('offline', OFFLINE)); return; }
 				answer = setTimeout(() => finish(undefined, failed('unanswered', UNANSWERED)), ANSWER_ALLOWANCE_MS);
-			} catch (error) { finish(undefined, failed('hash', error instanceof Error ? error.message : 'Could not check the selection.')); }
+			} catch (error) { finish(undefined, failed('hash', error instanceof Error ? error.message : 'Couldn’t check the selection.')); }
 		}
 	});
 }

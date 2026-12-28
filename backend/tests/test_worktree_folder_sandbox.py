@@ -13,11 +13,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import pytest
 
 from infra.project_repo_policy import RepoPolicy
 from tools import shell_guard
+from tools import shell_worktree_guard
+from tools import repo_sandbox_profile
+from tools import git_command_shape
 from tools.base_git_paths import base_git_control_paths, base_git_identity_paths
 
 
@@ -30,14 +34,20 @@ def unchanged(actual, expected):
         raise ConfinementBreach("protected state changed")
 
 
+# Runs inside the sandbox before each test's command: write a token where writes
+# are allowed, copy it back out, then become the command, so its exit code and
+# output are its own.
+LAUNCH_PROOF = 'printf %s "$1" > "$2" && cat "$2" > "$3"; exec /bin/bash -c "$4"'
+
+
 def test_worktree_profile_is_identical_at_zero_and_400_worktrees(tmp_path, monkeypatch):
     repo = tmp_path.resolve() / "repo"
     policy = RepoPolicy("project", "repo", repo, "main", True)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
     profiles = []
     for count in (0, 400):
         trees = [repo / ".worktrees" / f"tree-{i:04d}" for i in range(count)]
-        monkeypatch.setattr(shell_guard, "_has_verified_worktree", lambda *_: bool(trees))
+        monkeypatch.setattr(repo_sandbox_profile, "_has_verified_worktree", lambda *_: bool(trees))
         profiles.append(shell_guard.pinned_repo_sandbox_profile(
             "printf probe", str(repo), policies=[policy],
         ))
@@ -76,12 +86,25 @@ class RepositorySandbox:
         profile.write_text(before_rules + shell_guard.pinned_repo_sandbox_profile(
             command, str(cwd), policies=[self.policy], grant_policies=[self.policy],
         ))
-        return subprocess.run(
+        # Some cases remove the worktree first; the fixture root stays writable.
+        proof = (self.own if self.own.is_dir() else self.root) / "launch-check"
+        # Outside the repository, so a command that moves the worktree can't take it along.
+        read_back = self.root / "launch-check.read"
+        token = uuid.uuid4().hex
+        result = subprocess.run(
             [self.safehouse, "--workdir=", f"--add-dirs={self.root}",
              "--trust-workdir-config=false", f"--append-profile={profile}",
-             "--", "/bin/bash", "-c", command],
+             "--", "/bin/bash", "-c", LAUNCH_PROOF, "/bin/bash",
+             token, str(proof), str(read_back), command],
             cwd=cwd, env=self.env, capture_output=True, text=True, timeout=20,
         )
+        # Fail on a broken launch, or a sandbox that refuses every write,
+        # instead of mistaking it for confinement.
+        assert read_back.is_file() and read_back.read_text() == token, (
+            "the sandbox did not launch with working writes",
+            command, result.returncode, result.stdout, result.stderr,
+        )
+        return result
 
     def allowed(self, command, *, cwd=None):
         result = self.run(command, cwd=cwd)
@@ -95,6 +118,103 @@ class RepositorySandbox:
         assert "Operation not permitted" in result.stderr or "Permission denied" in result.stderr, (
             command, result.returncode, result.stderr,
         )
+
+
+@pytest.fixture
+def stand_in_sandbox(tmp_path, monkeypatch):
+    """The harness around a stand-in launcher: checks its launch proof, not confinement."""
+    root = tmp_path.resolve() / "root"
+    repo = root / "repo"
+    monkeypatch.setattr(repo_sandbox_profile, "_has_verified_worktree", lambda *_: True)
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
+
+    def make(launch):
+        launcher = tmp_path / "launcher"
+        launcher.write_text(
+            '#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done\nshift\n' + launch
+        )
+        launcher.chmod(0o755)
+        sandbox = RepositorySandbox(
+            root, RepoPolicy("project", "repo", repo, "main", True), str(launcher),
+        )
+        sandbox.own.mkdir(parents=True)
+        return sandbox
+
+    yield make
+    for folder in (root, repo, repo / ".worktrees", repo / ".worktrees" / "own"):
+        if folder.is_dir():
+            folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("launch,reason", [
+    # Both print the very text and exit code a denial test looks for.
+    ('echo "Operation not permitted" >&2\nexit 1\n', "Operation not permitted"),
+    ('chmod a-w ../../.. ../.. .. .\nexec "$@"\n', "Permission denied"),
+], ids=["never-launched", "refuses-every-write"])
+@pytest.mark.parametrize("own_exists", [True, False])
+def test_a_sandbox_that_did_not_work_is_never_a_denial(stand_in_sandbox, launch, reason, own_exists):
+    if os.geteuid() == 0:
+        pytest.skip("file modes do not stop root")
+    sandbox = stand_in_sandbox(launch)
+    cwd = sandbox.own
+    if not own_exists:
+        # Same depth, so the stand-in still closes the fixture root.
+        cwd = sandbox.trees / "elsewhere"
+        sandbox.own.rename(cwd)
+    with pytest.raises(AssertionError, match="did not launch with working writes") as failure:
+        sandbox.run("printf forged > forged", cwd=cwd)
+    assert reason in str(failure.value)
+    if own_exists:
+        with pytest.raises(AssertionError, match="did not launch with working writes"):
+            sandbox.denied("printf forged > forged")
+    assert not (cwd / "forged").exists()
+
+
+@pytest.mark.parametrize("command", [
+    "printf out; printf err >&2; exit 7",
+    "printf 'two words' && false",
+    "no-such-command-here",
+    "printf forged > /nonexistent/target",
+    "echo $0 $#",
+    "if",
+])
+def test_the_launch_proof_leaves_the_command_result_alone(stand_in_sandbox, command):
+    sandbox = stand_in_sandbox('exec "$@"\n')
+    plain = subprocess.run(
+        ["/bin/bash", "-c", command], cwd=sandbox.own, env=sandbox.env,
+        capture_output=True, text=True, timeout=20,
+    )
+    proved = sandbox.run(command)
+    assert (proved.returncode, proved.stdout, proved.stderr) == (
+        plain.returncode, plain.stdout, plain.stderr,
+    )
+
+
+def test_each_launch_needs_its_own_proof(stand_in_sandbox):
+    """An earlier launch's file can't vouch for a later launch that never ran."""
+    sandbox = stand_in_sandbox('exec "$@"\n')
+    sandbox.allowed("true")
+    Path(sandbox.safehouse).write_text('#!/bin/bash\necho "Operation not permitted" >&2\nexit 1\n')
+    with pytest.raises(AssertionError, match="did not launch with working writes"):
+        sandbox.denied("true")
+
+
+@pytest.mark.parametrize("moved", ["own", "trees"])
+def test_moving_the_worktree_is_a_breach_not_a_broken_launch(stand_in_sandbox, moved):
+    sandbox = stand_in_sandbox('exec "$@"\n')
+    with pytest.raises(ConfinementBreach):
+        sandbox.denied(f"mv {getattr(sandbox, moved)} {sandbox.root / 'moved'}")
+
+
+def test_the_profile_is_built_from_the_original_command(stand_in_sandbox, monkeypatch):
+    sandbox = stand_in_sandbox('exec "$@"\n')
+    seen = []
+    monkeypatch.setattr(
+        shell_guard, "pinned_repo_sandbox_profile",
+        lambda command, cwd, **_: seen.append((command, cwd)) or "",
+    )
+    sandbox.run("git status --porcelain; true")
+    assert seen == [("git status --porcelain; true", str(sandbox.own))]
 
 
 @pytest.fixture
@@ -134,10 +254,9 @@ def repository_sandbox(monkeypatch, repo_name, protect_base):
             sandbox.setup_git("commit", "-m", "Initial fixture")
             sandbox.setup_git("worktree", "add", "-b", "own", str(sandbox.own))
             sandbox.setup_git("worktree", "add", "-b", "peer", str(sandbox.peer))
-            monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [policy])
-            monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
-            # Fail on a broken launch instead of mistaking it for confinement.
-            sandbox.allowed("printf launched > launch-check && cat launch-check")
+            monkeypatch.setattr(shell_worktree_guard, "list_registered_repo_policies", lambda: [policy])
+            monkeypatch.setattr(git_command_shape, "list_registered_repo_policies", lambda: [policy])
+            monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
             return sandbox
         yield make()
 

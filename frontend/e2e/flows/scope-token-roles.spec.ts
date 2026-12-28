@@ -17,7 +17,8 @@ test('project scope applies computed accent roles', async ({ page, request }) =>
 
 	await loginByUrl(page, { waitForComposer: false });
 	await page.getByRole('button', { name: /Jump to/ }).click();
-	const project = page.locator('.palette .res').filter({ hasText: name });
+	// The project row reads exactly its own name; match the label exactly, never a row that merely contains it.
+	const project = page.locator('.palette .res').filter({ has: page.locator('.res-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
 	await expect(project).toBeVisible({ timeout: 10_000 });
 	await project.click();
 	await expect(page.getByRole('button', { name: 'Back to workspace' })).toBeVisible({ timeout: 10_000 });

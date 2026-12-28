@@ -22,14 +22,14 @@ function row(): Thread {
 	};
 }
 
-describe('session_updated roster change', () => {
+describe('thread_updated roster change', () => {
 	beforeEach(() => threads.set([row()]));
 
 	it('moves a cached conversation into Agents on promote and back on demote', () => {
 		expect(isNavAgent(get(threads)[0])).toBe(false);
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'created',
 			agent_enabled: 1,
 			agent_responsibility: 'Owns docs.',
@@ -42,7 +42,7 @@ describe('session_updated roster change', () => {
 		expect(isNavAgent(get(threads)[0])).toBe(true);
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'created',
 			agent_enabled: 0,
 			agent_responsibility: 'Owns docs.',
@@ -56,7 +56,7 @@ describe('session_updated roster change', () => {
 
 	it('leaves roster fields alone on a frame that carries none', () => {
 		threads.set([{ ...row(), agent_enabled: 1, agent_responsibility: 'Owns docs.' }]);
-		handleMessage({ type: 'session_updated', thread_id: 'created', title: 'Renamed' }, resetHeartbeat);
+		handleMessage({ type: 'thread_updated', thread_id: 'created', title: 'Renamed' }, resetHeartbeat);
 		expect(isNavAgent(get(threads)[0])).toBe(true);
 	});
 });

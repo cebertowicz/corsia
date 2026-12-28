@@ -15,7 +15,7 @@ from infra.db_async import run_in_db
 from infra.database import get_db, write_transaction
 from infra.key_store_servers import remove_server_key
 from llm.network_endpoints import (
-    get_endpoints,
+    get_endpoints as get_endpoints,
     is_cloud_external,
     upsert_endpoint,
 )

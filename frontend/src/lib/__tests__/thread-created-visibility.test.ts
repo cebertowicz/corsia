@@ -18,13 +18,13 @@ const BASE_THREAD = {
 	updated_at: '2026-06-17T00:00:00',
 };
 
-describe('session_created visibility frame', () => {
+describe('thread_created visibility frame', () => {
 	beforeEach(() => {
 		threads.set([]);
 	});
 
 	it('adds the created peer thread with model/provider truth preserved', () => {
-		handleMessage({ type: 'session_created', session: BASE_THREAD }, noop);
+		handleMessage({ type: 'thread_created', thread: BASE_THREAD }, noop);
 
 		const stored = get(threads);
 		expect(stored).toHaveLength(1);
@@ -36,15 +36,15 @@ describe('session_created visibility frame', () => {
 
 	it('does not add subagent threads to the sidebar list', () => {
 		handleMessage(
-			{ type: 'session_created', session: { ...BASE_THREAD, id: 'worker-child', spawned_by: 'parent-1' } },
+			{ type: 'thread_created', thread: { ...BASE_THREAD, id: 'worker-child', spawned_by: 'parent-1' } },
 			noop,
 		);
 
 		expect(get(threads)).toHaveLength(0);
 	});
 
-	it('adopts a locally-created session without duplicating a live-created row', () => {
-		handleMessage({ type: 'session_created', session: BASE_THREAD }, noop);
+	it('adopts a locally-created thread without duplicating a live-created row', () => {
+		handleMessage({ type: 'thread_created', thread: BASE_THREAD }, noop);
 		adoptCreatedThread({ ...BASE_THREAD, model: 'mock/test-model' });
 
 		const stored = get(threads);

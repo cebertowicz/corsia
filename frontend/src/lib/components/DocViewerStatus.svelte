@@ -6,7 +6,7 @@
 	import type { DocViewerStatusProps } from './docViewerStatusProps';
 	import DocReviewControls from './DocReviewControls.svelte';
 	import CommentTaskDismiss from './comments/CommentTaskDismiss.svelte';
-	import { isCommentTask, personStepAsk } from './comments/commentTask';
+	import { commentTaskAsk } from './comments/commentTask';
 	import { Button } from '$lib/components/ui';
 	import Spinner from './ui/Spinner.svelte';
 	import { formatFreshness, freshnessStatusText, shouldOfferVerification } from '$lib/docFreshness';
@@ -86,11 +86,12 @@
 	 * with no reason text named by its asker rather than leaving an empty leg, and comments waiting for your decision
 	 * while Details is closed, where its Dismiss all row is not yet on screen. The amber count is this list's length,
 	 * so the number and the name can't drift apart. */
-	let panelOpen = $state(false);
-	const taskStep = $derived(commentTaskBar && isCommentTask(commentTaskBar.read?.person_step) ? commentTaskBar.read?.person_step : null);
+	let panelOpen = $state(false), historyAtOpen = $state(false);
+	const historyShown = $derived(historyAvailable && (historyAtOpen || !paneHere)); // Found with Details open, it would push Show panel from under a finger: there it waits for the next opening.
+	const taskStep = $derived(commentTaskBar?.read?.comment_task ?? null);
 	const needsUp = $derived(detailsNeedsUp(
 		{ overdue: !!freshnessPresentation?.overdue, hiddenAsk: !!ask && !ask.onCard, hiddenTask: !!taskStep && !panelOpen },
-		{ overdue: 'Overdue', hiddenAsk: ask ? ask.text.trim() || `${ask.who} asks` : '', hiddenTask: taskStep ? personStepAsk(taskStep) : '' }));
+		{ overdue: 'Overdue', hiddenAsk: ask ? ask.text.trim() || `${ask.who} asks` : '', hiddenTask: taskStep ? commentTaskAsk(taskStep) : '' }));
 	const needsCount = $derived(needsUp.length);
 	// The unsent comments, for the Comments button's accessible summary (CommentsPill's naming); the batch itself is the one source.
 	const unsent = $derived(feedbackStatus?.controller().pendingCount ?? 0);
@@ -179,7 +180,7 @@
 			await onMarkVerified();
 			if (artifactId === started) verificationNotice = 'Document marked verified.';
 		} catch (error) {
-			if (artifactId === started) verificationError = error instanceof Error ? error.message : 'Could not mark this document verified.';
+			if (artifactId === started) verificationError = error instanceof Error ? error.message : 'Couldn’t mark this document verified.';
 		} finally {
 			if (artifactId === started) verifying = false;
 		}
@@ -244,7 +245,7 @@
 	</button>
 	<!-- Details: a vertical ⋮ (the app bar's More mark turned upright), with an amber count beside it when something behind it needs you. -->
 	<button type="button" class="bar-details" data-document-details bind:this={detailsEntry} aria-expanded={panelOpen} aria-controls={panelId}
-		aria-label={`Document details${needsUp.length ? ` · ${needsUp.join(' · ')}` : ''}`} title="Document details" onpointerdown={(event) => { if (touchReading) event.preventDefault(); }} onmousedown={(event) => { if (touchReading) event.preventDefault(); }} onclick={() => panelOpen = !panelOpen}>
+		aria-label={`Document details${needsUp.length ? ` · ${needsUp.join(' · ')}` : ''}`} title="Document details" onpointerdown={(event) => { if (touchReading) event.preventDefault(); }} onmousedown={(event) => { if (touchReading) event.preventDefault(); }} onclick={() => { historyAtOpen = historyAvailable; panelOpen = !panelOpen; }}>
 		{#if needsCount}<span class="bar-needs" aria-hidden="true">{needsCount}</span>{/if}
 		<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="12" cy="19" r="1.4" /></svg>
 	</button>
@@ -263,7 +264,7 @@
 	<!-- The pickers and review controls keep one instance while Details is closed. It drops over the document. -->
 	<div class="doc-panel" id={panelId} role="region" aria-label="Document details" hidden={!panelOpen} bind:this={panelEl} style:--panel-max={panelMax ? `${panelMax}px` : undefined}>
 		<div class="p-section">
-			{#if touchReading}<button type="button" class="p-row p-edit" style:min-height="var(--touch-target)" disabled={!canEdit || editing} onpointerdown={(event) => event.preventDefault()} onmousedown={(event) => event.preventDefault()} onclick={() => { panelOpen = false; onEnterEdit?.(); }}>Edit</button>{/if}
+			{#if touchReading}<button type="button" class="p-row p-edit press-tint" style:min-height="var(--touch-target)" disabled={!canEdit || editing} onpointerdown={(event) => event.preventDefault()} onmousedown={(event) => event.preventDefault()} onclick={() => { panelOpen = false; onEnterEdit?.(); }}>Edit</button>{/if}
 			{#if ask && (!ask.onCard || askCovered)}<div class="p-ask" data-details-ask>
 				<span class="p-who"><strong><MiddleName name={ask.who} /></strong></span>
 				<span class="p-full">{ask.text}</span>
@@ -279,22 +280,22 @@
 		</div>
 		{#if ownership && artifactId}<div class="p-section p-owner" class:held={headerStandIn} data-ownership-row>{#key artifactId}<DocOwnerControl {artifactId} {ownership} inert={headerStandIn} onChange={onOwnershipChanged ?? (() => {})} />{/key}</div>
 		{:else if freshness}<div class="p-section"><div class="p-row">Owner: {freshness.owner_name}</div></div>{/if}
-		{#if artifactId || (historyAvailable && onOpenHistory)}<div class="p-section">
+		{#if artifactId || (historyShown && onOpenHistory)}<div class="p-section">
 			<span class="p-label-row">Review</span>
 			{#if artifactId}<span class="p-row p-review"><DocReviewControls {artifactId} {viewingThreadId} targetKey={reviewTargetKey ?? targetInstanceId} restoreTo={() => detailsEntry} /></span>{/if}
-			{#if commentTaskBar && isCommentTask(commentTaskBar.read?.person_step)}<div class="p-row"><CommentTaskDismiss bar={commentTaskBar} menu /></div>{/if}
-			{#if historyAvailable && onOpenHistory}<button type="button" class="p-row history-tool" aria-expanded={historyOpen} onclick={() => closeThen(onOpenHistory)}>History</button>{/if}
+			{#if commentTaskBar && taskStep}<div class="p-row"><CommentTaskDismiss bar={commentTaskBar} menu /></div>{/if}
+			{#if historyShown && onOpenHistory}<button type="button" class="p-row history-tool press-tint" aria-expanded={historyOpen} onclick={() => closeThen(onOpenHistory)}>History</button>{/if}
 		</div>{/if}
-		{#if paneHere}<div class="p-section"><button type="button" class="p-row" onclick={() => closeThen(() => paneOpen.set(true))}>Show panel</button></div>{/if}
+		{#if paneHere}<div class="p-section"><button type="button" class="p-row press-tint" onclick={() => closeThen(() => paneOpen.set(true))}>Show panel</button></div>{/if}
 	</div>
-	<DocLiveStatus session={liveSession} {openRefusal} {liveUnavailable} {tabText} {onReopen} {onRead} connectionStatusId={connectionDescriptionId} />
+	<DocLiveStatus session={liveSession} {openRefusal} {liveUnavailable} {tabText} tabKey={targetInstanceId} {onReopen} {onRead} connectionStatusId={connectionDescriptionId} />
 	<span class="metadata-status" class:sr-only={!verificationError} class:metadata-error={!!verificationError} role="status">{verificationError || verificationNotice || staleAnnouncement}</span>
 </header>
 
 <style>
 	/* No row of its own: the document's controls are in the app bar or the tab strip; this holds the ask's card, the Details panel and the live status. */
 	.document-header { grid-area: header; min-width: 0; flex: none; display: flex; flex-direction: column; padding-left: var(--doc-inset, 24px); background: var(--bg-primary); }
-	.metadata-error { color: var(--red); }
+	.metadata-error { color: var(--red-text); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 	/* The bar's controls: 36px with a pointer, 44px at phone width (IconButton lg's sizes), 16px apart (the hosts' gap). */

@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 
-from .blank_session import blank_session
+from .blank_thread import blank_thread
 from .mock_llm_replies import mock_llm_replies
 from .stub_filesystem import stub_filesystem
 from .stub_workspace import stub_workspace
@@ -11,7 +11,7 @@ from .mock_model_context_window import mock_model_context_window
 
 
 FIXTURES: dict[str, callable] = {
-    "blank_session": blank_session,
+    "blank_thread": blank_thread,
     "mock_llm_replies": mock_llm_replies,
     "stub_filesystem": stub_filesystem,
     "stub_workspace": stub_workspace,
@@ -23,7 +23,7 @@ FIXTURES: dict[str, callable] = {
 
 __all__ = [
     "FIXTURES",
-    "blank_session",
+    "blank_thread",
     "mock_llm_replies",
     "stub_filesystem",
     "stub_workspace",

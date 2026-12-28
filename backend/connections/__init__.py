@@ -78,8 +78,9 @@ def stored_binary(provider: str, binary: str | None) -> str:
 def resolve_builtin_binary(provider: str, *, db=None) -> tuple[dict, str | None]:
     """A built-in CLI's stored config and its executable, or None if missing.
 
-    Claude Code and Codex: only CORSIA's verified pinned copy. GitHub: a configured
-    binary wins; otherwise PATH, then the known install locations.
+    Claude Code and Codex: only a copy CORSIA verified, the previous one until an updated
+    pin is fetched. GitHub: a configured binary wins; otherwise PATH, then the known
+    install locations.
     """
     from connections.models import get_connection
 
@@ -97,10 +98,10 @@ def binary_from_config(provider: str, cfg: dict, *, candidate_roots: tuple[Path,
     import shutil
 
     if provider in PINNED_HARNESSES:
-        from tools.managed_runtime import installed_runtime_path
+        from tools.previous_runtime import usable_runtime_path
 
-        pinned = installed_runtime_path(provider, root=candidate_roots[0] if candidate_roots else None)
-        return str(pinned) if pinned else None
+        usable = usable_runtime_path(provider, root=candidate_roots[0] if candidate_roots else None)
+        return str(usable) if usable else None
     name, candidates = _BINARY_CANDIDATES[provider]
     manual = cfg.get("binary")
     if manual and os.path.isfile(manual) and os.access(manual, os.X_OK):

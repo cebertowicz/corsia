@@ -76,6 +76,7 @@ describe('PlanTree row details disclosure', () => {
 				tokens: { known: 1200, unknown_rows: 0 },
 				model_cost_usd: { known: 0.25, unknown_rows: 1 },
 					usage_recording_failures: 0,
+					priceable_recording_failures: 0,
 				elapsed_seconds: { settled_seconds: 90, status: 'in_progress', open_starts: [] },
 				user_effort: { known_plan_actions: 2, status: 'partial' },
 			},
@@ -208,6 +209,7 @@ describe('PlanTree row details disclosure', () => {
 					tokens: { known: 1_800_000, unknown_rows: 2 },
 					model_cost_usd: { known: null, unknown_rows: 5 },
 					usage_recording_failures: 1,
+					priceable_recording_failures: 1,
 					execution: { settled_seconds: 720, open_starts: [], unknown_turns: 1, turns },
 					waiting: { settled_seconds: 0, open_starts: [] },
 				},
@@ -215,6 +217,7 @@ describe('PlanTree row details disclosure', () => {
 					tokens: { known: 300_000, unknown_rows: 0 },
 					model_cost_usd: { known: null, unknown_rows: 1 },
 					usage_recording_failures: 0,
+					priceable_recording_failures: 0,
 					execution: { settled_seconds: 120, open_starts: [], unknown_turns: 0, turns },
 					waiting: { settled_seconds: 0, open_starts: [] },
 				},
@@ -234,6 +237,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: 1_000, unknown_rows: 0 },
 			model_cost_usd: { known: 0.5, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 7_800, open_starts: [], unknown_turns: 0, turns },
 		};
 		await open(node({
@@ -257,6 +261,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: null, unknown_rows: 0 },
 			model_cost_usd: { known: null, unknown_rows: 0 },
 			usage_recording_failures: 1,
+			priceable_recording_failures: 1,
 			execution: {
 				settled_seconds: 0, open_starts: [], unknown_turns: 0,
 				turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 },
@@ -273,6 +278,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: 0, unknown_rows: 0 },
 			model_cost_usd: { known: 0, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: {
 				settled_seconds: 0, open_starts: [], unknown_turns: 0,
 				turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 },
@@ -289,6 +295,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: null, unknown_rows: 0 },
 			model_cost_usd: { known: null, unknown_rows: 1 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: {
 				settled_seconds: 0, open_starts: [], unknown_turns: 0,
 				turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 },
@@ -307,6 +314,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: 5_000, unknown_rows: 0 },
 			model_cost_usd: { known: 0.5, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 60, open_starts: [], unknown_turns: 0, turns },
 			waiting: { settled_seconds: 0, open_starts: [] },
 		};
@@ -319,6 +327,7 @@ describe('PlanTree row details disclosure', () => {
 				tokens: amount.tokens,
 				model_cost_usd: amount.model_cost_usd,
 					usage_recording_failures: 0,
+					priceable_recording_failures: 0,
 				elapsed_seconds: { settled_seconds: 60, status: 'in_progress', open_starts: [] },
 				user_effort: { known_plan_actions: 0, status: 'partial' },
 			},
@@ -334,6 +343,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known, unknown_rows: 0 },
 			model_cost_usd: { known: null, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 60, open_starts: [], unknown_turns: 0, turns },
 			waiting: { settled_seconds: 0, open_starts: [] },
 		});
@@ -343,6 +353,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known, unknown_rows: 0 },
 			model_cost_usd: { known: null, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			elapsed_seconds: { settled_seconds: 60, status: 'in_progress' as const, open_starts: [] },
 			user_effort: { known_plan_actions: 0, status: 'partial' as const },
 		});
@@ -362,6 +373,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: 18_788_400, unknown_rows: 0 },
 			model_cost_usd: { known: null, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 60, open_starts: [], unknown_turns: 0, turns },
 			waiting: { settled_seconds: 0, open_starts: [] },
 		};
@@ -374,6 +386,7 @@ describe('PlanTree row details disclosure', () => {
 				tokens: { known: 25_000_000, unknown_rows: 0 },
 				model_cost_usd: { known: null, unknown_rows: 0 },
 				usage_recording_failures: 0,
+				priceable_recording_failures: 0,
 				elapsed_seconds: { settled_seconds: 60, status: 'in_progress' as const, open_starts: [] },
 				user_effort: { known_plan_actions: 0, status: 'partial' as const },
 			},
@@ -450,6 +463,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: 100, unknown_rows: 0 },
 			model_cost_usd: { known: 0.1, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 60, open_starts: [], unknown_turns: 0, turns: { completed: 1, error: 0, cancelled: 0, running: 0, waiting_retry: 0 } },
 			waiting: { settled_seconds: 0, open_starts: [] },
 		};
@@ -470,6 +484,7 @@ describe('PlanTree row details disclosure', () => {
 			tokens: { known: 100, unknown_rows: 0 },
 			model_cost_usd: { known: 0.1, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 60, open_starts: [], unknown_turns: 0, turns: { completed: 1, error: 0, cancelled: 0, running: 0, waiting_retry: 0 } },
 			waiting: { settled_seconds: 0, open_starts: [] },
 		};
@@ -479,6 +494,7 @@ describe('PlanTree row details disclosure', () => {
 				commitment_id: 'unknown-follow-up', attempts: { total: 0, failed: 0, correction: 0, delegated: 0 },
 				tokens: { known: 100, unknown_rows: 2 }, model_cost_usd: { known: 0.1, unknown_rows: 1 },
 				usage_recording_failures: 1,
+				priceable_recording_failures: 1,
 				elapsed_seconds: { settled_seconds: 60, status: 'complete', open_starts: [] },
 				user_effort: { known_plan_actions: 0, status: 'partial' },
 			},
@@ -502,6 +518,7 @@ describe('PlanTree row details disclosure', () => {
 					tokens: { known: 1_800_000, unknown_rows: 2 },
 					model_cost_usd: { known: null, unknown_rows: 5 },
 					usage_recording_failures: 1,
+					priceable_recording_failures: 1,
 					execution: { settled_seconds: 720, open_starts: [], unknown_turns: 1, turns },
 					waiting: { settled_seconds: 18_180, open_starts: [] },
 				},
@@ -509,6 +526,7 @@ describe('PlanTree row details disclosure', () => {
 					tokens: { known: 300_000, unknown_rows: 0 },
 					model_cost_usd: { known: null, unknown_rows: 1 },
 					usage_recording_failures: 0,
+					priceable_recording_failures: 0,
 					execution: { settled_seconds: 120, open_starts: [], unknown_turns: 0, turns },
 					waiting: { settled_seconds: 600, open_starts: [] },
 				},

@@ -9,7 +9,7 @@ import pytest
 
 from automation.plan_liveness_terminal import on_thread_turn_complete
 from automation.turn_end_effects import record_turn_end
-from doc_feedback_helpers import add_comment, add_person_comment, batches, linked_comment_ids, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, batches, deliver_person_comment, linked_comment_ids, seed_document, seed_thread
 from doceditor import comment_notifications, feedback_batch_core, feedback_batch_edits, feedback_batches
 import infra.database as database
 from infra.database import get_db, write_transaction
@@ -63,7 +63,7 @@ def test_person_reply_announces_at_commit_and_once_after_all_recipient_batches_c
 
         assert len(feedback["batch_ids"]) == 2
         assert frames == [artifact_id]
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
 
         assert frames == [artifact_id, artifact_id]
         assert all(row["state"] == "delivered" for row in batches(db) if row["id"] in feedback["batch_ids"])
@@ -129,8 +129,8 @@ def test_comment_while_the_pages_task_is_selected_joins_it_without_a_second_sele
         assert linked_comment_ids(db, rows[0]["id"]) == [first["id"]]
         assert linked_comment_ids(db, rows[1]["id"]) == [second["id"]]
         assert rows[0]["delivered_node_id"] == rows[1]["delivered_node_id"]
-        # Nothing new is selected, so admission wakes no one; the owner hears it as one plan input.
-        assert queued["woken"] == []
+        # Nothing new is selected; the owner hears it as one plan input and is named to start on it.
+        assert queued["woken"] == ["owner"]
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
         ).fetchone()[0] == 1
@@ -232,8 +232,8 @@ def test_person_batch_deadlines_keep_immediate_retries_fast_and_held_lanes_open(
         }
 
         assert deadlines == {
-            feedback_batches.IMMEDIATE: feedback_batches.IMMEDIATE_IDLE,
-            feedback_batches.DOCUMENT_HELD: feedback_batches.USER_IDLE,
+            feedback_batches.IMMEDIATE: feedback_batch_core.IMMEDIATE_IDLE,
+            feedback_batches.DOCUMENT_HELD: feedback_batch_core.USER_IDLE,
         }
     finally:
         db.close()
@@ -393,7 +393,7 @@ def test_due_user_feedback_for_thread_document_broadcasts_to_owner(isolated_db, 
 def test_user_feedback_projection_has_no_open_comment_after_immediate_delivery(isolated_db):
     db = get_db()
     try:
-        seed_thread(db, "owner", title="Documents & Artifacts")
+        seed_thread(db, "owner", title="Drawings & Archivists")
         artifact_id = seed_document(db, "owner")
         add_person_comment(db, artifact_id)
         add_person_comment(db, artifact_id)
@@ -402,7 +402,7 @@ def test_user_feedback_projection_has_no_open_comment_after_immediate_delivery(i
             "open_count": 0,
             "document_held_count": 0,
             "image_held_count": 0,
-            "owner_label": "Documents & Artifacts",
+            "owner_label": "Drawings & Archivists",
             "undelivered_batches": [],
         }
         assert [row["state"] for row in batches(db)] == ["delivered", "delivered"]

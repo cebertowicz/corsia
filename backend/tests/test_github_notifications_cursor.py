@@ -17,6 +17,7 @@ from github_notifications_fixtures import (
     comment_object,
     notification_thread,
 )
+from tests.background_tasks_helpers import webhook_dispatch_tasks
 
 SERVER_TIME = "2026-09-24T05:31:00Z"
 
@@ -47,12 +48,11 @@ def _poller_env(isolated_db, monkeypatch):
 
 def _cycle(gh: FakeGh) -> tuple[int | None, int]:
     from events.connectors import github_notifications as poller
-    from events.connectors.github_webhook import _BG_DISPATCH
 
     async def _run():
         outcome = await poller.run_cycle(gh)
-        while _BG_DISPATCH:
-            await asyncio.gather(*list(_BG_DISPATCH), return_exceptions=True)
+        while webhook_dispatch_tasks():
+            await asyncio.gather(*webhook_dispatch_tasks(), return_exceptions=True)
             await asyncio.sleep(0)  # allow task-removal callbacks to run
         return outcome
 

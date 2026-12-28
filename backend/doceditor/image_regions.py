@@ -25,6 +25,7 @@ from doceditor.document_scope import ProjectNotFound, scope_bases
 from doceditor.image_label import image_label
 from doceditor.image_markup import Mark, Region, check_markable, render_marked_image
 from infra.database import write_transaction
+from infra.fs_durability import write_atomic
 from infra.passive_changes import append_thread_context_note
 from infra.write_effects import after_commit
 from registry import models as registry_models
@@ -300,9 +301,7 @@ def _save(png: bytes, target: Path) -> None:
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_suffix(".png.partial")
-    partial.write_bytes(png)
-    partial.replace(target)
+    write_atomic(target, png)
 
 
 def annotate_delivery(db, items: list[dict], *, path: str | None, reader_thread_id: str, batch_id: str) -> None:

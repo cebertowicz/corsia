@@ -29,7 +29,7 @@
 	{#if notice}{@render notice()}{/if}
 	<div class="canvas" class:pinned>
 		<div class="box">
-			<div class="scroll">
+			<div class="scroll" data-notice-scroll>
 				<div class="content" class:pinned>{@render body()}</div>
 			</div>
 			{#if band}{@render band()}{/if}
@@ -40,7 +40,7 @@
 <style>
 	.panel {
 		position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0;
-		box-sizing: border-box; padding-top: var(--header-bottom); background: var(--bg-primary);
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--panel-notice-room, var(--status-reading-height, 0px))); background: var(--bg-primary);
 	}
 	/* The tab row sits in the header band, as the document pane's does. */
 	.panel-strip {
@@ -70,6 +70,8 @@
 	/* The docked control covers the canvas bottom; the content keeps its last lines clear of it. */
 	.content { max-width: 40rem; margin: var(--space-6) auto 0; padding: 0 var(--space-2) var(--control-clearance); }
 	.canvas.pinned { padding-bottom: 0; }
+	/* An agent's text can hold a folder path with nowhere to break; it wraps here rather than running past the edge. */
+	.content:not(.pinned) { overflow-wrap: anywhere; }
 	.content.pinned { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100% - var(--space-6)); padding-bottom: 0; }
 	:global(.activity.phone) .canvas { --canvas-pad-inline: var(--space-3); }
 </style>

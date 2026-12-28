@@ -19,7 +19,7 @@ import { sendMessage, stopRequestedTurns, stopTurn } from './send';
 import { subscribedThreads } from './state';
 import { _resetTurnStateForTests, getTurnState } from './turnState';
 import { logout, token, user } from '../stores/auth';
-import { connectionError, connectionState, drainStatus } from '../stores/connection';
+import { connectionError, connectionInterrupted, connectionState, drainStatus } from '../stores/connection';
 import { activeThreadId, messages } from '../stores/threads';
 
 type Frame = Record<string, unknown>;
@@ -134,6 +134,54 @@ afterEach(() => {
 });
 
 describe('connection ownership lifecycle', () => {
+	it('reports the first failed socket for a user signed in during setup', () => {
+		user.set({ id: 'user-a', name: 'Maya' });
+		signIn('session-a');
+		const first = sockets()[0];
+		first.open();
+		expect(get(connectionInterrupted)).toBe(false);
+		first.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+		vi.advanceTimersByTime(1500);
+		const retry = sockets()[1];
+		retry.open();
+		expect(get(connectionInterrupted)).toBe(true);
+		retry.authOk('user-a');
+		expect(get(connectionInterrupted)).toBe(false);
+		retry.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+		token.set('session-b');
+		expect(get(connectionInterrupted)).toBe(false);
+	});
+
+	it('keeps an outage through manual Retry and three failed handshakes, clearing it on authentication', () => {
+		signIn('session-a');
+		let socket = sockets().at(-1)!;
+		socket.open();
+		expect(get(connectionState)).toBe('connecting');
+		expect(get(connectionInterrupted)).toBe(false);
+		socket.authOk('user-a');
+		socket.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+
+		reconnectNow();
+		for (const delay of [1500, 2250, 3375]) {
+			socket = sockets().at(-1)!;
+			socket.open();
+			expect(get(connectionState)).toBe('connecting');
+			expect(get(connectionInterrupted)).toBe(true);
+			socket.nativeClose();
+			vi.advanceTimersByTime(delay);
+			expect(sockets().at(-1)).not.toBe(socket);
+		}
+		socket = sockets().at(-1)!;
+		socket.open();
+		expect(get(connectionInterrupted)).toBe(true);
+		socket.authOk('user-a');
+		expect(get(connectionState)).toBe('connected');
+		expect(get(connectionInterrupted)).toBe(false);
+	});
+
 	it('reuses the same-session owner while connecting and open', () => {
 		signIn('session-a');
 		connect();
@@ -275,7 +323,7 @@ describe('connection ownership lifecycle', () => {
 	});
 });
 
-describe('URL identity precedence (Governance controls)', () => {
+describe('URL identity precedence (identity controls)', () => {
 	it.each(['connecting', 'open', 'authenticated'] as const)(
 		'G-a: a different URL session wins over a cached owner that is %s',
 		(stage) => {
@@ -346,7 +394,7 @@ describe('URL identity precedence (Governance controls)', () => {
 	});
 });
 
-describe('stale frames and recovery (Turn & Delivery controls)', () => {
+describe('stale frames and recovery (turn and delivery controls)', () => {
 	it('TD-1: a stale auth_ok with an older snapshot changes nothing after B is current', () => {
 		authenticated('session-a', 'user-a');
 		const a = sockets()[0];
@@ -439,13 +487,13 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 
 	it('TD-5: subscriptions go only to the socket whose auth_ok is handled', () => {
 		const a = authenticated('session-a', 'user-a');
-		const aSubscribes = a.types().filter(type => type === 'subscribe_session').length;
+		const aSubscribes = a.types().filter(type => type === 'subscribe_thread').length;
 		const b = authenticated('session-b', 'user-b');
-		const bSubscribes = b.types().filter(type => type === 'subscribe_session').length;
+		const bSubscribes = b.types().filter(type => type === 'subscribe_thread').length;
 		expect(bSubscribes).toBeGreaterThan(0);
 		a.authOk('user-a');
-		expect(a.types().filter(type => type === 'subscribe_session')).toHaveLength(aSubscribes);
-		expect(b.types().filter(type => type === 'subscribe_session')).toHaveLength(bSubscribes);
+		expect(a.types().filter(type => type === 'subscribe_thread')).toHaveLength(aSubscribes);
+		expect(b.types().filter(type => type === 'subscribe_thread')).toHaveLength(bSubscribes);
 	});
 
 	it('TD-6: a duplicate receipt on A writes nothing after B replaces it, and the input goes to B', async () => {

@@ -1,12 +1,12 @@
 import { test } from './support/test';
 import { expect, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sidebarThread } from './support/corsia';
+import { createThread, loginByUrl, sidebarThread } from './support/corsia';
 import { colorAt } from './support/browserCanvas';
 import { startProbeServer } from './support/probeServer';
 
-async function openPane(page: Page, request: Parameters<typeof createSession>[0], origin: string) {
+async function openPane(page: Page, request: Parameters<typeof createThread>[0], origin: string) {
  const title = `phone-typing-${Date.now()}-${Math.random()}`;
- await createSession(request, title);
+ await createThread(request, title);
  await loginByUrl(page);
  await page.getByRole('button', { name: 'Toggle sidebar' }).click();
  await sidebarThread(page, title).click();

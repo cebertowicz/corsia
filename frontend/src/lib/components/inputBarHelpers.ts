@@ -79,7 +79,7 @@ export async function uploadInputFile(
 			if (err?.detail !== undefined) console.error('[upload] rejected', err.detail);
 			return {
 				attachment: null,
-				error: plainErrorText(err?.detail, 'Could not upload this file. Try again.'),
+				error: plainErrorText(err?.detail, 'Couldn’t upload this file. Try again.'),
 			};
 		}
 		const data = await res.json();
@@ -110,7 +110,7 @@ export async function uploadThreadAttachment(
 	if (!threadId) {
 		return {
 			attachment: null,
-			error: 'Could not create a conversation for this attachment',
+			error: 'Couldn’t create a conversation for this attachment',
 		};
 	}
 	return uploadInputFile(file, threadId);
@@ -129,6 +129,21 @@ export function insertTextAtCaret(inputEl: HTMLDivElement | undefined, text: str
 	range.setStartAfter(node);
 	sel.removeAllRanges();
 	sel.addRange(range);
+}
+
+/**
+ * Deleting everything makes a browser leave one line break, as a <br> or a newline, so the box is not `:empty` (#4890).
+ * Marks the box while that is all it holds, however its content changed. The break itself stays: undo needs it.
+ */
+export function markLeftoverBreak(el: HTMLElement) {
+	const mark = () => {
+		const held = el.textContent + '\n'.repeat(el.querySelectorAll('br').length);
+		el.toggleAttribute('data-leftover-break', held === '\n');
+	};
+	const observer = new MutationObserver(mark);
+	observer.observe(el, { childList: true, characterData: true, subtree: true });
+	mark();
+	return { destroy: () => observer.disconnect() };
 }
 
 export function placeCaretAtEnd(el: HTMLElement) {
@@ -151,10 +166,23 @@ export function updateInputBarHeight(inputAreaEl: HTMLElement | undefined) {
 }
 
 /**
+ * Publish the height the next layout gives the composer. What comes and goes inside one frame (sent text, a queued row)
+ * leaves a watching observer nothing to report; a new observer always reports once.
+ */
+export function publishSettledHeight(inputAreaEl: HTMLElement | undefined) {
+	if (!inputAreaEl || typeof ResizeObserver === 'undefined') return updateInputBarHeight(inputAreaEl);
+	const once = new ResizeObserver(() => {
+		once.disconnect();
+		updateInputBarHeight(inputAreaEl);
+	});
+	once.observe(inputAreaEl);
+}
+
+/**
  * Grow the composer and publish its height; never touch the transcript.
  *
  * The reserved band under the transcript is `--input-bar-height`, and the
- * transcript re-pins its own live edge when that band grows.
+ * transcript re-pins its own live edge when that band changes height.
  */
 export function resizeInputBar(
     el: HTMLElement,
@@ -175,18 +203,24 @@ export function watchInputBarHeight(
 	window.addEventListener('resize', update);
 	window.visualViewport?.addEventListener('resize', update);
 	let ro: ResizeObserver | null = null;
+	const updateUnlessSliding = () => {
+		if (document.documentElement.dataset.drawerAnimating !== '1') update();
+	};
 	const attachObserver = () => {
 		const el = getInputAreaEl();
 		if (typeof ResizeObserver === 'undefined' || !el) return;
 		ro?.disconnect();
-		ro = new ResizeObserver(() => {
-			if (document.documentElement.dataset.drawerAnimating !== '1') update();
-		});
+		ro = new ResizeObserver(updateUnlessSliding);
 		ro.observe(el);
 	};
 	attachObserver();
 	schedule(attachObserver);
+	// A height that changed during a drawer slide is published when the slide ends: nothing else would, since the
+	// observer reports each size only once.
+	const slideEnd = new MutationObserver(updateUnlessSliding);
+	slideEnd.observe(document.documentElement, { attributes: true, attributeFilter: ['data-drawer-animating'] });
 	return () => {
+		slideEnd.disconnect();
 		window.removeEventListener('resize', update);
 		window.visualViewport?.removeEventListener('resize', update);
 		ro?.disconnect();

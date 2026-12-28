@@ -113,6 +113,20 @@ describe('drawer-animating gate scopes to the drawer, not bubbled descendants', 
 
 		expect(currentPublishedHeight()).toBe('211px');
 	});
+
+	it('publishes a height that changed during the slide once the slide ends', async () => {
+		floaterHeight = 211;
+		fireResize();
+		mainEl.dispatchEvent(new TransitionEvent('transitionstart', { bubbles: true, propertyName: 'transform' }));
+		floaterHeight = 110;
+		fireResize();
+		expect(currentPublishedHeight()).toBe('211px');
+
+		mainEl.dispatchEvent(new TransitionEvent('transitionend', { bubbles: true, propertyName: 'transform' }));
+		await Promise.resolve();
+
+		expect(currentPublishedHeight()).toBe('110px');
+	});
 });
 
 /**

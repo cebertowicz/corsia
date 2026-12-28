@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/test';
 import { expect, type TestInfo } from '@playwright/test';
-import { createSession } from '../support/corsia';
+import { createThread } from '../support/corsia';
 import { backToChat } from '../support/documentBar';
 import { openComments } from '../support/commentDrawer';
 import {
@@ -42,7 +42,7 @@ test.describe('@flow:held-send-all-failure @surface:chat Send all names what did
 			await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
 			await page.emulateMedia({ colorScheme: theme });
 			const title = `send-all-failure-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const many = stage === 'several-documents';
 			const refused = stage === 'request-failed';
 			const name = `${width}-${theme}`;
@@ -92,7 +92,7 @@ test.describe('@flow:held-send-all-failure @surface:chat Send all names what did
 			await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
 			await page.emulateMedia({ colorScheme: theme });
 			const title = `send-all-failure-retry-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, `retry-${width}-${theme}`);
 			await seedHeldComments(request, doc.artifactId, 2);
 			// A phone opens the document full screen, so delivery is turned off there, then the chat sends; on desktop the

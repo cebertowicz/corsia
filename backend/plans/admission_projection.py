@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import sqlite3
 
 import plans.admission_attempts as admission_attempts
+from plans.admission_attempts import slot_holders
 import plans.blocked_wait as blocked_wait
 import plans.node_waits as node_waits
 import plans.service as service
@@ -218,7 +219,6 @@ def _conflict_index(plan_ids: set[str], executors: set[str], *, db) -> dict:
     write path that actually refuses selection also uses, so what the agent is
     told is in its way and what genuinely blocks it cannot drift apart.
     """
-    from plans.admission_attempts import slot_holders
 
     return {
         slot: {

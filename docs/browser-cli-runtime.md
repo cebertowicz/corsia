@@ -94,7 +94,9 @@ The command path refuses `cookies`, `state`, `storage`, `auth`, `profiles`,
 `network har|requests`, `stream`, `dashboard`, `connect`, `get cdp-url` and the
 `--state` / `--profile` flags. Saved-profile
 sessions also refuse agent-authored scripts, script-taking flags and extensions;
-ephemeral sessions retain scripted extraction. Native tools select the saved
+ephemeral sessions retain scripted extraction. When an installed Chrome fails its
+signature check, the private download stands in for it on a throwaway profile, and
+that session keeps the saved-profile session's limits. Native tools select the saved
 sign-in automatically; agents needing extraction without it can launch their
 own ephemeral agent-browser session in the protected shell. Headless launches drop the
 `AutomationControlled` blink feature, use a
@@ -129,7 +131,8 @@ listener and profile selection with the managed owner before Chrome starts, incl
 single-dash and split-value spellings. Remove those settings from `AGENT_BROWSER_ARGS`
 to retry; other inherited settings are preserved. The inventory permits eight concurrent
 sessions when free; other services occupying ports reduce that capacity, and
-allocation skips busy ports. With fewer than two free ports, the allocator raises
+allocation first skips busy ports. With fewer than two free ports, it also takes ports
+that closed browsers left waiting. If it still cannot hold two, the allocator raises
 "managed browser listener ports are unavailable; close an unused browser and retry"
 and releases any partial reservation. The managed owner retires the failed startup
 and reports that startup failed and its processes were closed. Its stream port is supplied
@@ -177,7 +180,10 @@ for Testing directly from Google's HTTPS manifest/archive into a fresh private
 Existing writable cache downloads are never trusted. An unsuccessful private
 installation refuses setup with a clear Chrome requirement and removes its temporary
 home once the installer has exited. A pending spawn retains its home until settlement;
-an unverified exit retains it for investigation. Completed installations record the
+an unverified exit retains it until a later backend start. The backend and the installer
+share a lock on the folder that holds these homes, so it stays locked until both have
+exited. A backend start that finds it free removes every home left there, such as one
+from a backend that was killed during a download; otherwise a later start does. Completed installations record the
 pinned agent-browser version beside the copy. A missing, invalid or mismatched marker
 discards the completed copy and installs fresh. The installer fetches the live Stable
 manifest; it has no pinned Chrome version. There is no startup network freshness

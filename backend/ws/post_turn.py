@@ -1,4 +1,4 @@
-"""Post-turn work for WebSocket sessions.
+"""Post-turn work for threads served over the WebSocket.
 
 Handles placeholder-title generation after a turn completes.
 """
@@ -11,6 +11,7 @@ from typing import Callable, Awaitable
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.thread_title_constants import DEFAULT_THREAD_TITLE
@@ -22,7 +23,7 @@ async def ensure_thread_title(
     thread_id: str,
     ws_send: Callable[[dict], Awaitable[None]],
 ) -> None:
-    """Generate a title if the session still has the placeholder title.
+    """Generate a title if the thread still has the placeholder title.
 
     A thread with no selected model keeps its placeholder: the title is made on
     the thread's own model, and the post-turn call after the first turn on a
@@ -32,7 +33,7 @@ async def ensure_thread_title(
     try:
         def _load_context():
             db = get_db()
-            session = db.execute(
+            thread_row = db.execute(
                 "SELECT title, model, confinement FROM threads WHERE id = ?",
                 (thread_id,),
             ).fetchone()
@@ -44,15 +45,15 @@ async def ensure_thread_title(
                 (thread_id,),
             ).fetchall()
             db.close()
-            return dict(session) if session else None, [dict(r) for r in recent]
+            return dict(thread_row) if thread_row else None, [dict(r) for r in recent]
 
-        session, recent = await run_in_db(_load_context)
-        if session is None or session["confinement"] is not None:
+        thread_row, recent = await run_in_db(_load_context)
+        if thread_row is None or thread_row["confinement"] is not None:
             return
-        current_title = session.get("title") or DEFAULT_THREAD_TITLE
+        current_title = thread_row.get("title") or DEFAULT_THREAD_TITLE
         if current_title and current_title != DEFAULT_THREAD_TITLE:
             return
-        model = str((session or {}).get("model") or "").strip()
+        model = str((thread_row or {}).get("model") or "").strip()
         if not model:
             logger.info("Thread {} has no model yet; title deferred", thread_id)
             return
@@ -80,9 +81,9 @@ async def ensure_thread_title(
 
         saved = await run_in_db(_save_title)
         if saved:
-            await ws_send({"type": "session_updated", "thread_id": thread_id, "title": title})
+            await ws_send({"type": "thread_updated", "thread_id": thread_id, "title": title})
     except Exception as e:
-        logger.warning("Session title generation failed: {}", e)
+        logger.warning("Thread title generation failed: {}", e)
 
 
 async def start_title_early(
@@ -91,8 +92,8 @@ async def start_title_early(
 ) -> None:
     """Start title generation immediately after the first message is accepted.
 
-    Called before turn dispatch so long-running turns don't leave the session
-    titled "New Chat" until completion. Uses session broadcast instead of a
+    Called before turn dispatch so long-running turns don't leave the thread
+    titled "New Chat" until completion. Uses thread broadcast instead of a
     live ws_send so it works whether or not the originating socket is still open.
 
     The double-check inside ensure_thread_title prevents a duplicate DB write
@@ -112,4 +113,5 @@ async def run_post_turn_tasks(
     ws_send: Callable[[dict], Awaitable[None]],
 ) -> None:
     """Replace a placeholder title after a turn completes successfully."""
-    asyncio.create_task(ensure_thread_title(thread_id, ws_send))
+    track_background_task(asyncio.create_task(
+        ensure_thread_title(thread_id, ws_send), name="post_turn:ensure_thread_title"))

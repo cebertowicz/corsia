@@ -9,21 +9,17 @@ but do not alter a row's state.
 from __future__ import annotations
 
 from connections.account_state import (
-    ADMIN_APPROVAL_REQUIRED, CONSENT_CANCELLED, PROVIDER_UNAVAILABLE, REFRESH_TOKEN_INVALID,
-    REGISTRATION_MISCONFIGURED, STATE_CAUSES,
+    ACCOUNT_REMOVED, ADMIN_APPROVAL_REQUIRED, ALREADY_CONNECTED, ALREADY_NEEDS_SIGN_IN, CONSENT_CANCELLED,
+    DIFFERENT_ACCOUNT, PROVIDER_UNAVAILABLE, REFRESH_TOKEN_INVALID, REGISTRATION_MISCONFIGURED, REQUEST_REFUSED,
+    STATE_CAUSES,
 )
 from connections.microsoft.config import SCOPES
 
 INPUT_REFUSAL = "input_refusal"
 ACCOUNT_NOT_FOUND = "account_not_found"
 SIGN_IN_BUSY = "sign_in_busy"
-ALREADY_CONNECTED = "already_connected"
-ALREADY_NEEDS_SIGN_IN = "already_needs_sign_in"
-DIFFERENT_ACCOUNT = "different_account"
-ACCOUNT_REMOVED = "account_removed"
 INTERNAL = "internal"
 FILE_NAME_CONFLICT = "file_name_conflict"
-REQUEST_REFUSED = "request_refused"
 SERVICE_UNAVAILABLE = "service_unavailable"
 
 _BROWSER_RETRY = "Microsoft sign-in couldn’t finish. Go back to CORSIA and try again."

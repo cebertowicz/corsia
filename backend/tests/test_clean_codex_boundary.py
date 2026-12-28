@@ -357,7 +357,7 @@ async def test_codex_dead_live_decline_logs_returncode(monkeypatch, caplog) -> N
     )
     monkeypatch.setattr(steering, "_LIVE", _Registry(live))
     monkeypatch.setattr(
-        "subagents.codex_runtime.settle_dead_live_generation_if_observed",
+        "subagents.codex_turn_settlement.settle_dead_live_generation_if_observed",
         settle,
     )
 

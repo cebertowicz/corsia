@@ -17,7 +17,7 @@ from plans import service
 from registry import service as registry_service
 from registry.registration_writer import RegistrationOrigin
 from tests.plan_review_helpers import submit_review_evidence
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture()
@@ -42,7 +42,7 @@ def write_path_scope(isolated_db, tmp_path, monkeypatch):
         lambda **_kwargs: [workspace.resolve()],
     )
     db = get_db()
-    return workspace, make_session(db, prefix="write-path"), db
+    return workspace, make_thread(db, prefix="write-path"), db
 
 
 def _active_node_with_turn(db, thread_id: str, turn_id: str):

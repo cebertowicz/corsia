@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +15,12 @@ from llm.resolution import ExecutionTarget
 from core.fork_codex_result import CodexForkCapture
 
 from core.fork_types import (
-    ColdInputCallback, ProviderForkRejected, ProviderForkRequest, ProviderForkResult, WarmForkUnusable,
+    WARM_PREFIX_CHANGED, ColdInputCallback, ProviderForkRejected, ProviderForkRequest, ProviderForkResult,
+    WarmForkUnusable,
 )
-from core.fork_codex_root import registered_rollout as _registered_rollout
+from core.fork_codex_root import boundary_prefix_bytes, registered_rollout as _registered_rollout
 from core.fork_capture import warm_capture_refused
+from infra.db_async import run_in_db
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,27 +43,12 @@ def _sessions_root(path: Path) -> Path | None:
     return next((parent for parent in path.parents if parent.name == "sessions"), None)
 
 
-def warm_tool_boundary_prefix_bytes(
-    thread_id: str,
-    boundary: Any,
-) -> int | str:
+def warm_tool_boundary_prefix_bytes(thread_id: str, boundary: Any) -> int | str:
     """Cut the registered rollout through its CORSIA boundary, or say why not."""
-    registered = _registered_rollout(thread_id)
-    if registered is None:
-        return "rollout_unregistered"
-    if isinstance(registered, str):
-        return registered
-    rollout = registered.rollout
-    try:
-        from llm.codex_rollout_boundary import codex_rollout_boundary_cut
-
-        with Path(rollout).open("rb") as stream:
-            return codex_rollout_boundary_cut(stream, boundary)
-    except OSError:
-        return "rollout_unreadable"
+    return boundary_prefix_bytes(_registered_rollout(thread_id), boundary)
 
 
-def _warm_source_proof(thread_id: str, prefix_bytes: int | None):
+def _warm_source_proof(thread_id: str, prefix_bytes: int | None, measured: str | None = None):
     registered = _registered_rollout(thread_id)
     if registered is None:
         return "rollout_unregistered"
@@ -69,6 +56,8 @@ def _warm_source_proof(thread_id: str, prefix_bytes: int | None):
         return registered
     provider_id, rollout, effort = registered.provider_id, registered.rollout, registered.effort
     rollout = Path(rollout)
+    if measured is not None and str(rollout) != measured:
+        raise WarmForkUnusable("Codex rollout replaced since it was measured", reason=WARM_PREFIX_CHANGED)
     sessions_root = _sessions_root(rollout)
     if sessions_root is None:
         return "rollout_outside_sessions"
@@ -100,13 +89,17 @@ async def capture_warm_source(
 
 async def capture_or_refusal(
     thread_id: str, boundary: HistoryBoundary, *, target: ExecutionTarget, prefix_bytes: int | None = None,
+    measured: str | None = None,
 ) -> CodexWarmSource | str:
-    """Like ``capture_warm_source``, returning the refusal's reason instead of logging it."""
+    """Like ``capture_warm_source``, returning the refusal's reason instead of logging it.
+
+    ``measured`` is the file ``prefix_bytes`` was measured in; when the thread's rollout is another file by
+    now, the copy changed (``WarmForkUnusable``)."""
     if target.harness != "codex":
         return "target_not_codex"
     if boundary.thread_id != thread_id:
         return "boundary_thread_mismatch"
-    proof = await asyncio.to_thread(_warm_source_proof, thread_id, prefix_bytes)
+    proof = await asyncio.to_thread(_warm_source_proof, thread_id, prefix_bytes, measured)
     if isinstance(proof, str):
         return proof
     provider_id, rollout, effort, sessions_root, size, digest, cwd, receipt = proof
@@ -141,11 +134,7 @@ async def _capture_tool_boundary_warm_source(
 
     if refused := _live_refusal(thread_id, live, _LIVE):
         return warm_capture_refused(thread_id, "codex", refused)
-    prefix_bytes = await asyncio.to_thread(
-        warm_tool_boundary_prefix_bytes,
-        thread_id,
-        context.warm_boundary,
-    )
+    prefix_bytes = await asyncio.to_thread(warm_tool_boundary_prefix_bytes, thread_id, context.warm_boundary)
     if isinstance(prefix_bytes, str):
         return warm_capture_refused(thread_id, "codex", prefix_bytes)
     if refused := _live_refusal(thread_id, live, _LIVE):
@@ -290,6 +279,7 @@ async def _run_app_server_fork(
     kind: ForkKind,
 ) -> ProviderForkResult:
     from core.fork_codex_context import CodexForkContext, frozen_context_tokens
+    from core.fork_tools import over_room_reply
     from core.token_estimation import measure_request
 
     if source is None:
@@ -311,7 +301,9 @@ async def _run_app_server_fork(
     async def tool_boundary(reply, usage=None):
         if usage is not None:
             context.record_receipt(usage)
-        fits = context.fits if reply is None else context.accept_tool_result(reply)
+        fits = context.fits if reply is None else context.release_tool_result(
+            reply, partial(over_room_reply, kind, request),
+        )
         if not fits:
             capture.truncate()
         return fits
@@ -335,7 +327,8 @@ async def _run_app_server_fork(
         if event.get("kind") != "call_usage" or event.get("turn_id") == session.active_turn_id:
             await capture.on_event(event)
 
-    session = _fork_session(
+    session = await run_in_db(
+        _fork_session,
         request,
         source,
         source_home=source_home,
@@ -364,7 +357,7 @@ async def invoke_fork(
     """Run one disposable fork through the Codex process."""
     if request.target.harness != "codex":
         raise TypeError("Codex adapter requires a Codex target")
-    request = admit_fork(request)
+    request = await run_in_db(admit_fork, request)
     source = request.warm_source
     if source is not None and not isinstance(source, CodexWarmSource):
         raise TypeError(f"Codex {kind.name} received another harness's warm source")

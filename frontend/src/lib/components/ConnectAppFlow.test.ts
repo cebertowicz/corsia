@@ -30,12 +30,13 @@ afterEach(() => {
 	token.set(null);
 });
 
-function render(): { onClose: ReturnType<typeof vi.fn>; onConnected: ReturnType<typeof vi.fn>; onSignIn: ReturnType<typeof vi.fn> } {
+function render(): { onClose: ReturnType<typeof vi.fn>; onSaved: ReturnType<typeof vi.fn>; onRemoved: ReturnType<typeof vi.fn>; onSignIn: ReturnType<typeof vi.fn> } {
 	const onClose = vi.fn();
-	const onConnected = vi.fn();
+	const onSaved = vi.fn();
+	const onRemoved = vi.fn();
 	const onSignIn = vi.fn();
-	component = mount(ConnectAppFlow, { target: host, props: { onClose, onConnected, onSignIn } });
-	return { onClose, onConnected, onSignIn };
+	component = mount(ConnectAppFlow, { target: host, props: { onClose, onSaved, onRemoved, onSignIn } });
+	return { onClose, onSaved, onRemoved, onSignIn };
 }
 
 function press(label: string): void {
@@ -119,13 +120,13 @@ describe('ConnectAppFlow', () => {
 		const created = { id: 'files', name: 'Files', state: 'working', revision: 1, tool_count: 46, reach: { mode: 'all', project_ids: [], outside_projects: true } };
 		const fetch = vi.fn(async () => ({ ok: true, json: async () => created }));
 		vi.stubGlobal('fetch', fetch);
-		const { onConnected } = render();
+		const { onSaved } = render();
 		press('Continue');
 		type('Name', 'Files');
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(created));
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
 		expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers'), expect.objectContaining({
 			method: 'POST',
 			body: JSON.stringify({
@@ -146,11 +147,83 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't connect: no response"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: no response"));
 		expect(document.body.textContent).toContain("The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what.");
 		expect(document.body.textContent).toContain('Retry');
 		press('Back');
 		await vi.waitFor(() => expect(document.body.querySelector('input[aria-label="What it runs"]')).toBe(document.activeElement));
+	});
+
+	it('removes the app a failed try left saved before trying again, so its name is free', async () => {
+		const app = { name: 'Files', revision: 1, reach: { mode: 'all', project_ids: [], outside_projects: false } };
+		const saved = new Set<string>();
+		let tries = 0;
+		// As the service does: a failed app stays saved, and its name is refused until it is removed.
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (init?.method === 'DELETE') {
+				saved.delete(url.split('/').pop()!.split('?')[0]);
+				return { ok: true, json: async () => ({}) };
+			}
+			if (saved.size) {
+				const refusal = { ok: false, status: 422, json: async () => ({ detail: 'That name is taken.' }) };
+				return { ...refusal, clone: () => refusal };
+			}
+			tries += 1;
+			saved.add(`try-${tries}`);
+			const outcome = tries < 3 ? { state: 'failed', failure_class: 'cannot_start' } : { state: 'working', tool_count: 2 };
+			return { ok: true, json: async () => ({ ...app, id: `try-${tries}`, ...outcome }) };
+		}));
+		const { onSaved } = render();
+		press('Continue');
+		type('Name', 'Files');
+		type('What it runs', 'npx -y @example/wrong');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: app didn't start"));
+		press('Retry');
+		await vi.waitFor(() => expect(tries).toBe(2));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: app didn't start"));
+		press('Back');
+		await vi.waitFor(() => expect(document.body.querySelector('input[aria-label="What it runs"]')).not.toBeNull());
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'try-3', state: 'working' })));
+		expect([...saved]).toEqual(['try-3']);
+	});
+
+	it('tries again when the app a failed try left is already gone', async () => {
+		const app = { name: 'Files', revision: 1, reach: { mode: 'all', project_ids: [], outside_projects: false } };
+		let tries = 0;
+		vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+			if (init?.method === 'DELETE') return { ok: false, status: 404, json: async () => ({ detail: 'connected app not found' }) };
+			tries += 1;
+			const outcome = tries === 1 ? { state: 'failed', failure_class: 'cannot_start' } : { state: 'working', tool_count: 2 };
+			return { ok: true, json: async () => ({ ...app, id: `try-${tries}`, ...outcome }) };
+		}));
+		const { onRemoved } = render();
+		press('Continue');
+		type('Name', 'Files');
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: app didn't start"));
+		press('Retry');
+		await vi.waitFor(() => expect(document.body.querySelector('h2')?.textContent).toBe('Files: Connected · 2 actions'));
+		expect(onRemoved).toHaveBeenCalledWith('try-1');
+	});
+
+	it('says to choose a different name when another saved app has it', async () => {
+		const refusal = { ok: false, status: 422, json: async () => ({ detail: { failure_class: 'name_collision' } }) };
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ...refusal, clone: () => refusal })));
+		render();
+		press('Continue');
+		type('Name', 'Files');
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(document.body.textContent).toContain('Couldn’t connect: clashes with another app'));
+		expect(document.body.textContent).toContain('Go back and choose a different name, then try again.');
 	});
 
 	it('shows the runtime-download recovery without pointing to What it runs', async () => {
@@ -161,7 +234,7 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't connect: download failed"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: download failed"));
 		expect(document.body.textContent).toContain("CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download.");
 	});
 

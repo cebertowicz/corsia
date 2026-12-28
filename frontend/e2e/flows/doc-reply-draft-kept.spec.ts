@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { waitForMainSlideToSettle } from '../support/sidebar';
 import { openComments } from '../support/commentDrawer';
 import { putSheetAway } from '../support/docImageComments';
@@ -39,9 +39,9 @@ const LONG_COMMENT = ['Should we say where to park?', ...Array.from({ length: 30
 async function seed(page: Page, long = false): Promise<Seeded> {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `reply-kept-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const other = `${title}-other`;
-	await createSession(request, other);
+	await createThread(request, other);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));

@@ -3,7 +3,7 @@ name: "Strict-prefix warm reuse — identical payload back-to-back hits ~100% ca
 description: >
   Validates the strict-prefix cache invariant in the production code path
   (POST /api/eval/turn). Two identical user messages sent back-to-back in
-  the same session. Turn 2 should hit cache on the entire shared prefix —
+  the same thread. Turn 2 should hit cache on the entire shared prefix —
   cached_tokens should equal prompt_tokens minus the new user message
   tokens (plus a small per-template slack for added wrapping/headers).
 
@@ -39,28 +39,28 @@ pre_conditions:
     args:
       model: "qwen-3.6-35b-a3b"
       pin: true
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c02_warm
+      thread_id: sess_c02_warm
 
 steps:
   - action: user_send
     args:
-      session_id: sess_c02_warm
+      thread_id: sess_c02_warm
       content: "Summarize the second law of thermodynamics in two sentences."
   - action: wait_for_event
     args:
-      session_id: sess_c02_warm
+      thread_id: sess_c02_warm
       event: turn_completed
       timeout_ms: 60000
   - action: user_send
     args:
-      session_id: sess_c02_warm
+      thread_id: sess_c02_warm
       content: "Summarize the second law of thermodynamics in two sentences."
   - action: wait_for_event
     args:
-      session_id: sess_c02_warm
+      thread_id: sess_c02_warm
       event: turn_completed
       timeout_ms: 30000
 

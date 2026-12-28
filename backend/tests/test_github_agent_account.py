@@ -266,10 +266,26 @@ async def test_install_reports_managed_runtime_failure(agent, monkeypatch):
         raise managed_runtime.ManagedRuntimeError("download failed")
 
     monkeypatch.setattr(managed_runtime, "ensure_runtime", unavailable)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Darwin")
 
     result = json.loads(await github_agent_account.GitHubAgentAccountTool().execute(action="install"))
 
     assert result == {"state": "failed", "reason": "download failed"}
+
+
+@pytest.mark.asyncio
+async def test_install_names_the_persons_own_copy_where_corsia_has_none(agent, monkeypatch):
+    """On Linux no gh is pinned, so repeating install can't help; the answer says what can."""
+    from tools import github_agent_account, managed_runtime
+
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+
+    result = json.loads(await github_agent_account.GitHubAgentAccountTool().execute(action="install"))
+
+    assert result == {
+        "state": "failed", "reason": "CORSIA has no pinned gh runtime for this computer",
+        "next": "ask the person to install GitHub CLI on this computer, then check",
+    }
 
 
 @pytest.mark.asyncio
@@ -542,6 +558,121 @@ async def test_unchecked_login_is_named_to_the_person_on_check_and_connect(agent
     assert connected["next"] == checked["next"]
     status = json.loads(await tool.execute(action="status"))
     assert status["own_login_checked"] is False and "next" not in status  # named once, not on every read
+
+
+def _cause_for_connect(cause, monkeypatch, tmp_path):
+    """Leave a signed-in account not ready for this cause, and prove that it is."""
+    monkeypatch.setattr(github_agent, "request_probe", lambda: None)
+    if cause == "own_login_unknown":
+        _set_person(None)
+    account = _signed_in(PERSON if cause == "person_account" else BOT)
+    if cause == "verifying":
+        monkeypatch.setenv("API_GATE", str(tmp_path / "answer"))
+        assert github_agent.view().cause == cause
+        return
+    if cause == "github_executable_missing":
+        monkeypatch.setattr(github_agent, "_agent_binary", lambda config: None)
+    elif cause == "credential_missing":
+        (Path(account["source_home"]) / "hosts.yml").unlink()
+    monkeypatch.setenv("API_MODE", {"verify_failed": "down", "token_rejected": "401"}.get(cause, "ok"))
+    assert github_agent.verify_now().cause == cause
+
+
+@pytest.mark.parametrize(("cause", "step"), [
+    ("verifying", "check"),
+    ("verify_failed", "check"),
+    ("own_login_unknown", "ask the person"),
+    ("github_executable_missing", "install"),
+])
+@pytest.mark.asyncio
+async def test_connect_keeps_a_sign_in_that_may_be_good(agent, monkeypatch, tmp_path, cause, step):
+    from tools import managed_runtime
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    _cause_for_connect(cause, monkeypatch, tmp_path)
+    if cause == "github_executable_missing":
+        monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Darwin")
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    (tmp_path / "answer").touch()
+    assert connected["cause"] == cause
+    assert connected["next"].startswith(step) and "sign_out" not in connected["next"]
+
+
+@pytest.mark.asyncio
+async def test_connect_does_not_send_a_linux_agent_to_an_install_that_cannot_work(agent, monkeypatch, tmp_path):
+    from tools import managed_runtime
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    _cause_for_connect("github_executable_missing", monkeypatch, tmp_path)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    assert connected["next"] == (
+        "ask the person to install GitHub CLI on this computer, then check; "
+        "the account may be fine, so keep its sign-in"
+    )
+
+
+@pytest.mark.parametrize("signed_out_account", [False, True], ids=["no account", "signed-out account"])
+@pytest.mark.asyncio
+async def test_first_connect_names_the_persons_own_cli_where_corsia_has_none(agent, monkeypatch, signed_out_account):
+    """On Linux no gh is pinned, so a sign-in that can't start says what the person can do."""
+    from tools import managed_runtime
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    async def no_gh(_provider):
+        return None
+
+    if signed_out_account:
+        _add()
+    monkeypatch.setattr("connections.account_controls._binary", no_gh)
+    monkeypatch.setattr(github_agent, "_agent_binary", lambda config: None)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    signin = json.loads(await GitHubAgentAccountTool().execute(action="connect"))["signin"]
+    assert (signin["status"], signin["cause"]) == ("unavailable", "github_executable_missing")
+    assert signin["next"] == "ask the person to install GitHub CLI on this computer, then connect"
+
+
+@pytest.mark.parametrize("cause", ["person_account", "token_rejected", "credential_missing"])
+@pytest.mark.asyncio
+async def test_connect_signs_out_a_login_that_cannot_work(agent, monkeypatch, tmp_path, cause):
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    _cause_for_connect(cause, monkeypatch, tmp_path)
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    assert connected["cause"] == cause and connected["next"].startswith("sign_out")
+
+
+@pytest.mark.asyncio
+async def test_connect_keeps_a_sign_in_that_lands_while_it_reads(agent, monkeypatch):
+    """The cause read first says signed out; the account read after it is signed in and good."""
+    from tools import github_agent_account
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    account = _add()
+    read_row = github_agent_account._account_row
+
+    def sign_in_then_read(account_id):
+        from connections.vendor_accounts import set_account_state
+
+        _write_credential(account)
+        set_account_state(account_id, "signed_in", expected_revision=account["revision"])
+        return read_row(account_id)
+
+    monkeypatch.setattr(github_agent_account, "_account_row", sign_in_then_read)
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    assert connected["cause"] == "signed_out" and connected["next"].startswith("check")
+    assert _ready_view().ready
+
+
+def test_only_a_login_that_cannot_work_is_named_for_sign_out():
+    """A cause added later gets a step that keeps the sign-in until someone lists it here."""
+    from typing import get_args
+
+    from tools.github_agent_account import _signed_in_next
+
+    replaced = {cause for cause in get_args(github_agent.Cause) if _signed_in_next(cause).startswith("sign_out")}
+    assert replaced == {"credential_missing", "token_not_in_home", "token_rejected", "person_account"}
+    assert _signed_in_next("a_cause_added_later").startswith("check")
 
 
 @pytest.mark.asyncio

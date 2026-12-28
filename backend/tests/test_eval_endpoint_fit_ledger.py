@@ -60,7 +60,9 @@ def eval_client(isolated_db, monkeypatch, tmp_path):
         return router.LLMResponse(content="hello", usage={})
 
     agent = _Agent(tmp_path)
-    monkeypatch.setattr(endpoint, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(endpoint, "authenticate_async", _auth_stub)
     monkeypatch.setattr(endpoint, "_build_eval_agent", AsyncMock(return_value=(agent, [])))
     monkeypatch.setattr("core.agent.get_agent", AsyncMock(return_value=agent))
     monkeypatch.setattr(router, "_dispatch_openai", dispatch_openai)

@@ -7,7 +7,7 @@ from typing import Literal
 
 from loguru import logger as default_logger
 
-from core.stop_causes import PlanLimitStop, frame_cause
+from core.stop_causes import PlanLimitStop, clear_user_stop, frame_cause, mark_user_stop
 from core.turn_core import TerminalSettlement, TurnIdentity
 from core.turn_core import active_turns_for_owner
 from infra.database import get_db, write_transaction
@@ -145,11 +145,10 @@ def _commit_stop_terminal(
     applied the terminal, what its caller publishes and drives. A fenced write
     with no outcome may have reached the provider, so it is recorded
     ambiguous; finishing the Turn records unfenced input cancelled, and every
-    write fence requires the Turn to still be running. This is the one place
-    every runtime's Stop durably commits, so it is also the one place that
-    cancels a plan-liveness wake for the applied cancel, atomically with it;
-    a failure there is not swallowed and rolls the cancel back with it rather
-    than leaving a wake armed for a Turn that no longer exists.
+    write fence requires the Turn to still be running. A runtime may commit
+    the cancel before this does, so the Turn is only marked here:
+    ``finish_turn`` ends the plan reminder in the same write as the cancel,
+    whichever side commits it.
     """
     from core.turn_core import TurnTerminalResult, persist_turn_settlement
     from infra.thread_recovery import ambiguous_stale_writes
@@ -165,17 +164,8 @@ def _commit_stop_terminal(
         ambiguous_stale_writes(
             connection, turn_id, error="Stop ended the turn after provider dispatch",
         )
-        # A user Stop must not restart the agent on a plan wake, armed or
-        # already queued. Both end here, before the terminal claims a successor,
-        # so no claim (now, or after a restart or admission hold lifts) can run
-        # the queued one. A steer never commits here. A plan-limit pause is not
-        # a user Stop: its wake survives, held by admission.
         if cause is None:
-            from automation import plan_liveness
-            from infra.queued_input_settlement import cancel_queued_liveness_wakes
-
-            plan_liveness.cancel_plan_wake(sid, db=connection)
-            cancel_queued_liveness_wakes(connection, sid)
+            mark_user_stop(turn_id)
         settlement = persist_turn_settlement(turn_id, "cancelled", cause, db=connection)
         if settlement.result is not TurnTerminalResult.APPLIED:
             return _turn_status(user_id, sid, turn_id, db=connection), None
@@ -199,12 +189,16 @@ async def _stop_exact_turn(
 ) -> StopReceipt:
     """Give the runtime owner one bounded chance, then end the Turn durably."""
     from subagents import live_registry
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
     from ws.stop_runtime import retire_after_stop, stop_runtimes
 
     bound = live_registry.STOP_LOCK_TIMEOUT_S
     deadline = asyncio.get_running_loop().time() + bound
     broadcast = state.owner_broadcast(user["id"])
+    # Before any runtime is asked: a runtime may commit the cancel first, and its terminal must
+    # know a user stopped this Turn. A plan limit is no user Stop.
+    if cause is None:
+        mark_user_stop(turn_id)
     runtime_stop = asyncio.create_task(stop_runtimes(
         sid, turn_event, llm_task, turn_id, broadcast, log=log, cause=cause,
     ))
@@ -217,6 +211,7 @@ async def _stop_exact_turn(
         _commit_stop_terminal, user["id"], sid, turn_id, cause=cause,
     )
     if applied is None:  # Ended first, or its runtime owner committed it; nothing more to write.
+        clear_user_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
         return await _stop_receipt(user, sid, turn_id, status, runtime_stopped)
     identity, settlement, inputs = applied
     state.turn_buffers.clear(sid, identity)

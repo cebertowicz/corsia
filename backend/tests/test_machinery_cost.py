@@ -18,7 +18,7 @@ def test_catalog_and_index_contract(isolated_db):
     try:
         assert {entry.category for entry in TOOL_CATALOG.values()} <= CATEGORIES
         plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + TOOL_ROWS_SQL, ("x", "2026-01-01", "2026-01-02"))]
-        assert any("SEARCH" in line and "idx_messages_session" in line for line in plan)
+        assert any("SEARCH" in line and "idx_messages_thread" in line for line in plan)
         plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + source_first_row_sql("first_machinery_day"))]
         assert any("SEARCH" in line and "idx_outcome_events_name_ts" in line for line in plan)
     finally:

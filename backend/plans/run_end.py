@@ -22,7 +22,7 @@ _HOW = {"failed": "failed"}
 _NOT_DONE = "was not done"
 #: Why the reply to a failed required step says the run is still open.
 RUN_LEFT_OPEN = "The run stays open until these settle, since their workers still have open work: {titles}."
-_PROVENANCE = "plans.workflow_run"
+PROVENANCE = "plans.workflow_run"
 _DONE = "done"
 #: A step the run's failure closed before anyone started it.
 _NOT_RUN = "not_run"
@@ -75,30 +75,32 @@ def open_nodes(db, phase_id: str) -> list[str]:
     )
 
 
-def close_run(node_id: str, reason: str, common: dict, *, expected_revision: int | None = None) -> list[str]:
-    """Before a workflow run's phase closes, close the run's open work beneath it with the same reason.
+def close_run(
+    node_id: str, reason: str, common: dict, *, expected_revision: int | None = None,
+) -> tuple[service.PlanNode, list[str]]:
+    """Close a node; a workflow run's phase takes the run's open work beneath it along, with the same reason.
 
     Closing the phase ends the whole run, required steps included, so an abandoned run never leaves
     steps no agent may close. That covers a whole run abandoned and an optional step that runs a nested
     workflow skipped; whether that step may be skipped is ``workflow_fields.refuse_required_skip``'s
     call, made before this. Deepest first, so each inner phase closes after its own steps. A close that
     is refused (a delegated worker still has open work) raises, and the caller's write rolls the whole
-    close back. ``expected_revision`` is the phase's, checked before anything closes. Returns the ids
-    closed, for release.
+    close back. ``expected_revision`` is the node's, checked before anything closes. Returns the closed
+    node and the ids closed beneath it, for release.
     """
     import plans.errors as errors
-    from plans import closure
+    from plans import closure, material_events
 
     db = common["db"]
     node = service._live_node_row(db, node_id)
-    if node["kind"] != "phase" or node["workflow_ref"] is None:
-        return []
     if expected_revision is not None:
         errors.require_node_revision(node, expected_revision)
-    below = _open_below(db, node_id)
-    for open_id in below:
-        closure.close_node(open_id, reason=reason, actor_id=common["actor_id"], provenance=common["provenance"], db=db)
-    return below
+    run = node["kind"] == "phase" and node["workflow_ref"] is not None
+    below = _open_below(db, node_id) if run else []
+    with material_events.telling_run_ends_last(db, actor_id=common["actor_id"], provenance=common["provenance"]):
+        for open_id in below:
+            closure.close_node(open_id, reason=reason, **common)
+        return closure.close_node(node_id, reason=reason, **common), below
 
 
 def _affected_ids(db, node, include_subwork: bool, failed_below: tuple[str, ...] = ()) -> set[str]:
@@ -177,7 +179,7 @@ def fail_run(
             try:
                 closure.close_node(
                     open_id, reason=reason, actor_id=common["actor_id"],
-                    provenance=_PROVENANCE, db=db,
+                    provenance=PROVENANCE, db=db,
                 )
             except service.PlanError:
                 refused.add(open_id)
@@ -253,7 +255,7 @@ def _record(db, phase) -> None:
     # a run completes only when every required step was done.
     failed = any(step["required"] and step["state"] != _DONE for step in steps)
     service._event(
-        db, phase["id"], EVENT, actor_id=None, provenance=_PROVENANCE,
+        db, phase["id"], EVENT, actor_id=None, provenance=PROVENANCE,
         payload={
             "workflow_ref": phase["workflow_ref"], "workflow_version": phase["workflow_version"],
             "size": phase["size"], "outcome": "failed" if failed else "completed", "steps": steps, **totals,
@@ -272,8 +274,9 @@ def _steps(db, phase) -> tuple[list[dict[str, Any]], dict[str, Any]]:
 
     by_step: dict[str, list] = {}
     for row in db.execute(
-        "SELECT * FROM plan_nodes WHERE parent_id=? AND workflow_step IS NOT NULL ORDER BY created_at,rowid",
-        (phase["id"],),
+        "SELECT * FROM plan_nodes WHERE plan_id=? AND parent_id=? AND workflow_step IS NOT NULL"
+        " ORDER BY created_at,rowid",
+        (phase["plan_id"], phase["id"]),
     ):
         by_step.setdefault(row["workflow_step"], []).append(row)
     wanted = [phase["id"], *(row["id"] for rows in by_step.values() for row in rows)]
@@ -337,7 +340,7 @@ def _closed_by_failure(db, node_ids: list[str]) -> dict[str, str]:
     return {str(row["node_id"]): _NOT_RUN if row["prior_state"] == "pending" else _STOPPED for row in db.execute(
         "SELECT node_id,prior_state FROM plan_node_events WHERE event='state_transition' AND new_state=?"
         f" AND provenance=? AND node_id IN ({marks})",
-        (service.CLOSED, _PROVENANCE, *node_ids),
+        (service.CLOSED, PROVENANCE, *node_ids),
     )}
 
 

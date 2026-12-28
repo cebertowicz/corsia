@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { APIRequestContext, Browser, Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
 import { closeDetails, openDetails } from '../support/documentBar';
 
@@ -131,7 +131,7 @@ test('@flow:version-history-every-file a workspace document shows every History 
 	await page.setViewportSize({ width, height: phone ? 852 : 900 });
 	const shot = shots(width);
 	const title = `history-doc-${width}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const root = await workspaceRoot(request);
 	const file = path.join(root, 'docs', `plan-${width}-${Date.now()}.md`);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -236,7 +236,7 @@ test('@flow:version-history-every-file a registered chat file has History from t
 	await page.setViewportSize({ width, height: phone ? 852 : 900 });
 	const shot = shots(width);
 	const title = `history-tray-${width}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const root = await workspaceRoot(request);
 	const dir = path.join(root, '.threads', threadId);
 	fs.mkdirSync(path.join(dir, 'working'), { recursive: true });

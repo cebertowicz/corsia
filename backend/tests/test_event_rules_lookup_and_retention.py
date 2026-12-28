@@ -74,7 +74,9 @@ async def test_deleting_a_thread_deletes_the_decisions_naming_it_or_its_rules(is
     async def _quiesce(_thread_id, *, user_id):
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce)
     _project(P)
     _agent("writer")

@@ -166,9 +166,9 @@ def cc_session_path(session_id: str, *, claude_dir: str) -> Path | None:
     return next(projects.glob(f"*/{session_id}.jsonl"), None)
 
 
-def find_cc_session(thread_id: str, *, claude_dir: str) -> dict | None:
+def find_cc_session(cc_session_id: str, *, claude_dir: str) -> dict | None:
     """Locate one CC session by id across all projects of one Claude root."""
-    path = cc_session_path(thread_id, claude_dir=claude_dir)
+    path = cc_session_path(cc_session_id, claude_dir=claude_dir)
     if path is None:
         return None
     return _session_meta(path, _history_index(resolve_claude_dir(claude_dir)))

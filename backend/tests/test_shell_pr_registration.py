@@ -18,13 +18,13 @@ from registry import models
 from registry.command_match import command_matches_rule
 from subagents.child_thread import persist_tool_use
 from subagents.harness_tool_bridge import execute_tool
-from tests.registry_helpers import artifact_rows_for_thread, make_session
+from tests.registry_helpers import artifact_rows_for_thread, make_thread
 from tools import shell as shell_module
 from tools.registry import ToolRegistry
 from tools.shell import (
-    BASH_REGISTRATION_WARNING_RESULT_CAP,
     BashTool,
 )
+from tools.shell_output import REGISTRATION_WARNING_RESULT_CAP as BASH_REGISTRATION_WARNING_RESULT_CAP
 
 
 _URL = "https://github.com/owner/repo/pull/42"
@@ -205,7 +205,7 @@ async def test_direct_success_registers_from_full_output_and_notifies(
     stderr,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-pr")
+    thread_id = make_thread(db, prefix="bash-pr")
     notifications = []
     monkeypatch.setattr(observation_module, "notify_changed", notifications.append)
     _stub_process(monkeypatch, stdout=stdout, stderr=stderr)
@@ -229,7 +229,7 @@ async def test_url_beyond_shell_truncation_still_registers(
     monkeypatch,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-long")
+    thread_id = make_thread(db, prefix="bash-long")
     _stub_process(monkeypatch, stdout=("x" * 10_100) + "\n" + _URL + "\n")
 
     result = await BashTool().execute(
@@ -245,7 +245,7 @@ async def test_url_beyond_shell_truncation_still_registers(
 @pytest.mark.asyncio
 async def test_nonzero_pr_command_never_registers(isolated_db, monkeypatch):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-failed")
+    thread_id = make_thread(db, prefix="bash-failed")
     _stub_process(monkeypatch, stdout=_URL + "\n", returncode=1)
 
     result = await BashTool().execute(
@@ -278,7 +278,7 @@ async def test_only_literal_direct_gh_pr_create_is_eligible(
     command,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-shape")
+    thread_id = make_thread(db, prefix="bash-shape")
     _stub_process(monkeypatch, stdout=_URL + "\n")
 
     await BashTool().execute(command, **_direct_shell_context(thread_id))
@@ -305,7 +305,7 @@ async def test_output_requires_one_canonical_full_line_url(
     output,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-url")
+    thread_id = make_thread(db, prefix="bash-url")
     _stub_process(monkeypatch, stdout=output)
 
     await BashTool().execute(
@@ -319,7 +319,7 @@ async def test_output_requires_one_canonical_full_line_url(
 @pytest.mark.asyncio
 async def test_same_thread_registration_is_idempotent(isolated_db, monkeypatch):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-idempotent")
+    thread_id = make_thread(db, prefix="bash-idempotent")
     _stub_process(monkeypatch, stdout=_URL + "\n")
     tool = BashTool()
 
@@ -336,8 +336,8 @@ async def test_same_user_second_thread_preserves_original_owner(
     monkeypatch,
 ):
     db = get_db()
-    owner_id = make_session(db, prefix="bash-owner", user_id="steve")
-    second_id = make_session(db, prefix="bash-second", user_id="steve")
+    owner_id = make_thread(db, prefix="bash-owner", user_id="steve")
+    second_id = make_thread(db, prefix="bash-second", user_id="steve")
     _stub_process(monkeypatch, stdout=_URL + "\n")
     tool = BashTool()
 
@@ -359,8 +359,8 @@ async def test_same_user_second_thread_preserves_original_owner(
 @pytest.mark.asyncio
 async def test_cross_user_preowned_pr_cannot_be_claimed(isolated_db, monkeypatch):
     db = get_db()
-    owner_id = make_session(db, prefix="bash-owner", user_id="steve")
-    other_id = make_session(db, prefix="bash-other", user_id="leksi")
+    owner_id = make_thread(db, prefix="bash-owner", user_id="steve")
+    other_id = make_thread(db, prefix="bash-other", user_id="leksi")
     _stub_process(monkeypatch, stdout=_URL + "\n")
     tool = BashTool()
 
@@ -387,7 +387,7 @@ async def test_registration_exception_is_logged_and_appended_without_failing_com
     caplog,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-warning")
+    thread_id = make_thread(db, prefix="bash-warning")
     _stub_process(monkeypatch, stdout=_URL + "\n")
 
     def fail_registration(*_args, **_kwargs):
@@ -418,7 +418,7 @@ async def test_slow_registration_does_not_block_event_loop_timer(
     monkeypatch,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-async")
+    thread_id = make_thread(db, prefix="bash-async")
     _stub_process(monkeypatch, stdout=_URL + "\n")
     events = []
 
@@ -461,7 +461,7 @@ async def test_bash_registration_warning_budget_preserves_warning(
     monkeypatch,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-cap")
+    thread_id = make_thread(db, prefix="bash-cap")
     _stub_process(monkeypatch, stdout=("x" * 6_000) + "\n" + _URL + "\n")
 
     def fail_registration(*_args, **_kwargs):
@@ -482,7 +482,7 @@ async def test_bash_registration_warning_budget_preserves_warning(
 @pytest.mark.asyncio
 async def test_a_registration_note_keeps_the_full_output_budget(isolated_db, monkeypatch):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-note")
+    thread_id = make_thread(db, prefix="bash-note")
     stdout = ("x" * 6_000) + "\n" + _URL + "\n"
     _stub_process(monkeypatch, stdout=stdout)
 
@@ -499,7 +499,7 @@ async def test_d8_cc_bridge_executes_the_same_bash_registration_seam(
     monkeypatch,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="bash-cc")
+    thread_id = make_thread(db, prefix="bash-cc")
     _stub_process(monkeypatch, stdout=_URL + "\n")
     registry = ToolRegistry()
     registry.register(BashTool())

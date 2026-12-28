@@ -37,11 +37,6 @@ OUTCOMES = frozenset({
     REROUTE_OWNER, DEFER_UNTIL, SUPERSEDE,
 })
 
-#: Outcomes that route a result back to the child owner (never user-visible).
-_ROUTE_BACK = frozenset({
-    REJECT_WITH_REASON, ANSWER_INTERNALLY, REQUEST_REVISION, SUPERSEDE,
-})
-
 
 class DispositionError(ValueError):
     """An invalid disposition request (bad outcome / missing required input)."""

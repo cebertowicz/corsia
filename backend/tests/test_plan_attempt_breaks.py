@@ -17,7 +17,7 @@ import uuid
 import pytest
 
 import infra.database as database
-from event_routing_helpers import mk_session
+from event_routing_helpers import mk_thread
 from infra.database import get_db, write_transaction
 from plan_execution_helpers import add_task, thread_actor
 from plans import admission, lifecycle, service
@@ -45,7 +45,7 @@ def breaks(monkeypatch):
 
 
 def _plan(thread_id: str, *titles: str):
-    mk_session(thread_id)
+    mk_thread(thread_id)
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)

@@ -10,7 +10,7 @@ from automation import watches
 from events import dead_letter
 from infra import database
 from registry import models
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture
@@ -156,7 +156,7 @@ def test_unserializable_payload_preserves_the_error_contract(parking_db, caller_
 
 
 def test_watch_expiry_and_dead_letter_roll_back_together(parking_db, caller_db):
-    owner = mk_session("watch-owner")
+    owner = mk_thread("watch-owner")
     models.register_artifact(
         integration="local", type="user-raise", external_id="missing-artifact",
         parent_thread_id=owner,

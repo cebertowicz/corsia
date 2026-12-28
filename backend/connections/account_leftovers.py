@@ -3,7 +3,7 @@ import logging
 
 from connections.account_evidence import discovery_record
 from connections.account_lifecycle import change_state
-from connections.vendor_accounts import VENDORS, get_account, list_accounts
+from connections.vendor_accounts import VENDORS, get_account, list_accounts, record_auth_cleanup
 from infra.database import write_transaction
 from infra.db_async import run_in_db
 
@@ -57,7 +57,6 @@ async def settle_signin(operation) -> None:
 
 
 async def record_failed_stop(operation) -> None:
-    from connections.vendor_accounts import record_auth_cleanup
     from infra.time import utc_now_iso
 
     operation.stop_failed = True

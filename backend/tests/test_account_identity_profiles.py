@@ -98,6 +98,8 @@ async def _refresh(monkeypatch, provider, *, source_home='/synthetic/./source'):
         assert binary == '/synthetic/vendor' and kwargs == {'context': context}
         return StagedDiscovery({'models': []})
     async def db_call(function, *args, **kwargs):
+        if function.__name__ == '_registered_claude_names':  # a read: this install registered none
+            return []
         writes.append((function.__name__, kwargs))
         return kwargs.get('cause', 'committed')
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
@@ -1704,14 +1706,13 @@ def test_fresh_login_cleanup_is_fenced_and_never_deletes_new_projection(accounts
     updated = set_account_state(custom['id'], 'signed_in', expected_revision=custom['revision'], db=db)
     current = capture_receipt('codex', account_id=custom['id'], db=db)
     assert current.login_seq == old.login_seq + 1
-    assert not cleanup_stale(old, quiesced=True, db=db)
+    assert not cleanup_stale(old, db=db)
     assert auth.exists()
-    assert not cleanup_stale(current, quiesced=False, db=db)
-    assert cleanup_stale(current, quiesced=True, db=db)
+    assert cleanup_stale(current, db=db)
     assert not auth.exists()
     _establish(db, updated, current)
     before = _link_identity(auth)
-    assert not cleanup_stale(old, quiesced=True, db=db)
+    assert not cleanup_stale(old, db=db)
     assert _link_identity(auth) == before
     validate_projection(current, home=auth.parent, db=db)
     assert get_account(custom['id'], db=db)['discovery']['auth_projection']['stale'] == []

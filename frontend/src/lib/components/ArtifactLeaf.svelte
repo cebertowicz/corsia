@@ -6,6 +6,7 @@
 	import SubagentConversationLeaf from './SubagentConversationLeaf.svelte';
 	import LegacyPlanDiscussionLeaf from './LegacyPlanDiscussionLeaf.svelte';
 	import BrowserLeaf from './BrowserLeaf.svelte';
+	import DecisionLeaf from './DecisionLeaf.svelte';
 	import ArtifactTabStrip from './ArtifactTabStrip.svelte';
 	import DeliveryConfirmation from './attention/DeliveryConfirmation.svelte';
 	import LinkTabLoadState from './LinkTabLoadState.svelte';
@@ -22,26 +23,24 @@
 	import { docSaveDrafts } from '$lib/stores/docSaveQueue';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import {
-		threadWorkspaces, emptyWorkspace, getActiveTab, isTabChanged, type ArtifactTab,
+		threadWorkspaces, shownWorkspace, getActiveTab, isTabChanged, type ArtifactTab,
 		setActiveTab, setActiveSurface, setLeafVisible, applyTabLoadSignal, consumeTabLanding, markTabSaved,
 	} from '$lib/stores/artifactWorkspace';
 	import {
 		tabViewState, tabDocumentImage, recordTabDocumentPlace, recordTabImagePlace, openTabDocumentImage,
 		recordTabDocumentImageCamera, clearTabDocumentImage,
 	} from '$lib/stores/tabViewState';
-	import {
-		abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered,
-	} from '$lib/openTimingRuntime';
+	import { abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered } from '$lib/openTimingRuntime';
 	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
 	let {
-		threadId, targetThreadId = null, notice, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
+		threadId, strip, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
 	}: ArtifactLeafProps = $props();
 
-	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
+	const workspace = $derived(shownWorkspace($threadWorkspaces, threadId));
 	const activeTab = $derived(getActiveTab(workspace));
 
-	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, targetThreadId ?? threadId);
+	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, threadId);
 
 	// Every tab opens in the document viewer. A file the backend says is an image
 	// is switched to the image viewer for as long as this leaf is mounted; nothing
@@ -49,7 +48,7 @@
 	// is shown by whichever viewer the next load finds it needs.
 	let imageTabs = $state<string[]>([]);
 	const imageKey = (instanceId: string) => `${threadId}\u0000${instanceId}`;
-	const imageTabIds = $derived(new Set(workspace.tabs.filter((t) => imageTabs.includes(imageKey(t.instanceId))).map((t) => t.instanceId)));
+	const imageTabIds = $derived(new Set(imageTabs.map((key) => key.split('\u0000')[1])));
 	const showable = $derived<DocViewerTarget | null>(
 		activeTab?.kind === 'document' && !activeTab.link && threadId && activeTab.status !== 'unavailable' ? viewerTarget(activeTab) : null
 	);
@@ -131,6 +130,10 @@
 		// An already-loaded tab renders from memory: there is nothing to wait for.
 		if (tab.status === 'ready' || tab.status === 'readonly') markArtifactRendered(instanceId);
 	});
+	// Read from the tab, not the load: a revision check also finds a file gone, and a read already on its way can still answer.
+	$effect(() => {
+		if (activeTab?.status === 'unavailable') failArtifactOpen(activeTab.instanceId);
+	});
 
 	// A tab that saved rebaselines on the revision the server returned for its
 	// own write, which is what keeps the dot off the saving tab while the same
@@ -193,7 +196,7 @@
 				// cover never outlives the restore that put it there.
 				documentRestore.restore(place, { mode: 'tab-return', onPlaced: uncover }, uncover);
 			}
-		} else if (signal.status === 'error' || signal.status === 'unavailable') {
+		} else if (signal.status === 'error') {
 			failArtifactOpen(signal.instanceId);
 		}
 	}
@@ -211,7 +214,7 @@
 			setActiveTab(tid, instanceId);
 			setLeafVisible(tid, true);
 			setActiveSurface(tid, 'artifact');
-		});
+		}, true);
 	}
 	function selectTab(instanceId: string) {
 		if (threadId) setActiveTab(threadId, instanceId);
@@ -249,19 +252,20 @@
 		{#if mode === 'expanded'}
 			<div class="canvas-header-strip">
 				<ArtifactTabStrip
-					tabs={workspace.tabs}
+					tabs={strip?.tabs ?? workspace.tabs}
 					activeKey={workspace.activeTabId}
 					{imageTabIds}
-					onSelect={selectTab}
-					onClose={requestCloseTab}
+					onSelect={strip?.onSelect ?? selectTab}
+					onClose={strip?.onClose ?? requestCloseTab}
 					onCollapse={collapsible ? collapse : undefined}
 				/>
 			</div>
 		{/if}
 		{#if notice}{@render notice()}{/if}
-		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
+		<div class="leaf-body" data-notice-scroll class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} class:decision-canvas={activeTab?.kind === 'decision'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
+				{:else if activeTab?.kind === 'decision' && activeTab.externalId && threadId}{#key `${threadId}\u0000${activeTab.instanceId}`}<DecisionLeaf {threadId} instanceId={activeTab.instanceId} externalId={activeTab.externalId} />{/key}
 				{:else if activeTab?.kind === 'subagent' && activeTab.threadId}
 				<SubagentConversationLeaf threadId={activeTab.threadId} {onOpenLightbox} />
 				{:else if activeTab?.kind === 'legacy-discussion' && activeTab.artifactId}
@@ -319,6 +323,7 @@
 				{#if imageOpen && !imageComments}<DeliveryConfirmation artifactId={target.artifactId} />{/if}
 			{/if}
 		</div>
+		{#if bottom}<div class="leaf-bottom">{@render bottom()}</div>{/if}
 	</div>
 {/if}
 
@@ -326,7 +331,7 @@
 	.rail {
 		width: 36px; height: 100%; flex-shrink: 0; box-sizing: border-box;
 		display: flex; flex-direction: column; align-items: center; gap: 6px;
-		padding: calc(var(--header-bottom) + 12px) 0 12px;
+		padding: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 12px) 0 12px;
 		border: none; border-left: 1px solid var(--border-subtle);
 		background: var(--glass-thin); cursor: pointer;
 	}
@@ -347,18 +352,11 @@
 	.leaf {
 		height: 100%; display: flex; flex: 1; flex-direction: column; min-width: 0;
 		min-height: 0; overflow: hidden; position: relative;
-		box-sizing: border-box; padding-top: var(--header-bottom);
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 		border-left: none;
 		background: var(--bg-primary);
 	}
 	.leaf.compact { flex: 1; border-left: none; }
-	/* The tab strip belongs to the header band, which a status banner does not move: the leaf reaches back up
-	   under the banner (the banner paints over it) and its content starts below the banner as before. */
-	.leaf.expanded {
-		margin-top: calc(-1 * var(--status-banners-height, 0px));
-		height: calc(100% + var(--status-banners-height, 0px));
-		padding-top: calc(var(--header-bottom) + var(--status-banners-height, 0px));
-	}
 	/* Expanded tabs occupy the canvas segment of the shared header. They are out of
 	   leaf flow, so the document begins directly below the header with no second band. */
 	.canvas-header-strip {
@@ -369,6 +367,7 @@
 		overflow: hidden;
 	}
 	.canvas-header-strip :global(.strip) { height: 100%; padding-left: var(--space-3); padding-right: var(--space-2); border-bottom: 0; background: transparent; }
+	.leaf-bottom { position: relative; flex: none; z-index: 5; }
 	.leaf-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 20px 20px; }
 	/* In compact the document header's own 44px row meets the app bar directly, so no band sits above the ask line (RSR-5). */
 	.leaf-body.document-canvas, .leaf-body.image-canvas { overflow: hidden; container: doc-canvas / inline-size; padding-top: 0; }
@@ -378,7 +377,7 @@
 	.doc-host { display: contents; }
 	.doc-host.covered { visibility: hidden; }
 	.leaf-body.image-canvas, .leaf-body.browser-canvas { overflow: hidden; display: flex; flex-direction: column; }
-	.leaf-body.browser-canvas { padding: 0; }
+	.leaf-body.browser-canvas, .leaf-body.decision-canvas { padding: 0; overflow: hidden; } /* Each lays out its own canvas; a decision docks its band to the bottom edge, as in Activity. */
 	/* The same condition as --doc-phone-inset (DocViewer.css): its text inset sits inside this, so a phone keeps a 12px page gutter outside it. */
 	@media (any-pointer: coarse) and (max-width: 600px) { .leaf-body.document-canvas { --canvas-pad-inline: 12px; } }
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from core.stop_causes import CONTEXT_OVERFLOW_REASON
+from core.stop_causes import CONTEXT_OVERFLOW_REASON, LOGIN_ENDED_REASON
 from infra.chat_comment_answers import chat_not_drawn_sql
 from infra.message_update_schema import not_replaced_sql
 
@@ -24,13 +24,13 @@ ACTIVITY_SYSTEM_TYPES = (
     "context_event", "activity_receipt", "subagent_ref", "subagent_done", "send_ref",
     "artifact_removed", "model_switch", "account_switch",
 )
-# System rows the transcript never draws: a `seed` is a session's starting context.
+# System rows the transcript never draws: a `seed` is a thread's starting context.
 # One is not visible, so it never splits a run or holds back an error's recovery,
 # and a Focus read neither counts it in a run nor sends it (`NEVER_DRAWN_FILTER`).
 NEVER_DRAWN_SYSTEM_TYPES = ("seed",)
 # Events the transcript never draws: the continue input that re-runs a Turn its
 # provider refused for size is the agent's, and the checkpoint row already shows it.
-NEVER_DRAWN_EVENT_TYPES = (CONTEXT_OVERFLOW_REASON, "vendor_usage_limit_refusal")
+NEVER_DRAWN_EVENT_TYPES = (CONTEXT_OVERFLOW_REASON, "vendor_usage_limit_refusal", LOGIN_ENDED_REASON)
 # Rows that end a turn with an error. One stays visible until the agent's next turn
 # starts with nothing to read in between; that start writes `recovered: true` on it.
 ERROR_SYSTEM_TYPES = (
@@ -58,6 +58,18 @@ def _system_type(meta: dict) -> str:
 def is_result_notice(meta: dict, content: object) -> bool:
     """Whether a provider `result` row is a failed Turn's notice: an error with something to read."""
     return _system_type(meta) == "result" and meta.get("is_error") is True and bool(content)
+
+
+def is_model_switch_receipt(meta: dict) -> bool:
+    """Whether a system row's metadata marks it as a model-switch receipt.
+
+    One check for every reader: the transcript kind (``row_kind``) and the
+    history reads that name who switched a model use the same receipt test.
+    """
+    return _system_type(meta) == "activity_receipt" and (
+        meta.get("receipt_type") == "model_switch"
+        or meta.get("event_type") == "model.switched"
+    )
 
 
 def is_usage_limit_notice(meta: dict, content: object) -> bool:
@@ -117,10 +129,7 @@ def row_kind(row: dict) -> str:
         return "account_move"
     if kind == "subagent_done":
         return "subagent_finished"
-    is_model_receipt = kind == "activity_receipt" and (
-        meta.get("receipt_type") == "model_switch" or meta.get("event_type") == "model.switched"
-    )
-    return "model_switch" if kind == "model_switch" or is_model_receipt else "other"
+    return "model_switch" if kind == "model_switch" or is_model_switch_receipt(meta) else "other"
 
 
 def _meta_value(expr: str) -> str:

@@ -14,8 +14,6 @@ import uuid
 import pytest
 from auth_fixtures import OWNER_TOKEN
 
-pytestmark = pytest.mark.integration
-
 _TEXT = "# Notes\n\nThe router decides where an inbound event goes.\n"
 _QUOTE = "router decides"
 

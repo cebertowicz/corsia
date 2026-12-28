@@ -52,8 +52,8 @@ NO_LONGER_SETTLES_NOTE = (
     "Close it once they are answered."
 )
 STOPPED_DELIVERY_NOTE = (
-    "{evidence} This step was stopped then, so it did not settle by itself. Do not "
-    "review again: once it resumes, mark it done with that delivery as the evidence."
+    "{evidence} This step was paused, held or waiting on a watch then, so it did not settle by "
+    "itself. Do not review again: once that ends, mark it done with that delivery as the evidence."
 )
 
 

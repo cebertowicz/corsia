@@ -8,12 +8,12 @@ from infra.database import get_db
 from registry import models
 from registry import keep_facts
 from registry.keep_state import leave_date
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def test_refresh_cost_is_constant_for_unchanged_entries_and_one_touch(isolated_db, monkeypatch):
     db = get_db()
-    thread = make_session(db, prefix='keep-refresh-cost')
+    thread = make_thread(db, prefix='keep-refresh-cost')
     root = config.WORKSPACE / '.threads' / thread / 'working'
     root.mkdir(parents=True, exist_ok=True)
 
@@ -109,7 +109,7 @@ def test_collect_marks_matches_the_pairwise_rule_and_tests_each_root_once(isolat
     from registry.keep_state import collect_marks
 
     db = get_db()
-    thread = make_session(db, prefix='keep-marks')
+    thread = make_thread(db, prefix='keep-marks')
     base = config.WORKSPACE / '.threads' / thread
     work, plain = base / 'working', base / 'plain'
     entries = []

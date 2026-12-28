@@ -68,7 +68,7 @@
 			await requestDeliveryAction('cancel', {
 				threadId,
 				messageId: msg.id,
-				failureText: 'Could not take this message out of the queue. Try again.',
+				failureText: 'Couldn’t take this message out of the queue. Try again.',
 			});
 		} finally {
 			cancelPending = false;

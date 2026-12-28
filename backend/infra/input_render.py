@@ -11,7 +11,8 @@ from core.attachment_notes import member_groups, member_notes, member_notes_asyn
 from core.message_history import AgentEnvelopeRender, render_agent_envelope
 from infra.db_async import run_in_db
 from infra.send_types import SendRejected
-from infra.thread_inputs import ClaimedBatch, safe_input_prefixes
+from infra.thread_inputs import ClaimedBatch
+from infra.thread_input_types import safe_input_prefixes
 
 _PREAMBLE = (
     "CORSIA is delivering {count} queued inbound inputs together. "
@@ -237,18 +238,6 @@ def project_claimed_input(
         batch, attachments=attachments, media_projection=media_projection,
         notes=member_notes(member_groups(batch.items, attachments), batch.thread_id, db),
     )
-
-
-def _load_input_projection(batch, thread_row, target):
-    from infra.database import get_db
-
-    connection = get_db()
-    try:
-        return project_claimed_input(
-            connection, batch, thread_row=thread_row, target=target,
-        )
-    finally:
-        connection.close()
 
 
 async def _load_input_projection_async(batch, thread_row, target):

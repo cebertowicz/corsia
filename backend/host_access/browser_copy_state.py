@@ -1,4 +1,5 @@
-"""Read a running browser's sign-in for a copy, without opening a tab or loading a page in it.
+"""Read a running browser's sign-in for a copy, without opening a tab or loading a page in it; and write a
+closed copy's new sign-ins back into it (``write_back``).
 
 The result has agent-browser's state-file shape (``{"cookies": [...], "origins": [...]}``), which the copy
 restores with ``state load``. Cookies come from the whole browser; page storage only from the tabs already
@@ -26,6 +27,38 @@ _PAGE_TIMEOUT = 2.0
 # browser_cdp.BROWSER_CALL_TIMEOUT, then this) ends inside the copy's own limit
 # (browser_session_launch._COPY_READ_TIMEOUT, 30 s) and the cookies already read are always kept.
 _PAGES_BUDGET = 12.0
+
+
+# On a cookie a closing copy keeps: the value the copy started with (None if it had none). Not a CookieParam.
+SEEDED = "corsiaSeededValue"
+
+
+def replacing_nothing_newer(kept: list[dict], live: Any) -> list[dict]:
+    """Kept cookies that overwrite nothing the browser changed after the copy started (#2860).
+
+    A cookie the browser now holds with a value other than the copy's starting one is a sign-in made there
+    since; it is the later one, so it stays and the copy's is dropped.
+    """
+    def _key(cookie: dict) -> tuple:
+        return cookie.get("name"), cookie.get("domain"), cookie.get("path")
+    now = {_key(cookie): cookie.get("value") for cookie in live or () if isinstance(cookie, dict)}
+    return [cookie for cookie in kept
+            if _key(cookie) not in now or now[_key(cookie)] in (cookie.get(SEEDED), cookie.get("value"))]
+
+
+async def write_back(endpoint: str, kept: list[dict], fields: tuple[str, ...]) -> None:
+    """Write kept cookies the browser hasn't since changed into it, as CookieParams of ``fields``.
+
+    Storage.setCookies never navigates a page. The read and the write share the one bound the write had alone.
+    """
+    async def _write(cdp: browser_cdp.CdpClient) -> None:
+        live = (await cdp.call("Storage.getCookies")).get("cookies")
+        if params := [{key: cookie[key] for key in fields if key in cookie
+                       and not (key == "expires" and cookie.get("session"))}
+                      for cookie in replacing_nothing_newer(kept, live)]:
+            await cdp.call("Storage.setCookies", cookies=params)
+    async with browser_cdp.CdpClient(endpoint, max_size=None) as cdp:
+        await asyncio.wait_for(_write(cdp), browser_cdp.BROWSER_CALL_TIMEOUT)
 
 
 async def read(endpoint: str) -> dict[str, list[dict[str, Any]]]:

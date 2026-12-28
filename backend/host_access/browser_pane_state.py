@@ -5,7 +5,8 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Mapping
 
-from host_access.browser_cdp import PasswordProbe, Rect
+from host_access.browser_cdp import PasswordProbe
+from host_access.browser_cdp_box import Rect
 from host_access.browser_screencast import PaneScreencast
 
 # Each guarded visit's known password nodes; the probe applies those of the visit the page is on.
@@ -22,6 +23,7 @@ class PageProbe:
     probe: Probe
     session: Callable[[], str | None] | None = None
     observer: Observer | None = None
+    page: Callable[[], str | None] | None = None  # The page target a pane's probe asks, None until it has one.
 
 _panes: dict[str, set[str]] = {}
 _capture_sizes: dict[str, tuple[int, int, bool]] = {}
@@ -38,7 +40,8 @@ _METRICS_COMMANDS = {("screenshot",), ("set", "viewport"), ("set", "device")}
 
 def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict], None] | None,
                    probe: Probe | None, *, on_probe: Callable[[str], None],
-                   session: Callable[[], str | None] | None = None, observer: Observer | None = None) -> None:
+                   session: Callable[[], str | None] | None = None, observer: Observer | None = None,
+                   page: Callable[[], str | None] | None = None) -> None:
     """Record a shared pane, its relay callback and its page probe without granting exclusive page control.
 
     ``on_probe`` runs once the thread's page can be probed from this pane.
@@ -49,7 +52,7 @@ def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict
         if (seen := _agent_seen.get(thread_id)) is not None:
             report(_agent_message(time.monotonic() - seen))
     if probe is not None:
-        _pane_probes.setdefault(thread_id, {})[connection_token] = PageProbe(probe, session, observer)
+        _pane_probes.setdefault(thread_id, {})[connection_token] = PageProbe(probe, session, observer, page)
         on_probe(thread_id)
 
 

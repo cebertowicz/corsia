@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
+from contextlib import closing
 
 from core.guidance_manifest import record_dispatch_manifest
 from core.installed_context import persist_prepared_installed_context
+from infra.app_loop import shutting_down
 from infra.db_async import run_in_db
 from infra.failed_wake_surface import drive_failed_wake_owners
 from infra.input_render import PreparedBatch
-from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, settle_batch_write
+from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, lift_batch_fence, settle_batch_write
 from infra.plan_dispatch_events import report_terminal_unknown
 from infra.queries import message_transcript_seq
 from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batch, broadcast_newest_error
-from infra.send_types import InboxQueuedInput, InputReceipt, SendResult
+from infra.send_types import InboxQueuedInput, InputReceipt, SendResult, StoppedBeforeWrite
+from infra.shutdown_claims import shutdown_cancelled, stopped_before_write
 from infra.thread_input_types import ClaimedBatch, batch_option
 from infra.time import utc_now_iso
 from infra.turn_effort import turn_effort as _turn_effort
@@ -125,6 +129,9 @@ async def _dispatch_prepared(
         if evidence.accepted or evidence.ambiguous or evidence.proved_no_write:
             return
         evidence.mark_proved_no_write()
+        if shutdown_cancelled(outcome, error):
+            await run_in_db(lift_batch_fence, batch, attempt_id=attempt_id)
+            return
         detail = error
         if outcome == "completed" and detail is None:
             detail = "Native Turn completed without provider-write acceptance"
@@ -178,36 +185,30 @@ async def execute_claimed_batch(
     target,
     user: dict | None = None,
     ws=None,
-    dispatch_content: str | None = None,
     after_persist_before_dispatch=None,
     after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
-    del dispatch_content
-    await _broadcast_batch(batch)
-    if announce_claim:
-        await announce_successor_turn(batch)
     evidence = ProviderWriteEvidence()
     try:
+        await _broadcast_batch(batch)
+        if announce_claim:
+            await announce_successor_turn(batch)
         return await _execute_claimed_batch(
-            batch,
-            evidence=evidence,
-            thread_row=dict(thread_row),
-            target=target,
-            user=user,
-            ws=ws,
+            batch, evidence=evidence, thread_row=dict(thread_row), target=target, user=user, ws=ws,
             after_persist_before_dispatch=after_persist_before_dispatch,
             after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
     except BaseException as error:
-        if evidence.turn_owned:
-            raise
-        from infra.failed_child_admission import settle_failed_batch
+        if not (evidence.turn_owned or isinstance(error, GeneratorExit)):  # discarded: startup recovery ends it
+            from infra.failed_child_admission import settle_failed_batch
 
-        await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
+            await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
+        if stopped_before_write(error, evidence):
+            raise StoppedBeforeWrite from error
         raise
     finally:
-        if not evidence.turn_owned:
+        if not (evidence.turn_owned or sys.exc_info()[0] is GeneratorExit):
             await _broadcast_batch(batch)
 
 
@@ -223,7 +224,11 @@ async def _execute_claimed_batch(
     after_manifest_before_dispatch=None,
 ) -> SendResult | InboxQueuedInput:
     latest = batch.items[-1]
+    queued = InboxQueuedInput(InputReceipt(batch.thread_id, latest.message_id, latest.input_order,
+                                           latest.revision, latest.created_at))
     prepared = await _prepare_batch(batch, thread_row=thread_row, target=target)
+    if shutting_down():  # nothing is written yet: the next startup claims this input again
+        return queued
     batch = prepared.batch or batch
     attempt_id = str(uuid.uuid4())
 
@@ -249,13 +254,8 @@ async def _execute_claimed_batch(
     if identity != batch.identity:
         raise RuntimeError("provider accepted a different Turn identity")
     if latest.message_id != batch.items[-1].message_id:
-        return InboxQueuedInput(InputReceipt(
-            batch.thread_id, latest.message_id, latest.input_order,
-            latest.revision, latest.created_at,
-        ))
-    seq = await run_in_db(
-        message_transcript_seq, batch.thread_id, latest.message_id,
-    )
+        return queued
+    seq = await run_in_db(message_transcript_seq, batch.thread_id, latest.message_id)
     return SendResult(
         driver=driver,
         message_id=latest.message_id,
@@ -270,27 +270,22 @@ async def _execute_claimed_batch(
 def _load_thread(thread_id: str) -> dict:
     from infra.database import get_db
 
-    connection = get_db()
-    try:
-        row = connection.execute(
-            "SELECT * FROM threads WHERE id=?", (thread_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError(f"task does not exist: {thread_id}")
-        return dict(row)
-    finally:
-        connection.close()
+    with closing(get_db()) as connection:
+        row = connection.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"task does not exist: {thread_id}")
+    return dict(row)
 
 
-async def drive_claimed_batch(
-    batch: ClaimedBatch,
-) -> SendResult | InboxQueuedInput:
-    """Execute runnable work returned by the transition transaction."""
+async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput | None:
+    """Execute runnable work returned by the transition transaction; None if a Stop ended it unwritten."""
     from infra.unavailable_model_recovery import resolve_or_hold
 
     try:
         thread_row = await run_in_db(_load_thread, batch.thread_id)
         resolved = await resolve_or_hold(batch.target_model, batch)
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        raise
     except BaseException as error:
         from infra.failed_child_admission import settle_failed_batch
 
@@ -298,15 +293,16 @@ async def drive_claimed_batch(
         raise
     if isinstance(resolved, InboxQueuedInput):
         return resolved
-    return await execute_claimed_batch(
-        batch, thread_row=thread_row, target=resolved,
-        user={"id": str(thread_row.get("user_id") or "")}, announce_claim=True,
-    )
+    try:
+        return await execute_claimed_batch(
+            batch, thread_row=thread_row, target=resolved,
+            user={"id": str(thread_row.get("user_id") or "")}, announce_claim=True,
+        )
+    except StoppedBeforeWrite:  # settled, and whoever drives it here did not send it
+        return None
 
 
-async def drive_thread(
-    thread_id: str,
-) -> SendResult | InboxQueuedInput | None:
+async def drive_thread(thread_id: str) -> SendResult | InboxQueuedInput | None:
     """Start one idle FIFO head or request the active Turn's safe boundary."""
     from infra.model_switches import advance_pending_switch, read_switch
 
@@ -331,13 +327,13 @@ async def drive_thread(
 async def drive_idle_thread(
     thread_id: str, *, connection_limit_subject=None,
 ) -> SendResult | InboxQueuedInput | None:
-    """Start one idle FIFO head without changing a running Turn's boundary."""
+    """Start one idle FIFO head, unless new Turns wait for a restart, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
-    from infra.thread_inputs import start_idle_turn
+    from infra.shutdown_claims import claim_idle_turn
+    from infra.turn_claim import run_claiming
 
-    admission = await run_in_db(
-        start_idle_turn,
-        thread_id,
+    admission = None if shutting_down() else await run_claiming(
+        claim_idle_turn, thread_id, claim_of=lambda claim: claim,
         turn_id=str(uuid.uuid4()),
         boot_epoch=BOOT_EPOCH,
         started_at=utc_now_iso(),
@@ -353,14 +349,13 @@ async def _request_active_boundary(thread_id: str) -> None:
     from infra.send_service import request_safe_boundary
     from llm.resolution import resolve_execution_target
 
-    connection = get_db()
-    try:
-        row = connection.execute(
-            "SELECT model FROM active_turns WHERE thread_id=? AND status='running'",
-            (thread_id,),
-        ).fetchone()
-    finally:
-        connection.close()
+    def running_turn():
+        with closing(get_db()) as connection:
+            return connection.execute(
+                "SELECT model FROM active_turns WHERE thread_id=? AND status='running'", (thread_id,),
+            ).fetchone()
+
+    row = await run_in_db(running_turn)
     if row is None:
         return
     target = await run_in_db(resolve_execution_target, str(row["model"]))
@@ -368,7 +363,17 @@ async def _request_active_boundary(thread_id: str) -> None:
 
 
 async def drive_terminal_settlement(settlement) -> None:
-    """Drive every task made runnable by one committed terminal transition."""
+    """Drive every chat one committed terminal made runnable; one that can't start never stops another."""
+    from plans import public
+
+    try:
+        await public.drive_after(_drive_ended_thread(settlement), settlement.wake_thread_ids)
+    finally:
+        await drive_failed_wake_owners(settlement.failed_message_ids)
+
+
+async def _drive_ended_thread(settlement) -> None:
+    """Drive the ended Turn's own thread: its switch, then its next Turn or its error."""
     from infra.connection_limit_drive import record_probe_outcome
     record_probe_outcome(settlement.thread_id, settlement.probe_outcome)
     await report_terminal_unknown(settlement)
@@ -392,6 +397,3 @@ async def drive_terminal_settlement(settlement) -> None:
         # The live error frame was sent while the Turn still ran, with no next_step;
         # this is the re-publish that carries the real one ('held' with an input queued).
         await broadcast_newest_error(settlement.thread_id)
-    for thread_id in settlement.wake_thread_ids:
-        await drive_thread(thread_id)
-    await drive_failed_wake_owners(settlement.failed_message_ids)

@@ -114,7 +114,7 @@ async def test_lifespan_holds_new_and_recovered_calls_until_models_are_restored(
         return recovered, (), None
 
     monkeypatch.setattr(network_discovery, "get_servers", lambda **_kwargs: [{"id": "seat", "provider": "omlx"}])
-    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers: {"id": "seat"})
+    monkeypatch.setattr("llm.local_sources.corsia_omlx_server", lambda _servers, **_kwargs: {"id": "seat"})
     monkeypatch.setattr(omlx_supervisor, "reconcile", lambda _cfg: {"adopted": True, "pid": 123})
     monkeypatch.setattr("llm.providers.omlx_process.watch_exit", lambda *_args: lambda: None)
     monkeypatch.setattr(network_discovery, "_sweep_all_servers", discovery_release.wait)
@@ -139,34 +139,6 @@ async def test_lifespan_holds_new_and_recovered_calls_until_models_are_restored(
         for request in requests:
             request.cancel()
         await asyncio.gather(*requests, return_exceptions=True)
-
-
-async def test_never_ready_upgrade_fails_held_call_in_finite_time(isolated_db, monkeypatch):
-    _seat(monkeypatch, recorded="old")
-    booting = asyncio.Event()
-
-    async def start(_cfg):
-        booting.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(omlx_supervisor, "_start_recovery", start)
-    monkeypatch.setattr(omlx_supervisor, "MANAGED_HEALTH_STARTUP_CAP_S", 0.05)
-    upgrade = omlx_supervisor.schedule_startup_upgrade("seat", "old")
-    assert upgrade is not None
-    waiter = None
-    try:
-        await asyncio.wait_for(booting.wait(), 2)
-
-        async def request():
-            async with omlx_supervisor.request_slot("seat"):
-                pytest.fail("a call entered after the boot timed out")
-
-        waiter = asyncio.create_task(request())
-        with pytest.raises(RuntimeError, match="wasn’t ready in time"):
-            await asyncio.wait_for(waiter, 2)
-        assert upgrade.done()
-    finally:
-        await _finish(waiter, upgrade)
 
 
 async def test_preload_probe_waits_for_health_not_model_list(monkeypatch):

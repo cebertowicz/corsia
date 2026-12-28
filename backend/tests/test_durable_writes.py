@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def durable_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    thread_id = make_session(db, project_id="project-alpha", prefix="durable")
+    thread_id = make_thread(db, project_id="project-alpha", prefix="durable")
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id=?", (thread_id,))
     db.commit()
 
@@ -905,7 +905,7 @@ def test_category_writer_can_edit_existing_category_index(durable_scope):
     assert target.read_text(encoding="utf-8") == "# Planning\n\n- roadmap.md\n"
 
 
-def test_ordinary_session_still_cannot_create_a_new_category(durable_scope):
+def test_ordinary_thread_still_cannot_create_a_new_category(durable_scope):
     from registry.durable_writes import write_text
     from registry.shared_write_errors import DurableWritePolicyError
 
@@ -1650,8 +1650,8 @@ async def test_corsia_write_and_edit_tools_use_durable_shared_seam(
     ]
     assert producers == ["write_file", "edit_file", "multi_edit"]
     artifact_id = json.loads(multiple)["artifact"]["id"]
-    # The write runs off the loop, but the socket nudge must come from the loop.
-    assert announced == [(artifact_id, True)] * 3
+    # The nudge reads who follows the document, so it runs on the worker that saved it.
+    assert announced == [(artifact_id, False)] * 3
 
 
 def _working_text(text: str, *, stale: bool) -> str:

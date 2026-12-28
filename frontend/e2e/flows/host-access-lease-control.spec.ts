@@ -3,7 +3,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from '@playwr
 
 import {
 	captureConsoleErrors,
-	createSession,
+	createThread,
 	loginByUrl,
 	openSettings,
 	TEST_SESSION_TOKEN,
@@ -209,17 +209,17 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		const suffix = `${testInfo.project.name}-${Date.now()}`;
 		const otherTitle = `Other host thread ${suffix}`;
 		const ownerTitle = `Host access owner ${suffix}`;
-		await createSession(request, otherTitle);
-		const ownerSessionId = await createSession(request, ownerTitle);
+		await createThread(request, otherTitle);
+		const ownerThreadId = await createThread(request, ownerTitle);
 		const ownedRequest: Lease = {
 			...reviewedRequest,
-			root_thread_id: ownerSessionId,
+			root_thread_id: ownerThreadId,
 			root_thread_title: ownerTitle,
 			purpose: longHostAccessPurpose,
 		};
 		const ownerMessages = Array.from({ length: 24 }, (_, index) => ({
 			id: `host-access-message-${index}`,
-			thread_id: ownerSessionId,
+			thread_id: ownerThreadId,
 			role: index % 2 === 0 ? 'user' : 'assistant',
 			content: `Host access layout message ${index}`,
 			created_at: `2026-07-18T15:${String(index).padStart(2, '0')}:00.000000`,
@@ -322,7 +322,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 				}),
 			});
 		});
-		await page.route(`**/api/threads/${ownerSessionId}/messages**`, async (route) => {
+		await page.route(`**/api/threads/${ownerThreadId}/messages**`, async (route) => {
 			await route.fulfill({
 				status: 200,
 				contentType: 'application/json',
@@ -555,8 +555,10 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		expect(revokeBoxAtRest!.y + revokeBoxAtRest!.height).toBeLessThanOrEqual(viewport!.height);
 		// Revoke ends where a request sheet's Approve ends: the content's right edge.
 		expect(Math.abs(revokeBoxAtRest!.x + revokeBoxAtRest!.width - (activeBodyBox!.x + activeBodyBox!.width))).toBeLessThanOrEqual(1);
-		await expect(activeDialog.locator('.decision-head')).toHaveCSS('padding-bottom', '12px');
-		await expect(activeDialog.locator('.decision-head')).toHaveCSS('border-bottom-width', '1px');
+		// The drawer's own head carries the kind (as every sheet uses), and the agent heads the body.
+		await expect(activeDialog.locator('.drawer-head h2')).toHaveText('Temporary host access');
+		await expect(activeDialog.locator('.decision-head')).toHaveCount(0);
+		await expect(activeDialog.locator('.active-drawer-body > .lease-heading .lease-owner')).toBeVisible();
 		await expect(activeDialog.locator('.active-drawer-actions')).toHaveCSS('border-top-width', '1px');
 		await footerSitsOnScrollerEdge(activeDialog, '.active-drawer-actions');
 
@@ -623,7 +625,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	test('fits a long saved-login site on one line on a phone, cut from the front between whole labels with the domain whole', async ({ page, request }, testInfo) => {
 		await page.setViewportSize({ width: 393, height: 852 });
 		const title = `Saved login entry ${testInfo.project.name}-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const fill = fillRequest(threadId, 1);
 		await page.route('**/api/host-access/leases**', async (route) => {
 			const root = new URL(route.request().url()).searchParams.get('root_thread_id');
@@ -656,7 +658,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	test('keeps Review on screen on a phone when the agent name is long', async ({ page, request }, testInfo) => {
 		await page.setViewportSize({ width: 393, height: 852 });
 		const title = `Saved login long name phone ${testInfo.project.name}-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const agent = 'Quarterly supplier reconciliation and accounts payable follow-up for the regional cooperative';
 		const fill = fillRequest(threadId, 1, { agent });
 		await page.route('**/api/host-access/leases**', async (route) => {
@@ -677,7 +679,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		test(`cuts a long agent name before the site at ${viewport.width} px, so the registrable domain stays whole`, async ({ page, request }, testInfo) => {
 			await page.setViewportSize(viewport);
 			const title = `Saved login long name ${viewport.width} ${testInfo.project.name}-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const agent = 'Quarterly supplier reconciliation and accounts payable follow-up for the regional cooperative';
 			const fill = fillRequest(threadId, 1, { agent });
 			await page.route('**/api/host-access/leases**', async (route) => {
@@ -715,9 +717,9 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	}
 
 	/**
-	 * What the saved-login card must hold at any width, stale or not: "Review →" and the stale badge wholly inside
-	 * the card and the screen, the site ending in its whole registrable domain, nothing scrolled or clipped, and
-	 * the agent's name never an empty column.
+	 * What the saved-login card must hold at any width, stale or not: "Review →" wholly inside the card and
+	 * the screen, the site ending in its whole registrable domain, nothing scrolled or clipped, and the agent's
+	 * name never an empty column.
 	 */
 	async function expectEntryHolds(page: Page, tail: string) {
 		const shown = page.locator('.pending-request-trigger .pending-site');
@@ -758,9 +760,10 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 
 	/** One fill in the entry, served from the list read; `stale` then fails the next read, as a dropped connection does. */
 	async function showFill(page: Page, request: APIRequestContext, title: string, overrides: Record<string, unknown>, stale = false) {
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const fill = fillRequest(threadId, 1, overrides);
 		let reads = 0;
+		let failedReads = 0;
 		await page.route('**/api/host-access/leases**', async (route) => {
 			if (route.request().method() === 'POST') {
 				await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'lease revision is stale' }) });
@@ -768,6 +771,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 			}
 			const root = new URL(route.request().url()).searchParams.get('root_thread_id');
 			if (root === threadId && stale && reads++ > 0) {
+				failedReads++;
 				await route.abort('failed');
 				return;
 			}
@@ -782,16 +786,19 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		if (!stale) return;
 		// A Reject the server refuses as changed makes the control read the list again; that read fails, so the request is out of date.
 		await page.locator('.pending-request-trigger').click();
+		const failedBefore = failedReads;
 		await page.getByRole('dialog').getByRole('button', { name: 'Reject' }).click();
+		// The card says nothing about a failed read, so count the failed read itself: what follows is checked after it.
+		await expect.poll(() => failedReads, { message: 'the refused Reject read the list again, and that read failed' }).toBeGreaterThan(failedBefore);
 		await expect(page.getByRole('dialog').getByRole('button', { name: 'Reject' })).toBeEnabled();
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
-		await expect(page.locator('.pending-request-trigger .pill')).toBeVisible();
+		await expect(page.locator('.pending-request-trigger .pending-site')).toBeVisible();
 	}
 
 	const LONG_AGENT = 'Quarterly supplier reconciliation and accounts payable follow-up for the regional cooperative';
 
-	test('keeps Review and the out-of-date badge inside the card on a phone, with a long agent name', async ({ page, request }, testInfo) => {
+	test('keeps Review inside the card on a phone, with a long agent name', async ({ page, request }, testInfo) => {
 		await page.setViewportSize({ width: 393, height: 852 });
 		await showFill(page, request, `Saved login stale phone ${testInfo.project.name}-${Date.now()}`, { agent: LONG_AGENT }, true);
 		await expectEntryHolds(page, 'example.com');
@@ -821,7 +828,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	test('keeps a short agent name and the site on one row when both fit whole', async ({ page, request }, testInfo) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `Saved login one row ${testInfo.project.name}-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const fill = fillRequest(threadId, 1);
 		await page.route('**/api/host-access/leases**', async (route) => {
 			const root = new URL(route.request().url()).searchParams.get('root_thread_id');
@@ -845,7 +852,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	test('shows the next waiting request in the entry as soon as the first is decided', async ({ page, request }, testInfo) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `Saved login next request ${testInfo.project.name}-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const first = fillRequest(threadId, 1);
 		const secondSite = `${SCHEME}billing.example.org`;
 		const second = fillRequest(threadId, 2, { agent: 'Payroll helper', site: secondSite, domain: 'example.org' });
@@ -891,7 +898,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		test(`starts on the agent's asked-for time, approves until turned off, and shows no chip for it at ${viewport.width} px`, async ({ page, request }, testInfo) => {
 			await page.setViewportSize(viewport);
 			const title = `Saved login standing ${viewport.width} ${testInfo.project.name}-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			let items: Record<string, unknown>[] = [fillRequest(threadId, 1, { requested_duration_seconds: 900 })];
 			const decisions: { action: string; body: unknown }[] = [];
 			await page.route('**/api/host-access/leases**', async (route) => {

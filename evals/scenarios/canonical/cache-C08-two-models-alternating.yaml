@@ -50,31 +50,31 @@ pre_conditions:
         - "qwen-3.6-35b-a3b"
         - "qwen-3.6-27b-instruct"
       pin: false
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c08_a
-  - fixture: blank_session
+      thread_id: sess_c08_a
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c08_b
+      thread_id: sess_c08_b
 
 steps:
   - action: run_seeded_dialog
     args:
-      session_id: sess_c08_a
+      thread_id: sess_c08_a
       model: "qwen-3.6-35b-a3b"
       length: 5
       timeout_ms_per_turn: 60000
   - action: run_seeded_dialog
     args:
-      session_id: sess_c08_b
+      thread_id: sess_c08_b
       model: "qwen-3.6-27b-instruct"
       length: 5
       timeout_ms_per_turn: 90000
   - action: run_seeded_dialog
     args:
-      session_id: sess_c08_a
+      thread_id: sess_c08_a
       model: "qwen-3.6-35b-a3b"
       length: 5
       starting_turn: 6
@@ -102,7 +102,7 @@ scorers:
     args: {}
   - name: check_per_turn_hit_rate_above
     args:
-      session_id: sess_c08_a
+      thread_id: sess_c08_a
       turn_range: [6, 10]
       min_ratio: 0.85
       slack_tokens: 20
@@ -115,7 +115,7 @@ pass_if:
 
 notes: |
   Mode B / Sprint 4 wiring required:
-    - Scorer: check_per_turn_hit_rate_above with session_id filter (needed
+    - Scorer: check_per_turn_hit_rate_above with thread_id filter (needed
       so the same scorer can target a specific conversation rather than
       collapsing across all turn_completed events in the run)
 

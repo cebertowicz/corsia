@@ -156,7 +156,7 @@ export async function loadMeasurementAgents(
 		params.set('metric', view.metric);
 		params.set('sort', view.sort);
 		const response = await apiFetch(`/api/measurement/agents?${params}`, { signal: controller.signal });
-		if (!response.ok) throw new Error('Could not load agents');
+		if (!response.ok) throw new Error('Couldn’t load agents');
 		const body = await response.json();
 		if (controllers.get('agents') !== controller
 			|| selection !== agentsSelection(get(measurementGrain), get(measurementScope), get(measurementAgentsView))) return;
@@ -200,7 +200,7 @@ export async function loadMeasurementAgents(
 		measurementAgents.update((state) => ({
 			...state,
 			loading: false,
-			error: 'Could not load the agents table.',
+			error: 'Couldn’t load the agents table.',
 			selection,
 			rows: [],
 			sort: null,

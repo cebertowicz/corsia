@@ -24,7 +24,7 @@ _TOKEN = OWNER_TOKEN
 _AUTH = f"?token={_TOKEN}"
 
 
-def _session(client, title: str, project_id: str | None = None) -> str:
+def _thread(client, title: str, project_id: str | None = None) -> str:
     response = client.post(
         f"/api/threads{_AUTH}",
         json={"title": title, "project_id": project_id},
@@ -33,7 +33,6 @@ def _session(client, title: str, project_id: str | None = None) -> str:
     return response.json()["thread_id"]
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize("managed", [False, True], ids=["ordinary", "governed"])
 def test_editor_save_of_configured_bootloader_source_journals_passive_notice(
     integration_client,
@@ -54,8 +53,8 @@ def test_editor_save_of_configured_bootloader_source_journals_passive_notice(
         project_id = project_body["id"]
         scope_root = Path(project_body["path"])
 
-    reader = _session(integration_client, f"editor-reader-{uuid.uuid4().hex[:8]}", project_id)
-    writer = _session(integration_client, f"editor-writer-{uuid.uuid4().hex[:8]}", project_id)
+    reader = _thread(integration_client, f"editor-reader-{uuid.uuid4().hex[:8]}", project_id)
+    writer = _thread(integration_client, f"editor-writer-{uuid.uuid4().hex[:8]}", project_id)
     parent = scope_root / ("shared/planning" if managed else "documents")
     if managed:
         # A category becomes writable only once its structure owner has supplied
@@ -167,15 +166,14 @@ def test_editor_save_of_configured_bootloader_source_journals_passive_notice(
     }
 
 
-@pytest.mark.integration
 def test_editor_save_keeps_success_and_reports_failed_notice(
     integration_client,
     integration_workspace,
     monkeypatch,
 ):
     """A journal failure never undoes the save; the receipt names the failure."""
-    reader = _session(integration_client, f"editor-reader-{uuid.uuid4().hex[:8]}")
-    writer = _session(integration_client, f"editor-writer-{uuid.uuid4().hex[:8]}")
+    reader = _thread(integration_client, f"editor-reader-{uuid.uuid4().hex[:8]}")
+    writer = _thread(integration_client, f"editor-writer-{uuid.uuid4().hex[:8]}")
     target = integration_workspace / "documents" / f"configured-{uuid.uuid4().hex[:8]}.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# Before\n", encoding="utf-8")

@@ -241,7 +241,7 @@ describe('rendering and actions', () => {
 		it('renders limit, checking, and verification messages independently for every usage state', async () => {
 			const cases = [
 				[{ state: 'unknown', usable: false, resets_at: null, windows: [], checking: true, check: null }, ['Checking account…']],
-				[{ state: 'limited', usable: false, reason: 'five_hour_limit', resets_at: null, windows: [], checking: false, check: { error: 'offline' } }, ['Usage limit reached · reset time unknown', "Couldn't verify account"]],
+				[{ state: 'limited', usable: false, reason: 'five_hour_limit', resets_at: null, windows: [], checking: false, check: { error: 'offline' } }, ['Usage limit reached · reset time unknown', "Couldn’t verify account"]],
 				[{ state: 'allowed', usable: true, resets_at: null, windows: [], checking: true, check: null }, ['Checking account…']],
 			] as const;
 			for (const [usage, expected] of cases) {
@@ -266,14 +266,14 @@ describe('rendering and actions', () => {
 				await settle();
 				expect(document.body.textContent).toContain('Signed out');
 				expect(document.querySelectorAll('[aria-label^="Account usage"]')).toHaveLength(0);
-				for (const text of ["Couldn't verify account", 'Checking account…', 'Usage limit reached']) expect(document.body.textContent).not.toContain(text);
+				for (const text of ["Couldn’t verify account", 'Checking account…', 'Usage limit reached']) expect(document.body.textContent).not.toContain(text);
 				unmount(component);
 				document.body.innerHTML = '';
 			}
 			vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ accounts: [{ ...defaultAccount, usage: usages[0] }] })));
 			const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 			await settle();
-			expect(document.body.textContent).toContain("Couldn't verify account");
+			expect(document.body.textContent).toContain("Couldn’t verify account");
 			unmount(component);
 			document.body.innerHTML = '';
 		});
@@ -625,7 +625,7 @@ describe('lifecycle', () => {
 			expect(document.querySelector('#vendor-account-work .signin-state[role="status"]')).toBeNull();
 			expect(document.querySelector('#vendor-account-work .account-meta')).toBeNull();
 			expect(get(vendorAccounts).find((a) => a.id === 'work')).toMatchObject({ state: 'signed_in', revision: 0, details_stale: true });
-			await more(); expect(button('Sign out').disabled).toBe(true); expect(button('Rename').disabled).toBe(true); expect(button('Remove').disabled).toBe(true);
+			await more(); for (const verb of ['Sign out', 'Rename', 'Remove']) expect(button(verb).getAttribute('aria-disabled')).toBe('true');
 			button('Reload').click(); await settle();
 			expect(get(vendorAccounts).find((a) => a.id === 'work')).toMatchObject({ state: 'signed_in', revision: 1 });
 			unmount(component);

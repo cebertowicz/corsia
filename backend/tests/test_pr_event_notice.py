@@ -14,7 +14,7 @@ import pytest
 from events.connectors import github_pr_notice as notices
 from events.identity import GITHUB_INTEGRATION, PR_TYPE, pr_external_id
 from infra.settings import get_setting
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 
 REPO = "o/r"
 CREATE = {"command": "gh pr create --draft --base dev --title t --body b"}
@@ -104,7 +104,7 @@ async def _bridge_result(thread_id: str, monkeypatch, arguments: dict) -> str:
 @pytest.mark.parametrize("seam", [_native_result, _bridge_result], ids=["native", "bridge"])
 async def test_notice_rides_the_create_result_once_per_owner(isolated_db, monkeypatch, seam):
     _webhook(True)
-    owner = mk_session("notice-owner")
+    owner = mk_thread("notice-owner")
     # An earlier call in the same minute cached "owns nothing"; the create must see past it.
     assert "[CORSIA PR notice]" not in await seam(owner, monkeypatch, {"command": "ls"})
     register_pr(REPO, 12, owner)
@@ -122,7 +122,7 @@ async def test_notice_rides_the_create_result_once_per_owner(isolated_db, monkey
 def test_a_rehomed_pr_is_noticed_again_for_its_new_owner(isolated_db, clock):
     from registry import models
 
-    old, new = mk_session("rehome-old"), mk_session("rehome-new")
+    old, new = mk_thread("rehome-old"), mk_thread("rehome-new")
     register_pr(REPO, 13, old)
     assert "o/r#13" in (_notice(old, "bash", CREATE) or "")
     models.rehome_artifact(
@@ -138,7 +138,7 @@ def test_a_rehomed_pr_is_noticed_again_for_its_new_owner(isolated_db, clock):
 def test_a_subscriber_is_not_told_it_owns_the_pr(isolated_db):
     from registry import models
 
-    owner, watcher = mk_session("sub-owner"), mk_session("sub-watcher")
+    owner, watcher = mk_thread("sub-owner"), mk_thread("sub-watcher")
     register_pr(REPO, 17, owner)
     models.register_artifact(
         integration=GITHUB_INTEGRATION, type=PR_TYPE, external_id=pr_external_id(REPO, 17),
@@ -150,7 +150,7 @@ def test_a_subscriber_is_not_told_it_owns_the_pr(isolated_db):
 
 
 def test_the_owned_pr_read_is_guarded_for_sixty_seconds(isolated_db, clock):
-    owner = mk_session("guard-owner")
+    owner = mk_thread("guard-owner")
     assert _notice(owner) is None
     register_pr(REPO, 14, owner)
 
@@ -172,7 +172,7 @@ def get_db_row_state(thread_id: str) -> str:
 
 
 def test_poll_command_reattaches_the_notice_for_an_owned_open_pr(isolated_db, clock):
-    owner = mk_session("poll-owner")
+    owner = mk_thread("poll-owner")
     register_pr(REPO, 12, owner)
     register_pr(REPO, 15, owner)
     assert _notice(owner) is not None and _notice(owner) is not None  # both noticed once
@@ -188,10 +188,10 @@ def test_poll_command_reattaches_the_notice_for_an_owned_open_pr(isolated_db, cl
 def test_poll_command_is_silent_for_unowned_and_ended_prs(isolated_db, clock):
     from registry import pr_lifecycle
 
-    stranger = mk_session("poll-stranger")
+    stranger = mk_thread("poll-stranger")
     assert _notice(stranger, "bash", {"command": "gh pr checks 12"}) is None
 
-    owner = mk_session("poll-ended")
+    owner = mk_thread("poll-ended")
     register_pr(REPO, 16, owner)
     assert _notice(owner) is not None
     pr_lifecycle.record_pull_request_ended(

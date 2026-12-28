@@ -8,8 +8,6 @@ from auth_fixtures import OWNER_TOKEN
 from delegation_docs_fixtures import _OWNER, _mk_thread, _post, _registrable_roots, doc
 from test_doc_suggestions import _own, _row, _suggest, _user_decide
 
-pytestmark = pytest.mark.integration
-
 TAIL = "A unique tail sentence"
 OVERLAPPING = "tail sentence anchors"  # shares "tail sentence" with TAIL
 BODY = "# Design\n\nThe conductor owns the graph.\n\nNothing else repeats here.\nA unique tail sentence anchors here.\n"

@@ -43,20 +43,20 @@ pre_conditions:
     args:
       model: "qwen-3.6-35b-a3b"
       pin: true
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c03_long
+      thread_id: sess_c03_long
   - fixture: cache_health_dialog_seed
     args:
-      session_id: sess_c03_long
+      thread_id: sess_c03_long
       length: 20
       prompt_template: cache_steady_state
 
 steps:
   - action: run_seeded_dialog
     args:
-      session_id: sess_c03_long
+      thread_id: sess_c03_long
       timeout_ms_per_turn: 60000
 
 expected_outcomes:

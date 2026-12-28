@@ -13,6 +13,7 @@ from loguru import logger
 
 from core.tool_result_invocation import with_invocation_reference
 from core.tool_result_projection import render_tool_result_for_model
+from infra.tool_result_errors import is_error_from_tool
 from tools.catalog import normalize_tool_name
 
 
@@ -103,6 +104,8 @@ class ToolExecutionResult:
     media_metadata: dict[str, Any] | None = None
     # Why CORSIA authored this result instead of a tool, for a synthetic row.
     synthetic_reason: str | None = None
+    # ``is_error`` was settled when the tool returned (``infra.tool_result_errors``), not from its text.
+    is_error_from_tool: bool = False
 
     @property
     def role(self) -> str:
@@ -247,6 +250,7 @@ def result_from_row(row: Any) -> ToolExecutionResult:
             if metadata.get("synthetic_reason")
             else None
         ),
+        is_error_from_tool=is_error_from_tool(metadata),
     )
 
 

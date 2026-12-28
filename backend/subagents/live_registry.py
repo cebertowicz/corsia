@@ -1,4 +1,4 @@
-"""Per-session provider handles and transition locks.
+"""Per-thread provider handles and transition locks.
 
 Locks cover state transitions and input acceptance, never a streaming turn.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Generic, Literal, TypeVar
 
 from core.turn_core import TurnIdentity
@@ -28,18 +29,19 @@ class StaleTransition(RuntimeError):
 
 
 class _Generation(asyncio.Lock):
-    """One session's transition lock; its waiters fail fenced once abandoned."""
+    """One thread's transition lock; its waiters fail fenced once abandoned."""
 
-    def __init__(self, generations: dict[str, asyncio.Lock], thread_id: str) -> None:
+    def __init__(self, generations: dict[str, _Generation], thread_id: str) -> None:
         super().__init__()
         self._generations = generations
         self._thread_id = thread_id
+        self.abandoned_at: str | None = None
 
     def _current(self) -> bool:
         return self._generations.get(self._thread_id) is self
 
     async def acquire(self) -> Literal[True]:
-        """Acquire, then prove this is still the session's current generation.
+        """Acquire, then prove this is still the thread's current generation.
 
         A waiter that ``abandon`` woke passes the lock to the next waiter and
         raises ``StaleTransition`` without entering its transition.
@@ -136,10 +138,10 @@ class LiveRegistry(Generic[H]):
 
     def __init__(self) -> None:
         self._live: dict[str, H] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, _Generation] = {}
 
     def lock(self, thread_id: str) -> asyncio.Lock:
-        """The per-session transition lock (created on first use)."""
+        """The per-thread transition lock (created on first use)."""
         return self._locks.setdefault(thread_id, _Generation(self._locks, thread_id))
 
     def existing_lock(self, thread_id: str) -> asyncio.Lock | None:
@@ -147,14 +149,14 @@ class LiveRegistry(Generic[H]):
         return self._locks.get(thread_id)
 
     def get(self, thread_id: str, default: H | None = None) -> H | None:
-        """The live handle for a session, or ``default`` if not live."""
+        """The live handle for a thread, or ``default`` if not live."""
         return self._live.get(thread_id, default)
 
     def __contains__(self, thread_id: str) -> bool:
         return thread_id in self._live
 
     def put(self, thread_id: str, handle: H) -> None:
-        """Track a session as live, for isolated test fixtures only.
+        """Track a thread as live, for isolated test fixtures only.
 
         Production code publishes through ``publish`` so an abandoned lock
         generation can never register a handle.
@@ -162,13 +164,17 @@ class LiveRegistry(Generic[H]):
         self._live[thread_id] = handle
 
     def holds(self, thread_id: str, held: asyncio.Lock) -> bool:
-        """Whether ``held`` is the session's current, acquired lock generation."""
+        """Whether ``held`` is the thread's current, acquired lock generation."""
         return held is self._locks.get(thread_id) and held.locked()
 
     def require_held(self, thread_id: str, held: asyncio.Lock) -> None:
-        """Raise unless ``held`` is the session's current, acquired generation."""
+        """Raise unless ``held`` is the thread's current, acquired generation."""
         if not self.holds(thread_id, held):
             raise StaleTransition(thread_id)
+
+    def abandoned_at(self, held: asyncio.Lock) -> str | None:
+        """When Stop abandoned ``held`` (UTC, ISO 8601), or None while it never did."""
+        return held.abandoned_at if isinstance(held, _Generation) else None
 
     def publish(self, thread_id: str, handle: H, *, held: asyncio.Lock) -> None:
         """Track a live handle for the holder of the current lock generation."""
@@ -188,6 +194,7 @@ class LiveRegistry(Generic[H]):
         """
         lock = self._locks.get(thread_id)
         if lock is not None and lock.locked():
+            lock.abandoned_at = datetime.now(UTC).isoformat()
             del self._locks[thread_id]
             lock.release()
         live = self._live.get(thread_id)
@@ -198,7 +205,7 @@ class LiveRegistry(Generic[H]):
         return live
 
     def pop(self, thread_id: str, default: H | None = None) -> H | None:
-        """Stop tracking a session; returns the handle (or ``default``)."""
+        """Stop tracking a thread; returns the handle (or ``default``)."""
         return self._live.pop(thread_id, default)
 
     def count(self) -> int:
@@ -206,7 +213,7 @@ class LiveRegistry(Generic[H]):
         return len(self._live)
 
     def ids(self) -> tuple[str, ...]:
-        """Return a stable snapshot of tracked session ids."""
+        """Return a stable snapshot of tracked thread ids."""
         return tuple(self._live)
 
     def reset(self) -> None:

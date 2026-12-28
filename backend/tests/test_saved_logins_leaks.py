@@ -354,6 +354,7 @@ class FramePage:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
         self.calls: list[str] = []
 
     def session_parents(self, _session_id):
@@ -364,7 +365,7 @@ class FramePage:
 
     async def call_in(self, session, method, **params):
         from host_access.browser_session_state import BrowserSessionError
-        from host_access.browser_shown import SHOWN
+        from host_access.browser_shown import _ON_NODE, SHOWN
 
         self.calls.append(f"{session} {method} {params!r}")
         if session is not None and method == self.fail:
@@ -373,6 +374,8 @@ class FramePage:
             if session is None and not self.attached:
                 self.attached.append({"sessionId": "S1", "parentSessionId": None,
                                       "targetInfo": {"type": "iframe", "targetId": "T1"}})
+            return {}
+        if method == "Inspector.enable":
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 5}
@@ -389,6 +392,8 @@ class FramePage:
         if method == "Runtime.callFunctionOn" and params.get("objectId") == "owner":
             assert SHOWN in params["functionDeclaration"]
             return {"result": {"value": True}}
+        if method == "Runtime.callFunctionOn" and params.get("functionDeclaration") == _ON_NODE:
+            return {"result": {"value": True}}  # the field's own shown test
         if method == "Runtime.callFunctionOn" and "executionContextId" in params:
             return {"result": {"value": "typed"}}  # a fill typing into the frame's kept field
         if method == "Runtime.callFunctionOn":

@@ -15,7 +15,7 @@ import pytest
 
 from events.github_mapper import map_github_event
 from tests.event_routing_helpers import check_suite_payload as _check_suite_payload
-from tests.event_routing_helpers import mk_session as _mk_session
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import pr_payload as _pr_payload
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route
@@ -47,7 +47,7 @@ class TestCheckSuiteFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_completed_routes_to_registered_owner(self, isolated_db):
-        worker = _mk_session("wk-csf-1")
+        worker = _mk_thread("wk-csf-1")
         _register_pr("o/r", 200, worker)
 
         payload = _check_suite_payload("o/r", 200, conclusion="success")
@@ -63,7 +63,7 @@ class TestCheckSuiteFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_failure_unregistered_main_dead_letters(self, isolated_db):
-        conductor_thread = _mk_session("cond-csf-main")
+        conductor_thread = _mk_thread("cond-csf-main")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -82,7 +82,7 @@ class TestCheckSuiteFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_success_unregistered_non_main_parked(self, isolated_db):
-        conductor_thread = _mk_session("cond-csf-dev")
+        conductor_thread = _mk_thread("cond-csf-dev")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -100,7 +100,7 @@ class TestCheckSuiteFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_cancelled_dropped(self, isolated_db):
-        conductor_thread = _mk_session("cond-csf-cancel")
+        conductor_thread = _mk_thread("cond-csf-cancel")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -120,7 +120,7 @@ class TestConductorNoiseFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_completed_with_no_owner_is_parked(self, isolated_db):
-        conductor_thread = _mk_session("cond-noise-1")
+        conductor_thread = _mk_thread("cond-noise-1")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -183,7 +183,7 @@ class TestConductorNoiseFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_failure_with_no_owner_is_parked(self, isolated_db):
-        conductor_thread = _mk_session("cond-fail-1")
+        conductor_thread = _mk_thread("cond-fail-1")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -202,7 +202,7 @@ class TestConductorNoiseFilter:
     async def test_check_suite_other_conclusions_also_parked_without_owner(
         self, isolated_db, conclusion
     ):
-        conductor_thread = _mk_session(f"cond-{conclusion}")
+        conductor_thread = _mk_thread(f"cond-{conclusion}")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -218,9 +218,9 @@ class TestConductorNoiseFilter:
 
     @pytest.mark.asyncio
     async def test_check_suite_archived_owner_dead_letters(self, isolated_db):
-        worker = _mk_session("wk-arch-cs")
+        worker = _mk_thread("wk-arch-cs")
         _register_pr("o/r", 60, worker)
-        conductor_thread = _mk_session("cond-noise-arch")
+        conductor_thread = _mk_thread("cond-noise-arch")
         from infra import conductor as cond_mod
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -250,9 +250,9 @@ class TestConductorNoiseFilter:
     async def test_check_suite_with_registered_owner_is_delivered_to_worker(
         self, isolated_db
     ):
-        worker = _mk_session("wk-noise")
+        worker = _mk_thread("wk-noise")
         _register_pr("o/r", 57, worker)
-        conductor_thread = _mk_session("cond-noise-3")
+        conductor_thread = _mk_thread("cond-noise-3")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -273,7 +273,7 @@ class TestConductorNoiseFilter:
     async def test_pr_opened_without_owner_dead_letters_even_with_conductor(
         self, isolated_db
     ):
-        conductor_thread = _mk_session("cond-noise-4")
+        conductor_thread = _mk_thread("cond-noise-4")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 

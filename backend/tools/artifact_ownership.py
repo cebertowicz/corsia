@@ -8,15 +8,21 @@ from __future__ import annotations
 from typing import Any
 
 from infra.database import write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.ownership_authority import AUTHORITY_PARAMETER
+from registry.ownership_authority import (
+    can_rehome,
+    can_release,
+    rehome_source_thread_id,
+    thread_is_wakeable,
+)
 from registry.removal_events import broadcast_artifact_removal_event
 from tools.artifact_person_handover import handover_to_person
-from tools.artifact_tool_helpers import causal_turn_id, to_json
+from tools.artifact_tool_helpers import causal_turn_id, handover_refusal, to_json
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 
 
 def _rehome_to_thread(db, integration, type_, external_id, new_owner_thread_id, actor_thread_id, authority, reason, causal_event_id, metadata):
@@ -85,15 +91,10 @@ class ArtifactRehomeTool(Tool):
         if not isinstance(type_, str) or not type_.strip():
             return "Error: type is required"
         type_ = type_.strip()
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
-        from registry.ownership_authority import (
-            can_rehome,
-            rehome_source_thread_id,
-            thread_is_wakeable,
-        )
 
         authority = kwargs.get("authority") or "current-owner-handoff"
         causal_event_id = causal_turn_id(kwargs)
@@ -107,6 +108,10 @@ class ArtifactRehomeTool(Tool):
                     if owner is None and routing.get("identity") is None:
                         return "not_found", None
                     current_owner = owner["parent_thread_id"] if owner else None
+                    if routing["identity"] and (refusal := handover_refusal(
+                        actor_thread_id, routing["identity"], current_owner, named=external_id, db=db
+                    )):
+                        return "person_error", refusal
                     if new_owner_thread_id == "user":
                         return handover_to_person(
                             db, routing, actor_thread_id, reason=reason, causal_event_id=causal_event_id,
@@ -158,8 +163,42 @@ class ArtifactRehomeTool(Tool):
         if event is not None:
             broadcast_artifact_removal_event(event)
         result.pop("removal_event", None)
-        service.notify_changed(result["artifact"])
+        await run_read(service.notify_changed, result["artifact"])
         return to_json(result)
+
+
+def _release_denial(
+    routing: dict[str, Any], *, external_id: str, actor_thread_id: str, user_id: str,
+    authority: str, triage_thread_id: str | None, db,
+) -> tuple[str, Any] | None:
+    """The status and detail that refuse this release, or None when it may go ahead."""
+    current_owner = routing["owner"]["parent_thread_id"]
+    if refusal := handover_refusal(
+        actor_thread_id, routing["identity"], current_owner, named=external_id, db=db
+    ):
+        return "refused", refusal
+    source_thread_row = get_thread_for_user(current_owner, user_id, db=db)
+    actor_thread_row = get_thread_for_user(actor_thread_id, user_id, db=db)
+    triage_thread_row = (
+        get_thread_for_user(triage_thread_id, user_id, db=db) if triage_thread_id else None
+    )
+    if source_thread_row is None or actor_thread_row is None:
+        return "not_found", None
+    if triage_thread_id and not thread_is_wakeable(triage_thread_row):
+        return "not_found", None
+    if not can_release(
+        authority=authority,
+        actor_thread_id=actor_thread_id,
+        current_owner_thread_id=current_owner,
+        source_thread_row=source_thread_row,
+        triage_thread_row=triage_thread_row,
+        db=db,
+    ):
+        return "forbidden", {
+            "current_owner_thread_id": current_owner,
+            "triage_thread_id": triage_thread_id,
+        }
+    return None
 
 
 class ArtifactReleaseTool(Tool):
@@ -190,12 +229,11 @@ class ArtifactReleaseTool(Tool):
         if not isinstance(type_, str) or not type_.strip():
             return "Error: type is required"
         type_ = type_.strip()
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
         from registry.ownership import release_artifact
-        from registry.ownership_authority import can_release, thread_is_wakeable
 
         triage_thread_id = kwargs.get("triage_thread_id")
         authority = kwargs.get("authority") or "current-owner-handoff"
@@ -208,29 +246,12 @@ class ArtifactReleaseTool(Tool):
                     owner = routing.get("owner")
                     if owner is None:
                         return "not_found", None
-                    current_owner = owner["parent_thread_id"]
-                    source_thread_row = get_thread_for_user(current_owner, actor["user_id"], db=db)
-                    actor_thread_row = get_thread_for_user(actor_thread_id, actor["user_id"], db=db)
-                    triage_thread_row = (
-                        get_thread_for_user(triage_thread_id, actor["user_id"], db=db)
-                        if triage_thread_id else None
+                    denied = _release_denial(
+                        routing, external_id=external_id, actor_thread_id=actor_thread_id,
+                        user_id=actor["user_id"], authority=authority, triage_thread_id=triage_thread_id, db=db,
                     )
-                    if source_thread_row is None or actor_thread_row is None:
-                        return "not_found", None
-                    if triage_thread_id and not thread_is_wakeable(triage_thread_row):
-                        return "not_found", None
-                    if not can_release(
-                        authority=authority,
-                        actor_thread_id=actor_thread_id,
-                        current_owner_thread_id=current_owner,
-                        source_thread_row=source_thread_row,
-                        triage_thread_row=triage_thread_row,
-                        db=db,
-                    ):
-                        return "forbidden", {
-                            "current_owner_thread_id": current_owner,
-                            "triage_thread_id": triage_thread_id,
-                        }
+                    if denied is not None:
+                        return denied
                     result = release_artifact(
                         integration=integration,
                         type=type_,
@@ -265,13 +286,15 @@ class ArtifactReleaseTool(Tool):
             return "Error: Artifact or thread not found"
         if status == "forbidden":
             return f"Error: Release authority denied: {result}"
+        if status == "refused":
+            return f"Error: {result}"
         if status == "error":
             return f"Error releasing artifact: {result}"
         result.pop("removed_artifact")
         event = result.pop("removal_event", None)
         if event is not None:
             broadcast_artifact_removal_event(event)
-        service.notify_changed(
-            dict(integration=integration, type=type_, external_id=external_id)
+        await run_read(
+            service.notify_changed, dict(integration=integration, type=type_, external_id=external_id),
         )
         return to_json(result)

@@ -8,6 +8,7 @@ another plan) would leave them stale until a reconnect.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -16,7 +17,7 @@ import infra.state as state
 from automation import watches
 from infra.database import get_db
 from plans import hierarchy, notifications, nudge_scheduling, plan_write, service
-from tests.registry_helpers import make_session, seed_artifact
+from tests.registry_helpers import make_thread, seed_artifact
 
 PAST = {"type": "deadline", "value": "2000-01-01T00:00:00+00:00"}
 
@@ -50,7 +51,7 @@ def sent(monkeypatch) -> Sent:
 
 
 def _plan(db):
-    owner = make_session(db)
+    owner = make_thread(db)
     plan = service.ensure_plan("thread", owner, db=db)
     db.commit()
     return owner, plan
@@ -97,6 +98,20 @@ def test_a_caller_that_delivers_its_own_nudge_collects_the_ids_instead(isolated_
     assert sent.flush() == []
 
 
+def test_work_started_inside_a_collecting_block_still_nudges_after_it(isolated_db, sent):
+    """A task takes a copy of the context it starts in, and its jobs run in copies of that one."""
+    db = get_db()
+    _owner, plan = _plan(db)
+    sent.flush()
+
+    with notifications.collect_touched() as touched:
+        started_inside = contextvars.copy_context()
+    started_inside.run(_add_step, db, plan.id)
+
+    assert touched == []
+    assert sent.flush() == [("steve", [plan.id])]
+
+
 def test_a_watch_deadline_passing_nudges_its_plan(isolated_db, sent):
     db = get_db()
     owner, plan = _plan(db)
@@ -122,8 +137,8 @@ def test_a_host_access_nudge_names_the_leases_root_and_its_visible_thread(isolat
     from host_access import supervisor
 
     db = get_db()
-    visible = make_session(db)
-    child = make_session(db)
+    visible = make_thread(db)
+    child = make_thread(db)
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (visible, child))
     db.commit()
     seen: list[tuple[str, dict]] = []
@@ -140,7 +155,7 @@ def test_a_host_access_nudge_names_the_leases_root_and_its_visible_thread(isolat
 def _parent_and_child(db):
     """A parent plan and the plan of the worker one of its steps attached."""
     parent_owner, parent = _plan(db)
-    child_owner = make_session(db)
+    child_owner = make_thread(db)
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent_owner, child_owner))
     child = service.ensure_plan("thread", child_owner, db=db)
     db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (parent.id, child.id))
@@ -162,7 +177,7 @@ def test_a_child_plan_write_also_nudges_the_plan_that_attaches_it(isolated_db, s
 def test_the_attaching_walk_climbs_every_level_and_stops_at_a_cycle(isolated_db):
     db = get_db()
     parent, _child_owner, child = _parent_and_child(db)
-    grand_owner = make_session(db)
+    grand_owner = make_thread(db)
     grand = service.ensure_plan("thread", grand_owner, db=db)
     db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (child.id, grand.id))
     db.commit()
@@ -175,12 +190,14 @@ def test_the_attaching_walk_climbs_every_level_and_stops_at_a_cycle(isolated_db)
     assert hierarchy.with_attaching_plans([grand.id], db=db) == (grand.id, child.id, parent.id)
 
 
-def test_the_attaching_walk_is_depth_bounded(isolated_db, monkeypatch):
+def test_the_attaching_walk_reaches_the_top_of_a_deep_chain(isolated_db):
     db = get_db()
-    parent, _child_owner, child = _parent_and_child(db)
-    monkeypatch.setattr(hierarchy, "_MAX_ANCESTOR_DEPTH", 0)
+    chain = [service.ensure_plan("thread", make_thread(db), db=db).id for _ in range(12)]
+    for plan_id, above in zip(chain, chain[1:]):
+        db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (above, plan_id))
+    db.commit()
 
-    assert hierarchy.with_attaching_plans([child.id], db=db) == (child.id,)
+    assert hierarchy.with_attaching_plans([chain[0]], db=db) == tuple(chain)
 
 
 @pytest.mark.parametrize("outcome", ["completed", "error", "cancelled"])

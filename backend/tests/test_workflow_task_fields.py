@@ -238,7 +238,8 @@ def test_split_copies_workflow_fields_but_follow_up_does_not(db):
 
 
 def test_a_standalone_workflow_task_sent_back_stays_one_run(db):
-    from core.workflow_verdict_read import _nodes, run_roots
+    from core.correction_attribution import run_roots
+    from core.workflow_verdict_read import _nodes
 
     plan = service.ensure_plan("thread", "owner", db=db)
     source = _mutate(db, plan.id, "add", {
@@ -291,7 +292,7 @@ async def test_registered_plan_tools_round_trip_effective_workflow_fields(
     import json
 
     from infra.database import get_db
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from tests.plan_execution_helpers import execute_as, open_turn, registry_of
     from tools.plans import PlanReadTool, PlanUpdateTool
     from tools import workflow_task_fields
@@ -326,7 +327,7 @@ async def test_registered_plan_tools_round_trip_effective_workflow_fields(
         (skill.parent / "corsia.yaml").read_text(encoding="utf-8"), encoding="utf-8",
     )
     monkeypatch.setattr(workflow_task_fields.config, "WORKSPACE", workspace)
-    thread_id = mk_session("workflow-tool")
+    thread_id = mk_thread("workflow-tool")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)
@@ -422,7 +423,7 @@ async def test_only_a_referenced_workflow_version_runs_git_and_a_fault_records_n
 
     from infra import guidance_git
     from infra.database import get_db
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from tests.plan_execution_helpers import execute_as, open_turn, registry_of
     from tools.plans import PlanUpdateTool
     from tools import workflow_task_fields
@@ -454,7 +455,7 @@ async def test_only_a_referenced_workflow_version_runs_git_and_a_fault_records_n
 
     fail_status = False
     monkeypatch.setattr(guidance_git, "_git", counting)
-    thread_id = mk_session("workflow-git-calls")
+    thread_id = mk_thread("workflow-git-calls")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)
@@ -497,7 +498,7 @@ async def test_registered_plan_tools_record_system_workflow_version(isolated_db,
 
     from core.system_tier import system_tier_manifest
     from infra.database import get_db
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from tests.plan_execution_helpers import execute_as, open_turn, registry_of
     from tools.plans import PlanUpdateTool
     from tools import workflow_task_fields
@@ -513,7 +514,7 @@ async def test_registered_plan_tools_record_system_workflow_version(isolated_db,
         workflow_task_fields, "resolve_effective_skills",
         lambda **_kwargs: SkillResolution([system_skill], [], []),
     )
-    thread_id = mk_session("system-workflow-tool")
+    thread_id = mk_thread("system-workflow-tool")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)

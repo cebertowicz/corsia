@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from host_access.redaction import CommandRedactionError, validate_action_descriptor
+from host_access.refusal_messages import length_refusal, normalization_refusal
+from infra.host_access_lease_types import MAX_ACTION_DESCRIPTOR_CHARS
 from tools.host_access_errors import HostAccessBlocked
 
 
@@ -26,9 +29,17 @@ class PreparedAction:
     literal_credentials: int = field(default=0, repr=False)
 
     def review_descriptor(self) -> dict[str, Any]:
+        """The descriptor a reviewer reads; an action no reviewer could be shown is refused here."""
+        # The lease store measures this same encoding when it records the review.
+        if len(self.descriptor_json) > MAX_ACTION_DESCRIPTOR_CHARS:
+            raise HostAccessBlocked(length_refusal(len(self.descriptor_json)))
         value = json.loads(self.descriptor_json)
         if not isinstance(value, dict):
             raise HostAccessBlocked("Host action descriptor is invalid.")
+        try:
+            validate_action_descriptor(self.tool_name, value)
+        except CommandRedactionError as exc:
+            raise HostAccessBlocked(normalization_refusal(exc)) from exc
         return value
 
 

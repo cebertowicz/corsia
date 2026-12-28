@@ -10,8 +10,6 @@ from auth_fixtures import OWNER_TOKEN, OWNER_USER
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 
 
@@ -183,6 +181,11 @@ def test_user_still_resolves_reopens_and_moves_agent_comment(integration_client,
     assert integration_client.patch(url, json={"resolved": False, "delivery_policy": "document-held"}).json()["comment"]["resolved"] == 0
     moved = integration_client.patch(url, json={"from_off": 2, "to_off": 6, "anchor_text": "Spec"})
     assert moved.status_code == 200 and moved.json()["comment"]["from_off"] == 2
+    refused = integration_client.patch(url, json={"from_off": 2, "to_off": 6, "anchor_text": "gone", "resolved": True})
+    assert refused.status_code == 409 and refused.json()["detail"].startswith("Nothing in this call was saved")
+    threads = integration_client.get(f"/api/artifacts/{artifact_id}/comments?token={_TOKEN}").json()["comments"]
+    kept = next(thread for thread in threads if thread["id"] == cid)
+    assert (kept["anchor_text"], kept["resolved"]) == ("Spec", 0)
 
 
 def test_user_reopen_records_feedback_but_resolve_ack_and_edit_stay_silent(

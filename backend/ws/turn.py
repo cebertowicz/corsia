@@ -26,7 +26,6 @@ from core.turn_core import (
 )
 from core.turn_activity import turn_activity_frame
 from infra.product_events import emit_product_event
-from infra import state
 from infra.time import utc_now
 from llm.capabilities import make_provider_params
 from llm.resolution import (

@@ -7,6 +7,7 @@ own; only the page (browser_login_page), the browser session and the settle are 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from types import SimpleNamespace
@@ -14,14 +15,15 @@ from types import SimpleNamespace
 import pytest
 
 from host_access import (
-    browser_cdp, browser_control, browser_fill_marks, browser_login_fill as fill, browser_login_page as page,
-    browser_login_requests,
+    browser_cdp, browser_control, browser_fill_marks, browser_grant_records as records, browser_login_fill as fill,
+    browser_login_page as page, browser_login_requests,
     browser_saved_fills, browser_session_commands, browser_step_lifecycle,
 )
 from host_access.browser_session_state import BrowserSessionError
 from host_access.browser_shown import SHOWN
 from infra import key_store_values, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
+from infra.settings import set_devices_outside_address
 
 THREAD = "thread-fill"
 SITE = "https://example.com"
@@ -99,7 +101,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         return "ws://127.0.0.1:9/devtools/browser/B"
 
     class Cdp:
-        """The page's CDP connection: it answers only the frame tree, whose document is the current loader."""
+        """The page's CDP connection: it hasn't crashed, and its frame tree's document is the current loader."""
 
         def __init__(self, _endpoint) -> None:
             pass
@@ -111,7 +113,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
             return None
 
         async def call(self, method, **_params):
-            assert method == "Page.getFrameTree"
+            assert method in {"Inspector.enable", "Page.getFrameTree"}
             return {"frameTree": {"frame": {"loaderId": w.loaders[0], "url": f"{SITE}/login"}}}
 
     async def command(_owner, _runtime, _lease, args, _timeout):
@@ -179,6 +181,35 @@ def _results(monkeypatch) -> list[str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "recorded"), [
+    ({"storageKey": f"{SITE}/^0https://outer.org"}, ((f"{SITE}/^0https://outer.org",), True)),
+    ({"storageKey": "https://outer.org/"}, ((), False)),
+    ({}, ((), False)),
+    (BrowserSessionError("https://outer.org"), ((), False)),
+])
+async def test_a_frames_storage_key_is_recorded_before_typing_and_never_stops_the_fill(
+        world, tmp_path, caplog, answer, recorded):
+    profile = str(tmp_path / "profile")
+    world.owner.runtime.record.site_profile = profile
+    for rows in (records._states, records._grants, records._generation, records._fences, records._watched):
+        rows.clear()
+    records.arm(profile, SITE)
+
+    async def call(method, **params):
+        world.steps.append((method, params))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    world.form = page.SignInForm(7, False, SimpleNamespace(call=call), "F1")
+    await fill.fill_saved_login(THREAD, world.login_id)
+    asked = world.steps.index(("Storage.getStorageKeyForFrame", {"frameId": "F1"}))
+    assert asked < world.steps.index("type") and world.steps[-1] == "submit"
+    assert records.frames(profile, "example.com") == recorded
+    assert "outer.org" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_without_a_live_approval_the_person_is_asked_and_nothing_is_filled(world, monkeypatch, caplog):
     world.grants = [False]
     asked = []
@@ -202,6 +233,18 @@ async def test_an_out_of_date_login_gives_the_person_its_sign_in_with_the_approv
 
 
 @pytest.mark.asyncio
+async def test_a_login_for_corsia_itself_is_refused_and_gives_the_person_no_step(world, caplog):
+    world.grants = [False]
+    _out_of_date_for_own_agent(world)
+    await asyncio.to_thread(set_devices_outside_address, "example.com")
+    text = await fill.fill_saved_login(THREAD, world.login_id)
+    assert text == f"The saved login for {SITE} wasn't used: that's CORSIA itself, and the person signs in to CORSIA themselves."
+    assert text.failed and world.owner.declared == [] and not world.typed
+    assert saved_login_fills.listed("person") == []
+    _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [BrowserSessionError(browser_control.DECLARATION_NOT_RECORDED),
                                      BrowserSessionError(browser_control.PASSWORD_PAGE_UNRECORDED), RuntimeError("down")])
 async def test_a_person_step_that_cant_be_recorded_says_so(world, failure):
@@ -221,10 +264,10 @@ async def test_a_step_already_open_on_the_sign_in_page_counts_as_the_persons_ste
 
 
 @pytest.mark.asyncio
-async def test_the_document_and_session_are_marked_and_the_approval_checked_just_before_the_value_is_read(world, caplog):
+async def test_the_document_and_session_are_marked_once_the_value_is_read_and_before_it_is_typed(world, caplog):
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert world.steps[world.steps.index("read") - 1] == "may_fill"
-    assert world.steps[-6:] == ["mark", "may_fill", "read", "may_fill", "type", "submit"]
+    assert world.steps[-6:] == ["may_fill", "read", "may_fill", "mark", "type", "submit"]
     assert world.typed == [(USER, world.sentinel)]
     # The mark names the document checked before typing: only it gets the filled-field allowlist.
     assert browser_saved_fills.saved_fill_session(THREAD, "s1")
@@ -244,13 +287,17 @@ async def test_missing_password_does_not_ask_type_submit_or_record(world, monkey
     assert text == (f"The saved login for {SITE} wasn't filled: its saved password is missing. "
                     'Ask the person to save it again in Settings › Credentials.')
     assert not world.typed and 'submit' not in world.steps and results == []
+    assert not browser_saved_fills.saved_fill_session(THREAD, 's1')  # nothing was filled, so nothing is limited
 
 
 @pytest.mark.asyncio
-async def test_an_approval_that_ends_before_typing_types_nothing(world, caplog):
-    world.grants = [True, False]
+@pytest.mark.parametrize("grants, read", [([True, False], False), ([True, True, False], True)],
+                         ids=["before the read", "during the read"])
+async def test_an_approval_that_ends_before_typing_types_nothing_and_limits_nothing(world, grants, read):
+    world.grants = grants
     text = await fill.fill_saved_login(THREAD, world.login_id)
-    assert text == fill.REFUSED["no_grant"].format(site=SITE) and "read" not in world.steps and not world.typed
+    assert text == fill.REFUSED["no_grant"].format(site=SITE) and not world.typed
+    assert ("read" in world.steps) is read and not browser_saved_fills.saved_fill_session(THREAD, "s1")
 
 
 @pytest.mark.asyncio
@@ -502,6 +549,7 @@ class FrameCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     def session_parents(self, _session_id):
         return {}
@@ -510,7 +558,7 @@ class FrameCdp:
         return await self.call(method, **params)
 
     async def call(self, method, **params):
-        if method == "Target.setAutoAttach":
+        if method in {"Inspector.enable", "Target.setAutoAttach"}:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": int(params["frameId"][1:]) + 1}
@@ -536,6 +584,7 @@ ONE = {"passwords": 1, "form": True, "user": True, "action": "https://example.co
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("frames", "expected"), [
     ([("https://example.com", ONE)], page.SignInForm(100, True)),
+    ([("https://example.com", {**ONE, "fresh": True})], page.SignInForm(100, True, new_password=True)),
     ([("https://example.com", {"passwords": 0}), ("https://example.com", ONE)], page.SignInForm(101, False)),
     ([("https://example.com", {"passwords": 0})], "no_field"),
     ([("https://example.com", ONE), ("https://example.com", ONE)], "no_field"),
@@ -573,6 +622,24 @@ async def test_a_field_in_a_frame_whose_element_doesnt_show_is_refused():
     assert "hidden_frame" in fill.REFUSED
 
 
+def _settle_by_its_own_sleeps(monkeypatch) -> None:
+    """Fast timings on a clock that only _settled's own sleeps move, so how fast the machine runs decides nothing.
+
+    A probe gets no time limit here; test_a_settle_probe_that_never_answers_ends_at_the_settle_limit covers that one.
+    """
+    now = [0.0]
+
+    async def sleep(delay):
+        now[0] += delay
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
+    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
+    monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
+    monkeypatch.setattr(fill, "asyncio", SimpleNamespace(sleep=sleep, timeout=lambda _delay: contextlib.nullcontext(),
+                                                       get_running_loop=lambda: SimpleNamespace(time=lambda: now[0])))
+
+
 # _settled: the password step's settle, with the page's probes and requests faked.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("probes", "requests_seen", "expected", "sites"), [
@@ -587,9 +654,7 @@ async def test_a_field_in_a_frame_whose_element_doesnt_show_is_refused():
 ])
 async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does(monkeypatch, probes, requests_seen, expected,
                                                                                  sites):
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
-    monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
+    _settle_by_its_own_sleeps(monkeypatch)
     pending = list(probes)
 
     async def probe(_endpoint, _known):
@@ -597,17 +662,7 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
                                          present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
-    # A clock that moves only by the settle's own sleeps, so a loaded machine can't stretch a 0.01 s sleep
-    # past REPROBE_EVERY and settle on the page before it changed.
-    now = [0.0]
-
-    async def sleep(delay):
-        now[0] += delay
-        await asyncio.sleep(0)
-
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
-    monkeypatch.setattr(fill, "asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout,
-                                                       get_running_loop=lambda: SimpleNamespace(time=lambda: now[0])))
     tracker = page.Requests("example.com")
     tracker.seen = requests_seen
     assert await fill._settled(ENDPOINT, "example.com", tracker, frozenset(sites)) == expected
@@ -729,9 +784,7 @@ async def test_a_finished_post_to_the_saved_site_with_the_field_still_showing_is
 
 async def _settle(monkeypatch, tracker: page.Requests, probes, on_probe=None) -> str:
     """_settled with fast timings; `on_probe(count, tracker, now)` runs before each probe answers."""
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
-    monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
+    _settle_by_its_own_sleeps(monkeypatch)
     pending, count = list(probes), [0]
 
     async def probe(_endpoint, _known):

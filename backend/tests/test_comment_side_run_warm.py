@@ -116,7 +116,7 @@ def test_a_side_run_starts_from_the_agent_s_last_send_whatever_its_turn_is_doing
     assert launched.warm_source is harness.source
     assert replace(launched, warm_source=None) == request
     with caplog.at_level(logging.INFO, logger=runtime.__name__):
-        runtime._log_end(owner, FORK, "clean")
+        runtime.log_end(owner, FORK, "clean")
     assert f"comment side run end fork_id={FORK} outcome=clean trigger=agent start=warm " in caplog.text
 
 

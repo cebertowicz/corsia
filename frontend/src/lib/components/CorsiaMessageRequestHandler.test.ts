@@ -39,7 +39,7 @@ describe('CorsiaMessageRequestHandler', () => {
 
 		expect(send).not.toHaveBeenCalled();
 		expect(error).toHaveBeenCalledWith('CORSIA request was not sent because its conversation could not open');
-		expect(toast).toHaveBeenCalledWith("Couldn't open CORSIA's chat. Try again.", 'error');
+		expect(toast).toHaveBeenCalledWith("Couldn’t open CORSIA's chat. Try again.", 'error');
 	});
 
 	async function deliverWith(outcome: 'sent' | 'not_sent' | 'notified') {
@@ -85,7 +85,7 @@ describe('CorsiaMessageRequestHandler', () => {
 		const { warn, toast } = await deliverWith('not_sent');
 
 		expect(toast).toHaveBeenCalledOnce();
-		expect(toast).toHaveBeenCalledWith("Couldn't send that to CORSIA. Try again.", 'error');
+		expect(toast).toHaveBeenCalledWith("Couldn’t send that to CORSIA. Try again.", 'error');
 		expect(warn).toHaveBeenCalledWith("CORSIA request was not sent; the composer kept the person's own draft");
 	});
 
@@ -121,7 +121,7 @@ describe('CorsiaMessageRequestHandler', () => {
 		requestCorsiaMessage('Connect a Google account for all my projects');
 		await vi.waitFor(() => expect(get(pendingCorsiaMessage)).toBeNull());
 
-		expect(toast).toHaveBeenCalledWith("Couldn't send that to CORSIA. Try again.", 'error');
+		expect(toast).toHaveBeenCalledWith("Couldn’t send that to CORSIA. Try again.", 'error');
 		expect(error).toHaveBeenCalledWith('CORSIA request was not sent because delivery failed', expect.any(Error));
 	});
 });

@@ -26,7 +26,9 @@ async def test_deleting_visible_agent_removes_choice_and_sites(isolated_db, monk
     async def quiesce(thread_id, *, user_id):
         return {}
 
-    monkeypatch.setattr(thread_mutations, 'authenticate', lambda token: {'id': 'user'})
+    async def _auth_stub(token):
+        return {'id': 'user'}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_mutations.runtime_boundary, 'quiesce_thread_runtimes', quiesce)
     await thread_mutations.delete_thread('agent', 'token')
     db = get_db()

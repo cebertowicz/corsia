@@ -147,7 +147,9 @@ def test_list_read_includes_local_only_payload_fields(monkeypatch) -> None:
     async def read_inline(fn):
         return fn()
 
-    monkeypatch.setattr(threads, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(threads, "authenticate_async", _auth_stub)
     monkeypatch.setattr(threads, "get_db", lambda: db)
     monkeypatch.setattr(threads, "get_all_coordination_ids", lambda *, db: [])
     monkeypatch.setattr(threads, "run_read", read_inline)
@@ -170,7 +172,9 @@ def test_cyclic_family_links_are_bounded_and_agree_with_the_route(monkeypatch) -
     async def read_inline(fn):
         return fn()
 
-    monkeypatch.setattr(threads, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub2(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(threads, "authenticate_async", _auth_stub2)
     monkeypatch.setattr(threads, "get_db", lambda: db)
     monkeypatch.setattr(threads, "get_all_coordination_ids", lambda *, db: [])
     monkeypatch.setattr(threads, "run_read", read_inline)

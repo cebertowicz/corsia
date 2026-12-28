@@ -6,7 +6,7 @@ import { _resetThreadModelTruthForTests } from './models';
 import { applySwitchRead, beginSwitchRead, heldThreadSwitch } from './threadModelTruth';
 import { applyPendingThreadModelSwitch } from './threadModelSwitch';
 import { activeThreadId, threads } from './threads';
-import { handleSessionUpdated } from '../ws/handlersSession';
+import { handleThreadUpdated } from '../ws/handlersThread';
 
 // The thread list omits the scope's conductor / CORSIA agent, so a pending switch on it has no list
 // row to land on. Its switch state is held beside its model and must still reach the composer that
@@ -38,23 +38,23 @@ describe('a pending switch on a thread the list omits', () => {
 
 	it('is replaced by a failure frame and cleared by the commit frame', () => {
 		applyPendingThreadModelSwitch('conductor', pendingBody);
-		handleSessionUpdated({ thread_id: 'conductor', pending_model: 'model/target', switch_status: 'failed', switch_error: 'No room' });
+		handleThreadUpdated({ thread_id: 'conductor', pending_model: 'model/target', switch_status: 'failed', switch_error: 'No room' });
 		expect(get(composerSelectionFor)('conductor').switching)
 			.toMatchObject({ switch_status: 'failed', switch_error: 'No room' });
 
-		handleSessionUpdated({ thread_id: 'conductor', pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null });
+		handleThreadUpdated({ thread_id: 'conductor', pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null });
 		expect(get(composerSelectionFor)('conductor').switching?.pending_model).toBeNull();
 	});
 
 	it('reaches the composer from a pending frame', () => {
-		handleSessionUpdated({ thread_id: 'conductor', pending_model: 'model/target', switch_status: 'preparing' });
+		handleThreadUpdated({ thread_id: 'conductor', pending_model: 'model/target', switch_status: 'preparing' });
 
 		expect(get(composerSelectionFor)('conductor').switching?.pending_model).toBe('model/target');
 	});
 
 	it('keeps a listed chat on its list row and holds nothing for a thread no read has set', () => {
 		applyPendingThreadModelSwitch('chat', pendingBody);
-		handleSessionUpdated({ thread_id: 'elsewhere', pending_model: 'model/target', switch_status: 'preparing' });
+		handleThreadUpdated({ thread_id: 'elsewhere', pending_model: 'model/target', switch_status: 'preparing' });
 
 		expect(get(threads)[0]).toMatchObject({ pending_model: 'model/target' });
 		expect(get(composerSelectionFor)('chat').switching).toMatchObject({ pending_model: 'model/target' });

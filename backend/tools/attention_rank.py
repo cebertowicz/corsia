@@ -11,8 +11,10 @@ from infra.product_events import emit_product_event
 from infra.db_async import run_in_db
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
+from plans.public import withhold_for_activity
 from tools.base import Tool
-from tools.delegation import _require_context
+from tools.delegation import _require_context, read_context
+from tools.withheld_documents import document_words
 
 
 def _age_seconds(raised_at: str | None, now: datetime) -> int | None:
@@ -84,7 +86,8 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None) -> str
         queue_project = None if scope == 'workspace' else project_id
         rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         if operation == 'read':
-            return _read(scope, rows)
+            return _read(scope, withhold_for_activity(
+                rows, recipient=thread_id, db=db, documents=document_words(thread_id, db=db)))
         return _set(db, thread_id, user_id, project_id, scope, rows, items)
     finally:
         db.close()
@@ -115,7 +118,7 @@ class AttentionRankTool(Tool):
         }, 'required': ['operation']}
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         thread_id, actor = context

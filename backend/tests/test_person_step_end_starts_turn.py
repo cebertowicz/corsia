@@ -19,7 +19,7 @@ from infra.database import get_db
 from infra.thread_input_types import ClaimedBatch
 from plans import public
 from plans.boundary import mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_close_next_helpers import HUMAN, close_params, owner_plan, select, task
 
 PROVENANCE = "browser.person_step"
@@ -31,7 +31,7 @@ def started(isolated_db, monkeypatch):
     """Record each Turn the idle driver starts instead of running a model."""
     import infra.thread_execution as execution
 
-    mk_session("owner")
+    mk_thread("owner")
     db = get_db()  # the plan helpers' OWNER actor belongs to user 'user'
     db.execute("UPDATE threads SET user_id='user' WHERE id='owner'")
     db.commit()

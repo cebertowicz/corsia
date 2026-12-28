@@ -51,7 +51,7 @@
 		const result = await onsave(next);
 		saving = false;
 		if (result.ok) { editing = false; return; }
-		saveError = result.error ?? 'Could not save billing.';
+		saveError = result.error ?? 'Couldn’t save billing.';
 		conflict = !!result.conflict;
 	}
 

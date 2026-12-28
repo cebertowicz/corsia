@@ -10,7 +10,6 @@ import infra.preflight_attempt as preflight_attempt
 from infra.db_async import run_in_db
 from infra.destination_payloads import ExternalPreparedContextStale
 from infra.provider_resume import (
-    provider_resume_available as _provider_resume_available,
     provider_resume_decision,
 )
 from infra.send_replay_reads import read_candidates as _read_candidates

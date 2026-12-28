@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from connections import harness_usage
-from connections.account_evidence import check_verdict
+from connections.account_evidence import check_verdict, discovery_view, mark_check
 from connections.usage_windows import parse_time
 from connections.vendor_accounts import VENDORS
 from infra.db_async import run_in_db
@@ -55,6 +55,15 @@ def _no_reset_limit(usage) -> bool:
     return isinstance(usage, dict) and any(
         verdict.get("state") == "limited" and parse_time(verdict.get("resets_at")) is None
         for verdict in verdicts(usage).values()
+    )
+
+
+def _limits_a_model(usage, account: dict) -> bool:
+    """Whether a model the account lists is limited now, which the account's own projection does not show."""
+    models = discovery_view(account)['discovery'].get('models') or {}
+    return any(
+        not harness_usage.project_for_model(usage, model=model, provider=account['provider'])["usable"]
+        for model in models
     )
 
 
@@ -91,7 +100,7 @@ def limited_accounts(*, no_reset_only: bool = False, db=None) -> list[tuple[str,
                 and reset <= datetime.now(timezone.utc)
                 for window in projection.get("windows", ())
             )
-            if not projection.get("usable", True) or reset_passed:
+            if not projection.get("usable", True) or reset_passed or _limits_a_model(usage, account):
                 limited.append((account['provider'], account['id']))
         return limited
     finally:
@@ -149,7 +158,16 @@ def _schedule(provider: str, account_id: str) -> None:
     if now - _LAST_STARTED.get(account_id, float("-inf")) < RECHECK_SECONDS:
         return
     _LAST_STARTED[account_id] = now
-    _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+    _start_check(provider, account_id)
+
+
+def _start_check(provider: str, account_id: str) -> asyncio.Task:
+    """Start the account's one control read, kept by the process keeper so shutdown ends it."""
+    from infra.background_tasks import track_background_task
+
+    task = _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+    track_background_task(task)
+    return task
 
 
 def _capture(provider: str, account_id: str, *, db=None):
@@ -163,13 +181,13 @@ def _login_check_task(provider: str, account_id: str) -> asyncio.Task:
     task = _CHECKS.get(account_id)
     if task is None or task.done():
         _LAST_STARTED[account_id] = time.monotonic()
-        task = _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+        task = _start_check(provider, account_id)
     return task
 
 
 def schedule_login_check(provider: str, receipt) -> None:
     """Submit an explicit receipt check on the ingress loop without waiting on control I/O."""
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     # Establish the canonical single flight now; the tracked waiter owns its bound.
     task = _login_check_task(provider, receipt.account_id)
@@ -247,7 +265,7 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
 
 def _detach_sign_in_verify(provider: str, receipt) -> None:
     """Start the sign-in verify after the check answers, so callers joined on the check never wait on it."""
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     track_background_task(asyncio.create_task(_verify_sign_in(provider, receipt)))
 
@@ -276,14 +294,15 @@ def _commit_check(provider: str, receipt, ok: bool) -> None:
 
     The catalog publish stays where it already is: ``_check`` owns it for every call here.
     """
-    from connections.account_evidence import mark_check
     from connections.account_holds import refresh_account_holds
     from infra.database import write_transaction
+    from infra.db_hold_spans import span
 
     with write_transaction(None, scope='account_login_check') as connection:
         if not mark_check(receipt.account_id, receipt, ok=ok, db=connection):
             return
-        refresh_account_holds(receipt.account_id, db=connection)
+        with span('account_holds'):
+            refresh_account_holds(receipt.account_id, db=connection)
         if ok:
             # A login that answered is a destination again, for every scope waiting on one.
             from connections.account_rollover import offer_destination

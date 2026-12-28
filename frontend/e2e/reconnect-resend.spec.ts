@@ -1,6 +1,6 @@
 import { expect, test } from './support/test';
 import {
-	chatComposer, createSession, openAppPastLanding, sendButton, sidebarThread,
+	chatComposer, createThread, openAppPastLanding, sendButton, sidebarThread,
 	TEST_TOKEN, waitForWsConnected,
 } from './support/corsia';
 import { seedMockResponses } from './support/mock';
@@ -44,7 +44,7 @@ test.describe('a chat send the socket swallowed', () => {
 			});
 		});
 
-		const thread = await createSession(request, TITLE);
+		const thread = await createThread(request, TITLE);
 		await openAppPastLanding(page);
 		await sidebarThread(page, TITLE).click();
 		await waitForWsConnected(page);

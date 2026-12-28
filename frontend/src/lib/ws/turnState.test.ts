@@ -114,7 +114,7 @@ describe('turnState reducer', () => {
 	});
 
 	it('settles an active turn when a snapshot reports no live turn', () => {
-		// `session_snapshot` carries both ids null when the thread is inactive
+		// `thread_snapshot` carries both ids null when the thread is inactive
 		// (ws/EVENTS.md), so it is the server saying "nothing is running here".
 		// Treating it as non-authoritative is how a turn that ended while the
 		// socket was away left a thread spinning with a Stop button on a turn

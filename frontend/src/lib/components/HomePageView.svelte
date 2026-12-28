@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { ms } from '$lib/popoverMotion';
 	import { fade } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import { get } from 'svelte/store';
@@ -15,6 +16,7 @@
 	import { fetchSetupProgress } from '$lib/setupProgress';
 	import { finishSetupWindow } from '$lib/setupWindow';
 	import { setupMode } from '$lib/stores/setupMode';
+	import type { LightboxFile, OpenLightbox } from '$lib/lightbox';
 
 	let {
 		isAuthenticated,
@@ -26,8 +28,7 @@
 		systemStatus,
 		isDraggingOver,
 		paneConfig,
-		lightboxUrl = $bindable(''),
-		lightboxOpen = $bindable(false),
+		lightbox = $bindable(null),
 		deleteConfirmId,
 		onNewChat,
 		onActivity,
@@ -63,8 +64,7 @@
 		systemStatus: { memory?: any; cpu?: any; llama_server?: any };
 		isDraggingOver: boolean;
 		paneConfig: any;
-		lightboxUrl: string;
-		lightboxOpen: boolean;
+		lightbox: LightboxFile | null;
 		deleteConfirmId: string | null;
 		onNewChat: () => void;
 		onActivity: () => void;
@@ -80,7 +80,7 @@
 		onCloseMeasurement: () => void;
 		onToggleSidebar: () => void;
 		onTogglePane: () => void;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		onAutoCreateThread: () => Promise<void>;
 		onPickProject: (project: ProjectPick) => void;
 		onPickProjectAndClosePane: (project: ProjectPick) => void;
@@ -112,19 +112,15 @@
 		return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	}
 
-	function duration(node: Element, name: '--dur-tight' | '--dur-standard') {
-		return Number.parseFloat(getComputedStyle(node).getPropertyValue(name)) || 0;
-	}
-
 	function authGateExit(node: Element) {
-		return fade(node, { duration: duration(node, reduceMotion() ? '--dur-tight' : '--dur-standard'), easing: easeOutQuint });
+		return fade(node, { duration: ms(reduceMotion() ? '--dur-tight' : '--dur-standard'), easing: easeOutQuint });
 	}
 
 	function appGateEnter(node: Element) {
 		const reduced = reduceMotion();
 		return fade(node, {
-			duration: duration(node, reduced ? '--dur-tight' : '--dur-standard'),
-			delay: reduced ? 0 : duration(node, '--dur-tight'),
+			duration: ms(reduced ? '--dur-tight' : '--dur-standard'),
+			delay: reduced ? 0 : ms('--dur-tight'),
 			easing: easeOutQuint,
 		});
 	}
@@ -189,8 +185,7 @@
 {/if}
 
 <HomeOverlays
-	bind:lightboxUrl
-	bind:lightboxOpen
+	bind:lightbox
 	{deleteConfirmId}
 	onPickProject={onPickProject}
 	onPickConversation={onPickConversation}

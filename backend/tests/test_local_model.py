@@ -7,6 +7,7 @@ v0.7.1rc1 recommender output and replaces every install, start and download.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import httpx
@@ -56,12 +57,16 @@ async def _flown(**kwargs) -> dict:
 
 
 def test_every_oMLX_pin_site_names_the_same_release():
-    from llm import local_setup_executable, omlx_release
+    from llm import local_setup_executable, managed_omlx_binary, omlx_release
 
     script = (_REPO / "desktop" / "scripts" / "build-macos-bundle.sh").read_text()
     assert 'source "$ROOT/backend/llm/omlx_release.py"' in script
     assert 'readonly OMLX_VERSION OMLX_SHA256' in script
     assert 'fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"' in script
+    assert '--constraint "$ROOT/backend/llm/omlx_requirements.lock" "$BUILD_ROOT/downloads/$OMLX_WHEEL"' in script
+    pins = [line for line in managed_omlx_binary.OMLX_REQUIREMENTS.read_text().splitlines() if line[0] != "#"]
+    assert f"omlx=={omlx_release.OMLX_VERSION}" in pins, "run scripts/update_omlx_lock.py for the new oMLX release"
+    assert all(re.fullmatch(r"[a-z0-9-]+==[^=\s]+", pin) for pin in pins)
     assert local_setup_executable.OMLX_VERSION == omlx_release.OMLX_VERSION
     assert local_setup_executable.OMLX_SHA256 == omlx_release.OMLX_SHA256
     assert FIXTURE["tag"] == f"v{local_model.OMLX_RECOMMENDER_MIN}"
@@ -173,7 +178,7 @@ def test_resident_bytes_is_kept_only_when_oMLX_gives_a_positive_number():
     assert local_model.from_recommendation({**row, "resident_bytes": 42}).view()["resident_bytes"] == 42
 
 
-def test_recommendation_rows_below_32k_are_unusable_and_the_window_caps_at_256k():
+def test_recommendation_rows_below_32k_are_unusable_and_a_large_window_is_kept():
     rows = [
         {"repo_id": "org/short-oQ4e", "download_bytes": 10, "max_context": 32_767},
         {"repo_id": "org/broken", "download_bytes": True, "max_context": 65_536},
@@ -181,7 +186,8 @@ def test_recommendation_rows_below_32k_are_unusable_and_the_window_caps_at_256k(
         {"repo_id": "org/Long-Model-oQ4e-mtp", "download_bytes": 10, "max_context": 1_048_576},
     ]
     usable = [model for row in rows if (model := local_model.from_recommendation(row)) is not None]
-    assert usable == [LocalModel("org/Long-Model-oQ4e-mtp", 10, 262_144)]
+    assert usable == [LocalModel("org/Long-Model-oQ4e-mtp", 10, 1_048_576)]
+    assert local_model.from_recommendation(local_model.to_record(usable[0])) == usable[0]
 
 
 def _no_row_reaches_32k(monkeypatch):

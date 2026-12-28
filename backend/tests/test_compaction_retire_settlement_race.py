@@ -33,13 +33,14 @@ class _Settlements:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         self.process_exits = 0
         self.tool_results = 0
         self.terminals: list[tuple[str, str]] = []
-        real_exit = codex_runtime._finish_process_exit
-        real_tools = codex_runtime._tool_terminal.settle_codex_results
-        real_commit = codex_runtime.commit_turn_terminal
+        real_exit = codex_turn_settlement._finish_process_exit
+        real_tools = codex_turn_settlement._tool_terminal.settle_codex_results
+        real_commit = codex_turn_settlement.commit_turn_terminal
 
         async def exit_(*args, **kwargs):
             self.process_exits += 1
@@ -53,9 +54,9 @@ class _Settlements:
             self.terminals.append((outcome, str(error)))
             return await real_commit(turn_id, outcome, error, **kwargs)
 
-        monkeypatch.setattr(codex_runtime, "_finish_process_exit", exit_)
-        monkeypatch.setattr(codex_runtime._tool_terminal, "settle_codex_results", tools)
-        monkeypatch.setattr(codex_runtime, "commit_turn_terminal", commit)
+        monkeypatch.setattr(codex_turn_settlement, "_finish_process_exit", exit_)
+        monkeypatch.setattr(codex_turn_settlement._tool_terminal, "settle_codex_results", tools)
+        monkeypatch.setattr(codex_turn_settlement, "commit_turn_terminal", commit)
 
 
 async def _pending_adoption(
@@ -89,6 +90,7 @@ async def test_inbox_trigger_does_not_settle_a_turn_while_adoption_is_pending(
     isolated_db, monkeypatch,
 ) -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
     from subagents.codex_compaction_retire import retire_compacting_handle
 
     _reset_runtime()
@@ -102,7 +104,7 @@ async def test_inbox_trigger_does_not_settle_a_turn_while_adoption_is_pending(
         )
         await _until_terminated(session)
 
-        settled = await codex_runtime.settle_dead_live_generation_if_observed(THREAD_ID)
+        settled = await codex_turn_settlement.settle_dead_live_generation_if_observed(THREAD_ID)
 
         assert settled is False
         assert codex_runtime._LIVE.get(THREAD_ID) is live
@@ -121,6 +123,7 @@ async def test_failed_adoption_and_inbox_trigger_settle_one_exit_once(
     isolated_db, monkeypatch,
 ) -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
     from subagents.codex_compaction_retire import retire_compacting_handle
 
     _reset_runtime()
@@ -136,7 +139,7 @@ async def test_failed_adoption_and_inbox_trigger_settle_one_exit_once(
         await _until_terminated(session)
         gate.set()
         inbox = asyncio.ensure_future(
-            codex_runtime.settle_dead_live_generation_if_observed(THREAD_ID)
+            codex_turn_settlement.settle_dead_live_generation_if_observed(THREAD_ID)
         )
         results = await asyncio.gather(retirement, inbox, return_exceptions=True)
 
@@ -216,6 +219,7 @@ async def test_exit_is_released_even_when_the_owner_cannot_settle_yet(
     isolated_db, monkeypatch,
 ) -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
     from subagents.codex_compaction_retire import retire_compacting_handle
 
     _reset_runtime()
@@ -231,7 +235,7 @@ async def test_exit_is_released_even_when_the_owner_cannot_settle_yet(
 
         session._reader.cancel()
         await asyncio.gather(session._reader, return_exceptions=True)
-        assert await codex_runtime.settle_dead_live_generation_if_observed(THREAD_ID)
+        assert await codex_turn_settlement.settle_dead_live_generation_if_observed(THREAD_ID)
         assert codex_runtime._LIVE.get(THREAD_ID) is None
     finally:
         _reset_runtime()

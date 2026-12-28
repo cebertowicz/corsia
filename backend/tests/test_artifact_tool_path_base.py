@@ -1,6 +1,6 @@
 """Artifact tools read a relative path the way the agent's file tools do (#872).
 
-A harness session's tool registry is built on the session working directory,
+A harness thread's tool registry is built on the thread working directory,
 which is often a project or repository below the workspace root. The file and
 shell tools join a relative path onto that directory, so the artifact tools
 built in the same registry must name the same physical file.
@@ -16,8 +16,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture(autouse=True)
 def _workspace_root_decoy(integration_workspace):
@@ -32,13 +30,13 @@ def _workspace_root_decoy(integration_workspace):
     decoy.unlink(missing_ok=True)
 
 
-def _session(workspace: Path, sid: str):
+def _working_dir_and_tools(workspace: Path, sid: str):
     """A harness working directory below the workspace root, and its tools."""
     from subagents.harness_tool_bridge import build_tool_registry
 
-    session = workspace / ".threads" / sid / "session"
-    session.mkdir(parents=True)
-    return session.resolve(), build_tool_registry(str(session))
+    working_dir = workspace / ".threads" / sid / "harness"
+    working_dir.mkdir(parents=True)
+    return working_dir.resolve(), build_tool_registry(str(working_dir))
 
 
 async def _write(tools, sid: str, path: str, content: str) -> None:
@@ -55,9 +53,9 @@ async def test_artifact_tools_name_the_file_write_file_wrote(
     _registrable_roots,
 ):
     sid = _mk_thread(integration_client, _OWNER, title="Harness session")
-    session_dir, tools = _session(integration_workspace, sid)
+    thread_working_dir, tools = _working_dir_and_tools(integration_workspace, sid)
     await _write(tools, sid, "notes.md", "written by the agent")
-    written = session_dir / "notes.md"
+    written = thread_working_dir / "notes.md"
     assert written.read_text() == "written by the agent"
 
     registered = json.loads(await tools.get("artifact_register").execute(
@@ -80,13 +78,13 @@ async def test_artifact_tools_name_the_file_write_file_wrote(
 
 
 @pytest.mark.asyncio
-async def test_artifact_relocate_target_uses_the_session_directory(
+async def test_artifact_relocate_target_uses_the_thread_directory(
     integration_client,
     integration_workspace,
     _registrable_roots,
 ):
     sid = _mk_thread(integration_client, _OWNER, title="Harness session")
-    session_dir, tools = _session(integration_workspace, sid)
+    thread_working_dir, tools = _working_dir_and_tools(integration_workspace, sid)
     await _write(tools, sid, "draft.md", "draft")
     registered = json.loads(await tools.get("artifact_register").execute(
         path="draft.md", _thread_id=sid,
@@ -96,8 +94,8 @@ async def test_artifact_relocate_target_uses_the_session_directory(
         artifact_id=registered["id"], target_path="final.md", _thread_id=sid,
     ))["artifact"]
 
-    assert moved["path"] == str(session_dir / "final.md")
-    assert (session_dir / "final.md").read_text() == "draft"
+    assert moved["path"] == str(thread_working_dir / "final.md")
+    assert (thread_working_dir / "final.md").read_text() == "draft"
 
 
 @pytest.mark.asyncio
@@ -107,7 +105,7 @@ async def test_relative_path_outside_registrable_roots_keeps_existing_answers(
     _registrable_roots,
 ):
     sid = _mk_thread(integration_client, _OWNER, title="Harness session")
-    _session_dir, tools = _session(integration_workspace, sid)
+    _thread_working_dir, tools = _working_dir_and_tools(integration_workspace, sid)
     outside = "../../../../outside-registrable-roots.md"
 
     resolved = json.loads(await tools.get("artifact_resolve").execute(
@@ -144,10 +142,10 @@ async def test_unresolvable_project_scope_does_not_change_the_path_base(
             )
     finally:
         db.close()
-    session_dir, tools = _session(integration_workspace, sid)
+    thread_working_dir, tools = _working_dir_and_tools(integration_workspace, sid)
     # Write governance refuses this thread's writes while its project root is
     # unavailable, so the file stands in for one written before the root moved.
-    (session_dir / "notes.md").write_text("written before the root moved")
+    (thread_working_dir / "notes.md").write_text("written before the root moved")
 
     registered = json.loads(await tools.get("artifact_register").execute(
         path="notes.md", _thread_id=sid,
@@ -156,7 +154,7 @@ async def test_unresolvable_project_scope_does_not_change_the_path_base(
         path="notes.md", _thread_id=sid,
     ))
 
-    assert registered["path"] == str(session_dir / "notes.md")
+    assert registered["path"] == str(thread_working_dir / "notes.md")
     assert resolved["artifact"]["id"] == registered["id"]
 
 

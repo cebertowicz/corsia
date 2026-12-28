@@ -25,8 +25,6 @@ from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 _GOOD = {"requested_action": "approve budget", "evidence": "Q3", "confidence": "high",
          "urgency": "high", "attention_state": "raised"}
@@ -399,7 +397,7 @@ class TestRollupAndConductor:
 class TestRaisedScopedToConductor:
     """Regression: GET /api/attention/raised?thread_id=<conductor> returns items
     where the conductor is a subscriber (parent_chain or owner) and excludes items
-    it is not subscribed to.  This proves conductorSessionId in the frontend
+    it is not subscribed to.  This proves conductorThreadId in the frontend
     correctly scopes the conductor pane to supervised items only."""
 
     def test_conductor_scoped_raised_includes_subscribed_item(self, integration_client):

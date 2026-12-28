@@ -99,7 +99,7 @@
 			{#if refreshing}
 				<span class="ctx-updating" role="status">Updating…</span>
 			{:else if refreshFailed && usage}
-				<span class="ctx-updating" role="status" title={refreshFailed}>Could not refresh</span>
+				<span class="ctx-updating" role="status" title={refreshFailed}>Couldn’t refresh</span>
 			{/if}
 		</div>
 

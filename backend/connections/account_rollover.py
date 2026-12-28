@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import json
 import uuid
+from functools import partial
 
 from connections.account_policy import account_reason, chosen_account_id, thread_scope
 from connections.account_receipts import account_receipt
 from connections.harness_usage import stored_usage
-from connections.provider_policy import effective_policy
+from connections.provider_policy import effective_policy, ordered_accounts
 from connections.vendor_accounts import get_account
 
 
 NOT_PERMITTED = 'account_project_denied'
 LOGIN_UNVERIFIED = 'account_login_unverified'
+SIGNED_OUT = 'account_signed_out'
 
 
 def check_failed_account(account, reason: str | None) -> bool:
@@ -43,7 +45,6 @@ def rollover_accounts(provider: str, project: str | None, policy: dict, *, db) -
     """The permitted signed-in accounts, or ``None`` when rollover is off."""
     if not policy['rollover']:
         return None
-    from connections.provider_policy import ordered_accounts
 
     return [item['id'] for item in ordered_accounts(provider, policy, db=db)
             if item['state'] == 'signed_in']
@@ -122,12 +123,14 @@ def _scan(provider, source_id, base, project, *, db, thread_id=None, counts=None
 
 
 def movable_hold(thread_id: str, model: str, reason: str | None, *, db) -> bool:
-    """Whether a hold is a source rollover can take over: the project's denial or a failed login.
+    """Whether a hold is a source rollover can take over: the project's denial, a failed login
+    check, or a bound account that is signed out.
 
-    The claim may plan a move after its pause and plan guards; any other hold,
-    or rollover off, keeps the input queued as before.
+    A signed-out login is the failed check's definite answer (the check signs it out), so it has
+    no reset to wait for either. The claim may plan a move after its pause and plan guards; any
+    other hold, or rollover off, keeps the input queued as before.
     """
-    if reason not in (NOT_PERMITTED, LOGIN_UNVERIFIED):
+    if reason not in (NOT_PERMITTED, LOGIN_UNVERIFIED, SIGNED_OUT):
         return False
     from infra.vendor_turn_binding import model_vendor
 
@@ -138,17 +141,59 @@ def movable_hold(thread_id: str, model: str, reason: str | None, *, db) -> bool:
     if reason == NOT_PERMITTED:
         return True
     source_id = chosen_account_id(thread_id, provider, db=db)
-    return source_id is not None and check_failed_account(get_account(source_id, db=db), reason)
+    if source_id is None:
+        return False
+    source = get_account(source_id, db=db)
+    if reason == SIGNED_OUT:
+        return source['state'] == 'signed_out'
+    return check_failed_account(source, reason)
+
+
+def _move_observation(source, reason: str | None, receipt, *, provider: str, project, model: str,
+                      db) -> tuple[dict, dict, str] | None:
+    """Why the bound account is left, as ``(limit, observation, move_reason)``, or ``None`` for no move.
+
+    The observation anchors replay, so the same cause moves a head once.
+    """
+    if reason == SIGNED_OUT and receipt is None:
+        # A signed-out login has no receipt: the sign-out's own lifecycle revision anchors replay,
+        # so the same sign-out moves a head once and a later sign-in and sign-out can move it again.
+        return {'resets_at': None}, {'reason': reason}, SIGNED_OUT
+    if receipt is None:
+        return None
+    if reason == NOT_PERMITTED:
+        # Policy denial has no usage limit to anchor on, so the policy revision does.
+        observation = {'reason': reason, 'policy_revision': effective_policy(project, provider, db=db)['revision']}
+        return {'resets_at': None}, observation, 'account_not_permitted'
+    if check_failed_account(source, reason):
+        # The account's own check did not prove its login: the check's own observation and fence
+        # anchor replay, so a re-run of the same failed check cannot move the head twice.
+        from connections.account_evidence import current_check
+
+        check = current_check(source)
+        observation = {'reason': reason, 'observed_at': check.get('observed_at'), 'receipt': check.get('receipt')}
+        return {'resets_at': None}, observation, LOGIN_UNVERIFIED
+    if reason:
+        return None
+    from connections.harness_usage import _now
+    from connections.usage_verdicts import effective_verdict
+
+    usage = stored_usage(provider=provider, account_id=source['id'], db=db)
+    limit = effective_verdict(usage, model, _now(), provider).blocking
+    if limit is None or not limit.get('observed_at'):
+        return None
+    observation = {key: limit.get(key) for key in ('state', 'observed_at', 'source', 'scope_model', 'reason', 'resets_at')}
+    return limit, observation, 'account_limit'
 
 
 def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
     """Read a replay-safe rollover move plan without changing queue or binding state."""
-    from connections.usage_verdicts import effective_verdict
+    from infra.model_switch_inputs import switch_can_commit
     from infra.vendor_turn_binding import model_vendor
 
-    row = db.execute('SELECT model,execution_epoch,runtime_context_epoch,switch_operation_id,user_id,lifecycle_state FROM threads WHERE id=?',
+    row = db.execute('SELECT model,execution_epoch,switch_operation_id,switch_status,lifecycle_state FROM threads WHERE id=?',
                      (thread_id,)).fetchone()
-    if row is None or row['lifecycle_state'] != 'active' or row['switch_operation_id'] is not None or db.execute(
+    if row is None or row['lifecycle_state'] != 'active' or switch_can_commit(row) or db.execute(
             "SELECT 1 FROM active_turns WHERE thread_id=? AND status IN ('running','waiting_retry')", (thread_id,)).fetchone():
         return None
     eligible_ids = [str(item['id']) for item in eligible_rows]
@@ -180,36 +225,14 @@ def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
     if destination_id is None:
         return None
     source = get_account(source_id, db=db)
-    receipt = account_receipt(source)
-    if receipt is None:
-        return None
     reason = account_reason(source, provider=provider, project_ids=[project], execution=True, model=model, db=db)
-    if reason == NOT_PERMITTED:
-        # Policy denial has no usage limit to anchor on, so the policy revision does.
-        limit = {'resets_at': None}
-        observation = {'reason': reason, 'policy_revision': effective_policy(project, provider, db=db)['revision']}
-        move_reason = 'account_not_permitted'
-    elif check_failed_account(source, reason):
-        # The account's own check did not prove its login: the check's own observation and fence
-        # anchor replay, so a re-run of the same failed check cannot move the head twice.
-        from connections.account_evidence import current_check
-
-        limit = {'resets_at': None}
-        check = current_check(source)
-        observation = {'reason': reason, 'observed_at': check.get('observed_at'), 'receipt': check.get('receipt')}
-        move_reason = LOGIN_UNVERIFIED
-    elif reason:
+    receipt = account_receipt(source)
+    cause = _move_observation(source, reason, receipt, provider=provider, project=project, model=model, db=db)
+    if cause is None:
         return None
-    else:
-        usage = stored_usage(provider=provider, account_id=source_id, db=db)
-        from connections.harness_usage import _now
-
-        limit = effective_verdict(usage, model, _now(), provider).blocking
-        if limit is None or not limit.get('observed_at'):
-            return None
-        observation = {key: limit.get(key) for key in ('state', 'observed_at', 'source', 'scope_model', 'reason', 'resets_at')}
-        move_reason = 'account_limit'
-    anchor = json.dumps([thread_id, source_id, receipt.account_revision, receipt.login_seq, observation], sort_keys=True)
+    limit, observation, move_reason = cause
+    fence = [source['revision'], None] if receipt is None else [receipt.account_revision, receipt.login_seq]
+    anchor = json.dumps([thread_id, source_id, *fence, observation], sort_keys=True)
     message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'corsia-account-limit:' + anchor))
     if db.execute('SELECT 1 FROM messages WHERE id=?', (message_id,)).fetchone():
         return None
@@ -232,23 +255,42 @@ def commit_rollover(plan: dict | None, *, db) -> dict | None:
 def offer_destination(provider: str, account_id: str, *, db) -> None:
     """After an account may have become usable, offer every head it could now take over.
 
-    Each project that permits ``account_id`` offers its limit-held heads;
-    ``plan_rollover`` alone decides a move.
+    Called inside the save that changed the account; the look-up runs once that save
+    commits, so no other writer waits on it. A look-up that raises is logged by the
+    after-commit runner and the save stands: the heads stay held until a later offer.
     """
-    from connections.provider_policy import effective_policy
-    from infra.connection_limit_release import limited_project_threads, limited_workspace_threads
-    from infra.connection_limit_drive import schedule_limited_heads
     from infra.write_effects import after_commit_merged
 
-    projects = [None, *[str(row['id']) for row in db.execute("SELECT id FROM projects").fetchall()]]
-    for project_id in projects:
-        policy = effective_policy(project_id, provider, db=db)
-        permitted = rollover_accounts(provider, project_id, policy, db=db)
-        if account_id not in (permitted or []):
-            continue
-        if project_id is None:
-            limited = limited_workspace_threads(provider, db=db)
-        else:
-            limited = limited_project_threads(project_id, provider, db=db)
-        if limited:
-            after_commit_merged(db, ('limited_heads', provider), limited, schedule_limited_heads)
+    after_commit_merged(db, ('offer_destination', provider), [account_id],
+                        partial(_offer_committed, provider))
+
+
+def _offer_committed(provider: str, account_ids: list[str]) -> None:
+    """Schedule the limit-held heads of each project that permits one of ``account_ids``.
+
+    ``plan_rollover`` alone decides a move.
+    """
+    from infra.connection_limit_release import limited_project_threads, limited_workspace_threads
+    from infra.connection_limit_drive import schedule_limited_heads
+    from infra.database import get_db
+
+    db = get_db()
+    heads: dict[str, None] = {}
+    # One read snapshot: each list and its per-chat reads must see the same chats.
+    db.execute("BEGIN")
+    try:
+        projects = [None, *[str(row['id']) for row in db.execute("SELECT id FROM projects").fetchall()]]
+        for project_id in projects:
+            policy = effective_policy(project_id, provider, db=db)
+            permitted = rollover_accounts(provider, project_id, policy, db=db)
+            if set(account_ids).isdisjoint(permitted or []):
+                continue
+            if project_id is None:
+                limited = limited_workspace_threads(provider, db=db)
+            else:
+                limited = limited_project_threads(project_id, provider, db=db)
+            heads.update(dict.fromkeys(limited))
+    finally:
+        db.rollback()
+    if heads:
+        schedule_limited_heads(list(heads))

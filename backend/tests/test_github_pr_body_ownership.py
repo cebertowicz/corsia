@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 
 OWN_LOGIN = "cebertowicz"
 ACTIVE_THREAD = "01234567-89ab-4cde-8fab-0123456789ab"
@@ -87,7 +87,7 @@ async def _route(payload: dict):
 
 @pytest.mark.asyncio
 async def test_own_author_single_active_declaration_claims_and_records_provenance(isolated_db):
-    mk_session(SHORT_THREAD)
+    mk_thread(SHORT_THREAD)
     with patch("events.connectors.github_ownership.cached_own_login", return_value=OWN_LOGIN), patch(
         "events.router.delivery.deliver_to_thread", return_value=True,
     ) as deliver:
@@ -128,7 +128,7 @@ async def test_own_author_single_active_declaration_claims_and_records_provenanc
     ],
 )
 async def test_invalid_declarations_fall_through(isolated_db, author, body, cached_login):
-    mk_session(ACTIVE_THREAD)
+    mk_thread(ACTIVE_THREAD)
     with patch("events.connectors.github_ownership.cached_own_login", return_value=cached_login):
         result = await _route(_payload(body=body, author=author))
 
@@ -139,7 +139,7 @@ async def test_invalid_declarations_fall_through(isolated_db, author, body, cach
 
 @pytest.mark.asyncio
 async def test_unavailable_gh_does_not_route_a_nonexistent_declaration(isolated_db):
-    mk_session(ACTIVE_THREAD)
+    mk_thread(ACTIVE_THREAD)
 
     result = await _route(_payload(body=f"Owner thread ID: {OTHER_THREAD}"))
 
@@ -150,7 +150,7 @@ async def test_unavailable_gh_does_not_route_a_nonexistent_declaration(isolated_
 
 @pytest.mark.asyncio
 async def test_unknown_or_inactive_declared_thread_falls_through(isolated_db):
-    mk_session(ACTIVE_THREAD)
+    mk_thread(ACTIVE_THREAD)
     connection = sqlite3.connect(str(isolated_db))
     connection.execute(
         "UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id=?",
@@ -170,8 +170,8 @@ async def test_unknown_or_inactive_declared_thread_falls_through(isolated_db):
 
 @pytest.mark.asyncio
 async def test_existing_owner_is_not_overridden_by_a_declaration(isolated_db):
-    existing_owner = mk_session(OTHER_THREAD)
-    mk_session(ACTIVE_THREAD)
+    existing_owner = mk_thread(OTHER_THREAD)
+    mk_thread(ACTIVE_THREAD)
     register_pr("cebertowicz/corsia", 1187, existing_owner)
     with patch("events.connectors.github_ownership.cached_own_login", return_value=OWN_LOGIN), patch(
         "events.router.delivery.deliver_to_thread", return_value=True,
@@ -185,7 +185,7 @@ async def test_existing_owner_is_not_overridden_by_a_declaration(isolated_db):
 @pytest.mark.asyncio
 async def test_pr_comment_uses_its_issue_pr_body_declaration(isolated_db, monkeypatch):
     monkeypatch.setattr("events.connectors.github_content_facts.is_own", lambda login: login == "alice")
-    mk_session(ACTIVE_THREAD)
+    mk_thread(ACTIVE_THREAD)
     with patch("events.connectors.github_ownership.cached_own_login", return_value=OWN_LOGIN), patch(
         "events.router.delivery.deliver_to_thread", return_value=True,
     ) as deliver:

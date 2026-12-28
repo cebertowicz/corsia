@@ -13,6 +13,7 @@ from infra.thread_confinement import (
     checkpoint_for_reader,
     project_thread,
 )
+from infra.tool_result_errors import ToolResultText
 
 
 def read_delegate_status(
@@ -106,6 +107,11 @@ def held_admission_status(db, thread_row: dict[str, Any], active: dict[str, Any]
         (thread_id, model),
     ).fetchone()
     return None if queued is None else limited_admission(thread_id, model, db=db)
+
+
+def refused_status_text(refused: dict[str, Any]) -> ToolResultText:
+    """delegate_status's answer to a refused read: the reason, reported failed, as nothing was read."""
+    return ToolResultText(refused["restriction_reason"], failed=True)
 
 
 def model_switch_status(thread_row: dict[str, Any]) -> dict[str, Any] | None:

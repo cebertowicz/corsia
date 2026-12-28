@@ -1,7 +1,7 @@
 import type { APIRequestContext, Locator, Page, WebSocketRoute } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { createSession, openAppByUrl, TEST_TOKEN } from "../support/corsia";
+import { createThread, openAppByUrl, TEST_TOKEN } from "../support/corsia";
 import { setFocusMode } from "../support/focusMode";
 import { expect, test } from "../support/test";
 import { setDebugVersionOverlay } from "../support/heldComments";
@@ -143,6 +143,7 @@ function envelope(threadId: string, world: World) {
           done: world.steps.length - open.length,
           total: nodes.length,
           open: open.length,
+          open_above: open.length,
           liveness: "waiting",
         },
         display: planDisplay("needs_you", "human-review"),
@@ -441,7 +442,7 @@ for (const size of SIZES) {
 
           const scene = SCENES[sceneName];
           const title = `chip-${id}-${Date.now()}`;
-          const threadId = await createSession(request, title);
+          const threadId = await createThread(request, title);
           const seeded = await seedMessages(request, threadId, scene);
           const doc = scene.docStepId ? await seedDocument(request, threadId, "signin-proof") : null;
           const world: World = { steps: scene.steps, settled: {}, doc, docStepId: scene.docStepId ?? null, revision: 1 };

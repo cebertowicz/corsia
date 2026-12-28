@@ -101,12 +101,24 @@ async def test_a_key_off_the_list_is_refused_with_the_allowed_keys(saved, args):
     await saved.owner.shutdown()
 
 
+@pytest.mark.parametrize("args", [["open", "https://example.com"], ["click", "@e1"], ["snapshot"]])
+async def test_any_command_refused_for_launch_scripts_names_that_cause_and_says_to_stop(saved, monkeypatch, args):
+    """The saved-sign-in text blamed the sign-in and pointed back at the browser tools, which are all refused too."""
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", args)
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert "No browser command can run" in verbs.LAUNCH_SCRIPTS_REFUSAL and "Don't try other browser tools" in verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert saved.calls == []
+    await saved.owner.shutdown()
+
+
 async def test_a_listed_key_refused_for_launch_scripts_gets_the_script_refusal(saved, monkeypatch):
     """With init scripts configured every command is refused; the key-list message would name Enter as allowed."""
     monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
     with pytest.raises(BrowserSessionError) as refused:
         await saved.owner.run("a", ["press", "Enter"])
-    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
     assert saved.calls == []
     await saved.owner.shutdown()
 
@@ -126,7 +138,7 @@ async def test_eval_with_launch_scripts_names_no_tool_since_every_command_is_ref
     monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
     with pytest.raises(BrowserSessionError) as refused:
         await saved.owner.run("a", ["eval", "document.title"])
-    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
     assert saved.calls == []
     await saved.owner.shutdown()
 
@@ -213,6 +225,8 @@ class _ScriptedCdp:
     async def call(self, method, **params):
         if method == "Page.getNavigationHistory":
             return {"currentIndex": 0, "entries": [{"url": self.url}]}
+        if method == "Inspector.enable":
+            return {}
         self.sent.append(params["url"])
         if (navigation := self.navigations.pop(0)) is None:
             await asyncio.Event().wait()
@@ -432,8 +446,37 @@ async def test_a_failed_check_after_history_fails_closed(saved, monkeypatch):
         return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset(), shown_nodes=frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
-    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+    with pytest.raises(BrowserSessionError, match="couldn't be checked") as failed:
         await saved.owner.run("a", ["back"])
+    assert failed.value.may_have_run  # the page has already moved
+    await saved.owner.shutdown()
+
+
+async def test_a_command_refused_before_it_acts_says_it_cant_have_run(saved, monkeypatch):
+    async def probe(_endpoint, _known):
+        raise RuntimeError("target gone")
+
+    monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
+    with pytest.raises(BrowserSessionError, match="couldn't be checked") as unchecked:
+        await saved.owner.run("a", ["click", "@e1"])
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", ["eval", "1"])
+    with pytest.raises(BrowserSessionError, match="no longer open") as closed:
+        await saved.owner.run("never-opened", ["click", "@e1"], session="existing")
+    assert not (unchecked.value.may_have_run or refused.value.may_have_run or closed.value.may_have_run)
+    assert not [call for call in saved.calls if "click" in call or "eval" in call]
+    await saved.owner.shutdown()
+
+
+async def test_a_click_that_fails_on_its_way_may_have_run(saved, monkeypatch):
+    async def fails(*_args, **_kwargs):
+        raise BrowserSessionError("the browser went away")
+
+    monkeypatch.setattr(browser_control, "check_page_access", _allow)
+    monkeypatch.setattr(commands.browser_wrapped_click, "click_or_run", fails)
+    with pytest.raises(BrowserSessionError, match="went away") as failed:
+        await saved.owner.run("a", ["click", "@e1"])
+    assert failed.value.may_have_run
     await saved.owner.shutdown()
 
 

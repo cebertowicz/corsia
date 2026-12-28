@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { createSession, loginByUrl } from '../support/corsia';
+import { createThread, loginByUrl } from '../support/corsia';
 
 /** Seed a person step the shared browser's guard opened, in a thread whose browser has no page. */
 function seedGuardStep(thread: string, title: string): void {
@@ -28,7 +28,7 @@ test('Activity shows the shared browser for a guard step even when its thread ha
 	const phone = info.project.name === 'chromium-mobile';
 	await page.setViewportSize(phone ? { width: 393, height: 852 } : { width: 1440, height: 900 });
 	const title = `activity-no-browser-${Date.now()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	seedGuardStep(thread, 'Sign in to the fixture');
 	await loginByUrl(page);
 	if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
@@ -41,6 +41,20 @@ test('Activity shows the shared browser for a guard step even when its thread ha
 	else await expect(pane.getByText('Type an address above')).toBeVisible({ timeout: 30_000 });
 	await page.waitForTimeout(1500);
 	if (!process.env.ACTIVITY_BASELINE) await expect(pane.getByText('Type an address above')).toBeVisible();
+	if (phone && !process.env.ACTIVITY_BASELINE) {
+		// With no page open there is nothing to type into, so a tap must not select the typing field and raise the keyboard.
+		const canvas = pane.locator('canvas[aria-label="Shared browser"]');
+		const box = (await canvas.boundingBox())!;
+		await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 4);
+		await expect(canvas).toBeFocused();
+	}
+	if (!process.env.ACTIVITY_BASELINE) {
+		// The steps rest folded in the bar under the browser; its question line opens them.
+		const line = pane.locator('.rb-dock-ask');
+		await expect(line).toHaveAttribute('aria-expanded', 'false');
+		await line.click();
+		await expect(line).toHaveAttribute('aria-expanded', 'true');
+	}
 	await expect(pane.getByText('Finish the step in the shared browser.')).toBeVisible();
 	await expect(pane.getByRole('button', { name: 'Done' })).toBeVisible();
 	const suffix = process.env.ACTIVITY_BASELINE ? 'before' : 'after';

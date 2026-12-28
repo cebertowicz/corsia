@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.queries import get_thread, thread_is_available
 from infra.time import utc_now_iso
 
@@ -182,14 +182,3 @@ def cancel_operation_registrations(
                 connection, row, kind="restart_cancelled_continue",
             ))
     return tuple(dict.fromkeys(threads))
-
-
-def pending_registration_count(*, db=None) -> int:
-    connection = db or get_db()
-    try:
-        return int(connection.execute(
-            "SELECT COUNT(*) FROM restart_wake_registrations WHERE status='pending'"
-        ).fetchone()[0])
-    finally:
-        if db is None:
-            connection.close()

@@ -40,7 +40,7 @@ def test_cache_read_fraction_uses_canonical_disjoint_semantics(
     cache_creation,
     expected,
 ) -> None:
-    from infra.llm_usage import cache_read_fraction
+    from infra.llm_usage_events import cache_read_fraction
 
     assert cache_read_fraction(
         source=source,
@@ -51,7 +51,7 @@ def test_cache_read_fraction_uses_canonical_disjoint_semantics(
 
 
 def test_cache_read_fraction_refuses_missing_measurement() -> None:
-    from infra.llm_usage import cache_read_fraction
+    from infra.llm_usage_events import cache_read_fraction
 
     assert cache_read_fraction(
         source="conversation",

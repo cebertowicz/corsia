@@ -21,11 +21,6 @@ WAKES = "SELECT id FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:
 
 @pytest.fixture
 def db(isolated_db, monkeypatch):
-    from doceditor import live_runtime
-
-    # The side run's replies are durable writes, not a live editor's owner-loop path; a manager kept by
-    # the session's integration app belongs to another loop.
-    monkeypatch.setattr(live_runtime, "_manager", None)
     started: list[str] = []
     monkeypatch.setattr(page_claims, "start_side_run", started.append)
     connection = get_db()
@@ -59,7 +54,8 @@ def _side_run_reply(fork_id: str, arguments: dict) -> dict:
 
     registry = ToolRegistry()
     registry.register(DocCommentCreateTool())
-    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None,
+                              target=SimpleNamespace(catalog_id="cloud/model"))
     result = asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, registry, asyncio.Event(),
                                            "doc_comment_create", arguments))
     assert result.startswith("{"), result

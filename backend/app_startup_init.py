@@ -28,7 +28,9 @@ def initialize_startup(logger) -> None:
         directory.mkdir(parents=True, exist_ok=True)
     phase_started = time.monotonic()
     logger.info("startup phase: database initialization started")
-    init_db()
+    steps = init_db()
+    # Temporary diagnosis for #3978; delete with _BACKUP_DELETION_SLOW_SECONDS and StepTimes.
+    logger.info("startup phase: database opened in {:.1f}s ({})", time.monotonic() - phase_started, steps)
     heal_moved_state_paths()
     repair_moved_projections()
     repair_worker_start_dirs()
@@ -37,12 +39,17 @@ def initialize_startup(logger) -> None:
     key_store_values.sweep_at_startup()
     sweep_private_launch_files()
     convert_legacy_project_paths(WORKSPACE_SELECTION)
+    _convert_short_form_pins(logger)
+    _convert_stored_errors(logger)
+    _tell_owners_of_disconnected_rules(logger)
+    _open_analytics_store(logger)
     elapsed = time.monotonic() - phase_started
     logger.info("startup phase: database initialization complete in {:.1f}s", elapsed)
     recover_write_intents()
     recover_interrupted_relocations()
     recover_interrupted_held_replies()
     sweep_owed_status()
+    _tell_agents_of_withdrawn_questions(logger)
     initialize_workspace(WORKSPACE, logger)
     _hand_priorities_to_person(WORKSPACE, logger)
     # Before the owner pass: handing a released file over counts as touching its row, so a row the
@@ -50,6 +57,16 @@ def initialize_startup(logger) -> None:
     _retire_instruction_owner_rows(WORKSPACE, logger)
     _own_instruction_files(WORKSPACE, logger)
     _correct_instruction_owners(WORKSPACE, logger)
+
+
+def _tell_agents_of_withdrawn_questions(logger) -> None:
+    """Tell agents of questions lost to a send-back before #3966 was fixed; on error, retry at the next start."""
+    from plans import public as plans
+
+    try:
+        plans.tell_agents_of_withdrawn_questions()
+    except Exception:
+        logger.exception("withdrawn question notice failed; it runs again at the next start")
 
 
 def _correct_instruction_owners(workspace, logger) -> None:
@@ -99,6 +116,57 @@ def _hand_priorities_to_person(workspace, logger) -> None:
             migrate_priorities_ownership(workspace, db=db)
     except Exception:
         logger.exception("priorities ownership repair failed; it runs again at the next start")
+
+
+def _convert_short_form_pins(logger) -> None:
+    """Rewrite pins saved in Git's short form (#1000); on error, log it and retry at the next start."""
+    from infra.short_form_pin_conversion import convert_short_form_pins
+
+    try:
+        convert_short_form_pins()
+    except Exception:
+        logger.exception("short-form pin conversion failed; it runs again at the next start")
+
+
+def _convert_stored_errors(logger) -> None:
+    """Convert script errors stored before #4212 was fixed; on error, retry at the next start."""
+    from automation.stored_error_conversion import convert_stored_errors
+
+    try:
+        convert_stored_errors()
+    except Exception:
+        logger.exception("stored error conversion failed; it runs again at the next start")
+
+
+def _tell_owners_of_disconnected_rules(logger) -> None:
+    """Tell agents of event rules disconnected before #3125 was fixed; on error, retry at the next start."""
+    from automation.disconnected_rule_notice import tell_owners_of_disconnected_rules
+
+    try:
+        tell_owners_of_disconnected_rules()
+    except Exception:
+        logger.exception("disconnected event rule notice failed; it runs again at the next start")
+
+
+def _open_analytics_store(logger) -> None:
+    """Open the analytics store here, off the loop, so its thread-name conversion never runs on a request.
+
+    The first open of a store written before the rename converts it, which takes seconds on a large
+    store while holding the analytics lock. On error, log it; the first analytics write opens it.
+    """
+    from infra.product_events import analytics_disabled
+
+    if analytics_disabled():
+        return
+    from infra import analytics_db
+
+    try:
+        with analytics_db.connection():
+            pass
+    except ImportError:
+        return
+    except Exception:
+        logger.exception("analytics store open failed; the first analytics write opens it")
 
 
 async def initialize_startup_off_loop(logger) -> None:

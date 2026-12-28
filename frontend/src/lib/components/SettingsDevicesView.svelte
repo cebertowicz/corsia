@@ -88,6 +88,8 @@
 				<div class="status"><span class="plain" data-testid="devices-state">{readOnlyText}</span></div>
 			{:else if statusLabel}
 				<div class="status">{#key statusLabel}<span class="swap"><StatePill look="dot" wrap state={view.busy === 'starting' ? 'idle' : 'success'} label={statusLabel} /></span>{/key}</div>
+			{:else if !view.announced && view.busy === null && view.pairing !== 'paused'}
+				<p class="line">This computer isn’t visible on the network. Other computers can still connect by typing {#each typed as address, i}{#if i > 0}{i === typed.length - 1 ? ' or ' : ', '}{/if}<span class="addr">{address}</span>{/each}.</p>
 			{/if}
 			{#if view.readOnly || view.busy !== null}
 				<!-- Nothing to do here: read-only shows the state, and a start in progress shows only its status. -->
@@ -98,8 +100,6 @@
 				</div>
 			{:else if view.pairing === 'paused'}
 				<p class="problem">Pairing is paused after too many wrong codes.</p>
-			{:else if !view.announced}
-				<p class="line">This computer isn’t visible on the network. Other computers can still connect by typing {#each typed as address, i}{#if i > 0}{i === typed.length - 1 ? ' or ' : ', '}{/if}<span class="addr">{address}</span>{/each}.</p>
 			{/if}
 			{#if !view.readOnly && view.busy === null}
 				<div class="action"><Button variant="chip" size="sm" onclick={onNewCode}>New code</Button></div>

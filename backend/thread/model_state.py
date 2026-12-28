@@ -150,15 +150,3 @@ def _require_current_model_switch_generation(
         raise ModelSwitchSuperseded(
             "model switch preparation was superseded by a newer generation"
         )
-
-
-async def _run_successful_model_switch_request(
-    thread_id: str,
-    request: Callable[[], Awaitable[Any]],
-) -> Any:
-    """Serialize one request and supersede older preparations only on success."""
-    gate = _model_switch_gate(thread_id)
-    async with gate:
-        result = await request()
-        _advance_model_switch_generation(thread_id)
-        return result

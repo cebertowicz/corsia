@@ -30,7 +30,7 @@ async def test_native_restart_marks_intent_without_hard_cancelling_active_step()
     from core.turn_core import TurnIdentity
     from core.native_turn_control import (
         TurnCancelEvent,
-        cancel_native_restart,
+        cancel_native_restarts,
         request_native_restart,
     )
     from infra import state
@@ -41,11 +41,11 @@ async def test_native_restart_marks_intent_without_hard_cancelling_active_step()
     handle.bind_turn_identity(TurnIdentity(turn_id, 1))
     state._active_turns[thread_id] = handle
     try:
-        assert request_native_restart(thread_id, turn_id, "restart pending")
+        assert request_native_restart(thread_id, turn_id, "restart-1", "restart pending")
         assert handle.restart_pending is True
         assert handle.restart_pending_message == "restart pending"
         assert not handle.is_set()
-        assert cancel_native_restart(thread_id, turn_id, "restart cancelled")
+        cancel_native_restarts("restart-1", "restart cancelled")
         assert handle.restart_pending is False
         assert handle.restart_pending_message is None
         assert not handle.is_set()

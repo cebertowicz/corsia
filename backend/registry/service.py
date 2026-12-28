@@ -9,11 +9,11 @@ from typing import Any, cast
 from loguru import logger
 
 from infra.database import TransactionOwnershipError, get_db, write_transaction
-from infra.github_pr_identity import GITHUB_INTEGRATION, PR_TYPE
-from registry import file_identity_reads, models, priorities_ownership, registration_events, registration_writer
+from registry import file_identity_reads, models, priorities_ownership, registration_writer
 from registry.cc_session import notify_cc_session, persist_cc_session
 from registry.file_identity import FileIdentity, PreparedFileWrite, external_identity_for_path
 from registry.file_types import extension_type, image_media_type
+from registry.holding import surely_gone
 from registry.identity_bridge import OWNER_REGISTRATION_STATES, PANE_REGISTRATION_STATES, written_row
 from registry.identity_metadata import last_written_sha256, merge_identity_metadata, parse_metadata
 from registry.notifications import notify_changed
@@ -87,9 +87,8 @@ def register_write(
     """Register a confirmed file write to its thread (L5). Best-effort; never
     raises. Returns an artifact identity reference when registration succeeds.
 
-    ``notify=False`` defers the WS nudge to the caller: the broadcast layer
-    schedules onto the running event loop, so off-loop callers (the observer
-    inside the DB worker) must fire it from their loop-side seam instead.
+    ``notify=False`` leaves the WS nudge to the caller, for example until its own
+    transaction has committed. The nudge reads the database, so it belongs on a worker.
     """
     if not thread_id:
         return None
@@ -229,15 +228,13 @@ def _missing_temporary_rows(rows, scopes: Mapping[str, Path]) -> list[dict]:
     missing: list[dict] = []
     for row in rows:
         raw_path = row["path"]
-        if "://" in raw_path:
-            continue
         scope = scopes.get(row["parent_thread_id"])
-        if scope is None:
+        if scope is None or "://" in raw_path:
             continue
         candidate = Path(raw_path).expanduser().resolve(strict=False)
         if candidate != scope and not candidate.is_relative_to(scope):
             continue
-        if not candidate.exists():
+        if not candidate.exists() and surely_gone(candidate):
             missing.append(dict(row))
     return missing
 
@@ -380,41 +377,6 @@ def register_observed_artifact(
     if notify:
         notify_changed(artifact)
     return artifact
-
-
-def register_github_pr(
-    thread_id: str,
-    repo: str,
-    pr_number: int,
-    *,
-    db=None,
-    notify: bool = True,
-) -> dict[str, Any]:
-    """Compatibility wrapper for one confirmed GitHub PR observation."""
-    if pr_number <= 0:
-        raise ValueError("pull-request number must be positive")
-    external_id = f"{repo}#{pr_number}"
-    artifact = register_observed_artifact(
-        thread_id,
-        integration=GITHUB_INTEGRATION,
-        type=PR_TYPE,
-        external_id=external_id,
-        title=f"PR #{pr_number}",
-        path=f"https://github.com/{repo}/pull/{pr_number}",
-        db=db,
-        notify=notify,
-    )
-    if artifact is not None:
-        return artifact
-    _db = db or get_db()
-    try:
-        existing = models.resolve(GITHUB_INTEGRATION, PR_TYPE, external_id, db=_db)
-    finally:
-        if not db:
-            _db.close()
-    if existing is None:
-        raise RuntimeError(f"observed PR registration disappeared: {external_id}")
-    return existing
 
 
 def register_upload(

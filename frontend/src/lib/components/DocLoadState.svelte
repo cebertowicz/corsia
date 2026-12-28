@@ -11,7 +11,7 @@
 	<div class="md-skel">{#each Array(6) as _, i (i)}<span class="ms-line" style="width:{[90, 70, 80, 55, 75, 45][i]}%"></span>{/each}</div>
 {:else}
 	<div class="load-error" role="alert">
-		<p>Couldn't open {name}.</p>
+		<p>Couldn’t open {name}.</p>
 		<Button size="sm" variant="ghost" onclick={onRetry}>Retry</Button>
 	</div>
 {/if}

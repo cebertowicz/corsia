@@ -97,7 +97,7 @@ def _install(db, checkpoint_id: str):
 
 
 def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypatch) -> None:
-    from infra import checkpoint_install_preflight, checkpoint_receipts
+    from infra import checkpoint_install_preflight, checkpoint_install_write, checkpoint_receipts
     from infra import checkpoint_snapshots, checkpoints
     from infra.checkpoints import create_running
 
@@ -124,10 +124,16 @@ def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypat
         order.append("artifact")
         return '{"rows":[]}'
 
-    def snapshots(connection, thread_id, *, thread_row, artifact_snapshot_json=None):
+    def snapshots(
+        connection, thread_id, *, thread_row, artifact_snapshot_json=None,
+        plan_status_json=None,
+    ):
         assert connection is db
         assert thread_id == "thread-1"
         assert artifact_snapshot_json == '{"rows":[]}'
+        # The thread has no plan, so the preflight prepared "null", and the
+        # writer keeps it without recomputing.
+        assert plan_status_json == "null"
         order.append("snapshot-consumed")
         return artifact_snapshot_json, "null"
 
@@ -143,7 +149,7 @@ def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypat
     monkeypatch.setattr(checkpoint_snapshots, "capture_checkpoint_snapshots", snapshots)
     monkeypatch.setattr(checkpoints, "write_transaction", writer)
     monkeypatch.setattr(checkpoint_receipts, "publish_install", publish)
-    monkeypatch.setattr(checkpoints, "index_checkpoint_entries", lambda *_: None)
+    monkeypatch.setattr(checkpoint_install_write, "index_checkpoint_entries", lambda *_: None)
     monkeypatch.setattr("infra.input_writes.release_checkpoint_inputs", lambda *_args, **_kwargs: None)
 
     assert checkpoints.install(checkpoint.id, installed_at="t3").status == "installed"
@@ -1077,3 +1083,84 @@ def test_startup_fails_running_publishes_captured_and_keeps_installed() -> None:
     assert db.execute(
         "SELECT status FROM checkpoints WHERE id='cp-installed'"
     ).fetchone()[0] == "installed"
+
+
+def _three_captured(monkeypatch, refuse) -> sqlite3.Connection:
+    """Three captured rows; ``refuse(db)`` runs late in the second one's install."""
+    from infra import checkpoint_install_write
+    from infra.checkpoints import create_running
+
+    db = _db()
+    for name in ("a", "b", "c"):
+        _seed_thread(db, name)
+        create_running(_request(name, f"cp-{name}"), db=db)
+        _capture(db, f"cp-{name}")
+    real = checkpoint_install_write.index_checkpoint_entries
+
+    def index(connection, checkpoint_id):
+        if checkpoint_id == "cp-b":
+            refuse(connection)
+        return real(connection, checkpoint_id)
+
+    monkeypatch.setattr(checkpoint_install_write, "index_checkpoint_entries", index)
+    return db
+
+
+def _rows(db) -> list[tuple]:
+    return [tuple(row) for row in db.execute(
+        "SELECT id,status,error,installed_at FROM checkpoints ORDER BY id")]
+
+
+def test_startup_ends_a_captured_row_that_cannot_install_and_goes_on(monkeypatch) -> None:
+    from loguru import logger
+
+    from infra.checkpoints import reconcile_startup
+
+    def refuse(_connection):
+        raise ValueError("entry \ud800 cannot be read")
+
+    db = _three_captured(monkeypatch, refuse)
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="ERROR")
+    try:
+        reconciled = reconcile_startup(reconciled_at="restart", db=db)
+    finally:
+        logger.remove(sink)
+
+    assert [record.status for record in reconciled] == ["installed", "failed", "installed"]
+    assert _rows(db) == [
+        ("cp-a", "installed", None, "restart"),
+        ("cp-b", "failed", "entry ? cannot be read", None),
+        ("cp-c", "installed", None, "restart"),
+    ]
+    assert len(lines) == 1 and "cp-b" in lines[0]
+    assert reconcile_startup(reconciled_at="next restart", db=db) == ()
+
+
+def _locked(_connection):
+    raise sqlite3.OperationalError("database is locked")
+
+
+def _disk_full(connection):
+    # SQLite can undo only the statement that ran out of room and leave the transaction open.
+    assert connection.in_transaction
+    error = sqlite3.OperationalError("database or disk is full")
+    error.sqlite_errorcode = sqlite3.SQLITE_FULL
+    raise error
+
+
+def _transaction_ended(connection):
+    connection.rollback()
+    raise sqlite3.OperationalError("disk I/O error")
+
+
+@pytest.mark.parametrize("refuse", [_locked, _disk_full, _transaction_ended])
+def test_startup_keeps_every_captured_row_when_the_database_refused(monkeypatch, refuse) -> None:
+    from infra.checkpoints import reconcile_startup
+
+    db = _three_captured(monkeypatch, refuse)
+
+    with pytest.raises(sqlite3.OperationalError):
+        reconcile_startup(reconciled_at="restart", db=db)
+
+    assert [row[1] for row in _rows(db)] == ["captured"] * 3

@@ -15,7 +15,7 @@ function refusalDetail(error: unknown): Record<string, unknown> | string | null 
 }
 
 /** What a save failure with no detail says (the network, an HTML error page). A surface with room for more may say its own thing instead of this. */
-export const GENERIC_SAVE_FAILURE = "Couldn't save the document — edits are still local";
+export const GENERIC_SAVE_FAILURE = "Couldn’t save the document — edits are still local";
 
 export function saveErrorMessage(error: unknown): string {
 	if (error instanceof LiveOperationError && (error.kind === 'publication_failed' || error.kind === 'setup_failed')) return error.message;
@@ -23,7 +23,7 @@ export function saveErrorMessage(error: unknown): string {
 	if (typeof detail === 'string') return detail;
 	if (detail) {
 		if (typeof detail.line === 'string') return detail.line;
-		const message = typeof detail.message === 'string' ? detail.message : "Couldn't save the document";
+		const message = typeof detail.message === 'string' ? detail.message : "Couldn’t save the document";
 		const errors = Array.isArray(detail.errors)
 			? detail.errors.filter((item: unknown): item is string => typeof item === 'string')
 			: [];
@@ -42,10 +42,11 @@ export function saveErrorIsGeneric(error: unknown): boolean {
 }
 
 /**
- * The stable reason a save was refused (`detail.code`), or null when it names none.
+ * The stable reason a save was refused (`detail.code`, or a live refusal's kind), or null when it names none.
  * A caller that must behave differently for one refusal keys on this, never on wording.
  */
 export function saveErrorCode(error: unknown): string | null {
+	if (error instanceof LiveOperationError) return error.kind ?? null;
 	const detail = refusalDetail(error);
 	return detail && typeof detail === 'object' && typeof detail.code === 'string' ? detail.code : null;
 }

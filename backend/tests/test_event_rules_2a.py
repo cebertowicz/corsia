@@ -23,7 +23,7 @@ from events.router import RouteOutcome
 from infra.database import get_db
 from registry import models
 from tests.event_routing_helpers import (
-    check_suite_payload, mk_session, pr_payload, register_pr, route, read_statements, statements,
+    check_suite_payload, mk_thread, pr_payload, register_pr, route, read_statements, statements,
 )
 from tools.event_rules import EventRulesTool
 
@@ -106,7 +106,7 @@ def _project(project_id: str, *, conductor: str | None = None, cloud_off: bool =
 
 def _agent(thread_id: str, project: str = P, *, local_only: bool = False,
            temporary_of: str | None = None) -> str:
-    mk_session(thread_id, spawned_by=temporary_of, project_id=project)
+    mk_thread(thread_id, spawned_by=temporary_of, project_id=project)
     _write("UPDATE threads SET agent_enabled=?, local_only=? WHERE id=?",
            0 if temporary_of else 1, int(local_only), thread_id)
     return thread_id

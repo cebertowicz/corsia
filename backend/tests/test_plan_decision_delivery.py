@@ -72,6 +72,16 @@ def test_listed_answer_commits_one_self_contained_owner_fifo_input(db):
     assert [thread_id for thread_id, _rows in deferred.transcript_rows] == ["owner"]
 
 
+def test_a_long_other_answer_reaches_the_owner_whole(db):
+    _plan, _source, decision = _raised_decision(db)
+    answer = "Do neither. " * 1000 + "Split it."
+
+    _answer(db, decision, option_id="other", other_text=answer)
+
+    (row,) = _answer_rows(db, decision["id"])
+    assert row["content"].endswith(f'Answer: "Other — {answer}"')
+
+
 def test_other_answer_text_stays_out_of_routing_and_broad_invalidation(db):
     _plan, _source, decision = _raised_decision(db)
     answer = "Do neither; split it."

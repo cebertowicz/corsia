@@ -21,7 +21,7 @@
 	async function deleteDownload() {
 		const t = get(token);
 		if (!t || deleting) {
-			if (!t) error = "Couldn't delete this model download.";
+			if (!t) error = "Couldn’t delete this model download.";
 			return;
 		}
 		deleting = true;
@@ -31,7 +31,7 @@
 			await onDeleted();
 			onClose();
 		} catch (caught) {
-			error = caught instanceof Error ? caught.message : "Couldn't delete this model download.";
+			error = caught instanceof Error ? caught.message : "Couldn’t delete this model download.";
 		} finally {
 			deleting = false;
 		}
@@ -57,5 +57,5 @@
 <style>
 	.copy { margin: 0; color: var(--text-secondary); line-height: 1.5; }
 	.copy strong { color: var(--text-primary); }
-	.error { margin: var(--space-3) 0 0; color: var(--red); }
+	.error { margin: var(--space-3) 0 0; color: var(--red-text); }
 </style>

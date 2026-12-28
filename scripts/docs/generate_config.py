@@ -99,6 +99,8 @@ DOCUMENTED = {
     "PATH": "Provides executable search paths.",
     "PYTHONPATH": "Provides Python import paths; helper processes keep it after the backend directory.",
     "SHELL": "Selects the user's shell.",
+    "SSL_CERT_DIR": "Selects a folder of certificate authorities to trust in place of the default folder, which is `/etc/ssl/certs` on a Mac. Some connections, such as those to Microsoft, then trust only this folder, unless `SSL_CERT_FILE` is set too.",
+    "SSL_CERT_FILE": "Selects a file of certificate authorities to trust in place of the default list.",
     "TIKTOKEN_CACHE_DIR": "Selects the tokenization cache directory.",
     "TZ": "Provides the timezone for provider usage limits.",
     "XDG_CONFIG_HOME": "Selects the XDG configuration directory.",
@@ -117,6 +119,7 @@ INTERNAL = {
     "CORSIA_RESTART_BACKEND_PORT", "CORSIA_RESTART_CALLER_TOKEN", "CORSIA_RESTART_OPERATION_ID",
     "CORSIA_RESTART_RESULT_FILE", "CORSIA_SEARCH_TEST_MARKER", "CORSIA_SERVICE_GENERATION",
     "CORSIA_TOKEN", "SPIKE_CC_MODEL",
+    "DEFER_PYDANTIC_BUILD",
 }
 
 NOT_SETTINGS = {
@@ -125,7 +128,8 @@ NOT_SETTINGS = {
 }
 
 STANDARD = {"PATH", "PYTHONPATH", "HOME", "SHELL", "TZ", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
-            "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "TIKTOKEN_CACHE_DIR", "CUSTOM_TIKTOKEN_CACHE_DIR"}
+            "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "TIKTOKEN_CACHE_DIR", "CUSTOM_TIKTOKEN_CACHE_DIR",
+            "SSL_CERT_DIR", "SSL_CERT_FILE"}
 DEVELOPMENT = {"CORSIA_TEST_MODE", "CORSIA_ALLOW_HOME_WORKSPACE_IN_CI", "CI", "GITHUB_ACTIONS"}
 MODEL = {"CLAUDE_BIN", "CODEX_HOME"}
 
@@ -162,7 +166,7 @@ def shell_reads(path, found):
     text = path.read_text(encoding="utf-8")
     pattern = r"\$\{((?:CORSIA|BACKEND)_[A-Z0-9_]+)([^}]*)\}"
     for match in re.finditer(pattern, text):
-        name, suffix = match.group(1), match.group(2)
+        suffix = match.group(2)
         # A fallback is a default only when it is the whole quoted word ("${NAME:-value}"),
         # not text inside a message.
         whole = text[match.start() - 1:match.start()] == '"' and text[match.end():match.end() + 1] == '"'

@@ -7,9 +7,9 @@ import logging
 from typing import Any, Callable
 
 from events.github_mapper import map_github_event
+from infra.background_tasks import track_background_task
 
 log = logging.getLogger(__name__)
-_BG_DISPATCH: set[asyncio.Task] = set()
 
 
 class WebhookDispatchPoison(ValueError):
@@ -30,7 +30,6 @@ def _settle_dispatch(
     *,
     on_settled: Callable[[], None] | None,
 ) -> None:
-    _BG_DISPATCH.discard(task)
     try:
         task.exception()
     except asyncio.CancelledError:
@@ -75,9 +74,9 @@ def schedule_github_webhook(
 
     task = asyncio.create_task(
         route_leg(internal_event, payload, delivery_id),
-        name=f"webhook-dispatch:{delivery_id or internal_event}",
+        name=f"github_webhook:dispatch:{delivery_id or internal_event}",
     )
-    _BG_DISPATCH.add(task)
+    track_background_task(task)
     task.add_done_callback(
         lambda completed: _settle_dispatch(completed, on_settled=on_settled)
     )

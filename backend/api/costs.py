@@ -7,9 +7,11 @@ from datetime import date, timedelta
 from fastapi import APIRouter, HTTPException
 
 from connections import fact_memo
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db
-from infra.db_async import run_bulk, run_in_db
+from infra.db_async import run_bulk
+from infra.project_fence import HistoryFence, withhold
+from infra.thread_confinement import Reader
 from infra.time import utc_now
 from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
 from api.model_groups import group_spend
@@ -238,7 +240,7 @@ def _cost_totals(db, scope: _UsageScope):
 @router.get("/summary")
 async def cost_summary(token: str, project: str = "all", agent: str = "none", range: str = "12w", days: int | None = None):
     """Get scoped Spending aggregates for Measurement or provider day windows."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -255,6 +257,8 @@ async def cost_summary(token: str, project: str = "all", agent: str = "none", ra
         totals = _cost_totals(db, usage_scope)
         # Today and this month are workspace-wide, so they stay unscoped.
         monthly, today_row = _period_totals(db)
+        # An agent of another project sees what its chats cost, not what they are about.
+        fence = HistoryFence.for_list(Reader.from_user(user), db=db)
         db.close()
         return {
             "scope": selected_scope,
@@ -264,7 +268,7 @@ async def cost_summary(token: str, project: str = "all", agent: str = "none", ra
             "by_model": [dict(r) for r in by_model],
             "by_project": [dict(r) for r in by_project],
             "by_source": [dict(r) for r in by_source],
-            "by_thread": [dict(r) for r in by_thread],
+            "by_thread": [withhold(dict(r), fence.withheld_line(r["project_id"]), "title") for r in by_thread],
             "totals": dict(totals) if totals else {},
             "monthly": monthly,
             "today": today_row,

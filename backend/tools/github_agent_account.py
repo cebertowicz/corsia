@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from infra.db_async import run_in_db, run_off_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 ACTIONS = ("status", "install", "connect", "check", "sign_out")
@@ -18,6 +19,40 @@ _PROMPT_SECONDS = 15.0
 _ACCOUNT_NAME = "Agents"
 _PROMPT_NEXT = "retry connect; if it repeats, update GitHub CLI or report its prompt format"
 _LOGIN_FAILURE_NEXT = "retry connect; if it exits again, check the GitHub CLI installation"
+# The causes that prove a signed-in account's login can't work; only these discard it.
+_DEAD_SIGNIN = frozenset({"credential_missing", "token_not_in_home", "token_rejected", "person_account"})
+_REPLACE_SIGNIN_NEXT = "sign_out, then connect as the agents' account"
+# For any other cause the account may be good, so its sign-in is kept.
+_KEEP_SIGNIN_NEXT = {
+    "verifying": "check, which waits for GitHub's answer; the account may be fine, so keep its sign-in",
+    "verify_failed": "check again in a minute: GitHub gave no answer; the account may be fine, so keep its sign-in",
+    "own_login_unknown": (
+        "ask the person to sign in to GitHub on this computer with their own account, so CORSIA can tell it "
+        "from the agents' account; then check"
+    ),
+    "github_executable_missing": "install, then check; the account may be fine, so keep its sign-in",
+}
+_OWN_CLI = "ask the person to install GitHub CLI on this computer"
+_CHECK_NEXT = "check, which reads the account again; it may be fine, so keep its sign-in"
+
+
+def _cli_is_pinned() -> bool:
+    """Whether CORSIA has a GitHub CLI for this computer; without one, only a copy the person installs can work."""
+    from tools.managed_runtime import pinned_executable_path
+
+    return pinned_executable_path("gh") is not None
+
+
+def _signed_in_next(cause: str | None) -> str:
+    """The step for a signed-in account that isn't ready.
+
+    A sign-in can land after the cause was read, so ``signed_out`` keeps it too.
+    """
+    if cause in _DEAD_SIGNIN:
+        return _REPLACE_SIGNIN_NEXT
+    if cause == "github_executable_missing" and not _cli_is_pinned():
+        return f"{_OWN_CLI}, then check; the account may be fine, so keep its sign-in"
+    return _KEEP_SIGNIN_NEXT.get(cause or "", _CHECK_NEXT)
 
 
 def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
@@ -27,7 +62,28 @@ def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
         return signin | {"next": _PROMPT_NEXT}
     if cause == "vendor_login_failed":
         return signin | {"next": _LOGIN_FAILURE_NEXT}
+    if cause == "github_executable_missing" and not _cli_is_pinned():
+        # No sign-in started, so there is none to check.
+        return signin | {"next": f"{_OWN_CLI}, then connect"}
     return signin
+
+
+def _failed(action: str, result: dict[str, Any]) -> bool:
+    """Whether the action did not do its job; status, check and sign_out report state and never fail here.
+
+    A connect did its job, as its description promises, only when the account is ready, the sign-in finished
+    (``completed``), or the sign-in waits with a ``user_code`` for the person to enter. Every other answer is
+    failed: a sign-in waiting with no code, any other status, or no sign-in at all (several rows, or a row
+    already signed in), when the account's state is not ready.
+    """
+    if action == "install":
+        return result.get("state") == "failed"
+    if action != "connect":
+        return False
+    if "signin" not in result:
+        return result.get("state") != "ready"
+    signin = result["signin"]
+    return not (signin.get("status") == "completed" or (signin.get("status") == "waiting" and signin.get("user_code")))
 
 
 def _account_row(account_id: str | None) -> dict | None:
@@ -58,7 +114,8 @@ async def _install() -> dict[str, Any]:
     try:
         binary = await asyncio.to_thread(ensure_runtime, "gh")
     except ManagedRuntimeError as error:
-        return {"state": "failed", "reason": str(error)}
+        failed = {"state": "failed", "reason": str(error)}
+        return failed if _cli_is_pinned() else failed | {"next": f"{_OWN_CLI}, then check"}
     return {
         "state": "installed",
         "binary": str(binary.with_name("gh")),
@@ -80,8 +137,9 @@ async def _connect() -> dict[str, Any]:
         account_id = (await run_in_db(add_account, github_agent.PROVIDER, _ACCOUNT_NAME))["id"]
     row = await run_in_db(_account_row, account_id)
     if row["state"] == "signed_in":
-        # Signed in but not ready (the person's own login, or a rejected token): sign out first.
-        return await _status() | {"next": "sign_out, then connect as the agents' account"}
+        # The step comes from the same read as the cause shown beside it.
+        return github_agent.source_state(account) | {
+            "account_id": account_id, "next": _signed_in_next(account.cause)}
     started = await account_controls.start_signin(account_id)
     if started.get("status") == "waiting":
         started = await account_controls.wait_for_prompt(account_id, timeout=_PROMPT_SECONDS)
@@ -165,4 +223,4 @@ class GitHubAgentAccountTool(Tool):
             result = await handlers[action]()
         except AccountError as exc:
             return f"Error: {exc}"
-        return json.dumps(result, sort_keys=True)
+        return ToolResultText(json.dumps(result, sort_keys=True), failed=_failed(action, result))

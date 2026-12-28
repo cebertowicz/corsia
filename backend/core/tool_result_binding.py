@@ -10,6 +10,7 @@ from infra.delivery_states import (
     TOOL_RESULT_BOUND,
     TOOL_RESULT_PROVISIONAL,
     TOOL_RESULT_QUARANTINED_UNBOUND,
+    UNDISPATCHED_TOOL_REASON,
 )
 
 _BindingError = delivery_support.ToolResultBindingError
@@ -120,7 +121,6 @@ def _bind_undispatched_echo(
         persist_tool_execution_result,
         synthetic_result_identity,
     )
-    from infra.delivery_states import UNDISPATCHED_TOOL_REASON
 
     invocation_id, extra_metadata = synthetic_result_identity(
         tool_use_id=provider_tool_call_id,

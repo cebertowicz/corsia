@@ -169,6 +169,7 @@ async def test_a_missed_copy_starts_the_second_session_signed_out_without_failin
 async def test_unlaunched_holder_yields_the_profile_to_the_next_session(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     _saving_state(fake, monkeypatch)
+    await fake.owner._pin_native()
     first = await fake.owner._admit("a", lease_id=None)
     assert first.record.binding is None
     await fake.owner.run("b", ["open", "about:blank"])
@@ -184,6 +185,7 @@ async def test_unlaunched_holder_yields_the_profile_to_the_next_session(syntheti
 async def test_repeated_idle_transfers_redirect_waiting_copies(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     _saving_state(fake, monkeypatch)
+    await fake.owner._pin_native()
     first = await fake.owner._admit("a", lease_id=None)
     second = await fake.owner._admit("b", lease_id=None)
     await fake.owner.run("c", ["open", "about:blank"])
@@ -349,7 +351,9 @@ async def test_a_launch_still_starts_when_its_applied_sign_ins_cannot_be_cleared
     await fake.owner.shutdown()
 
 
-async def test_production_browser_route_uses_profile_only_for_resolved_owners(synthetic_browser, chrome154, monkeypatch, tmp_path):
+async def test_production_browser_route_uses_profile_only_for_resolved_owners(
+    synthetic_browser, chrome154, monkeypatch, tmp_path, use_database,
+):
     from host_access.processes import ProcessOwner
     from infra import database
     from tools import browser_runtime
@@ -357,11 +361,18 @@ async def test_production_browser_route_uses_profile_only_for_resolved_owners(sy
     db_path = tmp_path / "owners.db"
     db = sqlite3.connect(db_path)
     db.execute("CREATE TABLE threads (id TEXT, user_id TEXT)")
+    # Pointing the real opener at this file also reaches every per-command
+    # reader, so the empty tables the output blanker reads must exist here too.
+    db.execute("CREATE TABLE saved_logins (id TEXT)")
+    db.execute(
+        "CREATE TABLE key_store_entries (name TEXT, label TEXT, description TEXT,"
+        " added_by_thread_id TEXT, added_by_name TEXT, created_at TEXT, set_at TEXT, value_ref TEXT)"
+    )
     db.executemany("INSERT INTO threads VALUES (?, ?)", [("owned", "user-1"), ("bad", "../escape"), ("null", None)])
     db.commit()
     db.close()
     monkeypatch.setattr(browser_launch, "_owner_key", _REAL_OWNER_KEY)
-    monkeypatch.setattr(database, "get_db", lambda: sqlite3.connect(db_path))
+    use_database(db_path)
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
     process_owner = ProcessOwner.__new__(ProcessOwner)
     process_owner._browser_owner = synthetic_browser.owner

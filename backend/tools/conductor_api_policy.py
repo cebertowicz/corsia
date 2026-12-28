@@ -35,6 +35,8 @@ OFF_LIMITS_ROWS = (
      "cancels the person's sign-in in progress"),
     ("B8", "DELETE", r"^/api/vendor-accounts/[^/]+$",
      "removes the person's subscription account"),
+    ("B8", "PUT", r"^/api/vendor-accounts/[^/]+/usage$",
+     "only the person decides whether an account spends past its plan limit"),
     ("B9", ".*", r"^/api/(?:cc/)?(?:_tool-bridge|tools?|corsia[-_]api)(?:/|$)",
      "recursion: runs tools outside per-tool identity and admission checks"),
     ("B10", ".*", r"^/api/webhooks(?:/|$)",
@@ -43,6 +45,7 @@ OFF_LIMITS_ROWS = (
     ("B11", "POST", r"^/api/plans/[^/]+/mutations$", "records the person as actor"),
     ("B11", "PATCH|DELETE", r"^/api/threads/[^/]+$", "records the person as actor"),
     ("B11", "POST", r"^/api/artifacts/[^/]+/comments$", "records the person as actor"),
+    ("B11", "PATCH", r"^/api/comments/[^/]+$", "records the person as actor"),
     ("B11", "POST", r"^/api/doc-feedback(?:/|$)", "records the person as actor"),
     ("B11", "PATCH", r"^/api/artifacts/[^/]+/display$", "records the person as actor"),
     ("B11", "POST", r"^/api/attention/[^/]+/(?:clear|dispose)$", "records the person as actor"),
@@ -58,7 +61,6 @@ OFF_LIMITS_ROWS = (
     ("B16", ".*", r"^/api/mcp/servers/[^/]+/(?:sign-in|sign-out)$",
      "only the signed-in person may start, cancel or read a sign-in to a connected app, or sign out of it"),
 )
-OFF_LIMITS = tuple((method, path) for _, method, path, _ in OFF_LIMITS_ROWS)
 
 # Routes only the CORSIA agent may call through corsia_api, whatever
 # the caller's conductor role. Each row is (row, method, path pattern, refusal

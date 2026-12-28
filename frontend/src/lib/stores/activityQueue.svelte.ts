@@ -25,6 +25,8 @@ const RELOAD_EVENTS = [
 	'chat_comments_changed',
 	// A fill approval is raised, answered or ended (the nudge the chat's approval chip also reads).
 	'host_access_changed',
+	// The person moved an ask, on this device or another.
+	'activity_places_changed',
 	'connected',
 ] as const;
 

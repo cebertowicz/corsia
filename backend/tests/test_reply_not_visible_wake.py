@@ -10,6 +10,7 @@ records no Turn end, and a Turn the person stopped never earns a nudge later.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -721,3 +722,40 @@ async def test_a_woken_turn_answering_only_one_of_two_comments_has_replied_and_i
     assert not _for_user(db, done)
     assert len(_nudges(db)) == 1
     assert _THREAD not in effects.drives
+
+
+def test_an_unfinished_statement_in_the_nudge_settle_is_not_raised(
+        db, monkeypatch, unfinished_statement_refusal,
+) -> None:
+    """#3725: waiting clears nothing here, so the settle fails like any other failure inside it
+    and the Turn end goes on; only another writer's lock is raised for the Turn end to retry."""
+    import infra.reply_not_visible_wake as wake
+
+    error = unfinished_statement_refusal()
+
+    def refused(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(wake, "_settle", refused)
+    _take_in(db)
+    pending = SimpleNamespace(drives=[])
+
+    wake.settle_reply_not_visible(db, _THREAD, {"outcome": "completed"}, pending)
+
+    assert pending.drives == []
+
+
+def test_an_unfinished_statement_on_a_stopped_nudge_is_not_raised(
+        db, monkeypatch, unfinished_statement_refusal,
+) -> None:
+    """The same answer where a Stop shows a nudged Turn's words (#3725)."""
+    import infra.reply_not_visible_wake as wake
+
+    error = unfinished_statement_refusal()
+
+    def refused(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(wake, "_nudged_by", refused)
+
+    wake.show_reply_on_nudge_stop(db, _THREAD, "stopped-turn")  # returns; the refusal is not raised

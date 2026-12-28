@@ -1,5 +1,6 @@
 """Pure string diff preparation; no CRDT object crosses the worker boundary."""
 import asyncio
+import re
 from difflib import SequenceMatcher
 from time import perf_counter
 
@@ -109,7 +110,7 @@ GROUP = 4  # the most lines one side of a pair holds, for a line split, lines jo
 # pairs, or the characters all those comparisons cover, see ``_pair_work``) is not paired: it gets
 # the one character diff of the whole block, so the bound caps cost and drops no text a character
 # diff keeps. One line replaced by one line is never compared in groups, so it has no bound but the
-# character cap.
+# character cap; it is paired only when alike, like any other pair.
 MAX_LINE_PAIRS = 64
 MAX_PAIR_WORK = 1_000_000
 
@@ -123,6 +124,116 @@ def _alike(left: str, right: str) -> float:
     return ratio if ratio > LINE_ALIKE else 0
 
 
+def _shares_ends(old: str, new: str) -> bool:
+    """More than half of the two lines' text is their common start and end, so they are alike."""
+    prefix, old_end, _ = _trim(old, new)
+    return 2 * (prefix + len(old) - old_end) > LINE_ALIKE * (len(old) + len(new))
+
+
+def _kept_runs(old: str, new: str) -> list[tuple[int, int, int]] | None:
+    """Where the old line's text survives in the new line, as (old start, old end, new start) runs; None when it does not.
+
+    The old line's text appears verbatim inside the new line, or its words appear in it in order, each as a whole
+    word. Always whole text or whole words, never a subsequence: a short line is a subsequence of almost any long
+    line, and its letters scattered through unrelated words are the bug this test keeps out. A line with no
+    word and no text of its own (blank) holds nothing to keep. For the words, one forward scan finds where they
+    are first all present, and one backward scan from there takes the last occurrence of each, so the runs sit as
+    close together as that end allows: earlier copies of the same words are not pulled into the span.
+    """
+    core = old.rstrip("\r\n")
+    if not core.strip():
+        return None
+    start = new.find(core)
+    while start != -1:
+        end = start + len(core)
+        if not _word(core[0]) or start == 0 or not _word(new[start - 1]):
+            if not _word(core[-1]) or end == len(new) or not _word(new[end]):
+                return [(0, len(core), start)]
+        start = new.find(core, start + 1)
+    tokens = list(_WORDS.finditer(core))
+    at = 0
+    for token in tokens:
+        start = _whole_word_after(new, token.group(), at)
+        if start == -1:
+            return None
+        at = start + len(token.group())
+    runs = []
+    for token in reversed(tokens):
+        start = _whole_word_before(new, token.group(), at)
+        runs.append((token.start(), token.end(), start))
+        at = start
+    return runs[::-1] or None
+
+
+def _at_word_edges(new: str, start: int, end: int) -> bool:
+    return (start == 0 or not _word(new[start - 1])) and (end == len(new) or not _word(new[end]))
+
+
+def _whole_word_after(new: str, word: str, at: int) -> int:
+    """The first whole-word occurrence of ``word`` in ``new`` starting at or after ``at``; -1 when there is none."""
+    start = new.find(word, at)
+    while start != -1 and not _at_word_edges(new, start, start + len(word)):
+        start = new.find(word, start + 1)
+    return start
+
+
+def _whole_word_before(new: str, word: str, end: int) -> int:
+    """The last whole-word occurrence of ``word`` in ``new`` ending at or before ``end``; -1 when there is none."""
+    start = new.rfind(word, 0, end)
+    while start != -1 and not _at_word_edges(new, start, start + len(word)):
+        start = new.rfind(word, 0, start + len(word) - 1)
+    return start
+
+
+def _keeps_text(old: str, new: str) -> bool:
+    """The old line's text, or its words in order, survive in the new line (``_kept_runs``)."""
+    return _kept_runs(old, new) is not None
+
+
+def _run_changes(old: str, new: str, runs: list[tuple[int, int, int]], start: int):
+    """The changes that turn one line into another around the runs found in it, read straight from their positions.
+
+    The text between and around the runs is changed as the unchanged start and end of each stretch allow; no
+    matcher decides where a run sits, so nothing can move an anchor off the words that were found.
+    """
+    changes = []
+    before = after = 0
+    for first, last, new_first in runs + [(len(old), len(old), len(new))]:
+        left, right = old[before:first], new[after:new_first]
+        if left != right:
+            prefix, left_end, right_end = _trim(left, right)
+            changes.append((start + before + prefix, start + before + left_end, right[prefix:right_end]))
+        before, after = last, new_first + (last - first)
+    return changes
+
+
+def _word(character: str) -> bool:
+    return character.isalnum() or character == "_"
+
+
+_WORDS = re.compile(r"\w+")
+
+
+def _pairing(left: str, right: str) -> list[tuple[int, int, int]] | None:
+    """How one line pairs with one line: None when they are not alike, else the runs of the old line kept in the new.
+
+    No runs (an empty list) means the character diff of the two lines. One line for one line is paired without
+    the group search, so it has no pairing bound. It is still held to a likeness test: a line rewritten to
+    something else keeps none of its letters. Past the character cap the block is replaced whole anyway, so the
+    (quadratic) test is not run on it. A line whose unchanged start and end already cover more than half of both
+    is alike without the quadratic ratio: the usual edit (a word changed inside a line) costs one linear scan.
+    A line that went in whole, or whose words all went in in order, with words added around them, is kept whatever
+    share of the new line it is, and its changes are read from where those words sit (one forward scan, also
+    the test): a matcher's junk heuristic could otherwise anchor on a letter of some other word.
+    """
+    if max(len(left), len(right)) > MAX_CHARACTER_BLOCK or _shares_ends(left, right):
+        return []
+    runs = _kept_runs(left, right)
+    if runs is not None:
+        return runs
+    return [] if _alike(left, right) else None
+
+
 def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, str | None]]:
     """Pair a changed block's lines in order, most alike first; an unpaired line is a whole delete or insert.
 
@@ -132,7 +243,7 @@ def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, s
     no text.
     """
     if len(before) == len(after) == 1:
-        return [(before[0], after[0])]
+        return [(before[0], after[0])] if _pairing(before[0], after[0]) is not None else [(before[0], None), (None, after[0])]
     best = [[0.0] * (len(after) + 1) for _ in range(len(before) + 1)]
     pick: dict[tuple[int, int], tuple[int, int]] = {}
     for row in reversed(range(len(before))):
@@ -199,6 +310,13 @@ def _block_changes(before: list[str], after: list[str], start: int):
     if not before or not after or (several and (len(before) * len(after) > MAX_LINE_PAIRS
                                                 or _pair_work(before, after) > MAX_PAIR_WORK)):
         return _character_changes("".join(before), "".join(after), start)
+    if len(before) == len(after) == 1:
+        old_line, new_line = before[0], after[0]
+        runs = _pairing(old_line, new_line)
+        if runs is None:
+            end = start + len(old_line)
+            return [(start, end, ""), (end, end, new_line)]
+        return _run_changes(old_line, new_line, runs, start) if runs else _character_changes(old_line, new_line, start)
     changes, position = [], start
     for left, right in _pair_lines(before, after):
         if left is not None and right is not None:
@@ -217,7 +335,7 @@ def _changes(old: str, new: str):
         return
     before = old[prefix:old_end].splitlines(keepends=True)
     after = new[prefix:new_end].splitlines(keepends=True)
-    old_edges, new_edges = _edges(before), _edges(after)
+    old_edges = _edges(before)
     cursor = byte_cursor = 0
     for tag, first, last, new_first, new_last in _line_opcodes(before, after):
         if tag == "equal":

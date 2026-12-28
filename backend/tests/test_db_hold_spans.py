@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from infra import database, db_hold_spans
+import infra.gc_totals as gc_totals
+from infra import database, db_hold_spans, proc_rusage
 
 
 class Clock:
@@ -138,13 +140,25 @@ def test_slow_hold_reports_process_cpu_and_page_ins_after_held_cpu(tmp_path, cap
         SimpleNamespace(ru_utime=11.25, ru_stime=2.5, ru_majflt=107, ru_inblock=52, ru_oublock=30),
     ])
     monkeypatch.setattr(db_hold_spans.resource, "getrusage", lambda _who: next(readings))
+    proc_readings = iter([
+        proc_rusage.Counters(1_000, 4_096, proc_rusage.Scheduling(cpu=12.0, runnable=40.0, low_class_cpu=3.0)),
+        proc_rusage.Counters(1_033, 4_096 + 70 * 1024,
+                             proc_rusage.Scheduling(cpu=13.75, runnable=46.25, low_class_cpu=3.5)),
+    ])
+    monkeypatch.setattr(proc_rusage, "counters", lambda: next(proc_readings))
+    totals = gc_totals.GcTotals()
+    totals.count, totals.seconds = 7, 1.5
+    monkeypatch.setattr(gc_totals, "totals", totals)
     db = sqlite3.connect(tmp_path / "usage.db")
     try:
         with database.write_transaction(db, scope="usage"):
+            totals.count, totals.seconds = 9, 1.75
             clock.now = 2
         line = next(r.getMessage() for r in caplog.records if "scope=usage" in r.getMessage())
         assert line.startswith("SQLite write transaction held: scope=usage held=2.000s spans=commit:1/0.000s callers=")
-        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7 inblock=12 oublock=21")
+        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7 inblock=12 oublock=21"
+                             " proc_pageins=33 proc_disk_read_kb=70"
+                             " proc_core_wait=4.500s proc_low_class_cpu=0.500s gc=2/0.250s")
     finally:
         db.close()
 
@@ -175,3 +189,89 @@ def test_slow_commit_is_named_in_the_hold(tmp_path, caplog, monkeypatch):
         assert "scope=slow_commit held=6.000s spans=commit:1/5.000s callers=" in line
     finally:
         db.close()
+
+
+def test_slow_hold_reports_device_disk_reads_when_the_counter_answers(tmp_path, caplog, monkeypatch):
+    """A hold with no CPU has to say whether it waited on the device.
+
+    ``inblock`` comes from ``getrusage``, which on the Mac that runs production stayed
+    at zero through a real 256 MiB read off the device: there the same read moved
+    ``proc_disk_read_kb`` by the file's whole 262144 KB while ``ru_inblock`` read 0.
+    So ``inblock=0 oublock=0`` is not evidence of no disk wait, and the warning carries
+    the device figure whenever the counter answers, and no field when it does not.
+
+    The counter answers on macOS only and the Linux L1 job runs this file, so the
+    answering case is stood in for here: the field is proved on every platform, not
+    only on the one whose kernel keeps it. No wall-clock budget is used; the fake Clock
+    moves time, so nothing in this test waits.
+    """
+    clock = Clock()
+    monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
+    monkeypatch.setattr(db_hold_spans, "time", clock)
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
+    # No CPU and no block I/O: the shape the Dec 20 holds had, where the only figure
+    # left to read is the one this change adds.
+    monkeypatch.setattr(db_hold_spans.resource, "getrusage", lambda _who: SimpleNamespace(
+        ru_utime=1.0, ru_stime=0.5, ru_majflt=0, ru_inblock=0, ru_oublock=0))
+    db = sqlite3.connect(tmp_path / "disk_read.db")
+
+    def counter(*readings):
+        """A snapshot that answers with these readings in order, then runs out."""
+        remaining = iter(readings)
+        return lambda: next(remaining)
+
+    cases = (
+        ("answered", counter(proc_rusage.Counters(1_000, 4_096, None),
+                             proc_rusage.Counters(1_033, 4_096 + 256 * 1024 * 1024, None)),
+         " proc_pageins=33 proc_disk_read_kb=262144"),
+        ("silent", lambda: None, ""),
+    )
+    monkeypatch.setattr(gc_totals, "totals", gc_totals.GcTotals())  # no collection of this test run's own
+    try:
+        for scope, readings, expected in cases:
+            monkeypatch.setattr(proc_rusage, "counters", readings)
+            clock.now = 0
+            with database.write_transaction(db, scope=scope):
+                clock.now = 4
+            line = next(r.getMessage() for r in caplog.records if f"scope={scope} " in r.getMessage())
+            assert line.endswith("held_cpu=2.000s proc_cpu=0.000s majflt=0 inblock=0 oublock=0" + expected
+                                 + " gc=0/0.000s"), line
+        answered = next(r.getMessage() for r in caplog.records if "scope=answered " in r.getMessage())
+        silent = next(r.getMessage() for r in caplog.records if "scope=silent " in r.getMessage())
+        assert "proc_disk_read_kb=262144" in answered
+        assert "proc_disk_read_kb=" not in silent
+    finally:
+        db.close()
+
+
+def test_the_checkpoint_line_keeps_its_own_fields(monkeypatch):
+    """The slow-checkpoint warning shares ``format_usage`` and must not gain the hold's fields."""
+    reading = proc_rusage.Counters(1, 1, proc_rusage.Scheduling(1.0, 1.0, 1.0))
+    monkeypatch.setattr(proc_rusage, "counters", lambda: reading)
+
+    line = db_hold_spans.format_usage(db_hold_spans.usage())
+
+    assert line.endswith(" proc_pageins=0 proc_disk_read_kb=0")
+    assert "proc_core_wait" not in line and "gc=" not in line
+
+
+def test_a_forced_collection_is_counted_once_with_its_seconds():
+    assert gc.callbacks.count(gc_totals.totals.on_gc) == 1
+    before, seconds_before = gc_totals.totals.read()
+    gc_totals.totals.take_longest()
+
+    gc.collect()
+
+    longest = gc_totals.totals.take_longest()  # before the totals, so a later collection cannot be in it alone
+    after, seconds_after = gc_totals.totals.read()
+    assert after > before  # the interpreter may add a collection of its own
+    assert 0 < longest <= seconds_after - seconds_before + 1e-9
+
+
+def test_a_collection_already_running_at_registration_is_not_counted():
+    totals = gc_totals.GcTotals()
+
+    totals.on_gc("stop", {})
+
+    assert totals.read() == (0, 0.0)

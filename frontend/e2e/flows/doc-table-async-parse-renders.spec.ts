@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, TEST_TOKEN, sidebarThread } from '../support/corsia';
 
 // Regression for the doc-viewer table bug: a GFM table that sits BELOW CodeMirror's
 // initial parse budget never rendered. The live-preview block widget comes from a
@@ -26,19 +26,19 @@ test.describe('@flow:doc-table-async-parse @surface:documents a table below the 
 	test('a GFM table buried under a large body renders without an edit', async ({ page, request }) => {
 		const errors = captureConsoleErrors(page);
 		const tok = encodeURIComponent(TEST_TOKEN);
-		const sessionTitle = `e2e table async ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e table async ${Date.now()}`;
+		const threadId = await createThread(request, threadTitle);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 		const wsRoot = (roots.find((r) => r.kind === 'workspace') ?? roots[0]).path;
 		const absPath = `${wsRoot}/${DOC_PATH}`;
 		let seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: sessionId, create: true }
+			data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: threadId, create: true }
 		});
 		if (!seed.ok() && seed.status() === 409) {
 			seed = await request.put(`/api/files/content?token=${tok}`, {
-				data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: sessionId, create: false }
+				data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: threadId, create: false }
 			});
 		}
 		expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
@@ -47,7 +47,7 @@ test.describe('@flow:doc-table-async-parse @surface:documents a table below the 
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		const browseDocuments = page.getByRole('button', { name: 'Browse documents…' });
 		if (!(await browseDocuments.isVisible())) {
 			await page.getByRole('button', { name: 'Toggle panel' }).click();

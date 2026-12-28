@@ -30,6 +30,7 @@ from infra import (
     worktree_reaper_store,
 )
 import infra.worktree_reaper_pr as worktree_reaper_pr
+from infra.background_tasks import background_tasks
 from infra.project_repo_policy import RepoPolicy
 from infra.bulletins import PUBLIC_REPOSITORY
 from infra.worktree_reaper import RepoReport, emit_report, reap
@@ -1148,7 +1149,10 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
          "pull_request": {"merged": True}},
     )
     assert time.monotonic() - started < 1.0
-    pending = list(worktree_reaper_pr._PENDING)
+    loop = asyncio.get_running_loop()
+    pending = [task for task in background_tasks
+               if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+               and task.get_loop() is loop]
     assert len(pending) == 1
     release.set()
     await asyncio.gather(*pending)
@@ -1157,7 +1161,7 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
 
 
 @pytest.fixture
-def run_db(tmp_path, monkeypatch):
+def run_db(tmp_path, monkeypatch, use_database):
     path = tmp_path / "nightly-runs.db"
     with sqlite3.connect(path) as db:
         db.execute(
@@ -1165,15 +1169,7 @@ def run_db(tmp_path, monkeypatch):
             "status TEXT NOT NULL DEFAULT 'ok', result_json TEXT, ran_at TEXT NOT NULL)"
         )
 
-    def factory():
-        db = sqlite3.connect(path)
-        db.row_factory = sqlite3.Row
-        return db
-
-    from jobs import nightly
-
-    monkeypatch.setattr(nightly, "get_db", factory)
-    monkeypatch.setattr("infra.database.get_db", factory)
+    use_database(path)
     # These reaper tests isolate nightly status in a one-table DB; managed-process
     # retirement is an unrelated maintenance stage with its own schema and tests.
     monkeypatch.setattr("automation.managed_process_events.drain_retirements", lambda: ())

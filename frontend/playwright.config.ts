@@ -60,6 +60,9 @@ const webkitProjects = process.env.CORSIA_E2E_WEBKIT === '1'
 
 export default defineConfig({
 	testDir: './e2e',
+	// Specs import app modules that use `$lib`. The app's own tsconfig gets that alias from .svelte-kit/, which a fresh
+	// checkout doesn't have until Vite or `svelte-kit sync` has run, so the specs would not load there.
+	tsconfig: './e2e/tsconfig.json',
 	// Stress video/measurement runs are on-demand, never part of the default CI flow.
 	grepInvert: includeStress ? undefined : /@stress/,
 	globalSetup: './e2e/global-setup.ts',

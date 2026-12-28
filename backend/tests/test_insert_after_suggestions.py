@@ -8,7 +8,6 @@ from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import applied_text, suggestion_span
 from doceditor.comment_batch_actions import _batch_text, _reread_open
 from doceditor.comment_validation import validate_create
-from infra.migration_149_to_150_doc_insert_after import migrate_149_to_150
 
 
 def row(identifier, text, created):
@@ -63,11 +62,11 @@ def test_open_older_sibling_does_not_split_an_accepted_one_it_prefixes():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     columns = ("id", "artifact_id", "parent_id", "anchor_text", "from_off", "to_off", "anchor_prefix", "anchor_suffix",
-               "replacement", "insert_after", "created_at", "decision", "resolved", "review")
+               "replacement", "insert_after", "created_at", "decision", "resolved", "review", "anchor_moves")
     db.execute(f"CREATE TABLE doc_comments ({', '.join(columns)})")
     for identifier, text, created, decision in (("a", " t", "1", None), ("b", " two", "2", "accepted"), ("c", " three", "3", None)):
         db.execute(f"INSERT INTO doc_comments VALUES ({','.join('?' * len(columns))})",
-                   (identifier, "doc", None, "Heading", 0, 7, "", "\n", text, 1, created, decision, 0, 0))
+                   (identifier, "doc", None, "Heading", 0, 7, "", "\n", text, 1, created, decision, 0, 0, 0))
     (third,) = _reread_open(db, "doc", [{"id": "c"}])
     assert [sibling["id"] for sibling in third["_accepted_insertions"]] == ["b"]
     assert applied_text(third, "Heading two\n") == "Heading two three\n"
@@ -116,12 +115,3 @@ def test_lost_anchor_is_not_mistaken_for_an_applied_insertion():
     suggestion = row("one", " one", "1")
     assert not _applied(suggestion, " one\n")
     assert _named(suggestion) == "“one” (one)"
-
-
-def test_migration_adds_default_for_existing_rows():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE doc_comments (id TEXT PRIMARY KEY)")
-    db.execute("INSERT INTO doc_comments VALUES ('old')")
-    migrate_149_to_150(db)
-    migrate_149_to_150(db)
-    assert db.execute("SELECT insert_after FROM doc_comments").fetchone() == (0,)

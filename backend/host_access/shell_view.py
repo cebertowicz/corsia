@@ -17,6 +17,8 @@ _WORD_BREAKS = frozenset(" \t\n;&|()<>")
 # is read by a matched-parenthesis scan that ignores here-documents.
 _SUBSHELL_OPENERS = frozenset(" \t\n;&|()")
 _COMPLEX_PARAMETER_RE = re.compile(r"[\"'`$({\\\n]")
+#: Words one reviewed command may hold, so a reviewer can read all of it before a permit.
+MAX_COMMAND_WORDS = 1024
 _MAX_HEREDOCS = 16
 _MAX_HEREDOC_BODY_CHARS = 16_000
 

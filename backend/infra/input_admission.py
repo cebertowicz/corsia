@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 
 from core.message_history import NON_HUMAN_MARKERS, REPLY_VIA_POST_UPDATE_KEY
@@ -12,6 +13,7 @@ from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_K
 from infra.chat_comment_index import place_comments
 from infra.database import get_db, write_transaction
 from infra.document_viewing import PreparedViewingDocument
+from infra.model_switch_inputs import switch_takes_new_input
 from infra.reply_context import require_every_comment, validate_reply_context
 from infra.thread_inputs import thread_admission_state
 from infra.time import utc_now_iso
@@ -102,12 +104,7 @@ class AcceptedInput:
 def _input_destination(
     state: sqlite3.Row, input_order: int,
 ) -> tuple[int, str]:
-    """Route to the pending destination only while it can still resolve.
-
-    A failed switch keeps its ``pending_model``/``pending_execution_epoch``
-    for display and history, but that destination will never write again, so
-    a new input must land on the source like the switch never happened.
-    """
+    """Route to the pending destination only while it can still resolve."""
     boundary = state["switch_after_input_order"]
     pending_model = state["pending_model"]
     pending_epoch = state["pending_execution_epoch"]
@@ -115,7 +112,7 @@ def _input_destination(
         boundary is not None
         and pending_model is not None
         and pending_epoch is not None
-        and state["switch_status"] != "failed"
+        and switch_takes_new_input(state["switch_status"])
         and input_order > int(boundary)
     ):
         return int(pending_epoch), str(pending_model)
@@ -180,6 +177,15 @@ def input_delivery(message_id: str, *, db: sqlite3.Connection | None = None) -> 
     finally:
         if db is None:
             connection.close()
+
+
+def stopped_with_its_turn(message_id: str) -> bool:
+    """Whether this input was cancelled with a Turn; one taken back while queued never had a Turn."""
+    with closing(get_db()) as connection:
+        return connection.execute(
+            "SELECT 1 FROM messages WHERE id=? AND delivery_state='cancelled' AND active_turn_id IS NOT NULL",
+            (message_id,),
+        ).fetchone() is not None
 
 
 def _accepted_duplicate(

@@ -16,9 +16,7 @@ from infra.plan_pane_views_schema import PLAN_PANE_VIEWS_SCHEMA_SQL
 from infra.plan_status_schema import PLAN_STATUS_DIRTY_SCHEMA_SQL
 from infra.unattributed_dispatch_schema import UNATTRIBUTED_DISPATCH_SCHEMA_SQL
 
-#: A hold's identity never changes and it is cleared once. Its own constant so
-#: a schema step that must rewrite one recorded fact re-creates this guard
-#: from the one definition (migration_58_to_59).
+#: A hold's identity never changes and it is cleared once.
 HOLD_UPDATE_GUARD_SQL = """
     CREATE TRIGGER IF NOT EXISTS restrict_plan_hold_update
     BEFORE UPDATE ON plan_node_holds
@@ -291,11 +289,6 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
     BEGIN
         SELECT RAISE(ABORT, 'plan holds cannot be deleted');
     END;
-    -- Deferrals belong to open asks; watches alone end them, so no condition is stored here.
-    CREATE TABLE IF NOT EXISTS plan_ask_deferrals (
-        hold_id TEXT PRIMARY KEY REFERENCES plan_node_holds(id),
-        deferred_at TEXT NOT NULL
-    );
 """ + HOLD_UPDATE_GUARD_SQL + PLAN_STATUS_DIRTY_SCHEMA_SQL + f"""
     CREATE TABLE IF NOT EXISTS plan_node_artifact_links (
         node_id TEXT NOT NULL REFERENCES plan_nodes(id) ON DELETE CASCADE,

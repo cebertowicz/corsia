@@ -17,7 +17,7 @@ from subagents.cc_accept import (
 from subagents.cc_destination import build_cc_user_frame
 from subagents.cc_feed_transition import CCFeedTransition, replace_if_required
 from subagents.cc_resume_redelivery import DeferredFinish as _DeferredFinish, redeliver_rejected_resume
-from subagents.cc_runtime_errors import CCLiveTurnBusy, ResumeVerdictOwnsWrite
+from subagents.cc_runtime_errors import ResumeVerdictOwnsWrite
 from subagents.cc_runtime_helpers import _default_broadcast
 from subagents.cc_runtime_state import Broadcast, _LIVE, _Live
 from subagents.cc_fence_exit import accept_then_retire_deferred_exit
@@ -303,8 +303,9 @@ async def ensure_live_then_feed(
         raise ValueError("CC feed received a non-Claude Code target")
     transition = CCFeedTransition(
         thread_id=thread_id, text=text, target=target, effort=effort,
-        claude_dir=claude_dir, binary=binary, broadcast=broadcast,
-        is_subagent=is_subagent, bcast=broadcast or _default_broadcast,
+        turn_id=turn_id, claude_dir=claude_dir, binary=binary,
+        broadcast=broadcast, is_subagent=is_subagent,
+        bcast=broadcast or _default_broadcast,
         db=db, prepared_context=prepared_context,
         refresh_callback=refresh_prepared_context,
         held_lock=_LIVE.lock(thread_id),

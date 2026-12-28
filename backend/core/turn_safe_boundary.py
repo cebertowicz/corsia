@@ -19,7 +19,7 @@ async def resolve_unconsumed_boundary_input(state, thread_id: str) -> None:
     try:
         await iteration_context.await_transition(callback)
     except Exception:
-        logger.exception("native safe-boundary delivery cleanup failed for session={}", thread_id)
+        logger.exception("native safe-boundary delivery cleanup failed for thread={}", thread_id)
     finally:
         state.active_boundary_input = None
         state.boundary_write_started = False
@@ -33,7 +33,7 @@ async def claim_safe_boundary(state, thread_id: str, turn_identity,
         if inspect.isawaitable(candidate):
             candidate = await candidate
     except Exception:
-        logger.exception("native safe-boundary lookup failed for session={}", thread_id)
+        logger.exception("native safe-boundary lookup failed for thread={}", thread_id)
         candidate = None
     if candidate is None:
         return False

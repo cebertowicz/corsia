@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from mailhost_fakes import SAMPLE_EVENTS, message
 
-from connections.mailhost import account, dns, events, query, read
+from connections.mailhost import account, caldav, dns, events, query, read
 from connections.mailhost.endpoints import (
     BAD_ADDRESS, Endpoints, EndpointsRefused, Server, parse_address, parse_caldav, parse_server,
 )
@@ -172,6 +172,55 @@ def test_events_expand_repeats_inside_the_window_and_mark_all_day_and_free_time(
     assert standup["attendees"] == ["sam@example.com"] and standup["free/busy"] == "busy"
     assert holiday["start"] == "2026-10-23" and holiday["free/busy"] == "free"
     assert weekly["id"].startswith("weekly-1@2026-10-26T18:00:00")
+
+
+def _reply(before: str = "", events_text: str = SAMPLE_EVENTS) -> str:
+    return (f'<?xml version="1.0"?>{before}<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response>'
+            f"<d:href> /work/caf\u00e9.ics </d:href><d:propstat><d:prop><c:calendar-data>{events_text}</c:calendar-data></d:prop>"
+            "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>")
+
+
+@pytest.mark.parametrize("content", [
+    _reply("<!DOCTYPE d>").encode(),
+    _reply('<!DOCTYPE d SYSTEM "https://cal.example.test/d.dtd">').encode(),
+    _reply("<!-- calendar --><!DOCTYPE d>").encode(),
+    _reply("<!DOCTYPE d>").encode("utf-16"),
+], ids=["bare", "system-id", "after-a-comment", "utf-16"])
+def test_a_calendar_reply_that_declares_a_document_type_is_refused(content) -> None:
+    with pytest.raises(caldav.CalendarUnavailable):
+        caldav._responses(content)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("written", [lambda text: text.replace("<", "&lt;"), "<![CDATA[{}]]>".format], ids=["escaped", "cdata"])
+def test_an_ordinary_calendar_reply_reads_whole(encoding, written) -> None:
+    text = "caf\u00e9 <!DOCTYPE d [<!ELEMENT d ANY>]> " * 20_000
+    [(href, props)] = caldav._responses(_reply(events_text=written(text)).encode(encoding))
+    assert href == "/work/caf\u00e9.ics" and list(props) == [caldav.C + "calendar-data"]
+    assert props[caldav.C + "calendar-data"].text == text
+
+
+@pytest.mark.parametrize("content", [b"", b"not xml", _reply().encode()[:-5]], ids=["empty", "not-xml", "cut-short"])
+def test_a_calendar_reply_that_is_not_whole_xml_is_refused(content) -> None:
+    with pytest.raises(caldav.CalendarUnavailable):
+        caldav._responses(content)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("before", ["", f"<!--{'c' * 700_000}-->"], ids=["first", "after-a-long-comment"])
+def test_the_parser_is_never_given_a_calendar_replys_document_type(monkeypatch, before, encoding) -> None:
+    fed: list[bytes] = []
+
+    class Recording(caldav.ET.XMLParser):
+        def feed(self, data) -> None:
+            fed.append(data)
+            super().feed(data)
+
+    monkeypatch.setattr(caldav.ET, "XMLParser", Recording)
+    content = _reply(f'{before}<!DOCTYPE d [<!ENTITY word "words">]>', events_text="&word;").encode(encoding)
+    with pytest.raises(caldav.CalendarUnavailable):
+        caldav._responses(content)
+    assert b"".join(fed).decode(encoding, "ignore") == f'<?xml version="1.0"?>{before}'
 
 
 def test_a_key_label_is_the_address_for_a_typed_in_host_and_never_drops_the_address() -> None:

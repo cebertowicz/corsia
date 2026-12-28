@@ -79,11 +79,6 @@ def read_many(db: sqlite3.Connection, snapshot_ids) -> dict[int, str]:
     return result
 
 
-def read(db: sqlite3.Connection, snapshot_id: int) -> str:
-    """Read an exact version; a broken reference is an error, not a legacy row."""
-    return read_many(db, [snapshot_id])[snapshot_id]
-
-
 def adopt_existing(path: Path, *, artifact_id: str | None = None) -> bytes | None:
     """Read and adopt existing bytes before replacing the file."""
     before = path.read_bytes() if path.exists() else None
@@ -153,8 +148,15 @@ def adopt_legacy(db: sqlite3.Connection, artifact_id: str, text: str, *, eligibl
                        [(snapshot_id, identifier) for identifier in valid])
 
 
-def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str, *, preserve=(), eligible=None) -> None:
-    """Pair surviving roots with publication bytes; keep unplaced sources intact."""
+def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str, *, preserve=(),
+                             eligible=None) -> list[tuple]:
+    """Pair surviving roots with publication bytes; keep unplaced sources intact.
+
+    Returns the rows whose words no longer identify the published text, as
+    ``(comment_id, version, "text_gone", cause)``, for the caller to record in its own transaction.
+    A root re-paired against bytes its quote still matches is an unchanged re-pair, and is not
+    returned; so is one left alone.
+    """
     if not db.in_transaction:
         raise ValueError('snapshot changes require an owning transaction')
     rows = db.execute(
@@ -164,6 +166,7 @@ def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str
     ).fetchall()
     new_id = None
     previous = []
+    lost = []
     for identifier, old_id, start, end, quote in rows:
         if identifier in preserve or (eligible is not None and identifier not in eligible):
             continue
@@ -174,9 +177,11 @@ def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str
             target = new_id
         else:
             target = None
+            lost.append((identifier, old_id, "text_gone", reason))
         db.execute('UPDATE doc_comments SET snapshot_id=? WHERE id=?', (target, identifier))
         previous.append(old_id)
     collect_candidates(db, previous)
+    return lost
 
 
 def collect_candidates(db: sqlite3.Connection, snapshot_ids) -> int:
@@ -188,7 +193,8 @@ def collect_candidates(db: sqlite3.Connection, snapshot_ids) -> int:
         if snapshot_id is not None:
             count += db.execute(
                 "DELETE FROM doc_comment_snapshots WHERE id=? AND NOT EXISTS "
-                "(SELECT 1 FROM doc_comments WHERE snapshot_id=doc_comment_snapshots.id)",
+                "(SELECT 1 FROM doc_comments WHERE snapshot_id=doc_comment_snapshots.id) AND NOT EXISTS "
+                "(SELECT 1 FROM doc_comment_typed_places WHERE snapshot_id=doc_comment_snapshots.id)",
                 (snapshot_id,),
             ).rowcount
     return count

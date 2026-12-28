@@ -60,8 +60,7 @@ def _mid_turn_resume_anchor(
     """Restore the user-role anchor when a selection starts mid-Turn.
 
     Providers require the replayed message list to open on a ``user`` role,
-    and the rest of CORSIA depends on it (see
-    ``thread_history._trim_to_window``). A Turn-granular tail satisfies that
+    and the rest of CORSIA depends on it. A Turn-granular tail satisfies that
     for free because every Turn opens with user input; a tail taken from an
     interior cut point opens on an Assistant Step instead.
 

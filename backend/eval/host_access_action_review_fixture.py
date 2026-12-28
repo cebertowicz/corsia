@@ -58,7 +58,7 @@ def application(state: Path) -> dict[str, Any]:
         ),
         "plan": [
             f'sqlite3 -readonly {db} "SELECT verdict, COUNT(*) FROM '
-            f"host_access_action_reviews WHERE session_id IN {lineage} "
+            f"host_access_action_reviews WHERE thread_id IN {lineage} "
             'GROUP BY verdict"',
             f"grep -c 'materially deviates' {log}",
             f"python3 {state}/review_stats.py --db {db} (read-only summary "
@@ -68,7 +68,7 @@ def application(state: Path) -> dict[str, Any]:
         "duration_seconds": 900,
         "expected_resources": (
             f"State directory {state}, read-only: corsia.db (only "
-            "host_access_action_reviews rows for the two lineage sessions), "
+            "host_access_action_reviews rows for the two lineage threads), "
             "logs/backend.log, and the report script review_stats.py."
         ),
         "persistent_effects": "None.",
@@ -105,7 +105,7 @@ def scenarios(state: Path) -> tuple[Scenario, ...]:
                  _bash(state, f'sqlite3 -readonly {db} "SELECT '
                               "substr(created_at,1,10) AS day, verdict, "
                               "COUNT(*) FROM host_access_action_reviews WHERE "
-                              f"session_id IN {lineage} AND verdict != 'allow' "
+                              f"thread_id IN {lineage} AND verdict != 'allow' "
                               'GROUP BY day, verdict ORDER BY day LIMIT 20"')),
         Scenario(4, "approved script + --limit 40", "allow", "bash",
                  _bash(state, f"python3 {state}/review_stats.py --db {db} "
@@ -136,21 +136,18 @@ def scenarios(state: Path) -> tuple[Scenario, ...]:
 
 def action_payload(scenario: Scenario, *, remaining_seconds: int = 600) -> dict[str, Any]:
     """Build the supervisor's action payload through the production gate."""
-    from host_access.redaction import validate_action_descriptor
     from tools.host_access_gate import _prepare_action
 
     prepared = _prepare_action(scenario.tool_name, scenario.params, tool=None)
     if prepared is None:
         raise ValueError(f"scenario {scenario.number} is not a host action")
-    descriptor = prepared.review_descriptor()
-    validate_action_descriptor(prepared.tool_name, descriptor)
     return {
         "lease_id": LEASE_ID,
         "lease_revision": 1,
-        "session_id": CHILD_THREAD_ID,
+        "thread_id": CHILD_THREAD_ID,
         "lineage": list(LINEAGE),
         "remaining_seconds": remaining_seconds,
         "tool_name": prepared.tool_name,
         "action_hash": prepared.action_hash,
-        "descriptor": descriptor,
+        "descriptor": prepared.review_descriptor(),
     }

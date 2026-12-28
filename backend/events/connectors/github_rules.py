@@ -22,7 +22,7 @@ from events import rule_reads, rules
 from events.connectors import github_pr_facts as pr_facts
 from events.connectors.github import CHECK_SUITE_PR, MANIFEST
 from events.envelope import EventEnvelope, normalize
-from events.github_mapper import ends_artifact
+from events.github_mapper import ends_artifact, LABEL_RULE_ONLY
 from events.identity_formula import MalformedEventError
 from events.platform import Filter
 from events.resolve import Target
@@ -192,7 +192,6 @@ def _apply(
 def drop_delivery(prepared: PreparedRoute, internal_event: str, reason: str) -> None:
     """Suppress an event dropped by a rule or caused by the routed thread; park a rule-only label."""
     from events.connectors import github_pr_notice
-    from events.github_mapper import LABEL_RULE_ONLY
     from events.router import RouteOutcome, RouteResult
 
     if prepared.notice:

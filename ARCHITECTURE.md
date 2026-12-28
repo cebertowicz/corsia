@@ -182,7 +182,12 @@ The admitted app-server versions have no full model-tool readback. The credentia
 integration capture checks the entire outgoing model request's tools array,
 including hosted entries, on cold start and process resume for each admitted
 version. An uncaptured Codex version refuses confined launches until CORSIA
-updates and repeats that proof (`backend/subagents/codex_versions.py`).
+updates and repeats that proof (`backend/subagents/codex_versions.py`). Before
+it opens or resumes a thread, a confined launch also asks the app-server which
+features are on and which settings it resolved. It refuses unless the features
+are that version's defaults or fewer, with everything CORSIA turns off still
+off, and the settings it compares are the captured ones
+(`backend/subagents/codex_confinement.py`).
 
 ### Foreground shell invocation identity
 
@@ -303,19 +308,12 @@ the defining module's name is private or would clash (`record_tool_dispatch`,
 use. A test that replaces a function an outside caller uses patches it on
 `plans.public`, because that is where the caller looks it up.
 
-Activity scope lists use the versioned compact `activity_scope_index` projection
+The server also serves the versioned compact `activity_scope_index` projection
 through `/api/plans/activity/scopes/...`. It carries canonical display,
 liveness, remaining-work, attention, and ordering facts only. The version-2
 operator thread projection remains the sole node-tree/detail contract; compact
-and full representations have independent keys and ETags. Both frontend readers
-share the authenticated conditional-read boundary in `api/planRead.ts`, with
-each representation retaining its own decoder. The original full workspace and
+and full representations have independent ETags. The original full workspace and
 project v2 routes remain supported for compatibility.
-
-Activity refreshes are spaced on the client. It starts at most one request per
-Activity key every two seconds; a refresh asked for inside the gap joins one
-trailing read, so the latest state wins and the last change is kept
-(`plans.svelte.ts`, `planRefreshSpacing.ts`).
 
 `activity_facts` selects minimal node columns and orchestrates owner-local set
 reads: `node_waits` owns holds, prerequisites and watches; `admission_projection`
@@ -326,8 +324,8 @@ linked decisions, returning only lifecycle facts. Parsing is linear in those
 metadata bodies, which never leave that owner. Shared execution, display,
 deadline and header reducers preserve the distinction between display quietness
 and own-plan liveness quietness. No full node presentation is built for Activity.
-The frontend uses one query lifecycle with separate typed Activity/operator key
-families and checked cache admission; child key sets accept operator detail only.
+The frontend uses one query lifecycle with checked cache admission; child key
+sets accept operator detail only.
 
 `plans.lifecycle` imports `automation.plan_liveness` while it loads, so any
 outside module on that load path imports `plans.public` only under
@@ -352,9 +350,9 @@ updates one statement per level up to the root. The fold count always
 propagates; done, failed, closed and in-work counts stop at a retired node. It
 never writes `revision` or `updated_at`, and the plan revision trigger ignores
 these columns. `plans/aggregates_rebuild.py` computes the same figures from
-scratch (the schema 106 backfill and test fixtures), and
-`plans/aggregates_recount.py` is the independent check both must equal. The
-migration asserts it before committing, and the tests use it as their oracle.
+scratch for the test fixtures, and
+`plans/aggregates_recount.py` is the independent check both must equal, which
+the tests use as their oracle.
 
 The server alone decides what folds. A pane read reports, per listed level, how
 many folded rows sit beneath it and how many it left out
@@ -412,8 +410,7 @@ schedules a task instead (`plans/scheduled_wait.py`): `arm_watch` with a
 `reason` and a deadline, any distance out, arms an ordinary watch whose
 `watch_armed` event carries `scheduled.reason`. The row reads the date, then
 the reason, and when the deadline passes the watch-expiry wake names the task,
-how long it was set aside and why. Schema 59 moved every open pause an agent
-had placed on its own plan to such a schedule, spread over the following week.
+how long it was set aside and why.
 
 ### Every wait ends
 
@@ -424,10 +421,7 @@ ends it otherwise: 24 hours when none is named (or the deadline of the same
 wait already armed on the task), and a deadline past 7 days is cut to 7 days
 with the reason in the reply. An event wait with no artifact is still
 refused. Its row reads "Waiting for <event> until <deadline>", and its expiry
-wake says the event did not arrive and what to do. Schema 60 gave every armed
-plan event wait a deadline in place (`automation/watch_deadline.py`), keeping
-its id and writing `watch_deadline_given` under `migration.59_to_60`, which
-tells no one (`plans.plan_events.from_schema_step`).
+wake says the event did not arrive and what to do.
 
 A delegated worker that stops while its only open work is held by the user
 sends its parent one `plan.child_stopped_on_user` wake
@@ -463,11 +457,12 @@ pull-request artifact. Overlaps count once. The user's time is cut out,
 whoever armed the wait: user-owned holds, whole-plan pauses (from
 `plan_events`), and a decision on the node while its review step is in
 `review_requested`, up to the step's archiving (the step is found by source
-node through `idx_artifact_identities_decision_source`; its state transitions
-are the history, so a withdrawn or answered decision still counts for the time
-it was open); so is time after settling. Every read is a chunked `IN (...)`
-batch, a fixed count per call. The status read shows a
-node's own `waited_seconds` in the ages of running, review and waiting rows.
+node through `idx_artifact_identities_decision_source`, or, when a send-back
+moved the question to the revision, by the sent-back node's `decision_moved`
+event; its state transitions are the history, so a withdrawn, answered or moved
+decision still counts for the time it was open); so is time after settling.
+Every read is a chunked `IN (...)` batch, a fixed count per call. The status
+read shows a node's own `waited_seconds` in the ages of running, review and waiting rows.
 `plans.public.open_wait_intervals` returns the same intervals per thread,
 unioned over that thread's own plan nodes and clipped to a window, for a run's
 open time (the caller passes descendant threads; there is no delegation walk).
@@ -734,7 +729,9 @@ Its dollars are API-equivalent, for the model each call's turn ran
 (`core/measurement_pricing.py`); a local-model call carries no dollars and is
 not counted in `unpriced_calls`, and every other unpriced call is, including one to
 an External endpoint with no list rate, whose charge is unknown (plan cost reads
-count that call as neither priced nor unknown). The authenticated HTTP route and agent tool
+count that call as neither priced nor unknown). Its `cache_write_1h` is the part of
+`cache_write` recorded as kept 1 hour, null for a window that ends before the first
+recorded split. The authenticated HTTP route and agent tool
 call that same service; the agent tool gets its current thread from the tool
 registry, never from model arguments. The service opens a dedicated SQLite
 `mode=ro`, `query_only` connection, binds actor and rows to one read snapshot,

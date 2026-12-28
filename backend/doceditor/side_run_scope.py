@@ -68,7 +68,7 @@ def authorize_tool(request, name: str, arguments: dict) -> dict | None:
         if name == "doc_comments_list":  # any document the agent can read; the tool checks that
             if not any(arguments.get(key) for key in ("doc_path", "artifact_id")) or _named_wrongly(
                     arguments, page, request.working_dir):
-                raise PermissionError(_no_page_named(page, request.working_dir))
+                raise PermissionError(_no_page_named(name, page, request.working_dir))
             return None
         if name not in _COMMENT_WRITES:
             return None
@@ -76,12 +76,12 @@ def authorize_tool(request, name: str, arguments: dict) -> dict | None:
             raise PermissionError(refusal)
         if arguments.get("artifact_id") and arguments["artifact_id"] != page["artifact_id"]:
             named = _named_wrongly(arguments, page, request.working_dir)
-            raise PermissionError(_no_page_named(page, request.working_dir) if named else refusal)
+            raise PermissionError(_no_page_named(name, page, request.working_dir) if named else refusal)
         for key in ("parent_id", "comment_id"):
             if arguments.get(key) and thread_root_on(db, arguments[key], page["artifact_id"]) is None:
                 raise PermissionError(refusal)
         if not any(arguments.get(key) for key in ("doc_path", "artifact_id", "parent_id", "comment_id")):
-            raise PermissionError(_no_page_named(page, request.working_dir))
+            raise PermissionError(_no_page_named(name, page, request.working_dir))
         return None
     finally:
         db.close()
@@ -126,13 +126,14 @@ def _named_wrongly(arguments: dict, page, working_dir: str) -> bool:
         given == page["doc"] or _is_page(given, page["path"], working_dir))
 
 
-def _no_page_named(page, working_dir: str) -> str:
-    """The refusal for a page tool call that names no page, or gives the page's name or path as its
-    artifact_id: the page as the call takes it."""
-    from prompts.comment_side_run import NO_PAGE_NAMED
+def _no_page_named(name: str, page, working_dir: str) -> str:
+    """The refusal for a call to ``name`` that names no page, or gives the page's name or path as its
+    artifact_id: the page as the call takes it, and for doc_comment_create how a reply goes without it."""
+    from prompts.comment_side_run import COMMENT_CREATE_CALL, NO_PAGE_NAMED
 
     key, value = page_key(page, working_dir)
-    return NO_PAGE_NAMED.format(key=key, value=value)
+    text = COMMENT_CREATE_CALL if name == "doc_comment_create" else NO_PAGE_NAMED
+    return text.format(key=key, value=value)
 
 
 def page_key(page, working_dir: str) -> tuple[str, str]:

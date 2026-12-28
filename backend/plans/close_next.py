@@ -33,8 +33,6 @@ import plans.selection_validity as validity
 import plans.service as service
 import plans.triage_lines as triage_lines
 from plans.close_next_bounds import (
-    CRITERIA_MIN_BYTES,
-    NEXT_BLOCK_MAX_BYTES,
     WAIT_MAX_BYTES,
     CloseNextInvariantError,
     bounded,

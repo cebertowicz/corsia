@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, sendChatMessage, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, sendChatMessage, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { seedMockResponses, waitForThreadReply } from '../support/mock';
 
 /**
@@ -98,7 +98,7 @@ test.describe('@flow:browser-pane agent refs while the person has the pane open'
 		const refsPage = await startRefsPage();
 		try {
 			const title = `pane-agent-refs-${Date.now()}`;
-			const thread = await createSession(request, title);
+			const thread = await createThread(request, title);
 			await loginByUrl(page);
 			await sidebarThread(page, title).click();
 

@@ -65,7 +65,7 @@ def _call(db, usage_id, thread, at, *, prompt, write, read, completion=1, source
         vendor_account_id=account)
 
 
-def _install(db, checkpoint_id, thread, installed_at):
+def _install(db, checkpoint_id, thread, installed_at, started_at="t1"):
     """A captured checkpoint installed at ``installed_at``, through the writers."""
     from core.checkpoint_types import CheckpointRequest
     from infra.checkpoints import capture, create_running, install
@@ -75,7 +75,7 @@ def _install(db, checkpoint_id, thread, installed_at):
         through_seq=3, through_message_id=f"{thread}-m3", trigger="pressure", mode="warm",
         source_harness="native", source_model="native/test", writer_harness="native",
         writer_model="native/test", originating_turn_id="turn-1", first_included_seq=1,
-        started_at="t1"), db=db)
+        started_at=started_at), db=db)
     capture(checkpoint_id, raw_result="summary", usage_json='{"input_tokens":1}',
             captured_at="t2", db=db)
     install(checkpoint_id, installed_at=installed_at, db=db)
@@ -511,10 +511,8 @@ async def test_tool_execute_passes_reader_without_refresh(cache_audit, monkeypat
     monkeypatch.setattr(usage_rollup, "schedule_refresh", lambda: calls.append(True))
     tool = AuditReadTool()
     assert "cache_gaps" in tool.parameters["properties"]["metric"]["enum"]
-    # The disclosures (gap timing, cache life, alias range, 1-hour assumption,
-    # timeout on a full day), plus the run-time statement.
-    for phrase in ("end to end", "is not recorded", "low and high", "2.0",
-                   "1.5-second deadline", "call start is not stored"):
+    # Before the call: how to size the window. The rest comes with the answer.
+    for phrase in ("1.5-second deadline", "how_to_read"):
         assert phrase in tool.description
     registry = ToolRegistry()
     registry.register(tool)
@@ -527,6 +525,12 @@ async def test_tool_execute_passes_reader_without_refresh(cache_audit, monkeypat
     # A raw-ledger read: no hourly-summary refresh is scheduled.
     assert calls == []
     assert [row["kind"] for row in result["rows"]] == list(KINDS)
+    # The disclosures (gap timing, cache life, alias range, 1-hour rate source), plus
+    # the run-time statement, open the answer.
+    assert next(iter(result)) == "how_to_read"
+    for phrase in ("end to end", "is not reported", "low and high", "1-hour write included",
+                   "call start is not stored"):
+        assert phrase in result["how_to_read"]
 
 
 def test_http_route_passes_reader(cache_audit, monkeypatch):
@@ -611,3 +615,12 @@ def test_whole_turn_count_keeps_its_boundaries(cache_audit):
     top = _row(read()["rows"], "top_level_agent")
     assert top["whole_turn_rows"] == 1
     assert top["calls"] == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 0}
+
+
+def test_the_write_premium_comes_from_the_list_rows_and_matches_the_stated_formula():
+    """The docstring and the tool text both state 0.75 x W0: a listed row that priced
+    a 1-hour write otherwise would make them false."""
+    from api.audit_cache_gaps_fold import _COEFFICIENTS
+
+    assert _COEFFICIENTS
+    assert [premium for premium, _ in _COEFFICIENTS] == pytest.approx([0.75] * len(_COEFFICIENTS))

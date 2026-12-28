@@ -58,7 +58,7 @@ it('keeps an empty stream to the working indicator', () => {
 it('renders the visible prefix supplied in a reconnect snapshot', () => {
 	beginPendingSnapshot(THREAD_ID);
 	handleMessage({
-		type: 'session_snapshot', thread_id: THREAD_ID, ...TURN,
+		type: 'thread_snapshot', thread_id: THREAD_ID, ...TURN,
 		state: { content: 'Here is the plan.', reasoning: '', active_tools: [], seq: 1 },
 	}, () => {});
 	expect(shown()).toContain('Here is the plan.');

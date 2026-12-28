@@ -132,7 +132,9 @@ def stopped(isolated_db, monkeypatch):
             stops.effects[thread_id]()
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
     )
@@ -471,24 +473,6 @@ async def test_the_woken_list_names_only_survivors(stopped, monkeypatch):
 
     assert driven == ["root"]
     assert _lineage() == {"root": None}
-
-
-def test_purge_keeps_the_spawner_row_so_no_spawned_by_dangles(isolated_db):
-    """Purge tombstones a thread instead of deleting it (``core.thread_lifecycle``)."""
-    from datetime import datetime, timezone
-
-    from core.thread_lifecycle import _apply_purge
-    from infra.database import get_db
-
-    _seed(("parent", None, 0), ("child", "parent", 0))
-    db = get_db()
-    try:
-        _apply_purge(db, "parent", datetime.now(timezone.utc))
-        db.commit()
-    finally:
-        db.close()
-
-    assert _lineage() == {"parent": None, "child": "parent"}
 
 
 def _install_checkpoint(thread_id: str, needle: str) -> None:

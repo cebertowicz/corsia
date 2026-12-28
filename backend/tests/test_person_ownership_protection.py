@@ -33,11 +33,11 @@ def test_assignment_preserves_person_owner_despite_agent_header(assignment_scope
 async def test_conductor_and_worker_cannot_edit_person_owned_document_but_suggest(ownership_scope, actor):
     from registry import models
     from registry.shared_write_errors import DurableWritePolicyError
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     path, artifact_id = _shared_doc(scope)
-    helper = make_session(scope["db"], project_id="project-alpha", title="Helper", prefix="helper")
+    helper = make_thread(scope["db"], project_id="project-alpha", title="Helper", prefix="helper")
     scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (scope["conductor"], helper))
     scope["db"].commit()
     scope["helper"] = helper

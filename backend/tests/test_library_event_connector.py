@@ -7,7 +7,7 @@ from events.envelope import normalize
 from events.platform import DIGESTED, DUPLICATE, WOKE, _note_line, deliver_platform_event_sync
 from infra.database import get_db
 from registry import models
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _payload(event_type: str, **overrides):
@@ -29,7 +29,7 @@ def _payload(event_type: str, **overrides):
 
 
 def _owner() -> str:
-    owner = mk_session("library-owner")
+    owner = mk_thread("library-owner")
     models.register_artifact(
         integration=library.LIBRARY_INTEGRATION,
         type=library.INSTALLED_SKILL_TYPE,

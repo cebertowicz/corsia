@@ -32,7 +32,7 @@ async def test_pane_navigation_records_and_forwards_even_when_write_fails(tmp_pa
         for address in addresses:
             await report({"url": address})
 
-    monkeypatch.setattr(browser_pane.browser_cdp, "watch_page_metadata", watch)
+    monkeypatch.setattr(browser_pane.browser_page_metadata, "watch_page_metadata", watch)
     delivered = AsyncMock()
     await browser_pane.watch_page_metadata("thread", "token", delivered)
     assert records.origins(profile, "example.com") == ["https://sub.example.com:8443"]
@@ -66,7 +66,7 @@ async def test_recovery_passes_origins_and_old_records_still_clear(tmp_path, mon
     records.observe(profile, "https://closed.example.com:8443/page")
     records._states.clear()  # A restart keeps the record and loses every in-memory state.
     records._grants.clear()
-    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"))
+    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile, show_window=True), chrome=SimpleNamespace(endpoint="ws://test"))
     clear = AsyncMock()
     monkeypatch.setattr(browser_site_clear, "clear", clear)
     await browser_grant_cleanup.recover_launch(runtime)

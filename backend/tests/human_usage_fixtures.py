@@ -168,7 +168,7 @@ async def vendor_io(monkeypatch):
 
 
 async def drain_background():
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     await asyncio.sleep(0)
     while pending := {task for task in background_tasks if task.get_loop() is asyncio.get_running_loop()

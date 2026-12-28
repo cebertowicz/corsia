@@ -13,7 +13,7 @@ import MessageList from './MessageList.svelte';
  * absent and the user needs a way back.
  */
 
-const THREAD_ID = 'empty-state-session';
+const THREAD_ID = 'empty-state-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;

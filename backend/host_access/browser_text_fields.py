@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal
 
 from host_access import browser_cdp_frames
-from host_access.browser_cdp import Rect
+from host_access.browser_cdp_box import Rect
 from host_access.browser_cdp_batch import BatchingCdpClient
 from host_access.browser_field_reveal import FIELD_GAP, border, ease_into_view, finite, run_on, show
 from host_access.browser_session_state import BrowserSessionError
@@ -89,6 +89,7 @@ _Pending = tuple[browser_cdp_frames.Session, float, float, tuple[float, float, f
 
 async def _read(endpoint: str, width: float, height: float, reveal: Reveal) -> tuple[list[dict], tuple[object, object] | None, bool]:
     async with BatchingCdpClient(endpoint) as client:
+        await browser_cdp_frames.hear_crash(client)
         cdp: browser_cdp_frames.Session = client
         fields: list[dict] = []
         focused: tuple[object, object] | None = None
@@ -124,6 +125,7 @@ async def _read(endpoint: str, width: float, height: float, reveal: Reveal) -> t
             visited += 1
             if visited > browser_cdp_frames.FRAME_LIMIT:
                 break
+        await browser_cdp_frames.hear_crash(client)  # Fails if the page or a frame crashed during the reads above.
         for field in fields:
             # Where an eased field ends, cut to the view as the read after the ease will see it.
             top, bottom = max(0.0, field['y']), min(height, field['y'] + field['height'])

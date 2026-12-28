@@ -237,10 +237,16 @@ async def test_a_saved_login_is_typed_into_the_matching_frame_and_sent_by_its_bu
     origin = getattr(sites, shape)
     with _chrome(f"{sites.top}/{shape}.html") as endpoint:
         await _until(lambda: _ready(endpoint, origin))
+        # The field's own declaration is read: the same form asking for a new password says so.
+        await _frame_eval(endpoint, origin, "pw.setAttribute('autocomplete', 'section-join New-Password')")
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            joining = await page.find_form(cdp, _https(origin), saved_logins.normalized_site)
+            assert isinstance(joining, page.SignInForm) and joining.new_password is True
+        await _frame_eval(endpoint, origin, "pw.setAttribute('autocomplete', 'current-password')")
         async with browser_cdp.CdpClient(endpoint) as cdp:
             form = await page.find_form(cdp, _https(origin), saved_logins.normalized_site)
             assert isinstance(form, page.SignInForm), form
-            assert form.top is False
+            assert form.top is False and form.new_password is False
             assert await page.type_values(cdp, form, ACCOUNT, MARKER) == "typed"
             assert await _frame_eval(endpoint, origin, "[user.value, pw.value]") == [ACCOUNT, MARKER]
             assert await page.submit(cdp, form) == "clicked"

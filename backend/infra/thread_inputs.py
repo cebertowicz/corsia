@@ -5,15 +5,17 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import nullcontext
 
 from core.checkpoint_types import IdleCheckpointReason
 from connections.account_receipts import ReceiptFence, subject_matches_thread
+from connections.fact_memo import fact_reads
 from infra.admission_fence import BEING_DELETED, is_fenced
 from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
 from infra.idle_checkpoints import cancel_timer_and_record
 from infra.queries import thread_unavailable_reason
-from infra.queued_input_settlement import still_claimable
+from infra.queued_input_settlement import fail_queued, head_notice_after_claim, still_claimable
 from infra.send_types import SendRejected
 from infra.thread_input_rows import starts_turn
 from infra.turn_errors import last_turn_error_id
@@ -22,8 +24,6 @@ from infra.thread_input_types import (
     ClaimedBatch, ClaimedInput,
     FailedInputBatch,
     TurnAdmission,
-    TurnIdentity,
-    safe_input_prefixes,
 )
 from infra.write_effects import after_commit
 from infra.input_turn_assignment import assign_turn as _assign_turn
@@ -241,7 +241,6 @@ def fail_claimable_prefix(
     prefix = _claimable_prefix(connection, thread_id)
     if prefix is None:
         return None
-    from infra.queued_input_settlement import fail_queued
     from infra.failed_child_admission import record_failed_child
 
     message_ids = fail_queued(connection, thread_id, prefix[2], error=error)
@@ -269,10 +268,12 @@ def start_idle_turn(
     thread_id: str, *, turn_id: str, boot_epoch: str, started_at: str,
     db: sqlite3.Connection | None = None, connection_limit_probe=None,
     hold_expired_limit_at_startup: bool = False, connection_limit_subject=None,
-    lift_account: bool = True,
+    lift_account: bool = True, caller_fact_reads: bool = False,
 ) -> TurnAdmission | None:
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
-    with write_transaction(db, scope="start_idle_turn") as connection:
+    # No memo if the caller holds one on db, or under a probe: claim_probe rewrites the row get_account returns.
+    memo = fact_reads() if connection_limit_probe is None and not caller_fact_reads else nullcontext()
+    with write_transaction(db, scope="start_idle_turn") as connection, memo, head_notice_after_claim(connection, thread_id):
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None
@@ -316,7 +317,6 @@ def start_idle_turn(
                     return held
                 if connection_limit_probe is not None:
                     from infra.connection_limit_release import claim_probe
-
                     # The window's one probe: its marker commits with this claim or not at all.
                     if not claim_probe(connection_limit_probe, thread_id, db=connection):
                         return None
@@ -367,9 +367,9 @@ def claim_safe_boundary(
                 thread_id, turn_id,
             )
             return None
-        from automation.self_restart import restart_holds_new_work
+        from infra.shutdown_claims import holds_new_turns
 
-        if restart_holds_new_work(db=connection):  # draining toward a restart: queued input waits for it
+        if holds_new_turns(db=connection):  # stopping, or draining toward a restart: queued input waits for it
             return None
         epoch = int(turn["execution_epoch"])
         model = str(turn["model"])

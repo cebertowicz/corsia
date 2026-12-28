@@ -142,7 +142,6 @@
 	.actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 	.actions.outdent { margin-left: calc(-1 * var(--button-pad-x-sm)); }
 	.account-action { position: relative; display: inline-flex; }
-	.account-action :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.account-action::after { content: ''; position: absolute; inset: calc(-1 * var(--space-2)); }
 	.account-action :global(button) { position: relative; z-index: 1; }
 	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }

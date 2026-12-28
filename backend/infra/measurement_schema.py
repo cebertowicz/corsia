@@ -50,11 +50,17 @@ MEASUREMENT_INDEXES = (
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_thread_children
         ON threads(parent_thread_id, user_id) WHERE parent_thread_id IS NOT NULL""",
-    # Recorded by the v77 -> v78 migration. Measurement no longer reads it
-    # (attention is presence time); dropping it needs its own migration.
+    # What the person wrote in one thread, in order: whether they wrote since a correction
+    # (core/correction_notes.py) and when the corrected work began (core/correction_learning.py).
+    # Both pass the role as a bound value, so a search for role='user' does not find them.
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_human_messages_time
         ON messages(thread_id, created_at, id) WHERE role='user'""",
+    # When a classified message came, and in which thread and turn (core/correction_attribution.py).
+    # The time and the turn are stored after the message's text, so without this each lookup reads the text too.
+    """
+    CREATE INDEX IF NOT EXISTS idx_measurement_user_messages
+        ON messages(id, created_at, thread_id, active_turn_id) WHERE role='user'""",
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_rejections_time
         ON plan_node_events(created_at, node_id) WHERE event='review_rejected'""",
@@ -64,6 +70,9 @@ MEASUREMENT_INDEXES = (
     f"""
     CREATE INDEX IF NOT EXISTS idx_llm_usage_priceable_measurement_start ON llm_usage(created_at)
     WHERE {priceable_usage_predicate()}""",
+    """
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_cache_write_split_start ON llm_usage(created_at)
+    WHERE cache_creation_1h_tokens IS NOT NULL""",
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_decisions_thread
         ON artifact_identities(json_extract(metadata, '$.plan_decision.thread_id'))

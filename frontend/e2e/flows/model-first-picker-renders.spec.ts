@@ -1,6 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { createClaudeThread } from '../support/heldComments';
 
 const shots = process.env.PICKER_SHOTS_DIR;
 const authed = (path: string) => `${path}?${['to', 'ken'].join('')}=${TEST_TOKEN}`;
@@ -101,7 +102,7 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	test.setTimeout(180_000);
 	let fixture = { rows: [] as unknown[], accounts: [] as unknown[], policy: undefined as unknown, sources: undefined as unknown[] | undefined };
 	await routePicker(page, () => fixture);
-	const claudeA = account('claude-primary', 'FOMRRT1', 'claude-code', usage(12, 62));
+	const claudeA = account('claude-primary', 'GARDEN1', 'claude-code', usage(12, 62));
 	const claudeLimited = account('claude-research', 'Research Subscription — Northwest Studio Account', 'claude-code', limited());
 	const claudeC = account('claude-team', 'Team Workspace', 'claude-code', usage(43, 94));
 	const codexA = account('codex-pro', 'ChatGPT Pro', 'codex', usage(28, 51));
@@ -111,10 +112,7 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 		fixture = next;
 		const threadBound = ['M2', 'M3', 'M4a', 'M4b', 'M5', 'M7', 'M7-open', 'M8-bound', 'M8-limited-bound', 'M9'].includes(id);
 		const title = threadBound ? `picker ${id} ${Date.now()}` : undefined;
-		if (title) {
-			const created = await request.post(authed('/api/threads'), { data: { title, model: 'claude-code/opus' } });
-			expect(created.ok()).toBeTruthy();
-		}
+		if (title) await createClaudeThread(request, title);
 		await openPicker(page, title);
 		if (openClaude) await page.locator('section[aria-label="Claude Code"] button.picker-account-title').click();
 		if (id === 'M5') {
@@ -159,7 +157,7 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	rollover.policy = { providers: [{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, units: [] }] };
 	await show('M4a', rollover);
 	await show('M4b', rollover, true);
-	const limitedA = account('claude-primary', 'FOMRRT1', 'claude-code', limited());
+	const limitedA = account('claude-primary', 'GARDEN1', 'claude-code', limited());
 	const claudeRecovery = account('claude-research', 'Research Subscription — Northwest Studio Account', 'claude-code', usage(46, 83));
 	const M5 = base([limitedA, claudeRecovery], [codexA, codexB], [entry(limitedA, true, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at }), entry(claudeRecovery)]);
 	M5.rows = M5.rows.map((row) => {
@@ -181,9 +179,9 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	});
 	// Six-account recovery rendering is isolated below so existing M1–M8 evidence retains its own contract.
 	// Every vendor collapses alike: a rollover Claude account with a long label beside all-limited Codex.
-	const longClaude = account('claude-primary', 'FOMRRT1 · Friends of Montclair Railroad Trail', 'claude-code', usage(1, 60));
+	const longClaude = account('claude-primary', 'GARDEN1 · Friends of Riverside Community Park', 'claude-code', usage(1, 60));
 	const codexLimitedA = account('codex-pro', 'person@example.test', 'codex', limited());
-	const codexLimitedB = account('codex-lite', 'FOMRRT1', 'codex', limited());
+	const codexLimitedB = account('codex-lite', 'GARDEN1', 'codex', limited());
 	const M9 = base([longClaude, claudeC], [codexLimitedA, codexLimitedB], undefined, [entry(codexLimitedA, true, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at }), entry(codexLimitedB, false, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at })]);
 	M9.policy = { providers: [{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, units: [] }, { provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, units: [] }] };
 	await show('M9', M9);

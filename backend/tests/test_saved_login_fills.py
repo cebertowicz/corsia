@@ -13,6 +13,9 @@ import infra.saved_logins as saved_logins
 from auth_fixtures import OTHER_USER as OTHER_PERSON, OWNER_USER as PERSON, TEST_PASSWORD
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
 from infra.database import get_db
+from infra.default_port import DEFAULT_BACKEND_PORT
+from infra.saved_fill_identity import FillLoginOwnSite
+from infra.settings import set_devices_outside_address
 
 AGENT_THREAD = "agent-thread"
 OTHER_THREAD = "other-thread"
@@ -152,6 +155,54 @@ def test_a_live_grant_stops_filling_once_its_login_is_out_of_date_or_gone(world)
     assert fill_scope.may_fill(AGENT_THREAD, other) is False
 
 
+@pytest.mark.parametrize("out_of_date", [False, True])
+def test_a_login_for_corsia_itself_is_refused_before_the_person_is_asked(world, out_of_date):
+    set_devices_outside_address("example.com")
+    if out_of_date:
+        saved_logins.mark_out_of_date(world["login"])
+    with pytest.raises(FillLoginOwnSite) as refused:
+        fills.request_fill(AGENT_THREAD, world["login"])
+    assert str(refused.value) == ("The saved login for https://example.com wasn't used: that's CORSIA itself, and the "
+                                  "person signs in to CORSIA themselves.")
+    assert fills.listed(PERSON) == [] and not world["nudges"]
+    # Another site's login is asked for as before.
+    assert fills.request_fill(AGENT_THREAD, world["other_login"])["state"] == "awaiting_user"
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_a_login_for_corsia_on_this_computer_is_refused(world, host):
+    login = saved_logins.save_login(site=f"https://{host}:{DEFAULT_BACKEND_PORT}", username="me", saved_by=PERSON,
+                                    password="resaved-fake-value")  # gitleaks:allow
+    with pytest.raises(FillLoginOwnSite):
+        fills.request_fill(AGENT_THREAD, login)
+    assert fills.listed(PERSON) == []
+
+
+@pytest.mark.parametrize("standing", [False, True])
+def test_an_approval_does_not_fill_a_login_for_corsia_itself(world, standing):
+    login, other = world["login"], world["other_login"]
+    for one in (login, other):
+        row = fills.request_fill(AGENT_THREAD, one)
+        _approve_standing(row) if standing else _approve(row)
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
+    set_devices_outside_address("example.com")
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, other) is True
+    with pytest.raises(FillLoginOwnSite):
+        fills.request_fill(AGENT_THREAD, login)
+    # The approval stays as the person gave it, and counts again once the address is no longer CORSIA's.
+    set_devices_outside_address(None)
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
+
+
+def test_an_outside_address_that_cannot_be_read_refuses_the_fill(world):
+    _approve(fills.request_fill(AGENT_THREAD, world["login"]))
+    set_devices_outside_address("not a site")
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
+    with pytest.raises(fills.FillApprovalError):
+        fills.request_fill(AGENT_THREAD, world["login"])
+
+
 def test_deny_and_revoke_end_it(world):
     login = world["login"]
     row = fills.request_fill(AGENT_THREAD, login)
@@ -270,11 +321,13 @@ def test_no_agent_tool_names_the_fill_approval_module():
         if ".venv" not in path.parts and "tests" not in path.parts
         and "saved_login_fills" in path.read_text(encoding="utf-8", errors="replace")
     }
-    # The approval route, fill executor, result recorder, saved-item approvals,
-    # scope lifecycle module and Activity's waiting requests use the shared store.
+    # The approval route, fill executor, result recorder, saved-item approvals, the guard's readiness lookup
+    # (it runs the fill's own checks before the page is refused), scope lifecycle module and Activity's
+    # waiting requests use the shared store.
     assert callers == {
-        "api/host_access.py", "host_access/browser_login_fill.py", "infra/saved_login_results.py",
-        "infra/saved_item_fills.py", "infra/saved_login_scope.py", "infra/activity_approval_rows.py",
+        "api/host_access.py", "host_access/browser_login_fill.py", "host_access/browser_login_ready.py",
+        "infra/saved_login_results.py", "infra/saved_item_fills.py", "infra/saved_login_scope.py",
+        "infra/activity_approval_rows.py",
     }
     scope_callers = {
         path.relative_to(backend).as_posix()
@@ -284,8 +337,8 @@ def test_no_agent_tool_names_the_fill_approval_module():
     }
     assert scope_callers == {
         "api/credential_scope.py", "core/thread_family.py", "host_access/browser_login_fill.py",
-        "infra/saved_item_fills.py", "infra/saved_login_fills.py", "infra/saved_login_results.py",
-        "infra/saved_logins.py",
+        "host_access/browser_login_ready.py", "infra/saved_item_fills.py", "infra/saved_login_fills.py",
+        "infra/saved_login_results.py", "infra/saved_logins.py",
     }
 
 

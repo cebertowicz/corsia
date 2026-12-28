@@ -1,15 +1,16 @@
 import * as Y from 'yjs';
 import { writable } from 'svelte/store';
-import type { DocOpenRefusal } from '$lib/docOpenRefusal';
+import { mayClear, type DocOpenRefusal } from '$lib/docOpenRefusal';
 import { isCallHeld } from './docCommentHolds';
 import { DocumentDurability } from './documentDurability';
 import type { DeviceDocument } from './deviceDocument';
 import type { DeviceRecovery } from './deviceRecovery';
 import { liveUpdateAuthor, withLiveUpdateAuthor } from './liveUpdateAuthor';
 import { decodeUpdate, encodeUpdate, type DocumentFrame, type HeldDocument, type PositionReservation } from './documentWire';
-
 import { publicFailureMessage, LiveOperationError, type BlockingFailure } from './documentFailures';
 import { DocumentFailureLedger } from './documentFailureLedger';
+import { DeviceSaveWatch } from './deviceSaveWatch';
+import { versionRecorded } from './recordedVersions';
 
 const SERVER = Symbol('server-document-update');
 type Send = (frame: Record<string, unknown>) => boolean;
@@ -25,7 +26,7 @@ export class LiveDocumentSession {
 	device: DeviceDocument | null = null;
 	deviceError = '';
 	recovery: DeviceRecovery[] = [];
-	private stopDevice: (() => void) | null = null;
+	readonly deviceWatch = new DeviceSaveWatch(() => this.changed(), () => this.deviceError);
 	connection: 'opening' | 'connected' | 'disconnected' | 'reconnecting' | 'refused' = 'opening';
 	/** Set while a reopen was refused; reopening clears it. */
 	refusal: DocOpenRefusal | null = null;
@@ -63,10 +64,11 @@ export class LiveDocumentSession {
 		return this.ledger.rows;
 	}
 
+	get goneSaveLine(): string { return this.operationErrorKind === 'no_such_file' ? this.fileError : ''; }
 	get failureLines(): string[] {
 		const store = this.ledger.message('store_refused') ?? this.storeError;
 		const lines = store ? [`Not saved on the server: ${store}`] : [];
-		if (this.fileError) lines.push(this.operationErrorKind === 'publication_failed' || this.operationErrorKind === 'setup_failed'
+		if (this.fileError) lines.push(['publication_failed', 'setup_failed', 'no_such_file'].includes(this.operationErrorKind ?? '')
 			? this.fileError : `Not saved to the file: ${this.fileError}`);
 		for (const row of this.blockingFailures) if (row.kind !== 'store_refused' && !lines.includes(row.message)) lines.push(row.message);
 		return lines;
@@ -82,11 +84,10 @@ export class LiveDocumentSession {
 	}
 
 	attachDevice(copy: DeviceDocument, recovery: DeviceRecovery[], error = ''): void {
-		this.stopDevice?.();
 		this.device = copy;
 		this.recovery = recovery;
 		this.deviceError = error;
-		this.stopDevice = copy.subscribe(() => this.changed());
+		this.deviceWatch.attach(copy);
 		this.changed();
 	}
 
@@ -144,13 +145,13 @@ export class LiveDocumentSession {
 		this.changed();
 	}
 
-	/** Reopening ends any refusal, so its Retry cannot ask twice; the session stays read-only until a live answer. */
+	/** Reopening ends any refusal, so its Retry cannot ask twice; a session it made read-only stays so until a live answer. */
 	reconnecting(): void { this.connection = 'reconnecting'; this.refusal = null; this.changed(); }
 
-	/** A reopen answered non-live or by a typed refusal: keep the text and device copy, read-only, and send nothing. */
+	/** A reopen that got no live answer: keep the text and device copy, and send nothing. Read-only, unless it may clear: then typing goes on and unsent edits hold the tab open. */
 	refuse(refusal: DocOpenRefusal): void {
 		this.refusal = refusal;
-		this.writable = false;
+		this.writable &&= mayClear(refusal);
 		this.connection = 'refused';
 		for (const request of this.requests.values()) request.reject(new Error(refusal.message));
 		this.requests.clear();
@@ -187,6 +188,7 @@ export class LiveDocumentSession {
 		}
 		if (['doc_opened', 'doc_saved', 'doc_pending'].includes(frame.type)) {
 			this.pending = frame.pending === true;
+			if (frame.version_path) versionRecorded(frame.version_path);
 			this.held = frame.held ?? null;
 			if (!this.pending && this.storeError === 'Written, not stored; retry to finish saving') this.storeError = '';
 		}
@@ -290,8 +292,7 @@ export class LiveDocumentSession {
 		this.connection = 'disconnected';
 		this.changed();
 		this.doc.off('update', this.updated);
-		this.stopDevice?.();
-		this.stopDevice = null;
+		this.deviceWatch.stop();
 		this.frameListeners.clear();
 		for (const request of this.requests.values()) request.reject(new Error('The document was closed'));
 		this.requests.clear();

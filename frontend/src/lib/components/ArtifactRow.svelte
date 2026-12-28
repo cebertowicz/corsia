@@ -131,13 +131,13 @@
 			return;
 		}
 		// A refused opener must not vanish: the same toast the markdown link path shows.
-		openExternalUrl(href).catch(() => toasts.show("Couldn't open the external link", 'error'));
+		openExternalUrl(href).catch(() => toasts.show("Couldn’t open the external link", 'error'));
 	}
 </script>
 
 <div class="row-outer" {...menu.rowHandlers(item)}>
 	{#if !disabled}
-		<button type="button" class="row openable" onclick={activate}>
+		<button type="button" class="row openable press-tint" onclick={activate}>
 			{@render rowContent()}
 		</button>
 	{:else}

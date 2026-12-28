@@ -198,7 +198,9 @@ async def test_the_pane_relocate_carries_the_unsaved_text_too(durable_scope, tmp
     from api import registry_pane
 
     manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False)
-    monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": _user_of(thread_id)})
+    async def _auth_stub(token):
+        return {"id": _user_of(thread_id)}
+    monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub)
     target = source.parent / "renamed.md"
     try:
         await registry_pane.relocate_artifact_endpoint(
@@ -265,7 +267,9 @@ async def test_a_pane_request_for_a_thread_the_caller_does_not_own_closes_nothin
     from api import registry_pane
 
     manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False)
-    monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": "someone-else"})
+    async def _auth_stub2(token):
+        return {"id": "someone-else"}
+    monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub2)
     try:
         with pytest.raises(HTTPException) as refused:
             await registry_pane.relocate_artifact_endpoint(
@@ -449,7 +453,9 @@ async def test_a_pane_relocate_that_waited_on_a_move_of_the_same_file_is_refused
     from api import registry_pane
 
     manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False, typed=False)
-    monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": _user_of(thread_id)})
+    async def _auth_stub3(token):
+        return {"id": _user_of(thread_id)}
+    monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub3)
     winner, loser = source.parent / "first.md", source.parent / "second.md"
     _another_relocation_wins_the_race(monkeypatch, thread_id, source_id, winner)
     try:

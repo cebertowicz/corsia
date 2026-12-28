@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from infra.database import get_db
 from plans import admission, folded_reads, operator_projection, service, tool_dispatches
 from plans.boundary import PlanActor, mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 HUMAN = PlanActor(None, "user-1", None, kind="user")
 
@@ -90,8 +90,8 @@ def _activate(db, actor_thread: str, plan_id: str, node, key: str) -> str:
 
 def _venue_plan(db) -> _Venue:
     """Give the owner and its worker one selected venue task each, in their own plans."""
-    owner = mk_session("venue-owner")
-    worker = mk_session("venue-worker", spawned_by=owner)
+    owner = mk_thread("venue-owner")
+    worker = mk_thread("venue-worker", spawned_by=owner)
     owner_turn = _turn(db, owner)
     worker_turn = _turn(db, worker)
     plan = service.ensure_plan("thread", owner, db=db)

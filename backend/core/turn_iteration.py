@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
@@ -11,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from loguru import logger
 
-from core import native_last_send, turn_iteration_context as iteration_context
+from core import native_last_send, side_run_after_summary, turn_iteration_context as iteration_context
 from core import turn_measured_usage, turn_provider_call, turns_steps
 from core.turn_provider_error import (
     TurnProviderError, check_provider_error, end_if_overflow_unchanged, terminal_payload as _terminal_payload,
@@ -205,6 +204,8 @@ async def _run_tool_phase(
     # media, by using the known append boundary rather than trailing role guesses.
     state.checkpoint_source_messages = deepcopy(state.messages[:checkpoint_prefix_size + 1])
     native_last_send.hold_results(state, thread_id, turn=cancel_event)
+    if not cancel_event.is_set():
+        side_run_after_summary.step_settled(thread_id, turn_identity, summarized=False)
     if not cancel_event.is_set() and _steps_left(agent, state) and state.fit_ledger is not None:
         state.fit_ledger = iteration_context.refit_provider_payload(
             state.fit_ledger, state.messages, state.tool_definitions,
@@ -225,7 +226,6 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
             f"I reached the maximum number of tool call iterations ({agent.max_iterations}) "
             "without completing the task. You can try breaking the task into smaller steps.")
         await provider_on_step("text", {"content": state.final_content})
-    state.terminal_effect_emitted = True
     if (cancel_event.is_set() and getattr(cancel_event, "restart_pending", False)
             and not state.restart_resume_registered and turn_identity is not None):
         from automation.restart_wakes import register_hard_recovery
@@ -234,10 +234,13 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
     if cancel_event.is_set():
         # A local cancellation before the first response has no acceptance proof;
         # publishing its terminal must not turn a queued input into delivered.
-        await on_step("turn_cancelled", _terminal_payload(state))
+        kind, payload = "turn_cancelled", _terminal_payload(state)
     else:
-        await on_step("turn_complete", _terminal_payload(
-            state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)}))
+        kind, payload = "turn_complete", _terminal_payload(
+            state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)})
+    # Only now: a failure above must still end the turn with a saved error.
+    state.terminal_effect_emitted = True
+    await on_step(kind, payload)
 
 
 async def _finish_text_response(state, agent, response, provider_on_step, thread_id: str) -> None:
@@ -288,6 +291,7 @@ async def _run_loop(
             )
             if prepared is not None:
                 iteration_context.adopt_native_context(state, prepared)
+                side_run_after_summary.step_settled(thread_id, turn_identity, summarized=True)
             await end_if_overflow_unchanged(state, prepared, turn_model, provider_on_step)
             state.iteration += 1
             result = await _call_provider(agent, state, turn_model, provider_params,

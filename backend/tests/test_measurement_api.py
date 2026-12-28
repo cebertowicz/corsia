@@ -1131,14 +1131,11 @@ async def test_a_null_total_row_that_carries_cache_reads_is_never_negative(isola
 
 
 def _pin_series_now(monkeypatch, *moment):
-    from api import measurement
-
     class FixedDateTime(datetime):
         @classmethod
         def now(cls, tz=None):
             return cls(*moment, tzinfo=timezone.utc).astimezone(tz)
 
-    monkeypatch.setattr(measurement, "datetime", FixedDateTime)
     monkeypatch.setattr("core.measurement_scope._now", lambda: FixedDateTime.now(timezone.utc))
 
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 import json
-from typing import Iterable
 
 from registry.identity_bridge import PANE_REGISTRATION_STATES
 from registry.presentation import NON_PANE_TYPES

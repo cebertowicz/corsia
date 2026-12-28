@@ -48,8 +48,8 @@ async def test_denied_environment_fails_closed(synthetic_browser, monkeypatch):
 
 async def test_process_predating_admission_cannot_bind(synthetic_browser):
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)
     await asyncio.sleep(identity.TIME_TOLERANCE_SECONDS + 0.15)
@@ -65,8 +65,8 @@ async def test_process_predating_admission_cannot_bind(synthetic_browser):
 
 async def test_first_bind_requires_actual_launched_attempt(synthetic_browser):
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)
     with pytest.raises(sessions.BrowserSessionCleanupError, match='launch was not verified'):
@@ -158,8 +158,8 @@ async def test_birth_fingerprint_change_refuses_signals(synthetic_browser, monke
 
 async def test_stale_first_sidecar_rejected(synthetic_browser):
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)
     path = fake.owner.socket_dir / f'{runtime.record.session}.pid'
@@ -194,8 +194,8 @@ async def test_process_exit_during_introspection_is_observed_but_not_certified(s
 async def test_new_daemon_start_may_read_older_than_it_is(synthetic_browser, monkeypatch, lag, stale):
     """Linux start times are whole-second quantized, so a fresh daemon can read over a second old."""
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     runtime.attempt_started_at = time.time()
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)

@@ -18,7 +18,7 @@ def _connection(path) -> sqlite3.Connection:
     return db
 
 
-def _session(
+def _thread(
     db: sqlite3.Connection,
     thread_id: str,
     *,
@@ -88,7 +88,7 @@ def test_application_validation_fails_closed(isolated_db, field, value):
     from infra.host_access_leases import LeaseValidationError, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     application = _application(**{field: value})
 
     with pytest.raises(LeaseValidationError):
@@ -102,7 +102,7 @@ def test_request_normalizes_hashes_and_is_idempotent(isolated_db):
     from infra.host_access_leases import request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
 
     first = request_lease("root", db=db, **_application())
     repeated = request_lease(
@@ -133,7 +133,7 @@ def test_list_leases_reads_without_a_writer_when_no_expiry_is_due(isolated_db):
     from infra.host_access_leases import list_leases, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     statements: list[str] = []
     db.set_trace_callback(statements.append)
@@ -156,7 +156,7 @@ def test_list_leases_filters_one_current_root_from_its_terminal_history(isolated
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     for _ in range(8):
         requested = request_lease("root", db=db, **_application())
         record_application_review(
@@ -194,8 +194,8 @@ def test_list_leases_scopes_durable_rows_to_one_root(isolated_db):
     from infra.host_access_leases import record_application_review, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
-    _session(db, "other-root")
+    _thread(db, "root")
+    _thread(db, "other-root")
 
     root_terminal = request_lease("root", db=db, **_application())
     record_application_review(
@@ -256,7 +256,7 @@ def test_list_leases_expires_due_rows_before_returning_the_read_snapshot(isolate
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     reviewed = record_application_review(
         requested["id"],
@@ -295,7 +295,7 @@ def test_request_normalizes_and_hash_binds_active_policy_exceptions(isolated_db)
 
     db = _connection(isolated_db)
     _project(db, "project-a")
-    _session(db, "root", project_id="project-a")
+    _thread(db, "root", project_id="project-a")
     db.execute(
         "INSERT INTO project_repo_policies "
         "(project_id,repo_name,repo_path,pinned_branch,protect_base_checkout) "
@@ -372,7 +372,7 @@ def test_external_agent_exception_rejects_literal_credentials(
     from infra.host_access_leases import LeaseValidationError, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     cwd = tmp_path / "external"
     cwd.mkdir()
 
@@ -402,7 +402,7 @@ def test_external_agent_exception_preserves_indirect_credential_reference(
     from infra.host_access_leases import request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     cwd = tmp_path / "external"
     cwd.mkdir()
     command = 'OPENAI_API_KEY="$OPENAI_API_KEY" codex exec "Analyze report.txt"'
@@ -435,7 +435,7 @@ def test_external_agent_exception_is_projectless_and_hash_bound(isolated_db, tmp
     from infra.host_access_leases import release_lease, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root", project_id=None)
+    _thread(db, "root", project_id=None)
     cwd = tmp_path / "external"
     cwd.mkdir()
     linked_cwd = tmp_path / "external-link"
@@ -531,7 +531,7 @@ def test_external_agent_exception_requires_literal_existing_absolute_directory(
     from infra.host_access_leases import LeaseValidationError, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root", project_id=None)
+    _thread(db, "root", project_id=None)
     missing_directory = {
         "policy": "external_agent",
         "reason": "Independent analysis",
@@ -658,7 +658,7 @@ def test_request_rejects_invalid_or_inactive_policy_exceptions(
             "VALUES (?,?,?,?,?)",
             [(project_id, *row) for row in policy_rows],
         )
-    _session(db, "root", project_id=project_id)
+    _thread(db, "root", project_id=project_id)
 
     with pytest.raises(LeaseValidationError, match=message):
         request_lease(
@@ -712,7 +712,7 @@ def test_policy_exception_shape_is_strict_and_bounded(isolated_db, exceptions):
 
     db = _connection(isolated_db)
     _project(db, "project-a")
-    _session(db, "root", project_id="project-a")
+    _thread(db, "root", project_id="project-a")
 
     with pytest.raises(LeaseValidationError):
         request_lease(
@@ -731,7 +731,7 @@ def test_request_snapshots_only_authoritative_project_repo_rows_in_order(
     db = _connection(isolated_db)
     _project(db, "project-a")
     _project(db, "project-b")
-    _session(db, "root", project_id="project-a")
+    _thread(db, "root", project_id="project-a")
     db.executemany(
         "INSERT INTO project_repo_policies "
         "(project_id,repo_name,repo_path,pinned_branch,protect_base_checkout) "
@@ -789,9 +789,9 @@ def test_request_snapshots_only_authoritative_project_repo_rows_in_order(
                 "repo_policy_hash": expected_policy_hash,
                 "repo_policy_snapshot": expected_snapshot,
                 "requesting_project_id": "project-a",
-                "requesting_session_id": "root",
+                "requesting_thread_id": "root",
                 "user_id": "steve",
-                    "version": 3,
+                    "version": 4,
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -811,7 +811,7 @@ def test_projectless_request_has_explicit_empty_policy_snapshot(isolated_db):
     from infra.host_access_leases import request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
 
     lease = request_lease("root", db=db, **_application())
 
@@ -837,7 +837,7 @@ def test_request_rejects_malformed_authoritative_repo_policy_rows(
 
     db = _connection(isolated_db)
     _project(db, "project-a")
-    _session(db, "root", project_id="project-a")
+    _thread(db, "root", project_id="project-a")
     db.execute(
         "INSERT INTO project_repo_policies "
         "(project_id,repo_name,repo_path,pinned_branch,protect_base_checkout) "
@@ -858,7 +858,7 @@ def test_request_fails_closed_when_repo_policy_query_is_unavailable(isolated_db)
 
     db = _connection(isolated_db)
     _project(db, "project-a")
-    _session(db, "root", project_id="project-a")
+    _thread(db, "root", project_id="project-a")
     db.execute("DROP TABLE project_repo_policies")
     db.commit()
 
@@ -875,7 +875,7 @@ def test_project_policy_identity_is_hash_bound_and_immutable(isolated_db):
     db = _connection(isolated_db)
     _project(db, "project-a")
     _project(db, "project-b")
-    _session(db, "root", project_id="project-a")
+    _thread(db, "root", project_id="project-a")
     lease = request_lease("root", db=db, **_application())
 
     db.execute("UPDATE threads SET project_id='project-b' WHERE id='root'")
@@ -902,7 +902,7 @@ def test_duration_ceiling_is_thirty_minutes(isolated_db):
     from infra.host_access_leases import LeaseValidationError, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     lease = request_lease(
         "root",
         db=db,
@@ -924,7 +924,7 @@ def test_application_order_and_material_change_conflict_while_open(isolated_db):
     from infra.host_access_leases import LeaseConflictError, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     request_lease("root", db=db, **_application())
 
     with pytest.raises(LeaseConflictError):
@@ -940,7 +940,7 @@ def test_schema_prevents_application_or_ownership_mutation(isolated_db):
     from infra.host_access_leases import request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     lease = request_lease("root", db=db, **_application())
 
     for column, value in (
@@ -972,7 +972,7 @@ def test_decisions_use_hash_revision_cas_and_do_not_reopen(isolated_db):
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     reviewed = record_application_review(
         requested["id"],
@@ -1070,7 +1070,7 @@ def test_automatic_review_cannot_be_retroactively_attributed_to_a_user(isolated_
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     reviewed = record_application_review(
         requested["id"],
@@ -1104,14 +1104,14 @@ def test_automatic_review_cannot_be_retroactively_attributed_to_a_user(isolated_
 def test_release_ends_the_lease_and_frees_the_thread_for_a_new_scope(isolated_db):
     from infra.host_access_leases import (
         LeaseConflictError,
-        get_open_lease_for_session,
+        get_open_lease_for_thread,
         record_application_review,
         release_lease,
         request_lease,
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     reviewed = record_application_review(
         requested["id"],
@@ -1123,7 +1123,7 @@ def test_release_ends_the_lease_and_frees_the_thread_for_a_new_scope(isolated_db
         db=db,
     )
     assert reviewed["state"] == "awaiting_user"
-    assert get_open_lease_for_session("root", db=db)["id"] == reviewed["id"]
+    assert get_open_lease_for_thread("root", db=db)["id"] == reviewed["id"]
 
     wider = _application(purpose="Diagnose the local runtime and restart it")
     with pytest.raises(LeaseConflictError, match="release_host_access"):
@@ -1139,7 +1139,7 @@ def test_release_ends_the_lease_and_frees_the_thread_for_a_new_scope(isolated_db
     assert released["state"] == "revoked"
     assert released["terminal_reason"] == "agent_released"
     assert released["user_decision"] is None
-    assert get_open_lease_for_session("root", db=db) is None
+    assert get_open_lease_for_thread("root", db=db) is None
 
     replacement = request_lease("root", db=db, **wider)
     assert replacement["state"] == "reviewing"
@@ -1158,14 +1158,14 @@ def test_release_is_bound_to_the_owning_thread_and_live_states(isolated_db):
     from infra.host_access_leases import (
         LeaseConflictError,
         LeaseNotFoundError,
-        get_open_lease_for_session,
+        get_open_lease_for_thread,
         release_lease,
         request_lease,
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
-    _session(db, "other")
+    _thread(db, "root")
+    _thread(db, "other")
     requested = request_lease("root", db=db, **_application())
 
     with pytest.raises(LeaseNotFoundError):
@@ -1176,8 +1176,8 @@ def test_release_is_bound_to_the_owning_thread_and_live_states(isolated_db):
             application_hash=requested["application_hash"],
             db=db,
         )
-    assert get_open_lease_for_session("other", db=db) is None
-    assert get_open_lease_for_session("root", db=db)["state"] == "reviewing"
+    assert get_open_lease_for_thread("other", db=db) is None
+    assert get_open_lease_for_thread("root", db=db)["state"] == "reviewing"
 
     released = release_lease(
         requested["id"],
@@ -1203,7 +1203,7 @@ def test_domain_rejects_nested_deferred_transaction(isolated_db):
     from infra.host_access_leases import LeaseConflictError, request_lease
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     db.execute("BEGIN")
     db.execute("UPDATE threads SET title='pending' WHERE id='root'")
 
@@ -1224,7 +1224,7 @@ def test_domain_rejects_dirty_pooled_connection_without_rollback(isolated_db):
     from infra.host_access_leases import LeaseConflictError, request_lease
 
     db = get_db()
-    _session(db, "root")
+    _thread(db, "root")
     db.execute("UPDATE threads SET title='pending' WHERE id='root'")
 
     with pytest.raises(LeaseConflictError, match="BEGIN IMMEDIATE"):
@@ -1248,7 +1248,7 @@ def test_activation_blocks_when_root_identity_disappears(isolated_db):
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     reviewed = record_application_review(
         requested["id"],
@@ -1295,7 +1295,7 @@ def test_activation_retry_blocks_active_lease_after_root_identity_disappears(
     )
 
     db = _connection(isolated_db)
-    _session(db, "root")
+    _thread(db, "root")
     requested = request_lease("root", db=db, **_application())
     reviewed = record_application_review(
         requested["id"],
@@ -1346,7 +1346,7 @@ def test_review_deny_and_runtime_block_are_terminal(isolated_db):
     )
 
     db = _connection(isolated_db)
-    _session(db, "denied-root")
+    _thread(db, "denied-root")
     denied_request = request_lease("denied-root", db=db, **_application())
     denied = record_application_review(
         denied_request["id"],
@@ -1367,7 +1367,7 @@ def test_review_deny_and_runtime_block_are_terminal(isolated_db):
             db=db,
         )
 
-    _session(db, "blocked-root")
+    _thread(db, "blocked-root")
     blocked_request = request_lease("blocked-root", db=db, **_application())
     blocked = block_lease(
         blocked_request["id"],
@@ -1392,7 +1392,7 @@ def test_concurrent_same_request_is_one_row_and_changed_request_conflicts(isolat
     from infra.host_access_leases import LeaseConflictError, request_lease
 
     seed = _connection(isolated_db)
-    _session(seed, "root")
+    _thread(seed, "root")
     seed.close()
     barrier = threading.Barrier(2)
     ids: list[str] = []

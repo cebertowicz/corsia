@@ -3,7 +3,7 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSession, loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { agentsBody, createAgent, createProject, kpiBody, mockAveragePeriods, mockPeriod, mockWindows, selectProjectScope, sizeCoverage } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
 
@@ -269,7 +269,7 @@ async function seed(
 	const agentTitle = `Phone guard agent ${suffix}-${'y'.repeat(28)}`;
 	const agentId = await createAgent(request, agentTitle, project.id);
 	const chatTitle = `Phone guard workspace chat ${suffix}`;
-	await createSession(request, chatTitle);
+	await createThread(request, chatTitle);
 	await page.route('**/api/measurement/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname.endsWith('/agents')) {
@@ -283,8 +283,8 @@ async function seed(
 			return route.fulfill({ json: { ...agentsBody(project, agentId, agentTitle, url), findings_state: 'flagged', findings: [finding] } });
 		}
 		if (url.pathname.endsWith('/key-figures')) return route.fulfill({ json: keyFiguresBody(project.id) });
-		// Workflow runs are real data the disposable backend can serve; the series body below is not their shape.
-		if (url.pathname.endsWith('/workflows')) return route.fallback();
+		// Workflow runs and corrections are real data the disposable backend can serve; the series body below is not their shape.
+		if (/\/(workflows|corrected-mistakes)$/.test(url.pathname)) return route.fallback();
 		if (url.pathname.endsWith('/where-to-look')) {
 			// One row whose agent name and action are unbroken: the Biggest changes card must wrap them.
 			const row = (subject: { id: string; name: string; kind: 'agent' | 'scope' }, latest: number, previous: number, change: number) => ({
@@ -516,7 +516,8 @@ const SETTINGS_TAB_CONTENT: Record<string, string> = {
 	Skills: 'Skills',
 	Context: 'Context',
 	Projects: 'Active',
-	Keys: 'Keys',
+	// The registry is keyed by the rendered tab label.
+	Credentials: 'Credentials',
 	System: 'Services',
 	Debug: 'Bundle freshness',
 };

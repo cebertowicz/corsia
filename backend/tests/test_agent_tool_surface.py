@@ -18,12 +18,12 @@ _ADVERTISED_PLAN_TOOLS = {"plan_read", "plan_update"}
 
 
 def _loaded_schemas(registry, pack):
-    """Return the schemas ``tools_load`` hands every harness for one pack."""
+    """Return the schemas ``tools_load`` hands every harness in its first reply for one pack."""
     import asyncio
     import json
 
     result = asyncio.run(registry.get("tools_load").execute(pack=pack))
-    return {item["name"]: item for item in json.loads(result.split("\n", 1)[1])}
+    return {item["name"]: item for item in json.loads(result.split("\n")[1])}
 
 
 def test_external_harness_surface_is_direct_and_cataloged(tmp_path, monkeypatch):
@@ -65,6 +65,27 @@ def test_external_harness_surface_is_direct_and_cataloged(tmp_path, monkeypatch)
     }.issubset(reachable)
     assert missing_catalog_entries(registry.tool_names) == []
     assert stale_catalog_entries(registry.tool_names) == []
+
+
+def test_every_tool_that_sends_a_reviewed_draft_proposes_serious(tmp_path):
+    """A send tool is one that must be given a draft's id and revision; the mark follows from that, not from a list."""
+    from subagents.harness_tool_bridge import build_tool_registry
+    from tools.catalog import has_serious_effect
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    registry = build_tool_registry(str(workspace))
+    sends = {
+        name for name in registry.tool_names
+        if {"draft_id", "revision"} <= set(registry.get(name).parameters.get("required", ()))
+    }
+
+    # The rule still recognises the sends there are today, so an empty set can't pass.
+    assert sends >= {
+        "email_send", "calendar_send_invite", "messages_send",
+        "microsoft_mail_send", "microsoft_calendar_create", "microsoft_calendar_update",
+    }
+    assert sorted(name for name in sends if not has_serious_effect(name)) == []
 
 
 def test_agent_roster_tool_has_no_scope_parameters_and_reaches_every_harness(tmp_path):

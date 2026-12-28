@@ -27,6 +27,10 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from core.workspace_facts import WorkspaceFacts
 
 _CONTEXT_DIR = "context"
 _ROLES_DIR = "roles"
@@ -102,15 +106,24 @@ def _scope_context_label(path: Path, scope_root: Path) -> str | None:
     return relative.as_posix()
 
 
-def _workspace_change(path: Path, workspace: Path, db) -> ContextSourceChange | None:
+def _workspace_change(
+    path: Path, workspace: Path, db, facts: WorkspaceFacts | None = None,
+) -> ContextSourceChange | None:
     """Match against the loader's own effective workspace list."""
     from core.workspace_context_sources import (
         workspace_context_bootloader_files,
         workspace_context_path,
     )
 
-    for filename in workspace_context_bootloader_files(db=db, workspace=workspace):
-        if _same_file(workspace_context_path(workspace, filename), path):
+    if facts is None:
+        names = workspace_context_bootloader_files(db=db, workspace=workspace)
+        paths = tuple(workspace_context_path(workspace, name) for name in names)
+    else:
+        paths = facts.configured
+    resolved = path.resolve(strict=False)
+    for configured in paths:
+        # ``_same_file`` with the configured side already resolved: one resolve of ``path`` per path.
+        if configured == path or configured == resolved:
             return ContextSourceChange(
                 "workspace_context", "workspace", _label_for(path, workspace)
             )
@@ -196,28 +209,6 @@ def _entry_path(entry: str, workspace: Path) -> Path:
     """Resolve one configured-list entry the way the loaders do."""
     path = Path(entry).expanduser()
     return path if path.is_absolute() else workspace / path
-
-
-def configured_source_paths(workspace: Path, db) -> set[Path]:
-    """Every path a configured list loads: the workspace list and live threads' lists."""
-    from core.bootloader_management import _json_list
-    from core.workspace_context_sources import (
-        workspace_context_bootloader_files,
-        workspace_context_path,
-    )
-
-    paths = {
-        workspace_context_path(workspace, name)
-        for name in workspace_context_bootloader_files(db=db, workspace=workspace)
-    }
-    rows = db.execute(
-        "SELECT bootloader_files FROM threads "
-        "WHERE bootloader_files IS NOT NULL AND archived_at IS NULL"
-    ).fetchall()
-    for row in rows:
-        for entry in _json_list(row["bootloader_files"]) or []:
-            paths.add(_entry_path(entry, workspace))
-    return paths
 
 
 def _thread_scope(thread_id: str, workspace: Path, db) -> tuple[str | None, Path | None]:
@@ -321,6 +312,7 @@ def classify_context_source(
     *,
     workspace: str | Path,
     db,
+    facts: WorkspaceFacts | None = None,
 ) -> tuple[ContextSourceChange, ...]:
     """Return every journal address that loads ``path``; empty for an ordinary file.
 
@@ -338,7 +330,7 @@ def classify_context_source(
         return ()
 
     changes: list[ContextSourceChange] = []
-    workspace_change = _workspace_change(absolute, workspace_root, db)
+    workspace_change = _workspace_change(absolute, workspace_root, db, facts)
     if workspace_change is not None:
         changes.append(workspace_change)
     project_change = _project_change(absolute, workspace_root, db)

@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from connections.app_reach import AppReach, _reach, _reach_reaches_thread
+from connections.app_reach import AppReach, _reach
 from infra.database import write_transaction
 
 def append_app_notice(
@@ -15,30 +15,41 @@ def append_app_notice(
     reach_after: AppReach | None = None,
     removed: bool = False,
 ) -> None:
-    """Passively notify affected threads through the one canonical reach owner.
+    """Journal one app state change once; each chat decides concern when it reads.
 
-    Runtime changes notify every currently reachable thread. A reach transition
-    notifies only a thread whose availability changed; that lets a project that
-    remains on avoid an irrelevant notice while both sides of a removal hear it.
-    The stable path retains only each app's latest state for one delivery.
+    The row carries the before and after reach snapshots this call has, so a
+    chat's digest applies the availability rule to it: without a ``before``
+    snapshot the chat is reached by ``after``; with one, the chat's
+    reachability differs between the two snapshots. That lets a project that
+    remains on avoid an irrelevant notice while both sides of a removal hear
+    it, at one row's cost whatever the chat count. Nothing is written when
+    neither snapshot exists.
     """
     before = reach_before
     after = None if removed else reach_after or _reach(app_id, db=db)
-    from infra.passive_changes import append_thread_context_note
+    if before is None and after is None:
+        return
+    from infra.passive_changes import append_change
 
-    details = {"path": f"connected_apps/{app_id}", "app_id": app_id}
+    details: dict[str, object] = {"path": f"connected_apps/{app_id}", "app_id": app_id}
     if state is not None:
         details["state"] = state
-    for row in db.execute("SELECT id FROM threads"):
-        thread_id = row["id"]
-        reached_before = before is not None and _reach_reaches_thread(before, thread_id, db=db)
-        reached_after = after is not None and _reach_reaches_thread(after, thread_id, db=db)
-        if (before is None and reached_after) or (before is not None and reached_before != reached_after):
-            append_thread_context_note(db, thread_id=thread_id, summary=summary, details=details)
+    if before is not None:
+        details["reach_before"] = before.as_dict()
+    if after is not None:
+        details["reach_after"] = after.as_dict()
+    append_change(
+        db,
+        object_kind="connected_app",
+        object_id=app_id,
+        change_kind="updated",
+        summary=summary,
+        details=details,
+    )
 
 
 def record_runtime_app_state(app_id: str, state: dict[str, object]) -> None:
-    """Atomically journal one live runtime state to every reachable thread."""
+    """Atomically journal one live runtime state once for every chat to read."""
     from infra.database import get_db
 
     db = get_db()

@@ -160,8 +160,8 @@ def _branch_summary(
 
 _BRANCH_FINISHED = {
     "failed": {"label_key": "finished", "tone_key": "failed"},
-    "done": node_state.TERMINAL_DISPLAY["accepted"],
-    "empty": node_state.TERMINAL_DISPLAY["closed"],
+    "done": display_state.TERMINAL_DISPLAY["accepted"],
+    "empty": display_state.TERMINAL_DISPLAY["closed"],
 }
 
 
@@ -201,7 +201,7 @@ def later_branches(nodes: list[dict], parents: set[str] | frozenset[str], later:
 
 
 def _apply_branches(
-    nodes: list[dict], raw: list[dict], tree: open_tree.OpenTree | None = None,
+    nodes: list[dict], raw: list[dict], tree: open_tree.OpenTree | None, begun: set[str],
 ) -> dict[str, int]:
     """Give parents their branch progress and fold, and return the plan's counts.
 
@@ -228,7 +228,8 @@ def _apply_branches(
             and node["display"]["label_key"] != "needs_you"
         )
         if node["id"] not in parents:
-            node["status_reason"] = node["status_reason"] or display_state.queued_reason(node)
+            node["status_reason"] = node["status_reason"] or display_state.queued_reason(
+                node, begun=node["id"] in begun)
             continue
         own = counts[node["id"]]
         node["branch_progress"] = {"done": own["done"], "total": sum(own.values())}
@@ -317,7 +318,7 @@ def present_plan(
         )
         for node in projected.nodes
     ]
-    counts = _apply_branches(nodes, projected.nodes, tree)
+    counts = _apply_branches(nodes, projected.nodes, tree, {key for key, state in states.items() if state["begun"]})
     leaf_ids = _leaf_ids(nodes, tree)
     # A delegated step whose child plan is moving reads Working without running
     # itself; it is current work all the same, so its path stays open.

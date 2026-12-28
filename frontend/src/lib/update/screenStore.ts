@@ -5,10 +5,11 @@ import { toasts } from '$lib/stores/toast';
 import type { FailureCopy } from './failureCopy';
 import { agentsSafe, isFailedOperation, isInFlight, isResolvedFailure, type UpdateOperation } from './model';
 import { copyFor, currentFailure, type ScreenFailure } from './screenFailure';
-import { CREEP_STALE_MS, drainCount, NO_PROCESS_WINDOW_MS, PHASE_SECONDS, ProgressModel, remoteEstimate, STEP_LABEL, TAKING_LONGER_MS, type ProgressInput, type StepId } from './screenProgress';
+import { drainCount, ProgressModel, STEP_LABEL, type StepId } from './screenProgress';
+import { httpStep, readSources, skipUnwatched, type Latch } from './screenSources';
 import { markOutcomeSeen } from './outcome';
 import type { ScreenHandoff } from './shellHandoff';
-import { startupProgress, type StartupProgress } from './startupProgress';
+import { startupProgress } from './startupProgress';
 import { updateConfirmed, updateFailureVerdict, updateStatus, updateUnreachable, type UpdateStatus } from './store';
 
 export type ScreenMode = 'progress' | 'longer' | 'start_failed' | 'failed' | 'done';
@@ -33,34 +34,8 @@ export interface UpdateScreenView {
 
 /** After the new version is confirmed the screen stays this long at 100%, then leaves. */
 export const EXIT_HOLD_MS = 1_000;
-/** A paired computer with no usual time allows twice the longest expected outage (a restart with a data upgrade), as it allows twice a known usual time. */
-export const NO_HISTORY_LONGER_MS = 2_000 * (PHASE_SECONDS.restarting + PHASE_SECONDS.backing_up + PHASE_SECONDS.upgrading
-	+ PHASE_SECONDS.checking_data + PHASE_SECONDS.starting);
 export const updateScreenView = writable<UpdateScreenView | null>(null);
 export const updateScreenVisible = derived(updateScreenView, (view) => view !== null);
-
-const FILE_STEP: Record<Exclude<StartupProgress['phase'], 'failed'>, StepId> = {
-	starting: 'restarting', backing_up: 'backing_up', migrating: 'upgrading', validating: 'checking_data', recovering: 'starting', serving: 'starting',
-};
-
-interface Latch {
-	operationId: string;
-	model: ProgressModel;
-	fromVersion: string | null;
-	toVersion: string | null;
-	downAt: number | null;
-	seqChangedAt: number | null;
-	lastSeq: number | null;
-	lastPid: number | null;
-	lateReading: { pid: number; seq: number } | null;
-	estimateFrom: number | null;
-	failure: ScreenFailure | null;
-	doneAt: number | null;
-	usualSeconds: number | null;
-	drainDeadline: number | null;
-	lastStatus: UpdateStatus | null;
-	paused: { safe: number; total: number } | null;
-}
 
 let latch: Latch | null = null;
 /** A screen another page handed over, waiting for this page's own reading of the same operation. */
@@ -70,6 +45,7 @@ let dismissedFailureOperationId: string | null = null;
 let completedOperationId: string | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let exitTimer: ReturnType<typeof setTimeout> | null = null;
+let lastRecomputeAt: number | null = null;
 let returnToChat: (() => void | Promise<void>) | undefined;
 let unsubscribers: Array<() => void> = [];
 
@@ -84,65 +60,6 @@ function activeOperation(operation: UpdateOperation | null | undefined): operati
 function failedAfterRestart(operation: UpdateOperation | null | undefined): boolean {
 	return operation?.failure_code === 'rolled_back' || operation?.failure_code === 'version_unverified'
 		|| operation?.failure_code === 'wrong_version_running';
-}
-
-function httpStep(operation: UpdateOperation | null): StepId {
-	switch (operation?.phase) {
-		case 'ready': case 'restarting': return 'restarting';
-		case 'resuming': return 'starting';
-		case 'verifying': return 'verifying';
-		default: return operation && !isInFlight(operation) ? 'verifying' : 'waiting';
-	}
-}
-
-function readSources(now: number, l: Latch, operation: UpdateOperation | null, unreachable: boolean, file: StartupProgress | null, readError: 'unavailable' | null, hold: boolean): { input: ProgressInput; longer: boolean; estimated: boolean } {
-	const usual = get(updateStatus)?.usual_seconds;
-	if (typeof usual === 'number' && Number.isFinite(usual) && usual > 0) l.usualSeconds = usual;
-	if (!unreachable) {
-		l.downAt = null;
-		l.lastSeq = null;
-		l.seqChangedAt = null;
-		l.lateReading = null;
-		l.estimateFrom = null;
-		const step = httpStep(operation);
-		const drain = step === 'waiting' ? drainCount(operation?.drain_total, operation?.blocking) : null;
-		return { input: { step, count: drain, alive: true, drainRemaining: step === 'waiting' ? operation?.hard_cap_remaining ?? null : null }, longer: false, estimated: false };
-	}
-	l.downAt ??= now;
-	if (readError) return { input: { step: 'restarting', count: null, alive: false }, longer: false, estimated: false };
-	if (shellInfo()?.mode !== 'local') {
-		if (l.usualSeconds === null) return { input: { step: 'restarting', count: null, alive: false }, longer: now - l.downAt >= NO_HISTORY_LONGER_MS, estimated: false };
-		l.estimateFrom ??= l.model.shown;
-		const elapsed = now - l.downAt;
-		if (!hold) l.model.lift(remoteEstimate(l.estimateFrom, now - Math.max(l.downAt, l.drainDeadline ?? l.downAt)));
-		return { input: { step: 'restarting', count: null, alive: false }, longer: elapsed >= l.usualSeconds * 2_000, estimated: true };
-	}
-	// A still-running old service can report serving as HTTP goes away. Its PID is valid, but it says nothing about
-	// the replacement. Only accept its late startup phases after an earlier phase from that same PID was observed.
-	const latePhase = file?.phase === 'recovering' || file?.phase === 'serving';
-	if (file && latePhase && file.pid !== l.lastPid) {
-		if (l.lastPid === null && file.seq !== l.lastSeq) {
-			l.lastSeq = file.seq;
-			l.seqChangedAt = now;
-		} else if (l.lastPid !== null) {
-			if (l.lateReading?.pid === file.pid && l.lateReading.seq !== file.seq) l.seqChangedAt = now;
-			l.lateReading = { pid: file.pid, seq: file.seq };
-		}
-		const frozen = now - (l.seqChangedAt ?? now);
-		return { input: { step: 'restarting', count: null, alive: frozen < CREEP_STALE_MS }, longer: frozen >= TAKING_LONGER_MS, estimated: false };
-	}
-	if (file && file.phase !== 'failed') {
-		if (file.seq !== l.lastSeq || file.pid !== l.lastPid) {
-			l.lastSeq = file.seq;
-			l.lastPid = file.pid;
-			l.seqChangedAt = now;
-		}
-		const frozen = now - (l.seqChangedAt ?? now);
-		const count = (file.phase === 'backing_up' || file.phase === 'migrating') && file.total ? { done: file.done ?? 0, total: file.total } : null;
-		return { input: { step: FILE_STEP[file.phase], count, alive: frozen < CREEP_STALE_MS }, longer: frozen >= TAKING_LONGER_MS, estimated: false };
-	}
-	const since = Math.max(l.downAt, l.seqChangedAt ?? 0);
-	return { input: { step: 'restarting', count: null, alive: now - since < NO_PROCESS_WINDOW_MS }, longer: now - since >= NO_PROCESS_WINDOW_MS, estimated: false };
 }
 
 /** Recompute from the existing update operation, current PID-validated file, and confirmed-version cue. */
@@ -282,7 +199,12 @@ export function resetUpdateScreen(focusComposer = false): void {
 export function startUpdateScreen(onReturnToChat?: () => void | Promise<void>, onClockTick?: () => void): () => void {
 	stopUpdateScreen();
 	returnToChat = onReturnToChat;
-	const recompute = () => tickUpdateScreen();
+	const recompute = () => {
+		const now = Date.now();
+		if (latch && lastRecomputeAt !== null) skipUnwatched(latch, now, now - lastRecomputeAt);
+		lastRecomputeAt = now;
+		tickUpdateScreen(now);
+	};
 	unsubscribers = [updateStatus, updateUnreachable, startupProgress, updateConfirmed, updateFailureVerdict].map((source) => source.subscribe(recompute));
 	timer = setInterval(() => { onClockTick?.(); recompute(); }, 1_000);
 	return stopUpdateScreen;
@@ -291,6 +213,7 @@ export function startUpdateScreen(onReturnToChat?: () => void | Promise<void>, o
 export function stopUpdateScreen(): void {
 	if (timer !== null) clearInterval(timer);
 	timer = null;
+	lastRecomputeAt = null;
 	for (const unsubscribe of unsubscribers) unsubscribe();
 	unsubscribers = [];
 	returnToChat = undefined;

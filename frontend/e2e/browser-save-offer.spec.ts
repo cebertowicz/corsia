@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from './support/test';
 import { expect, type Page, type Route, type WebSocketRoute } from '@playwright/test';
-import { createSession, loginByUrl, replacePreviousFixtureThread, sidebarThread } from './support/corsia';
+import { createThread, loginByUrl, replacePreviousFixtureThread, sidebarThread } from './support/corsia';
 import { isolatedDb, setDebugVersionOverlay } from './support/heldComments';
 import { CONFIRMATION_HOLD_MS } from '../src/lib/confirmationHold';
 
@@ -42,7 +42,7 @@ async function pageImage(page: Page, width: number, height: number, scheme: 'lig
 }
 
 /** Test residue off the screen, by the means the contact sheet uses: no build strip, a real model name, the person's own first name in the greeting. */
-async function cleanData(page: Page, request: Parameters<typeof createSession>[0]) {
+async function cleanData(page: Page, request: Parameters<typeof createThread>[0]) {
 	await setDebugVersionOverlay(request, false);
 	isolatedDb(['cursor = connection.execute("UPDATE models SET display_name=? WHERE id=?", ("Claude Sonnet 5.5", "mock-test-model"))', 'assert cursor.rowcount == 1']);
 	await page.context().routeWebSocket('**/ws', (socket) => {
@@ -56,7 +56,7 @@ async function cleanData(page: Page, request: Parameters<typeof createSession>[0
 	});
 }
 
-async function openPane(page: Page, request: Parameters<typeof createSession>[0], scheme: 'light' | 'dark') {
+async function openPane(page: Page, request: Parameters<typeof createThread>[0], scheme: 'light' | 'dark') {
 	Object.assign(server, { offer: null, save: 200, saveBody: {}, saves: 0, notNows: 0, gets: 0 });
 	await page.addInitScript((value) => localStorage.setItem('corsia_theme', value), scheme);
 	// The Saved line's hold and fade run on the page's clock, so a spec that wants to look at the fade steps that clock itself.
@@ -75,7 +75,7 @@ async function openPane(page: Page, request: Parameters<typeof createSession>[0]
 	await page.route(/\/api\/saved-logins\/offer\/save/, (route: Route) => { server.saves++; return route.fulfill({ status: server.save, json: server.save === 200 ? { saved: true } : server.saveBody }); });
 	await page.route(/\/api\/saved-logins\/offer\/not-now/, (route: Route) => { server.notNows++; return route.fulfill({ status: 200, json: {} }); });
 	const title = 'Sign in to the example site for me';
-	await replacePreviousFixtureThread(request, await createSession(request, title));
+	await replacePreviousFixtureThread(request, await createThread(request, title));
 	await loginByUrl(page);
 	// The rail sits behind the main surface, which slides right to open it; wide windows start with it open, so toggle only a closed one.
 	const railOpen = async () => ((await page.locator('main.main').boundingBox())?.x ?? 0) > 40;
@@ -505,47 +505,97 @@ test.describe('the pane save-login offer', () => {
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'This test sets its own desktop viewport; the phone walks run on both projects.');
 		await page.setViewportSize({ width: 768, height: 1000 });
 		const { canvas, send } = await openPane(page, request, 'light');
-		// One sample per animation frame: the dock's opacity and offset, and the error line's height.
+		type Motion = { duration: number; opacity: number[]; offset: number[]; height: number[]; rest: { opacity: number; offset: number; height: number } };
+		// Motion is read off the animations themselves, not off the page's frames (#3589): each one is paused where it
+		// starts, stepped across its own timeline, then finished, so the component's own end step runs as it does for
+		// a person. A dock or an error line that pops in starts no animation, so there is nothing to step and the
+		// record stays missing and the check fails.
 		await page.evaluate(() => {
-			const w = window as unknown as { samples: { opacity: number[]; offset: number[]; error: number[] } };
-			w.samples = { opacity: [], offset: [], error: [] };
-			const sample = () => {
-				const node = document.querySelector('.save-offer');
-				w.samples.opacity.push(node ? Number(getComputedStyle(node).opacity) : 0);
-				w.samples.offset.push(node ? new DOMMatrixReadOnly(getComputedStyle(node).transform).m42 : 0);
-				w.samples.error.push(document.querySelector('.save-offer .error')?.getBoundingClientRect().height ?? 0);
-				requestAnimationFrame(sample);
+			type Read = { duration: number; opacity: number[]; offset: number[]; height: number[]; rest: { opacity: number; offset: number; height: number } };
+			const w = window as unknown as { motion: { arrival: Read | null; error: Read | null; leave: Read | null } };
+			w.motion = { arrival: null, error: null, leave: null };
+			const state = (node: Element) => {
+				const style = getComputedStyle(node);
+				return { opacity: Number(style.opacity), offset: style.transform === 'none' ? 0 : new DOMMatrixReadOnly(style.transform).m42, height: node.getBoundingClientRect().height };
 			};
-			sample();
+			const capture = (node: Element): Read | null => {
+				const animations = node.getAnimations();
+				const duration = Math.max(0, ...animations.map((animation) => Number(animation.effect?.getTiming().duration ?? 0)));
+				if (!(duration > 0)) return null;
+				animations.forEach((animation) => animation.pause());
+				const stepped = { opacity: [] as number[], offset: [] as number[], height: [] as number[] };
+				for (let step = 0; step <= 8; step++) {
+					animations.forEach((animation) => { animation.currentTime = (duration * step) / 8; });
+					const now = state(node);
+					stepped.opacity.push(now.opacity);
+					stepped.offset.push(now.offset);
+					stepped.height.push(now.height);
+				}
+				animations.forEach((animation) => animation.finish());
+				return { duration, ...stepped, rest: state(node) };
+			};
+			const taken = new WeakSet<Element>();
+			const record = (node: Element) => {
+				if (taken.has(node)) return;
+				const read = capture(node);
+				// Svelte starts a zero-length dummy animation before the real one, so a node is only marked once a
+				// read exists: the next animation it starts is still the one worth reading.
+				if (!read) return;
+				taken.add(node);
+				if (node.matches('.error')) { if (!w.motion.error) w.motion.error = read; }
+				else if (w.motion.arrival && !w.motion.leave) w.motion.leave = read;
+			};
+			// The animations the component and Svelte start themselves — the error line's growth, the dock's leaving —
+			// are caught where they are created, a microtask later so the owner's own end step still runs. Nothing
+			// waits on a frame to be seen, and each of these nodes is read once, from the first animation that lasts.
+			const animate = Element.prototype.animate;
+			const patched = function (this: Element, ...args: Parameters<typeof animate>) {
+				const animation = animate.apply(this, args);
+				if (!taken.has(this) && (this.matches('.save-offer') || this.matches('.save-offer .error'))) {
+					const node = this;
+					void Promise.resolve().then(() => record(node));
+				}
+				return animation;
+			};
+			Element.prototype.animate = patched as typeof animate;
+			// The dock's arrival is the stylesheet's, so it is caught where the dock enters the page.
+			new MutationObserver(() => {
+				const dock = document.querySelector<HTMLElement>('.save-offer');
+				if (dock && !w.motion.arrival) w.motion.arrival = capture(dock);
+			}).observe(document.body, { childList: true, subtree: true });
 		});
-		const read = (key: 'opacity' | 'offset' | 'error') => page.evaluate((name) => (window as unknown as { samples: Record<string, number[]> }).samples[name], key);
-		const mark = () => page.evaluate(() => (window as unknown as { samples: { opacity: number[] } }).samples.opacity.length);
-		const between = (samples: number[], from: number, low: number, high: number) => samples.slice(from).some((value) => value > low && value < high);
+		const motion = (which: 'arrival' | 'error' | 'leave') => page.evaluate((name) => (window as unknown as { motion: Record<string, Motion | null> }).motion[name], which);
 
-		let from = await mark();
 		server.offer = EXAMPLE;
 		await signIn(page, canvas, send);
 		await expect(dock(page)).toBeVisible();
 		await page.waitForTimeout(400);
 		// It arrives part-way faded and part-way along its slide, and ends at rest.
-		expect(between(await read('opacity'), from, 0.05, 0.95)).toBe(true);
-		expect((await read('offset')).slice(from).some((value) => value > 0.5)).toBe(true);
-		expect((await read('offset')).at(-1)).toBe(0);
+		const arrival = await motion('arrival');
+		expect(arrival, 'the dock arrives on an animation of its own').not.toBeNull();
+		expect(arrival!.duration).toBeGreaterThan(0);
+		expect(arrival!.opacity.some((value) => value > 0.05 && value < 0.95)).toBe(true);
+		expect(arrival!.offset.some((value) => value > 0.5)).toBe(true);
+		expect(arrival!.rest.opacity).toBe(1);
+		expect(arrival!.rest.offset).toBe(0);
 
-		from = await mark();
 		server.save = 500;
 		await dock(page).getByRole('button', { name: 'Save' }).click();
 		await expect(dock(page)).toContainText('Couldn’t save the login. Try again.');
-		await page.waitForTimeout(400);
-		const errorHeights = (await read('error')).slice(from);
-		expect(between(errorHeights, 0, 1, Math.max(...errorHeights) - 1)).toBe(true);
+		// Part-way in, the line has some of the room it will take and not all of it: that is what growing in means.
+		const error = await motion('error');
+		expect(error, 'the error line grows in on an animation of its own').not.toBeNull();
+		expect(error!.duration).toBeGreaterThan(0);
+		expect(error!.height.some((value) => value > 0 && value < error!.rest.height)).toBe(true);
 
-		from = await mark();
 		await dock(page).getByRole('button', { name: 'Not now' }).click();
 		await expect(dock(page)).toHaveCount(0);
 		// It fades out where it stands: no slide on the way out.
-		expect(between(await read('opacity'), from, 0.05, 0.95)).toBe(true);
-		expect(Math.max(...(await read('offset')).slice(from))).toBeLessThan(0.5);
+		const leave = await motion('leave');
+		expect(leave, 'the dock fades out on an animation of its own').not.toBeNull();
+		expect(leave!.duration).toBeGreaterThan(0);
+		expect(leave!.opacity.some((value) => value > 0.05 && value < 0.95)).toBe(true);
+		expect(Math.max(...leave!.offset)).toBeLessThan(0.5);
 	});
 
 	test('the arrival, caught part-way', async ({ page, request }, testInfo) => {

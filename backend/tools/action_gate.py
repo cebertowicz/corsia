@@ -66,7 +66,12 @@ def _open_draft(kind: str, thread_id: str, draft_id: str) -> dict | Refusal:
 
 
 def _read_bytes(relative: str) -> bytes | None:
-    """The live text when the document is open in the editor, else the file."""
+    """The live text when the document is open in the editor, else the file.
+
+    Callers run off the event loop (read-pool threads, ``asyncio.to_thread``).
+    pycrdt transactions belong to the thread that opened them, so this reads the
+    text the loop last settled (``snapshot``) and never touches the live doc.
+    """
     from doceditor.live_tools import find_live
 
     root = config.WORKSPACE.resolve()
@@ -75,7 +80,7 @@ def _read_bytes(relative: str) -> bytes | None:
         return None
     entry = find_live(path)
     if entry is not None:
-        return entry.live.text.encode("utf-8")
+        return entry.live.snapshot[0].encode("utf-8")
     try:
         return path.read_bytes()
     except OSError:

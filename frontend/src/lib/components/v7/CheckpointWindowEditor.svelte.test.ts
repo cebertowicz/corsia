@@ -165,7 +165,7 @@ describe('CheckpointWindowEditor', () => {
 		component = mount(CheckpointWindowEditor, { target: document.body, props: { dbId: 'ext-1' } });
 		await settle();
 
-		expect(document.body.textContent).toContain('Could not load the saved checkpoint window.');
+		expect(document.body.textContent).toContain('Couldn’t load the saved checkpoint window.');
 		expect(document.querySelector('input')).toBeNull();
 	});
 });

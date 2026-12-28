@@ -14,6 +14,7 @@ from core.bootloader_management import (
     create_bootloader_file,
     log_bootloader_event,
     normalize_bootloader_entries,
+    without_bootloader_entry,
 )
 from core.project_context import project_context_filenames, resolve_project_paths
 from core.workspace_layout import (
@@ -87,7 +88,7 @@ def _target_from_body(body: dict[str, Any], db, user_id: str) -> BootloaderTarge
     if scope == "thread":
         thread_id = body.get("thread_id") or body.get("target_id")
         if not thread_id:
-            raise HTTPException(400, "session_id required")
+            raise HTTPException(400, "thread_id required")
         thread_row = get_thread_for_user(str(thread_id), user_id, db=db)
         if not thread_row:
             raise HTTPException(404, "Thread not found")
@@ -224,7 +225,10 @@ def _write_context_change(
 
 @router.patch("")
 async def update_bootloader_files(body: dict, user: dict = Depends(require_user)):
-    """Replace one bootloader layer's included file list."""
+    """Replace one bootloader layer's included file list, or take one entry off it (``remove``).
+
+    ``remove`` works on the list saved now, so a page that loaded earlier can't drop a newer file.
+    """
 
     def _update():
         db = get_db()
@@ -235,11 +239,14 @@ async def update_bootloader_files(body: dict, user: dict = Depends(require_user)
                     "Project context is directory-backed; manage Markdown files in context/"
                 )
             current = _current_files(target, db)
-            files = normalize_bootloader_entries(
-                body.get("files"),
-                target,
-                existing_entries=set(current),
-            )
+            if "remove" in body:
+                if "files" in body:
+                    raise ValueError("Send `files` or `remove`, not both")
+                files = without_bootloader_entry(current, body["remove"])
+                if files == current:  # already gone
+                    return {"scope": target.scope, "target_id": target.target_id, "files": files}
+            else:
+                files = normalize_bootloader_entries(body.get("files"), target, existing_entries=set(current))
             _write_context_change(
                 db,
                 target=target,

@@ -191,7 +191,7 @@ describe('Agents requests', () => {
 	it('reports an error without leaving another selection\'s rows behind', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })));
 		await loadMeasurementAgents('days');
-		expect(get(measurementAgents).error).toBe('Could not load the agents table.');
+		expect(get(measurementAgents).error).toBe('Couldn’t load the agents table.');
 		expect(get(measurementAgents).rows).toEqual([]);
 		expect(get(measurementAgents).sort).toBeNull();
 		expect(get(measurementAgents).findingsState).toBeNull();
@@ -306,7 +306,7 @@ describe('Agents requests', () => {
 		await loadMeasurementAgents();
 		// The retry asks for the same scope and the same grain, so the counts on screen
 		// still describe what the reader is looking at, alongside the error and its retry.
-		expect(get(measurementAgents).error).toBe('Could not load the agents table.');
+		expect(get(measurementAgents).error).toBe('Couldn’t load the agents table.');
 		expect(get(measurementAgents).projectSummaries[0].outcomes).toBe(160);
 		expect(get(measurementAgents).summariesKey).toBe('all:none:days');
 	});
@@ -322,7 +322,7 @@ describe('Agents requests', () => {
 		// A failed load cannot support a row or an order claim, so both go. The scope's
 		// own automatic findings cannot have changed, so the retry keeps answering with
 		// them instead of leaving the whole surface blank.
-		expect(get(measurementAgents).error).toBe('Could not load the agents table.');
+		expect(get(measurementAgents).error).toBe('Couldn’t load the agents table.');
 		expect(get(measurementAgents).rows).toEqual([]);
 		expect(get(measurementAgents).sort).toBeNull();
 		expect(get(measurementAgents).findingsState).toBe('healthy');

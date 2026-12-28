@@ -10,7 +10,7 @@ import duckdb
 import pytest
 
 from infra import request_timing
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 
 
 @pytest.fixture(autouse=True)
@@ -186,5 +186,29 @@ async def test_db_pool_timing_accumulates_in_request_context():
         assert await run_in_db(lambda: "ok") == "ok"
         timing = request_timing._request_db_timing.get()
         assert timing is not None and timing.execution_ms >= 0 and timing.queue_ms >= 0
+    finally:
+        request_timing._request_db_timing.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_default_executor_work_books_no_database_timing():
+    """Shell, Git and filesystem work runs off the DB pool, so it reaches no db figure (#3768).
+
+    ``run_off_db`` uses the default executor and ``run_in_db`` the DB pool, and both pass
+    ``lane=None``, so the two are told apart by the executor alone.
+    """
+    import time
+
+    def job():
+        time.sleep(0.01)
+        return "ok"
+
+    token = request_timing._request_db_timing.set(request_timing.DbTiming())
+    try:
+        assert await run_off_db(job) == "ok"
+        assert request_timing._request_db_timing.get() == request_timing.DbTiming()
+        assert await run_in_db(job) == "ok"
+        pooled = request_timing._request_db_timing.get()
+        assert pooled is not None and pooled.execution_ms >= 10 and pooled.queue_ms >= 0
     finally:
         request_timing._request_db_timing.reset(token)

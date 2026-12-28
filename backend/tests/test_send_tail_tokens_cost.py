@@ -91,7 +91,7 @@ def test_tail_read_costs_no_more_with_a_long_thread_and_uses_the_lineage_index()
         assert "assistant_step_id" in sql
         plan = " ".join(str(row[-1]) for row in large.execute("EXPLAIN QUERY PLAN " + sql, params))
         assert "idx_messages_tool_lineage" in plan, plan
-        assert "idx_messages_session_seq" not in plan, plan
+        assert "idx_messages_thread_seq" not in plan, plan
     finally:
         small.close()
         large.close()

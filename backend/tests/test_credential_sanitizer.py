@@ -141,20 +141,22 @@ def test_sanitize_text_redacts_http_userinfo_without_password_separator():
         ("_PEM_PRIVATE_KEY_RE", "_redact_private_key", "-----BEGIN PRIVATE KEY-----\nvalue\n-----END PRIVATE KEY-----"),
         ("_URL_USERINFO_RE", "_redact_url_userinfo", "https://user:password@example.test"),
         ("_COOKIE_HEADER_RE", "_redact_cookie_header", "Cookie: session=value"),
-        ("_AUTH_SCHEME_RE", "_redact_auth_scheme", "Authorization: Bearer value"),
-        ("_AUTH_SPACE_SCHEME_RE", "_redact_space_value", "Authorization Bearer value"),
-        ("_NETRC_PASSWORD_RE", "_redact_space_value", "machine example.test password value"),
-        ("_OAUTH_TOKEN_RE", "_redact_space_value", "oauth_token value"),
-        ("_ASSIGNMENT_RE", "_redact_assignment", "api_key=value"),
-        ("_COOKIE_ASSIGNMENT_RE", "_redact_assignment", "cookie=value"),
+        ("_AUTH_SCHEME_RE", "_next_words", "Authorization: Bearer value"),
+        ("_AUTH_SPACE_SCHEME_RE", "_next_words", "Authorization Bearer value"),
+        ("_NETRC_PASSWORD_RE", "_next_words", "machine example.test password value"),
+        ("_OAUTH_TOKEN_RE", "_next_words", "oauth_token value"),
+        ("ASSIGNMENT_RE", "_assigned_values", "api_key=value"),
+        ("COOKIE_ASSIGNMENT_RE", "_assigned_values", "cookie=value"),
+        ("AUTH_ASSIGNMENT_RE", "_assigned_values", '"authorization": "value"'),
     ],
 )
 def test_text_regex_callbacks_match_their_group_contract(rule, callback, sample):
     # Drives the production rule table, so a broken production callback fails.
     regex = getattr(credential_sanitizer, rule)
-    pair = next(entry for entry in credential_sanitizer._RULES if entry[0] is regex)
-    assert pair[1].__name__ == callback
-    assert regex.sub(pair[1], sample) != sample
+    whole = dict(credential_sanitizer._WHOLE_VALUE_RULES)
+    used = whole.get(regex) or dict(credential_sanitizer._NAMED_VALUE_RULES)[regex]
+    assert used.__name__ == callback
+    assert regex.sub(used, sample) != sample if regex in whole else list(used(regex, sample))
     assert credential_sanitizer.credential_spans(sample)
 
 
@@ -164,12 +166,11 @@ def test_rule_table_has_a_contract_sample_for_every_rule():
         for name in (
             "_PEM_PRIVATE_KEY_RE", "_URL_USERINFO_RE", "_COOKIE_HEADER_RE",
             "_AUTH_SCHEME_RE", "_AUTH_SPACE_SCHEME_RE", "_NETRC_PASSWORD_RE",
-            "_OAUTH_TOKEN_RE", "_ASSIGNMENT_RE", "_COOKIE_ASSIGNMENT_RE",
+            "_OAUTH_TOKEN_RE", "ASSIGNMENT_RE", "COOKIE_ASSIGNMENT_RE", "AUTH_ASSIGNMENT_RE",
         )
     }
-    assert {regex for regex, _callback in credential_sanitizer._RULES} == covered | {
-        credential_sanitizer._TOKEN_PREFIX_RE
-    }
+    rules = (*credential_sanitizer._WHOLE_VALUE_RULES, *credential_sanitizer._NAMED_VALUE_RULES)
+    assert {regex for regex, _callback in rules} == covered
 
 
 def test_credential_spans_report_only_the_changed_region():

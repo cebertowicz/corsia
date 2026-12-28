@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_project_repo_lock_recovery import _lock as _index_lock, _set_lsof as _fake_lsof
 
 SKILL_BODY = """---
@@ -66,7 +66,7 @@ def history_scope(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db
 
     db = get_db()
-    thread_id = make_session(db, title="History Tester", prefix="ghist")
+    thread_id = make_thread(db, title="History Tester", prefix="ghist")
     db.execute(
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
         ("workspace_context", '{"bootloader_files":["context/demo.md","context/shell.md","context/private.md"]}', "now"),
@@ -177,7 +177,7 @@ def test_context_files_the_loaders_load_are_guidance(history_scope):
         assert classify_guidance_path(guide, workspace=workspace, db=db) == "context, agent scope"
         db.execute("UPDATE threads SET archived_at=CURRENT_TIMESTAMP WHERE id=?", (thread_id,))
         db.commit()
-        from core.context_source_paths import configured_source_paths
+        from core.workspace_facts import configured_source_paths
 
         assert guide not in configured_source_paths(workspace, db)
     finally:
@@ -568,7 +568,8 @@ def test_a_busy_lock_still_saves_and_shows_the_failure(history_scope, monkeypatc
 
 def test_busy_lock_outside_edit_is_refused_at_publication(history_scope, monkeypatch):
     import hashlib
-    from doceditor.document_save import FileChangedOutside, write_atomic_plain
+    from doceditor.document_file_write import write_atomic_plain
+    from doceditor.document_save import FileChangedOutside
     from infra import guidance_git
 
     workspace, _ = history_scope
@@ -610,6 +611,38 @@ def test_a_commit_fault_retries_once_then_saves_with_the_failure(history_scope, 
     assert "disk full" in result.line and "Report this" in result.line
     assert _history(workspace).read_text() == "kept\n"
     assert _count(workspace) == 1
+
+
+def _save_while_git_says(history_scope, monkeypatch, said: str) -> str:
+    """Save once while Git refuses the commit with ``said``; return the save's reply."""
+    workspace, _ = history_scope
+    real = subprocess.run
+
+    def refusing(command, *args, **kwargs):
+        if "commit-tree" in command:
+            return subprocess.CompletedProcess(command, 128, b"", said.encode())
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", refusing)
+    result = _save(workspace, _history(workspace), "kept\n")
+    assert result.outcome == "failed" and _history(workspace).read_text() == "kept\n"
+    return result.line
+
+
+def test_a_save_gives_gits_whole_message_when_the_commit_fails(history_scope, monkeypatch):
+    said = "warning: " + "x" * 600 + "\nfatal: the cause"
+
+    assert f"git commit-tree failed: {said}. The change" in _save_while_git_says(history_scope, monkeypatch, said + "\n")
+
+
+def test_a_save_gives_the_marked_end_of_a_very_long_git_message(history_scope, monkeypatch):
+    from infra.git_failure_text import CUT_MARK, git_failure_text
+
+    said = "noise\n" * 5000 + "fatal: the cause\n"
+    line = _save_while_git_says(history_scope, monkeypatch, said)
+
+    assert f"git commit-tree failed: {CUT_MARK}" in line and "fatal: the cause. The change" in line
+    assert git_failure_text(said) in line and len(line) < 5000
 
 
 def test_commit_fault_restores_a_deleted_file(history_scope, monkeypatch):
@@ -661,7 +694,8 @@ def test_an_index_sync_fault_keeps_the_commit_and_reports_a_partial_save(history
     real, events = guidance_git._git, []
 
     def failing(repo, *args, env=None, **kwargs):
-        if args[0] == "update-index" and env is None:
+        # The save's own sync, then its repair, which works on a copy of the real index.
+        if args[0] == "update-index" and (env is None or "corsia-index-" in env["GIT_INDEX_FILE"]):
             raise guidance_git.GitFault("git update-index failed: index.lock exists")
         return real(repo, *args, env=env, **kwargs)
 
@@ -857,7 +891,7 @@ def _unborn_workspace(tmp_path, name: str, *bootloader_files: str) -> Path:
 def test_an_unborn_repository_reads_as_no_history_yet(isolated_db, tmp_path):
     """Every reader of the workspace repository must survive a repo with no commit and invent none."""
     from infra.guidance_git import (
-        GitFault, file_version, find_commit, recorded_blob_reader, startup_sweep, workspace_repository,
+        GitFault, file_version, recorded_blob_reader, startup_sweep, workspace_repository,
     )
     from infra.guidance_history_paths import history_git
 
@@ -866,7 +900,6 @@ def test_an_unborn_repository_reads_as_no_history_yet(isolated_db, tmp_path):
     assert _git(["rev-list", "--all", "--count"], cwd=workspace).strip() == "0"
     assert workspace_repository(workspace) == (workspace.resolve(), None)
     assert history_git(workspace, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)) == b""
-    assert find_commit(workspace, "Reason: unrecorded", _history(workspace)) is None
     reader, reason = recorded_blob_reader(workspace)
     assert reason is None and reader is not None
     try:
@@ -937,7 +970,6 @@ def test_forty_save_burst_reports_lock_wait_p95(history_scope, monkeypatch):
 # --- Document editor (integration) ----------------------------------------
 
 
-@pytest.mark.integration
 def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, integration_workspace):
     """The doc-editor PUT commits one guidance save authored by the user."""
     from auth_fixtures import OWNER_TOKEN
@@ -946,9 +978,9 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     _git(["init", "--quiet"], cwd=workspace)  # history home for this test
     auth = "?" + "token=" + OWNER_TOKEN
 
-    session = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
-    assert session.status_code == 200, session.text
-    thread_id = session.json()["thread_id"]
+    response = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
+    assert response.status_code == 200, response.text
+    thread_id = response.json()["thread_id"]
 
     skill = workspace / ".threads" / thread_id / "skills" / "demo" / "SKILL.md"
     body = {"path": str(skill), "text": SKILL_BODY, "thread_id": thread_id, "create": True}
@@ -970,7 +1002,6 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     assert _git(["show", "--name-only", "--format=", sha], cwd=workspace).split() == [relative]
 
 
-@pytest.mark.integration
 def test_a_rejected_editor_save_never_reaches_guidance_history(integration_client, integration_workspace, monkeypatch):
     """Every editor rejection occurs before the history/Git path, without depending on shared root state."""
     from auth_fixtures import OWNER_TOKEN

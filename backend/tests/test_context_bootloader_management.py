@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from pathlib import Path
 
 import pytest
 from auth_fixtures import OWNER_TOKEN
+
+from tests.project_ref_helpers import project_ref, select_workspace
 
 _TOKEN = OWNER_TOKEN
 
@@ -42,9 +45,9 @@ def _create_body(client, scope: str) -> dict:
     name = f"{_unique('unowned')}.md"
     if scope == "workspace":
         return {"scope": scope, "path": f"context/{name}", "content": "# note\n"}
-    session = client.post(f"/api/threads?token={_TOKEN}", json={"title": _unique("ctx-unowned")})
-    assert session.status_code == 200, session.text
-    return {"scope": scope, "thread_id": session.json()["thread_id"], "path": name, "content": "# note\n"}
+    resp = client.post(f"/api/threads?token={_TOKEN}", json={"title": _unique("ctx-unowned")})
+    assert resp.status_code == 200, resp.text
+    return {"scope": scope, "thread_id": resp.json()["thread_id"], "path": name, "content": "# note\n"}
 
 
 def _context_state(body: dict) -> tuple[list[str], int]:
@@ -66,7 +69,6 @@ def _context_state(body: dict) -> tuple[list[str], int]:
         db.close()
 
 
-@pytest.mark.integration
 class TestContextBootloaderManagement:
     def test_http_context_change_cannot_claim_task_actor(self, integration_client):
         actor = integration_client.post(
@@ -316,12 +318,12 @@ class TestContextBootloaderManagement:
         import thread.runtime_boundary as runtime_boundary
         from infra.database import get_db
 
-        session = integration_client.post(
+        resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": _unique("ctx-thread")},
         )
-        assert session.status_code == 200, session.text
-        sid = session.json()["thread_id"]
+        assert resp.status_code == 200, resp.text
+        sid = resp.json()["thread_id"]
         retirements: list[str] = []
 
         async def _fake_retire(thread_id: str, **kwargs):
@@ -381,12 +383,12 @@ class TestContextBootloaderManagement:
         assert stored in json.loads(events[-1]["files_json"])
 
     def test_invalid_bootloader_paths_fail_loud(self, integration_client):
-        session = integration_client.post(
+        create_resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": _unique("ctx-invalid")},
         )
-        assert session.status_code == 200, session.text
-        sid = session.json()["thread_id"]
+        assert create_resp.status_code == 200, create_resp.text
+        sid = create_resp.json()["thread_id"]
 
         for bad in ("/etc/passwd", "../escape.md", "script.py"):
             resp = integration_client.post(
@@ -394,3 +396,50 @@ class TestContextBootloaderManagement:
                 json={"scope": "thread", "thread_id": sid, "path": bad},
             )
             assert resp.status_code == 400, f"{bad}: {resp.text}"
+
+
+def test_target_from_body_thread_root_workspace_and_project(monkeypatch, tmp_path):
+    """_target_from_body resolves the thread bootloader root to
+    .threads/{id}/context under the workspace (no project) and under the project
+    planning dir (project-scoped) — the same dir the dir-scan reader uses."""
+    import api.context_bootloader as cb
+    from infra import config
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT)")
+    workspace = tmp_path / "workspace"
+    project = workspace / "projects" / "corsia"
+    project.mkdir(parents=True)
+    monkeypatch.setattr(cb.config, "WORKSPACE", workspace)
+    select_workspace(monkeypatch, workspace)
+    conn.execute("INSERT INTO projects (id, name, path) VALUES ('p1', 'CORSIA', ?)", (project_ref("corsia"),))
+
+    # Workspace-scoped thread (no project).
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": None})
+    ws_target = cb._target_from_body({"scope": "thread", "thread_id": "sw"}, conn, "u")
+    assert ws_target.root == config.WORKSPACE / ".threads" / "sw" / "context"
+
+    # Project-scoped thread → under the project planning dir (projects/corsia).
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
+    pj_target = cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
+    assert pj_target.root == project / ".threads" / "sp" / "context"
+    conn.close()
+
+
+def test_target_from_body_rejects_unresolved_project_thread(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    import api.context_bootloader as cb
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT)")
+    conn.execute("INSERT INTO projects (id, name) VALUES ('p1', 'Missing')")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(cb.config, "WORKSPACE", workspace)
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
+
+    with pytest.raises(HTTPException, match="unresolved"):
+        cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
+    conn.close()

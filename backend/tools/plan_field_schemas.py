@@ -67,8 +67,12 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         **TEXT,
         "description": "Owned document with a person step's how-to.",
     },
-    # Runtime validation owns the intent byte limit.
-    "intent": {"type": "string"},
+    # ``plans.intent_creation`` owns and enforces the limit; it is stated here
+    # because a caller otherwise learns it only from a refused call (#3929).
+    "intent": {
+        "type": "string",
+        "description": f"At most {public.MAX_INTENT_CHARS} characters.",
+    },
     # Runtime validation owns the 200-character bound; repeating it in each
     # operation schema spends the published contract budget without teaching.
     "workflow_ref": {"type": "string"},
@@ -279,6 +283,7 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "description": "The node that must finish first, in any plan you can read.",
     },
     "next_node_id": {**TEXT, "description": NEXT_NODE_ID_DESCRIPTION},
+    **public.ask_due.schemas(public.ask_due.DUE_PLAN_UPDATE, public.ask_due.CLEAR_PLAN_UPDATE),
 }
 
 # Per-operation mutation semantics are encoded by the exact field contracts below.
@@ -359,5 +364,6 @@ DECISION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "minimum": 0,
         "description": "The target decision order.",
     },
+    **public.ask_due.schemas(public.ask_due.DUE_DECISION, public.ask_due.CLEAR_DECISION),
 }
 # Decision operation semantics share the same exact conditional-schema shape.

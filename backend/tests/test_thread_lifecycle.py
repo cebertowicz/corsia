@@ -22,18 +22,25 @@ from core.thread_lifecycle import (
 )
 from core.thread_lifecycle import set_user_archive_state as _set_user_archive_state
 from infra import write_admission
+from infra.action_drafts_schema import ACTION_DRAFTS_SCHEMA_SQL
+from infra.activity_draft_ack_schema import ACTIVITY_DRAFT_ACK_SCHEMA_SQL
 from infra.database import write_transaction
 from infra.schema import (
     ARTIFACT_IDENTITY_SCHEMA_SQL,
     STRUCTURED_PLAN_SCHEMA_SQL,
 )
 from infra.chat_comment_schema import CHAT_COMMENT_SCHEMA_SQL
-from infra.doc_feedback_schema import PAGE_CLAIMS_SCHEMA_SQL
+from infra.doc_comments_schema import DOCUMENT_SCHEMA_SQL
 from infra.checkpoint_schema import CHECKPOINT_SCHEMA_SQL
+from infra.continuation_schema import AUTOMATION_SCHEDULES_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
+from infra.keep_schema import KEEP_SCHEMA_SQL
+from infra.outcome_events_schema import OUTCOME_EVENTS_SCHEMA_SQL
 from infra.presence_schema import PRESENCE_SCHEMA_SQL
+from infra.project_policy_schema import PROJECT_REPO_POLICY_TABLE_SQL
+from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 
@@ -41,7 +48,6 @@ NOW = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
 CFG = LifecycleConfig(
     dormant_after_days=14,
     archive_after_days=30,
-    purge_after_days=180,
     tool_trim_after_days=30,
     working_ttl_days=7,
 )
@@ -60,6 +66,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
         """
         CREATE TABLE threads (
             id TEXT PRIMARY KEY,
+            user_id TEXT,
             project_id TEXT,
             lifecycle_state TEXT DEFAULT 'active',
             dormant_at TEXT,
@@ -68,6 +75,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             purged_at TEXT,
             pinned INTEGER DEFAULT 0,
             agent_enabled INTEGER DEFAULT 0,
+            agent_responsibility TEXT,
+            agent_status TEXT DEFAULT 'active',
             spawned_by TEXT,
             confinement TEXT,
             confined_read_dirs TEXT,
@@ -125,7 +134,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             usage_receipts_json TEXT NOT NULL DEFAULT '{}',
             idle_checkpoint_pending INTEGER NOT NULL DEFAULT 0
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq
+        CREATE UNIQUE INDEX idx_messages_thread_seq
             ON messages(thread_id, seq);
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT);
 
@@ -153,6 +162,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             surfacing TEXT NOT NULL DEFAULT 'visible'
                 CHECK (surfacing IN ('visible', 'quiet')),
             metadata TEXT,
+            retired_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(artifact_id, parent_thread_id)
@@ -182,14 +192,25 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     conn.executescript(CHAT_COMMENT_SCHEMA_SQL)
     conn.executescript(PRESENCE_SCHEMA_SQL)
     conn.executescript(THREAD_UPDATES_SCHEMA_SQL)
+    conn.executescript(ACTION_DRAFTS_SCHEMA_SQL)
+    conn.executescript(ACTIVITY_DRAFT_ACK_SCHEMA_SQL)
     conn.executescript(MESSAGE_UPDATE_SCHEMA_SQL)
     conn.executescript(HELD_REPLIES_SCHEMA_SQL)
-    # Archive/purge now carries a plan-decision consequence too, so the
+    # Archive carries a plan-decision consequence too, so the
     # fixture loads those real schemas rather than a hand-copied subset.
     conn.executescript(ARTIFACT_IDENTITY_SCHEMA_SQL)
     conn.executescript(STRUCTURED_PLAN_SCHEMA_SQL)
-    # Archive drops the thread's page news.
-    conn.executescript(PAGE_CLAIMS_SCHEMA_SQL)
+    # The working trim asks the Keep reader before it removes a stale unit, and
+    # the reader reads the registered repositories and scripts: with either table
+    # missing it cannot answer and nothing is removed.
+    conn.executescript(KEEP_SCHEMA_SQL)
+    # The trim also reads there whether the nightly file cleanup has started.
+    conn.executescript(SETTINGS_SCHEMA_SQL)
+    conn.executescript(PROJECT_REPO_POLICY_TABLE_SQL)
+    conn.executescript(AUTOMATION_SCHEDULES_SQL)
+    # Archive drops the thread's page news; the trims erase what was recorded about corrections.
+    conn.executescript(DOCUMENT_SCHEMA_SQL)
+    conn.executescript(OUTCOME_EVENTS_SCHEMA_SQL)
     return conn
 
 
@@ -255,7 +276,7 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-def _add_session(db, sid, *, state="active", last_activity=None, created=None,
+def _add_thread(db, sid, *, state="active", last_activity=None, created=None,
                  dormant_at=None, archived_at=None, archived_reason=None,
                  pinned=0, agent_enabled=0, spawned_by=None):
     created = created or (NOW - timedelta(days=400))
@@ -360,6 +381,14 @@ def _add_open_ask(db, artifact_id: str) -> None:
         )
 
 
+def _add_purged_thread(db, sid, **fields) -> None:
+    """A thread an earlier release deleted for its age: the row stays, its history is gone."""
+    _add_thread(db, sid, state="purged", archived_reason="dormancy",
+                 archived_at=NOW - timedelta(days=181), **fields)
+    db.execute("UPDATE threads SET purged_at=? WHERE id=?", (_iso(NOW - timedelta(days=1)), sid))
+    db.commit()
+
+
 def _thread_root(ws: Path, sid: str) -> Path:
     root = ws / ".threads" / sid
     (root / "working").mkdir(parents=True, exist_ok=True)
@@ -425,7 +454,7 @@ def _seed_covering_checkpoint(
 
 def test_active_to_dormant_after_idle(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=15))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=15))
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.dormant == ["s1"]
     row = db.execute("SELECT lifecycle_state, dormant_at FROM threads WHERE id='s1'").fetchone()
@@ -435,7 +464,7 @@ def test_active_to_dormant_after_idle(tmp_path):
 
 def test_active_not_dormant_before_threshold(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=13))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=13))
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.dormant == []
     assert db.execute("SELECT lifecycle_state FROM threads WHERE id='s1'").fetchone()[0] == "active"
@@ -443,7 +472,7 @@ def test_active_not_dormant_before_threshold(tmp_path):
 
 def test_dormant_to_archived_keeps_working_context_and_skills(tmp_path):
     db = _db()
-    _add_session(db, "s1", state="dormant",
+    _add_thread(db, "s1", state="dormant",
                  dormant_at=NOW - timedelta(days=31),
                  last_activity=NOW - timedelta(days=45))
     root = _thread_root(tmp_path, "s1")
@@ -465,7 +494,7 @@ def test_dormant_to_archived_keeps_working_context_and_skills(tmp_path):
 
 def test_user_archive_is_synchronous_and_sweep_keeps_working(tmp_path):
     db = _db()
-    _add_session(
+    _add_thread(
         db,
         "s1",
         state="active",
@@ -488,14 +517,13 @@ def test_user_archive_is_synchronous_and_sweep_keeps_working(tmp_path):
     assert (root / "working" / "x.txt").read_text() == "tmp"
 
 
-def test_purge_removes_only_empty_worker_start_dirs(tmp_path, monkeypatch):
+def test_a_purged_workers_empty_start_dirs_are_removed(tmp_path, monkeypatch):
     from automation import worker_inputs
     from infra.thread_confinement import record
 
     db = _db()
-    _add_session(db, "owner", agent_enabled=1)
-    _add_session(db, "child", state="archived", archived_reason="user",
-                 archived_at=NOW - timedelta(days=181), spawned_by="owner")
+    _add_thread(db, "owner", agent_enabled=1)
+    _add_purged_thread(db, "child", spawned_by="owner")
     empty = tmp_path / "workers" / "1"
     full = tmp_path / "workers" / "2"
     missing = tmp_path / "workers" / "3"
@@ -507,122 +535,69 @@ def test_purge_removes_only_empty_worker_start_dirs(tmp_path, monkeypatch):
     record(db, "child", "untrusted", tuple(map(str, (empty, full, missing, outside))))
     db.commit()
 
-    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-    assert report.purged == ["child"]
+    run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert not empty.exists()
     assert (full / "data").read_text() == "keep"
     assert outside.is_dir()
 
 
-def test_archived_to_purged_removes_dir_and_history(tmp_path):
+@pytest.mark.parametrize("reason", ("user", "dormancy"))
+def test_a_chat_archived_for_years_keeps_its_history_and_files(tmp_path, reason):
     db = _db()
-    _add_session(db, "s1", state="archived", archived_reason="dormancy",
-                 archived_at=NOW - timedelta(days=181),
-                 last_activity=NOW - timedelta(days=250))
+    archived_at = NOW - timedelta(days=1500)
+    _add_thread(db, "s1", state="archived", archived_reason=reason, archived_at=archived_at,
+                 created=NOW - timedelta(days=1700), last_activity=NOW - timedelta(days=1600))
     db.execute("INSERT INTO held_replies (id,user_id,sender_thread_id,recipient_thread_id,text,via,created_at) "
                "VALUES ('hold-1','user','s1','other','private reply','tool','t')")
-    db.execute(
-        "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
-        ("m-old", "s1", "assistant", "history", _iso(NOW - timedelta(days=250))),
-    )
-    db.commit()
     _seed_covering_checkpoint(db, "s1")
     root = _thread_root(tmp_path, "s1")
-    (root / "context" / "boot.md").write_text("durable")
-
-    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-
-    assert report.purged == ["s1"]
-    assert db.execute("SELECT count(*) FROM held_replies WHERE sender_thread_id='s1'").fetchone()[0] == 0
-    assert not root.exists()
-    assert db.execute(
-        "SELECT lifecycle_state FROM threads WHERE id='s1'"
-    ).fetchone()[0] == "purged"
-    assert db.execute(
-        "SELECT COUNT(*) FROM messages WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
-    row = db.execute(
-        "SELECT lifecycle_state, purged_at, history_epoch "
-        "FROM threads WHERE id='s1'"
-    ).fetchone()
-    assert row["lifecycle_state"] == "purged"
-    assert row["purged_at"] is not None
-    assert row["history_epoch"] == 1
-    assert db.execute(
-        "SELECT COUNT(*) FROM checkpoints WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
-
-    rerun = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-    assert rerun.purged == []
-    assert db.execute(
-        "SELECT history_epoch FROM threads WHERE id='s1'"
-    ).fetchone()[0] == 1
-
-
-def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_path, monkeypatch):
-    db = _db()
-    _add_session(
-        db,
-        "s1",
-        state="archived",
-        archived_reason="dormancy",
-        archived_at=NOW - timedelta(days=181),
-        last_activity=NOW - timedelta(days=250),
-    )
-    db.execute(
-        "INSERT INTO messages (id, thread_id, role, content, created_at) "
-        "VALUES (?,?,?,?,?)",
-        ("m-old", "s1", "assistant", "history", _iso(NOW - timedelta(days=250))),
-    )
+    kept = [root / "context" / "boot.md", root / "working" / "draft.md", root / "notes.md"]
+    for path in kept:
+        path.write_text("still here")
+    _add_artifact_identity(db, "draft", path=root / "working" / "draft.md", retention="ephemeral")
+    _add_artifact_registration(db, "draft", "s1")
     db.commit()
+
+    def stored():
+        return {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY id")]
+                for table in ("threads", "messages", "checkpoints", "held_replies", "artifact_identities")}
+
+    before = stored()
+    for night in range(2):
+        run_retention_sweep(db, now=NOW + timedelta(days=night), config=CFG, workspace=tmp_path)
+
+    assert stored() == before
+    assert [path.read_text() for path in kept] == ["still here"] * 3
+    assert set_user_archive_state(db, "s1", archived=False, now=NOW) is (reason == "user")
+
+
+def test_a_purged_threads_failed_cleanup_is_retried_and_it_cannot_return(tmp_path, monkeypatch):
+    db = _db()
+    _add_purged_thread(db, "s1")
     root = _thread_root(tmp_path, "s1")
+    before = tuple(db.execute("SELECT * FROM threads WHERE id='s1'").fetchone())
     real_rmtree = lifecycle_paths.shutil.rmtree
     monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", lambda *args, **kwargs: None)
 
     first = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
-    assert first.purged == ["s1"]
-    assert first.purge_cleanup_errors == 1
     assert first.as_dict()["purge_cleanup_errors"] == 1
     assert root.exists()
-    assert db.execute(
-        "SELECT lifecycle_state FROM threads WHERE id='s1'"
-    ).fetchone()[0] == "purged"
-    assert db.execute(
-        "SELECT COUNT(*) FROM messages WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
-    assert db.execute(
-        "SELECT history_epoch FROM threads WHERE id='s1'"
-    ).fetchone()[0] == 1
     with pytest.raises(ThreadLifecycleError, match="purged"):
         set_user_archive_state(db, "s1", archived=False, now=NOW)
     db.rollback()
 
     monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", real_rmtree)
-    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
+    run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
-    assert report.purged == []  # Cleanup is not a second lifecycle transition.
     assert not root.exists()
-    assert db.execute(
-        "SELECT lifecycle_state FROM threads WHERE id='s1'"
-    ).fetchone()[0] == "purged"
-    assert db.execute(
-        "SELECT COUNT(*) FROM messages WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
+    assert tuple(db.execute("SELECT * FROM threads WHERE id='s1'").fetchone()) == before
 
 
 def test_one_undeletable_purged_tree_does_not_stop_the_sweep(tmp_path, monkeypatch):
     db = _db()
     for sid in ("s1", "s2"):
-        _add_session(
-            db,
-            sid,
-            state="archived",
-            archived_reason="dormancy",
-            archived_at=NOW - timedelta(days=181),
-            last_activity=NOW - timedelta(days=250),
-        )
-    db.commit()
+        _add_purged_thread(db, sid)
     stuck, freed = _thread_root(tmp_path, "s1"), _thread_root(tmp_path, "s2")
     real_rmtree = lifecycle_paths.shutil.rmtree
 
@@ -634,55 +609,9 @@ def test_one_undeletable_purged_tree_does_not_stop_the_sweep(tmp_path, monkeypat
 
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
-    assert report.purged == ["s1", "s2"]
     assert report.purge_cleanup_errors == 1
     assert stuck.exists()
     assert not freed.exists()
-
-
-def test_purge_database_failure_rolls_back_checkpoint_and_messages(tmp_path):
-    db = _db()
-    _add_session(
-        db,
-        "s1",
-        state="archived",
-        archived_reason="dormancy",
-        archived_at=NOW - timedelta(days=181),
-        last_activity=NOW - timedelta(days=250),
-    )
-    db.execute(
-        "INSERT INTO messages (id, thread_id, role, content, created_at) "
-        "VALUES (?,?,?,?,?)",
-        ("m-old", "s1", "assistant", "history", _iso(NOW - timedelta(days=250))),
-    )
-    db.commit()
-    _seed_covering_checkpoint(db, "s1")
-    root = _thread_root(tmp_path, "s1")
-    (root / "working" / "keep.txt").write_text("SQL failure must preserve files")
-    db.executescript(
-        """
-        CREATE TRIGGER abort_purge_epoch
-        BEFORE UPDATE OF history_epoch ON threads
-        WHEN new.id = 's1'
-        BEGIN
-            SELECT RAISE(ABORT, 'injected purge failure');
-        END;
-        """
-    )
-
-    with pytest.raises(sqlite3.IntegrityError, match="injected purge failure"):
-        run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-
-    assert db.execute(
-        "SELECT COUNT(*) FROM checkpoints WHERE thread_id='s1'"
-    ).fetchone()[0] == 1
-    assert db.execute(
-        "SELECT COUNT(*) FROM messages WHERE thread_id='s1'"
-    ).fetchone()[0] == 2
-    assert db.execute(
-        "SELECT history_epoch FROM threads WHERE id='s1'"
-    ).fetchone()[0] == 0
-    assert (root / "working" / "keep.txt").read_text() == "SQL failure must preserve files"
 
 
 def test_archive_never_attempts_physical_cleanup(
@@ -690,7 +619,7 @@ def test_archive_never_attempts_physical_cleanup(
     monkeypatch,
 ):
     db = _db()
-    _add_session(
+    _add_thread(
         db,
         "s1",
         state="dormant",
@@ -728,7 +657,7 @@ def test_archive_preserves_owned_and_shared_files_and_identities(
     monkeypatch,
 ):
     db = _db()
-    _add_session(
+    _add_thread(
         db,
         "s1",
         state="dormant",
@@ -793,24 +722,12 @@ def test_archive_preserves_owned_and_shared_files_and_identities(
     }
 
 
-def test_pinned_archived_thread_never_purged(tmp_path):
-    db = _db()
-    _add_session(db, "s1", state="archived", pinned=1, archived_reason="dormancy",
-                 archived_at=NOW - timedelta(days=999),
-                 last_activity=NOW - timedelta(days=999))
-    _thread_root(tmp_path, "s1")
-    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-    assert report.purged == []
-    assert (tmp_path / ".threads" / "s1").exists()
-    assert db.execute("SELECT lifecycle_state FROM threads WHERE id='s1'").fetchone()[0] == "archived"
-
-
 def test_agent_thread_excluded_from_transitions(tmp_path):
     db = _db()
-    _add_session(db, "agent", agent_enabled=1,
+    _add_thread(db, "agent", agent_enabled=1,
                  last_activity=NOW - timedelta(days=400))
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-    assert report.dormant == [] and report.archived == [] and report.purged == []
+    assert report.dormant == [] and report.archived == []
     assert db.execute("SELECT lifecycle_state FROM threads WHERE id='agent'").fetchone()[0] == "active"
 
 
@@ -818,7 +735,7 @@ def test_user_archived_agent_keeps_files_without_retention_transition(
     tmp_path,
 ):
     db = _db()
-    _add_session(
+    _add_thread(
         db,
         "agent",
         state="archived",
@@ -835,18 +752,16 @@ def test_user_archived_agent_keeps_files_without_retention_transition(
     assert report.reactivated == []
     assert report.dormant == []
     assert report.archived == []
-    assert report.purged == []
     assert (root / "working" / "scratch.txt").read_text() == "discard"
     assert db.execute(
         "SELECT lifecycle_state FROM threads WHERE id='agent'"
     ).fetchone()[0] == "archived"
 
 
-def test_unarchived_old_thread_reactivates_and_is_not_purged(tmp_path):
-    # User unarchive is synchronous and takes the thread off the purge track,
-    # even when it is old and has no new activity.
+def test_unarchived_old_thread_reactivates(tmp_path):
+    # User unarchive is synchronous, even when the thread is old and has no new activity.
     db = _db()
-    _add_session(db, "s1", state="archived", archived_reason="user",
+    _add_thread(db, "s1", state="archived", archived_reason="user",
                  archived_at=NOW - timedelta(days=999),
                  last_activity=NOW - timedelta(days=999))
     root = _thread_root(tmp_path, "s1")
@@ -861,39 +776,36 @@ def test_unarchived_old_thread_reactivates_and_is_not_purged(tmp_path):
 
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
-    assert report.purged == []
     assert report.reactivated == []
     assert root.exists()
     row = db.execute(
         "SELECT lifecycle_state, archived_at, archived_reason FROM threads WHERE id='s1'"
     ).fetchone()
     # Reactivated; since it's still idle it settles into dormant this sweep, but
-    # NOT archived/purged and off the purge clock (archived_at cleared).
+    # NOT archived (archived_at cleared).
     assert row["lifecycle_state"] in ("active", "dormant")
     assert row["archived_at"] is None
     assert row["archived_reason"] is None
 
 
-def test_dormancy_archived_idle_thread_is_not_reactivated_and_purges(tmp_path):
+def test_dormancy_archived_idle_thread_is_not_reactivated(tmp_path):
     # The mirror: a NEVER-touched dormancy archive (reason='dormancy', archived
-    # flag never set) must NOT be reactivated by the un-archive path — otherwise
-    # dormancy-purge is silently defeated. Past 180d archived -> it purges.
+    # flag never set) must NOT be reactivated by the un-archive path. It stays archived.
     db = _db()
-    _add_session(db, "s1", state="archived", archived_reason="dormancy",
+    _add_thread(db, "s1", state="archived", archived_reason="dormancy",
                  archived_at=NOW - timedelta(days=181),
                  last_activity=NOW - timedelta(days=250))
     _thread_root(tmp_path, "s1")
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.reactivated == []
-    assert report.purged == ["s1"]
-    assert not (tmp_path / ".threads" / "s1").exists()
+    assert db.execute("SELECT lifecycle_state FROM threads WHERE id='s1'").fetchone()[0] == "archived"
 
 
 def test_a_settled_worker_is_not_reactivated_by_recent_activity(tmp_path):
     # A worker archived because its assignment settled was retired on purpose;
     # only an explicit new assignment brings it back, never the sweep.
     db = _db()
-    _add_session(db, "w1", state="archived", archived_reason="assignment_settled",
+    _add_thread(db, "w1", state="archived", archived_reason="assignment_settled",
                  archived_at=NOW - timedelta(days=1),
                  last_activity=NOW - timedelta(hours=2))
     _thread_root(tmp_path, "w1")
@@ -909,7 +821,7 @@ def test_user_archive_of_dormancy_archived_thread_upgrades_provenance(tmp_path):
     # A user archive changes provenance without resetting the retention clock;
     # unarchive then reactivates synchronously.
     db = _db()
-    _add_session(db, "s1", state="archived", archived_reason="dormancy",
+    _add_thread(db, "s1", state="archived", archived_reason="dormancy",
                  archived_at=NOW - timedelta(days=100),
                  last_activity=NOW - timedelta(days=250))
     _thread_root(tmp_path, "s1")
@@ -925,7 +837,7 @@ def test_user_archive_of_dormancy_archived_thread_upgrades_provenance(tmp_path):
 
 def test_unarchive_dormancy_archive_is_a_noop():
     db = _db()
-    _add_session(
+    _add_thread(
         db,
         "s1",
         state="archived",
@@ -941,7 +853,7 @@ def test_unarchive_dormancy_archive_is_a_noop():
 
 def test_user_archive_change_rejects_purged_thread():
     db = _db()
-    _add_session(db, "s1", state="purged")
+    _add_thread(db, "s1", state="purged")
     with pytest.raises(ThreadLifecycleError, match="purged"):
         set_user_archive_state(db, "s1", archived=True, now=NOW)
 
@@ -963,7 +875,7 @@ def test_user_archive_transition_cannot_overwrite_concurrent_purge(
     path = tmp_path / "purge-race.sqlite"
     db = _db(path)
     purger_db = _peer_db(path)
-    _add_session(
+    _add_thread(
         db,
         "s1",
         state=state,
@@ -1004,7 +916,7 @@ def test_sweep_revalidates_user_archive_committed_after_candidate_snapshot(tmp_p
     path = tmp_path / "archive-race.sqlite"
     sweep_db = _db(path)
     actor_db = _peer_db(path)
-    _add_session(
+    _add_thread(
         sweep_db,
         "s1",
         state="active",
@@ -1039,11 +951,11 @@ def test_sweep_revalidates_user_archive_committed_after_candidate_snapshot(tmp_p
     assert (root / "working" / "scratch.txt").read_text() == "discard"
 
 
-def test_sweep_revalidates_user_unarchive_before_purging(tmp_path, monkeypatch):
+def test_sweep_revalidates_user_unarchive_committed_after_candidate_snapshot(tmp_path, monkeypatch):
     path = tmp_path / "unarchive-race.sqlite"
     sweep_db = _db(path)
     actor_db = _peer_db(path)
-    _add_session(
+    _add_thread(
         sweep_db,
         "s1",
         state="archived",
@@ -1071,7 +983,7 @@ def test_sweep_revalidates_user_unarchive_before_purging(tmp_path, monkeypatch):
     )
 
     assert interleaved.fired is True
-    assert report.purged == []
+    assert report.reactivated == []
     assert root.exists()
     assert sweep_db.execute(
         "SELECT COUNT(*) FROM messages WHERE thread_id='s1'"
@@ -1083,11 +995,11 @@ def test_sweep_revalidates_user_unarchive_before_purging(tmp_path, monkeypatch):
     assert tuple(row) == ("dormant", None, None)
 
 
-def test_sweep_revalidates_fresh_send_before_purging(tmp_path, monkeypatch):
+def test_sweep_revalidates_fresh_send_committed_after_candidate_snapshot(tmp_path, monkeypatch):
     path = tmp_path / "send-race.sqlite"
     sweep_db = _db(path)
     actor_db = _peer_db(path)
-    _add_session(
+    _add_thread(
         sweep_db,
         "s1",
         state="archived",
@@ -1116,7 +1028,6 @@ def test_sweep_revalidates_fresh_send_before_purging(tmp_path, monkeypatch):
 
     assert interleaved.fired is True
     assert report.reactivated == ["s1"]
-    assert report.purged == []
     assert root.exists()
     assert sweep_db.execute(
         "SELECT COUNT(*) FROM messages WHERE thread_id='s1'"
@@ -1132,7 +1043,7 @@ def test_resumed_dormant_thread_reactivates_and_does_not_archive(tmp_path):
     # was RESUMED (fresh activity 1d ago) must flip back to active, clear
     # dormant_at, and NOT archive / drop working/ — this sweep or the next.
     db = _db()
-    _add_session(db, "s1", state="dormant",
+    _add_thread(db, "s1", state="dormant",
                  dormant_at=NOW - timedelta(days=31),
                  last_activity=NOW - timedelta(days=1))
     root = _thread_root(tmp_path, "s1")
@@ -1159,7 +1070,7 @@ def test_explicit_user_archive_not_reactivated_by_activity(tmp_path):
     # stays archived even with fresh activity — only the user clearing the flag
     # returns it to idle-driven management.
     db = _db()
-    _add_session(db, "s1", state="archived", archived_reason="user",
+    _add_thread(db, "s1", state="archived", archived_reason="user",
                  last_activity=NOW - timedelta(days=1))
     root = _thread_root(tmp_path, "s1")
     (root / "working" / "x.txt").write_text("tmp")
@@ -1174,7 +1085,7 @@ def test_agent_tool_payloads_trimmed_but_text_preserved(tmp_path):
     # get their disposable tool payloads trimmed at 30d too, while user/assistant
     # text is always preserved.
     db = _db()
-    _add_session(db, "agent", agent_enabled=1, last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "agent", agent_enabled=1, last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=60))
     db.executemany(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
@@ -1196,12 +1107,11 @@ def test_agent_tool_payloads_trimmed_but_text_preserved(tmp_path):
     assert db.execute("SELECT lifecycle_state FROM threads WHERE id='agent'").fetchone()[0] == "active"
 
 
-
 # --- tool-I/O trim ----------------------------------------------------------
 
 def test_tool_payloads_trimmed_after_window_keeping_user_assistant(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=31))
     db.executemany(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
@@ -1225,7 +1135,7 @@ def test_tool_payloads_trimmed_after_window_keeping_user_assistant(tmp_path):
 
 def test_old_tool_payload_without_checkpoint_is_deferred(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     original = "N" * 5000
     db.execute(
         "INSERT INTO messages (id, thread_id, role, content, created_at, seq) "
@@ -1242,7 +1152,7 @@ def test_old_tool_payload_without_checkpoint_is_deferred(tmp_path):
 
 def test_old_tool_payload_with_stale_epoch_checkpoint_is_deferred(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     original = "S" * 5000
     db.execute(
         "INSERT INTO messages (id, thread_id, role, content, created_at, seq) "
@@ -1261,7 +1171,7 @@ def test_old_tool_payload_with_stale_epoch_checkpoint_is_deferred(tmp_path):
 
 def test_old_tool_payload_beyond_checkpoint_boundary_is_deferred(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=31))
     original = "B" * 5000
     db.executemany(
@@ -1283,7 +1193,7 @@ def test_old_tool_payload_beyond_checkpoint_boundary_is_deferred(tmp_path):
 
 def test_older_complete_checkpoint_covers_trim_while_refresh_is_pending(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=31))
     db.executemany(
         "INSERT INTO messages (id, thread_id, role, content, created_at, seq) "
@@ -1315,7 +1225,7 @@ def test_older_complete_checkpoint_covers_trim_while_refresh_is_pending(tmp_path
 
 def test_tool_payload_trim_is_atomic_across_all_covered_rows(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=31))
     db.executemany(
         "INSERT INTO messages (id, thread_id, role, content, created_at, seq) "
@@ -1352,7 +1262,7 @@ def test_tool_payload_trim_is_atomic_across_all_covered_rows(tmp_path):
 
 def test_tool_payload_trim_skips_coverage_revoked_after_unlocked_select(tmp_path, monkeypatch):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     original = "A" * 5000
     db.execute(
         "INSERT INTO messages (id, thread_id, role, content, created_at, seq) "
@@ -1377,7 +1287,7 @@ def test_tool_payload_trim_skips_coverage_revoked_after_unlocked_select(tmp_path
 
 def test_tool_payload_trim_reads_before_and_writes_one_bounded_batch_at_a_time(tmp_path, monkeypatch):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=31))
     db.executemany(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
@@ -1405,7 +1315,7 @@ def test_tool_payload_trim_reads_before_and_writes_one_bounded_batch_at_a_time(t
 
 
 def _seed_trimmable_tool_rows(db, sizes: list[int]) -> None:
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     old = _iso(NOW - timedelta(days=31))
     db.executemany(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
@@ -1479,7 +1389,7 @@ def test_tool_payload_coverage_check_seeks_checkpoints_before_boundary():
 
 def test_recent_tool_payloads_not_trimmed(tmp_path):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     db.execute(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
         ("t1", "s1", "tool", "Y" * 5000, _iso(NOW - timedelta(days=10))),
@@ -1517,7 +1427,7 @@ def _age_tree(root: Path, days: int) -> None:
 
 def test_working_tmp_trim_removes_unregistered_stale_unit(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     root = _thread_root(tmp_path, "s1")
     stale = root / "working" / "stale.txt"
     fresh = root / "working" / "fresh.txt"
@@ -1536,7 +1446,7 @@ def test_working_tmp_trim_removes_unregistered_stale_unit(tmp_path, mtime_as_add
 
 def test_working_tmp_trim_keeps_durable_registered_document(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     document = _thread_root(tmp_path, "s1") / "working" / "review.md"
     document.write_text("review me")
     _age(document, 8)
@@ -1555,7 +1465,7 @@ def test_working_tmp_trim_keeps_durable_registered_document(tmp_path, mtime_as_a
 
 def test_working_tmp_trim_keeps_open_ask_target(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     document = _thread_root(tmp_path, "s1") / "working" / "review.md"
     document.write_text("review me")
     _age(document, 8)
@@ -1572,7 +1482,7 @@ def test_working_tmp_trim_keeps_open_ask_target(tmp_path, mtime_as_added_time):
 
 def test_working_tmp_trim_ignores_pathless_open_ask(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     stale = _thread_root(tmp_path, "s1") / "working" / "stale.txt"
     stale.write_text("old")
     _age(stale, 8)
@@ -1591,7 +1501,7 @@ def test_working_tmp_trim_retires_deleted_and_already_missing_artifacts(
     tmp_path, mtime_as_added_time,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     root = _thread_root(tmp_path, "s1")
     stale = root / "working" / "stale.txt"
     fresh = root / "working" / "fresh.txt"
@@ -1649,7 +1559,7 @@ def test_working_tmp_reconciliation_uses_one_fixed_query_for_all_live_threads(
 ):
     db = _db()
     for sid in ("s1", "s2"):
-        _add_session(db, sid, last_activity=NOW - timedelta(days=1))
+        _add_thread(db, sid, last_activity=NOW - timedelta(days=1))
         missing = _thread_root(tmp_path, sid) / "working" / "missing.txt"
         artifact_id = f"{sid}-missing"
         _add_artifact_identity(db, artifact_id, path=missing, retention="ephemeral")
@@ -1742,7 +1652,7 @@ def test_working_tmp_trim_keeps_freshly_added_files_with_old_mtimes(tmp_path):
 
     now = datetime.now(timezone.utc)
     db = _db()
-    _add_session(db, "s1", last_activity=now - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=now - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     interpreter = tmp_path / "uv-python" / "python3.11"
     interpreter.parent.mkdir()
@@ -1766,7 +1676,7 @@ def test_working_tmp_trim_keeps_freshly_added_files_with_old_mtimes(tmp_path):
 
 def test_working_tmp_trim_never_follows_links(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     old_target = tmp_path / "elsewhere" / "old.txt"
     old_target.parent.mkdir()
@@ -1795,7 +1705,7 @@ def test_working_tmp_trim_removes_a_directory_whole_or_not_at_all(
     tmp_path, mtime_as_added_time,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     mixed = working / "mixed"
     (mixed / "deep").mkdir(parents=True)
@@ -1821,7 +1731,7 @@ def test_working_tmp_trim_reports_a_failed_removal_and_finishes_it_later(
 ):
     real_remove_entry = lifecycle_trims._remove_entry
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     stale = working / "stale"
     (stale / "a.txt").parent.mkdir(parents=True)
@@ -1847,7 +1757,7 @@ def test_working_tmp_trim_keeps_an_entry_added_after_the_unit_was_judged(
     tmp_path, mtime_as_added_time, monkeypatch,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     unit = working / "unit"
     (unit / "deep").mkdir(parents=True)
@@ -1875,7 +1785,7 @@ def test_working_tmp_trim_reports_a_failed_keep_marker_check(
     tmp_path, mtime_as_added_time, monkeypatch,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     stale = working / "stale.txt"
     stale.parent.mkdir(parents=True, exist_ok=True)
@@ -1899,7 +1809,7 @@ def test_working_tmp_trim_reports_an_unreadable_unit_and_keeps_it(
     tmp_path, mtime_as_added_time,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     locked = working / "locked"
     (locked / "inner").mkdir(parents=True)
@@ -1919,8 +1829,8 @@ def test_working_tmp_trim_skips_a_thread_with_a_running_turn(
     tmp_path, mtime_as_added_time,
 ):
     db = _db()
-    _add_session(db, "busy", last_activity=NOW - timedelta(days=1))
-    _add_session(db, "idle", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "busy", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "idle", last_activity=NOW - timedelta(days=1))
     db.execute(
         "INSERT INTO active_turns (id, thread_id, status, started_at) "
         "VALUES ('t1', 'busy', 'running', ?)",
@@ -1948,7 +1858,7 @@ def test_working_tmp_trim_removes_real_entries_past_the_ttl(tmp_path):
 
     later = datetime.now(timezone.utc) + timedelta(days=CFG.working_ttl_days + 1)
     db = _db()
-    _add_session(db, "s1", last_activity=later - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=later - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     (working / "tree" / "deep").mkdir(parents=True)
     (working / "tree" / "deep" / "a.txt").write_text("a")
@@ -1965,7 +1875,7 @@ def test_working_tmp_keep_marker_keeps_the_whole_unit(
     tmp_path, mtime_as_added_time, marker_at,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     working = _thread_root(tmp_path, "s1") / "working"
     kept = working / "env"
     (kept / "lib").mkdir(parents=True)
@@ -1986,7 +1896,7 @@ def test_working_tmp_trim_never_touches_other_thread_folders(
     tmp_path, mtime_as_added_time,
 ):
     db = _db()
-    _add_session(db, "s1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", last_activity=NOW - timedelta(days=1))
     root = _thread_root(tmp_path, "s1")
     durable = root / "scratch" / "env" / "old.txt"
     durable.parent.mkdir(parents=True)
@@ -2001,7 +1911,7 @@ def test_working_tmp_trim_never_touches_other_thread_folders(
 
 def test_settled_worker_working_unit_uses_normal_ttl(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "settled", state="archived", archived_reason=lifecycle.SETTLED_WORKER_REASON,
         archived_at=NOW - timedelta(days=8), spawned_by="parent",
     )
@@ -2025,7 +1935,7 @@ def test_settled_worker_keeps_released_ephemeral_active_identity(
     tmp_path, mtime_as_added_time,
 ):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "settled", state="archived", archived_reason=lifecycle.SETTLED_WORKER_REASON,
         archived_at=NOW - timedelta(days=8), spawned_by="parent",
     )
@@ -2049,7 +1959,7 @@ def test_settled_worker_keeps_released_ephemeral_active_identity(
 
 def test_settled_worker_working_unit_under_normal_ttl_is_kept(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "settled", state="archived", archived_reason=lifecycle.SETTLED_WORKER_REASON,
         archived_at=NOW - timedelta(days=6), spawned_by="parent",
     )
@@ -2066,7 +1976,7 @@ def test_settled_worker_working_unit_under_normal_ttl_is_kept(tmp_path, mtime_as
 @pytest.mark.parametrize("reason", ["user", "dormancy"])
 def test_non_settled_archived_worker_working_is_untouched(tmp_path, mtime_as_added_time, reason):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "archived", state="archived", archived_reason=reason,
         archived_at=NOW - timedelta(days=2), spawned_by="parent",
     )
@@ -2085,7 +1995,7 @@ def test_non_temporary_or_agent_settled_archived_working_is_untouched(
     tmp_path, mtime_as_added_time, spawned_by, agent_enabled,
 ):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "excluded", state="archived", archived_reason=lifecycle.SETTLED_WORKER_REASON,
         archived_at=NOW - timedelta(days=2), spawned_by=spawned_by,
         agent_enabled=agent_enabled,
@@ -2102,7 +2012,7 @@ def test_non_temporary_or_agent_settled_archived_working_is_untouched(
 
 def test_settled_worker_keep_marker_prevents_working_trim(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "settled", state="archived", archived_reason=lifecycle.SETTLED_WORKER_REASON,
         archived_at=NOW - timedelta(days=2), spawned_by="parent",
     )
@@ -2120,7 +2030,7 @@ def test_settled_worker_keep_marker_prevents_working_trim(tmp_path, mtime_as_add
 
 def test_settled_worker_with_running_turn_is_skipped(tmp_path, mtime_as_added_time):
     db = _db()
-    _add_session(
+    _add_thread(
         db, "settled", state="archived", archived_reason=lifecycle.SETTLED_WORKER_REASON,
         archived_at=NOW - timedelta(days=2), spawned_by="parent",
     )
@@ -2144,7 +2054,7 @@ def test_working_tmp_trim_includes_agent_threads(tmp_path, mtime_as_added_time):
     # (matches the tool-I/O trim; disposable tmp accumulates most on long-lived
     # threads).
     db = _db()
-    _add_session(db, "agent", agent_enabled=1, last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "agent", agent_enabled=1, last_activity=NOW - timedelta(days=1))
     root = _thread_root(tmp_path, "agent")
     stale = root / "working" / "stale.txt"
     stale.write_text("old")
@@ -2156,47 +2066,14 @@ def test_working_tmp_trim_includes_agent_threads(tmp_path, mtime_as_added_time):
     assert not stale.exists()
 
 
-def test_purge_archives_pathless_owned_tmp_only(tmp_path):
-    db = _db()
-    _add_session(
-        db,
-        "s1",
-        state="archived",
-        archived_reason="dormancy",
-        archived_at=NOW - timedelta(days=181),
-        last_activity=NOW - timedelta(days=250),
-    )
-    _thread_root(tmp_path, "s1")
-    _add_artifact_identity(db, "pathless-tmp", retention="ephemeral")
-    _add_artifact_registration(db, "pathless-tmp", "s1")
-    _add_artifact_identity(db, "pathless-durable", retention="durable")
-    _add_artifact_registration(db, "pathless-durable", "s1")
-    db.commit()
-
-    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-
-    assert report.purged == ["s1"]
-    assert {
-        row["id"]: row["state"]
-        for row in db.execute(
-            "SELECT id,state FROM artifact_identities ORDER BY id"
-        ).fetchall()
-    } == {
-        "pathless-durable": "active",
-        "pathless-tmp": "archived",
-    }
-
-
 def test_full_sweep_is_idempotent(tmp_path):
     db = _db()
-    # one of each transition candidate
-    _add_session(db, "d", last_activity=NOW - timedelta(days=20))
-    _add_session(db, "a", state="dormant", dormant_at=NOW - timedelta(days=31),
+    # one of each transition candidate, and a chat an earlier release purged
+    _add_thread(db, "d", last_activity=NOW - timedelta(days=20))
+    _add_thread(db, "a", state="dormant", dormant_at=NOW - timedelta(days=31),
                  last_activity=NOW - timedelta(days=45))
-    _add_session(db, "p", state="archived", archived_reason="dormancy", archived_at=NOW - timedelta(days=181),
-                 last_activity=NOW - timedelta(days=250))
-    for sid in ("d", "a", "p"):
-        _thread_root(tmp_path, sid)
+    _add_purged_thread(db, "p")
+    roots = {sid: _thread_root(tmp_path, sid) for sid in ("d", "a", "p")}
     db.execute(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
         ("t-old", "d", "tool", "Z" * 5000, _iso(NOW - timedelta(days=40))),
@@ -2205,32 +2082,28 @@ def test_full_sweep_is_idempotent(tmp_path):
     _seed_covering_checkpoint(db, "d")
 
     first = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
-    assert first.dormant == ["d"] and first.archived == ["a"] and first.purged == ["p"]
+    assert first.dormant == ["d"] and first.archived == ["a"]
+    assert [sid for sid, root in roots.items() if root.exists()] == ["d", "a"]
     assert first.tool_trimmed == 1
 
     # Re-run at the SAME instant: nothing new transitions or trims.
     second = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert second.dormant == []
     assert second.archived == []
-    assert second.purged == []
     assert second.tool_trimmed == 0
     assert second.working_files_trimmed == 0
 
 
-def test_purge_destroys_continuity_with_the_transcript(tmp_path):
-    """Continuity is condensed conversation; it must not outlive the thread.
-
-    Purge keeps the sessions row, so the foreign-key cascade never fires here.
-    Only the explicit delete stops a purged thread's constraints surviving.
-    """
+def test_a_chat_archived_for_years_keeps_its_continuity(tmp_path):
+    """Continuity is condensed conversation; it stays as long as the conversation does."""
     db = _db()
-    _add_session(
+    _add_thread(
         db,
         "s1",
         state="archived",
         archived_reason="dormancy",
-        archived_at=NOW - timedelta(days=181),
-        last_activity=NOW - timedelta(days=250),
+        archived_at=NOW - timedelta(days=1500),
+        last_activity=NOW - timedelta(days=1600),
     )
     db.execute(
         "INSERT INTO continuity_store "
@@ -2252,15 +2125,8 @@ def test_purge_destroys_continuity_with_the_transcript(tmp_path):
 
     run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
-    assert db.execute(
-        "SELECT COUNT(*) FROM continuity_entries WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
-    assert db.execute(
-        "SELECT COUNT(*) FROM continuity_store WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
-    assert db.execute(
-        "SELECT COUNT(*) FROM lesson_placement_checks WHERE thread_id='s1'"
-    ).fetchone()[0] == 0
+    for table in ("continuity_entries", "continuity_store", "lesson_placement_checks"):
+        assert db.execute(f"SELECT COUNT(*) FROM {table} WHERE thread_id='s1'").fetchone()[0] == 1, table
 
 
 def _page_news(db) -> list[str]:
@@ -2279,8 +2145,8 @@ def _seed_page_news(db, *thread_ids: str) -> None:
 def test_archiving_a_thread_drops_its_page_news_and_only_its_own(tmp_path):
     """An archived thread takes no more breaks, so no note reads its page news."""
     db = _db()
-    _add_session(db, "s1", state="active", last_activity=NOW - timedelta(days=1))
-    _add_session(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", state="active", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
     _seed_page_news(db, "s1", "s2")
 
     assert set_user_archive_state(db, "s1", archived=True, now=NOW) is True
@@ -2295,8 +2161,8 @@ def test_archiving_a_thread_drops_its_main_and_blocked_page_claims_and_only_thos
     """Nothing of an archived thread lets go of a page its main run holds or a limit left blocked, so
     a page task handed to another owner would find the page held. A side run's row goes at its own end."""
     db = _db()
-    _add_session(db, "s1", state="active", last_activity=NOW - timedelta(days=1))
-    _add_session(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s1", state="active", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
     claims = [("p-main", "s1", "main", None), ("p-blocked", "s1", "blocked", None),
               ("p-fork", "s1", "fork", "run-1"), ("p-other", "s2", "main", None)]
     for node_id, thread_id, holder, fork_id in claims:
@@ -2311,9 +2177,9 @@ def test_archiving_a_thread_drops_its_main_and_blocked_page_claims_and_only_thos
 
 def test_the_dormancy_archive_drops_page_news_too(tmp_path):
     db = _db()
-    _add_session(db, "s1", state="dormant", dormant_at=NOW - timedelta(days=31),
+    _add_thread(db, "s1", state="dormant", dormant_at=NOW - timedelta(days=31),
                  last_activity=NOW - timedelta(days=45))
-    _add_session(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
     _seed_page_news(db, "s1", "s2")
 
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)

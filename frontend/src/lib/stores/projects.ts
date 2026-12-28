@@ -53,7 +53,7 @@ export function loadProjects({ force = false }: { force?: boolean } = {}): Promi
 	const requestGeneration = generation;
 	inFlight = apiFetch(`/api/projects?status=all`, { sessionInAddress: true })
 		.then(async (res) => {
-			if (!res.ok) throw new Error('Could not load projects');
+			if (!res.ok) throw new Error('Couldn’t load projects');
 			const data = await res.json();
 			if (get(token) !== epoch || generation !== requestGeneration) return;
 			projects.set((data.projects || []).map(toProjectInfo));
@@ -64,7 +64,7 @@ export function loadProjects({ force = false }: { force?: boolean } = {}): Promi
 		.catch(() => {
 			if (get(token) !== epoch || generation !== requestGeneration) return;
 			projectLoadStatus.set('error');
-			projectLoadError.set('Could not load projects');
+			projectLoadError.set('Couldn’t load projects');
 		})
 		.finally(() => {
 			if (get(token) !== epoch || generation !== requestGeneration) return;
@@ -207,7 +207,7 @@ export async function updateProject(
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(patch),
 	});
-	if (!res.ok) throw new Error(await plainResponseError(res, 'Could not update project. Try again.'));
+	if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t update project. Try again.'));
 	projects.update((list) =>
 		list.map((p) =>
 			p.id === id
@@ -238,6 +238,6 @@ async function _transition(id: string, to_status: 'archived' | 'active'): Promis
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ to_status }),
 	});
-	if (!res.ok) throw new Error(await plainResponseError(res, 'Could not change project status. Try again.'));
+	if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t change project status. Try again.'));
 	projects.update((list) => list.map((p) => (p.id === id ? { ...p, status: to_status } : p)));
 }

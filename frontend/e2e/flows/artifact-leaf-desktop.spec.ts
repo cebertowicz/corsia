@@ -3,14 +3,14 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	sidebarThread,
 	TEST_TOKEN,
 } from '../support/corsia';
 
-function enableMeasurementForSession(sessionId: string): void {
+function enableMeasurementForThread(threadId: string): void {
 	const stateRoot = process.env.CORSIA_E2E_STATE_DIR;
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	if (!stateRoot || !python) throw new Error('Artifact desktop proof requires the disposable E2E state and Python');
@@ -19,7 +19,7 @@ function enableMeasurementForSession(sessionId: string): void {
 		'connection = sqlite3.connect(sys.argv[1])',
 		'connection.execute("UPDATE threads SET agent_enabled = 1, agent_status = \'active\', agent_responsibility = \'Owns artifacts\' WHERE id = ?", (sys.argv[2],))',
 		'connection.commit()',
-	].join('\n'), `${stateRoot}/corsia.db`, sessionId]);
+	].join('\n'), `${stateRoot}/corsia.db`, threadId]);
 }
 
 test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact leaf desktop shell', () => {
@@ -29,9 +29,9 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'Slice 1 is desktop-only');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-leaf-${stamp}`;
+		const threadTitle = `artifact-leaf-${stamp}`;
 		const fileName = `artifact-leaf-${stamp}.md`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -48,13 +48,13 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					path: artifact.path,
 					text: '# Artifact leaf E2E\n\nThread-scoped document body.',
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});
 			expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
 		}
-		enableMeasurementForSession(sessionId);
+		enableMeasurementForThread(threadId);
 		const docPath = tabs[0].path;
 
 		await page.addInitScript(
@@ -80,11 +80,11 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					}),
 				);
 			},
-			{ threadId: sessionId, artifactTabs: tabs },
+			{ threadId, artifactTabs: tabs },
 		);
 
 		await loginByUrl(page);
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 
 		const appBox = await page.locator('.app').boundingBox();
 		expect(appBox).not.toBeNull();
@@ -147,7 +147,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		await assertHeaderTracksArtifactWidth();
 
 		await page.setViewportSize({ width: 1440, height: 900 });
-		const measurement = page.getByRole('button', { name: `Measurement for ${sessionTitle}`, exact: true });
+		const measurement = page.getByRole('button', { name: `Measurement for ${threadTitle}`, exact: true });
 		const settings = page.getByRole('button', { name: 'Chat settings', exact: true });
 		const panelToggle = page.getByRole('button', { name: 'Toggle panel', exact: true });
 		const strip = page.locator('.canvas-header-strip');
@@ -174,7 +174,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		await expect(tab).toBeVisible();
 		await settings.click();
 		await expect(page.getByText('Context files', { exact: true })).toBeVisible();
-		await page.getByRole('button', { name: `Agent: ${sessionTitle}` }).click();
+		await page.getByRole('button', { name: `Agent: ${threadTitle}` }).click();
 		await expect(tab).toBeVisible();
 
 		await page.getByRole('tablist', { name: 'Open side panel items' }).evaluate((element) => {
@@ -246,9 +246,9 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'Desktop-only control geometry');
 
 		const stamp = Date.now();
-		const sessionTitle = `ordinary-artifact-${stamp}`;
+		const threadTitle = `ordinary-artifact-${stamp}`;
 		const fileName = `ordinary-artifact-${stamp}.md`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -256,7 +256,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		expect(workspaceRoot).toEqual(expect.any(String));
 		const artifactPath = path.join(workspaceRoot, fileName);
 		const seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: artifactPath, text: '# Ordinary artifact\n\nCanvas evidence.', project_id: null, thread_id: sessionId, create: true },
+			data: { path: artifactPath, text: '# Ordinary artifact\n\nCanvas evidence.', project_id: null, thread_id: threadId, create: true },
 		});
 		expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
 		await page.addInitScript(
@@ -264,15 +264,15 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 				threads: { [threadId]: { tabs: [{ artifactId: null, path: openPath, title, loadedRevision: null, status: 'loading' }], activeTabId: `path:${openPath}`, visible: true, activeSurface: 'artifact' } },
 				splitWidth: null,
 			})),
-			{ threadId: sessionId, openPath: artifactPath, title: fileName },
+			{ threadId, openPath: artifactPath, title: fileName },
 		);
 		await loginByUrl(page);
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await expect(page.getByRole('tab', { name: fileName })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Chat settings', exact: true })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Toggle panel', exact: true })).toBeVisible();
-		expect(await page.getByRole('button', { name: `Measurement for ${sessionTitle}`, exact: true }).count()).toBe(0);
+		expect(await page.getByRole('button', { name: `Measurement for ${threadTitle}`, exact: true }).count()).toBe(0);
 		await expect.poll(async () => await page.evaluate(() => {
 			const strip = document.querySelector<HTMLElement>('.canvas-header-strip')?.getBoundingClientRect();
 			const controls = document.querySelector<HTMLElement>('.h-right')?.getBoundingClientRect();

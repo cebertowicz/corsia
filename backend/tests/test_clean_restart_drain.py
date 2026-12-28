@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.background_tasks_helpers import release_detached_tasks
+
 
 def _active_turn(model: str = "oMLX/qwen") -> tuple[str, str]:
     from infra.database import get_db
@@ -652,7 +654,7 @@ async def test_startup_wakes_large_pending_switch_only_after_readiness_phase(
         "automation.restart_wakes.materialize_pending_registrations", lambda: ()
     )
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", no_webhooks)
-    monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: None)
+    monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: ((), None))
     monkeypatch.setattr(model_pending, "drive_pending_model_switch", record_preparation)
 
     logger = SimpleNamespace(info=lambda *_args: None)
@@ -707,11 +709,11 @@ def _startup_recovery_probe(
         return ("wake-thread",)
 
     def recover(**_kwargs):
-        from infra.thread_driver_types import StartupRecovery
+        from infra.thread_driver_types import StartupRecovery, TerminalResult, TerminalSettlement
 
         events.append("recover_turns")
         return StartupRecovery(
-            settlements=(SimpleNamespace(thread_id="settled-thread"),),
+            settlements=(TerminalSettlement(TerminalResult.APPLIED, "settled-thread"),),
             ended_turns=(),
             batches=batches,
         )
@@ -732,8 +734,9 @@ def _startup_recovery_probe(
         if replay_error is not None:
             raise replay_error
 
-    def complete() -> None:
+    def complete():
         events.append("release_ingress")
+        return (), None
 
     monkeypatch.setattr(restart_startup, "run_in_db", run_in_db)
     monkeypatch.setattr(restart_startup, "close_out_prior_self_restart", close_restart)
@@ -959,7 +962,7 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     the CLI's five-second budget, so a cancel that had already committed was
     reported to the operator as 'Could not cancel drain mode'.
     """
-    from automation import restart
+    from automation import restart, restart_resumption
     from infra import thread_execution
 
     _without_projection(monkeypatch)
@@ -995,8 +998,9 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     assert aborted is True
     assert not released.is_set()
     released.set()
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    assert restart_resumption._RESUME_THREAD in {task.get_name() for task in release_tasks}
+    await asyncio.gather(*release_tasks)
     assert started_drive.is_set()
 
 
@@ -1058,8 +1062,9 @@ async def test_abort_cancelled_mid_release_still_clears_and_resumes(
         await caller
 
     assert cleared == [True]
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
     assert driven == [thread_id]
     terminal = self_restart.operation_by_id(started["operation_id"])
     assert terminal["status"] == "cancelled"

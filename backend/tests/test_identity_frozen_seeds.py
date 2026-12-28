@@ -171,6 +171,7 @@ def test_analytics_project_default_label(monkeypatch, env) -> None:
     connection = _FakeConnection()
     monkeypatch.setattr(product_events.analytics_db, "get_db", lambda: connection)
     product_events.emit_product_event("cat", "act")
+    product_events.flush()
     params = connection.calls[0][1]
     assert params[-1] == (env or "corsia")
 

@@ -61,6 +61,55 @@ async def test_scoped_shutdown_joins_own_task_then_restores_session_lifecycle(
                if original is not None)
 
 
+@pytest.mark.asyncio
+async def test_shutdown_separates_its_own_cleanup_failure_from_an_earlier_failure(monkeypatch):
+    """A startup task that already failed is not re-reported as a cleanup failure.
+
+    Every failure is still reported at least once: the earlier one under what it was, and
+    the one shutdown's own cancel and join surfaced under ``cleanup failed``.
+    """
+    from app_shutdown_owned_tasks import shutdown_owned_tasks
+    from connections import account_controls
+
+    isolated_shutdown_tasks.__wrapped__(monkeypatch)
+
+    async def no_signins():
+        pass
+
+    async def failed_at_startup():
+        raise RuntimeError("the startup phase failed")
+
+    async def fails_while_cancelling():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            raise RuntimeError("the join surfaced this")
+
+    class Lines:
+        """The logger shutdown writes its lines to; production passes loguru's."""
+
+        def __init__(self):
+            self.lines: list[str] = []
+
+        def warning(self, message):
+            self.lines.append(message)
+
+    monkeypatch.setattr(account_controls, 'stop_all_signins', no_signins)
+    already_failed = asyncio.create_task(failed_at_startup())
+    cancelling = asyncio.create_task(fails_while_cancelling())
+    await asyncio.gather(already_failed, return_exceptions=True)
+    lines = Lines()
+    # startup_tasks is joined with ("provider auto-start", "cloud discovery", "network
+    # discovery", "harness discovery", "continuity drive", "managed oMLX upgrade").
+    assert await shutdown_owned_tasks(
+        [None, None, None, None, already_failed, cancelling], lines,
+    ) is None
+    assert lines.lines == [
+        "shutdown: continuity drive had already failed: the startup phase failed",
+        "shutdown: managed oMLX upgrade cleanup failed: the join surfaced this",
+    ], lines.lines
+
+
 @pytest.mark.parametrize("count", [5, 7])
 async def test_shutdown_rejects_incorrect_startup_task_shape(count, monkeypatch):
     from app_shutdown_owned_tasks import shutdown_owned_tasks

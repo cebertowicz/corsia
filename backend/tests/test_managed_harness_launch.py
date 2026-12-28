@@ -148,6 +148,8 @@ def test_managed_codex_app_server_command_matrix():
         "image_generation",
         "--disable",
         "memories",
+        "--disable",
+        "statsig_gates",
         "-c",
         _CODEX_PROJECT_CONTROL,
         "-c",
@@ -188,6 +190,7 @@ def test_managed_codex_app_server_command_matrix():
     for feature in (
         "apps", "remote_plugin", "hooks", "shell_snapshot", "multi_agent",
         "multi_agent_v2", "enable_fanout", "image_generation", "memories",
+        "statsig_gates",
     ):
         assert cmd.count(feature) == 1
 

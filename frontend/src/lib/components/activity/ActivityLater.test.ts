@@ -1,0 +1,484 @@
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { get } from 'svelte/store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActivityQueueItem } from '$lib/api/activityQueue';
+import { activityFrameItems, activityQueueBody } from '$lib/__tests__/fixtures/attentionQueue';
+
+const { listeners } = vi.hoisted(() => ({ listeners: new Map<string, () => void>() }));
+vi.mock('$lib/ws/events', () => ({ on: (event: string, handler: () => void) => { listeners.set(event, handler); return () => listeners.delete(event); } }));
+vi.mock('$lib/ws', () => ({ on: () => () => {} }));
+vi.mock('$lib/product_events', () => ({ emitProductEvent: vi.fn() }));
+
+import ActivityView from './ActivityView.svelte';
+import { toasts } from '$lib/stores/toast';
+import { connectionState } from '$lib/stores/connection';
+
+/** The server's clock in every read: Thursday Dec 17, 2026, 8 PM UTC, in the person's stored zone, UTC. */
+const SERVER_NOW = '2026-12-17T20:00:00+00:00';
+
+let host: HTMLElement;
+let component: Record<string, unknown> | null = null;
+let served: ActivityQueueItem[] = [];
+let extra: Record<string, unknown> = {};
+let queueReads = 0;
+let writes: { url: string; method: string; body: unknown }[] = [];
+let moveAnswer: () => Response;
+let settleAnswer: () => Response;
+let nodeRevision: number | null = null;
+
+function respond(status: number, body: unknown): Response {
+	return { ok: status < 400, status, json: async () => body } as Response;
+}
+
+async function settle() {
+	for (let i = 0; i < 8; i += 1) {
+		await Promise.resolve();
+		await tick();
+	}
+	flushSync();
+}
+
+const later = (item: ActivityQueueItem, place_reason: ActivityQueueItem['place_reason'], overdue_days: number | null = null) =>
+	({ ...item, place: 'later' as const, place_reason, overdue_days });
+const today = (item: ActivityQueueItem, overdue_days: number | null = null, place_reason: ActivityQueueItem['place_reason'] = null) =>
+	({ ...item, place: 'today' as const, place_reason, overdue_days });
+
+/** Four in Today (the third two days overdue), three in Later, as piece A's read returns them. */
+function placedItems(): ActivityQueueItem[] {
+	const [a, b, c, d, e, f, g] = activityFrameItems();
+	return [
+		today(a), today(b), today(c, 2, { by: 'asker', reason: 'overdue', date: '2026-12-15' }), today(d),
+		later(e, { by: 'asker', reason: 'due', date: '2026-12-21' }),
+		later(f, { by: 'person', reason: 'until', date: '2026-12-28' }),
+		later(g, { by: 'person', reason: 'set_aside' }),
+	];
+}
+
+function body() {
+	const base = activityQueueBody(served);
+	const laterCount = served.filter((item) => item.place === 'later').length;
+	return {
+		...base, today_count: served.length - laterCount, later_count: laterCount,
+		next_change_at: null, server_now: SERVER_NOW, time_zone: 'UTC', ...extra,
+	};
+}
+
+const rows = () => [...host.querySelectorAll<HTMLButtonElement>('[data-activity-row]')];
+const openRow = () => host.querySelector<HTMLButtonElement>('[data-activity-row][aria-current="true"]');
+const tasksTab = () => host.querySelector<HTMLButtonElement>('[role="tab"][data-tab="tasks"]')!;
+const laterToggle = () => host.querySelector<HTMLButtonElement>('.later-group button');
+const menuItem = (id: string) => document.body.querySelector<HTMLButtonElement>(`[role="menuitem"][data-menu-id="${id}"]`);
+const asideOf = (title: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Set aside ${title}"]`)!;
+const lastToast = () => get(toasts).at(-1);
+
+function render() {
+	component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+}
+
+beforeEach(() => {
+	host = document.createElement('div');
+	document.body.appendChild(host);
+	served = placedItems();
+	extra = {};
+	queueReads = 0;
+	writes = [];
+	moveAnswer = () => respond(200, { key: 'x', replaced: { person_place: null, person_until: null, person_set_at: null } });
+	settleAnswer = () => respond(200, {});
+	nodeRevision = 7;
+	connectionState.set('connected');
+	for (const toast of get(toasts)) toasts.dismiss(toast.id);
+	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		const method = init?.method ?? 'GET';
+		if (url.includes('/api/attention/queue')) {
+			queueReads += 1;
+			return respond(200, body());
+		}
+		if (method !== 'GET') writes.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
+		if (url.includes('/api/attention/places/nodes/')) return respond(200, { ask: null, node_revision: nodeRevision, server_now: SERVER_NOW, time_zone: 'UTC' });
+		if (url.includes('/mutations')) return settleAnswer();
+		if (url.endsWith('/api/attention/places')) return moveAnswer();
+		if (url.endsWith('/api/attention/places/restore')) return respond(200, { key: 'x' });
+		if (url.endsWith('/api/me/time-zone') || url.endsWith('/comments/dismiss-all')) return respond(200, {});
+		return respond(404, {});
+	}));
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = null;
+	host.remove();
+	document.body.querySelectorAll('[role="menu"], .menu-backdrop').forEach((node) => node.remove());
+	vi.unstubAllGlobals();
+	vi.useRealTimers();
+});
+
+describe('Today and Later', () => {
+	it('shows Today with its count and Later folded under it with its count', async () => {
+		render();
+		await settle();
+		expect(tasksTab().getAttribute('aria-label')).toBe('Your tasks, 4');
+		expect(rows()).toHaveLength(4);
+		expect(laterToggle()?.getAttribute('aria-expanded')).toBe('false');
+		expect(laterToggle()?.getAttribute('aria-label')).toBe('Show 3 later items');
+		// The first Today item opens, never a Later one.
+		expect(openRow()?.textContent).toContain(served[0].title);
+	});
+
+	it('opens Later in place, dated rows first as the server orders them, each with its reason', async () => {
+		render();
+		await settle();
+		laterToggle()!.click();
+		await settle();
+		const all = rows();
+		expect(all).toHaveLength(7);
+		const reasons = [...host.querySelectorAll('.why.two')].map((node) => node.textContent);
+		expect(reasons).toEqual(['Due Monday', 'Set aside by you until Dec 28', 'Set aside by you']);
+		// Later rows carry no rank number; Today keeps the ranker's order and marks the overdue item where it sits.
+		expect(all[2].textContent).toContain('Overdue 2 days');
+		expect(all[4].querySelector('.rank')?.textContent).toBe('');
+	});
+
+	it('starts closed every time Activity opens', async () => {
+		render();
+		await settle();
+		laterToggle()!.click();
+		await settle();
+		unmount(component!);
+		render();
+		await settle();
+		expect(laterToggle()?.getAttribute('aria-expanded')).toBe('false');
+	});
+
+	it('shows no Later section when nothing is in Later, and Today’s empty line when only Later holds items', async () => {
+		served = placedItems().filter((item) => item.place === 'today');
+		render();
+		await settle();
+		expect(laterToggle()).toBeNull();
+
+		unmount(component!);
+		served = placedItems().filter((item) => item.place === 'later');
+		render();
+		await settle();
+		expect(host.textContent).toContain('Nothing needs you today.');
+		expect(tasksTab().getAttribute('aria-label')).toBe('Your tasks');
+		expect(openRow()).toBeNull();
+	});
+});
+
+describe('Set aside', () => {
+	it('sends the menu’s choice to the move route, reads again, and Undo sends back what it replaced', async () => {
+		render();
+		await settle();
+		const second = served[1];
+		asideOf(second.title).click();
+		await settle();
+		expect(menuItem('tomorrow')?.textContent).toMatch(/Tomorrow.*Fri.*Dec.*18/);
+		expect(menuItem('today')).toBeNull(); // Back to Today is only for a Later row
+		const reads = queueReads;
+		menuItem('tomorrow')!.click();
+		await settle();
+		expect(writes).toEqual([{ url: '/api/attention/places', method: 'POST', body: { key: second.key, place: 'later', until: '2026-12-18' } }]);
+		expect(queueReads).toBeGreaterThan(reads);
+		expect(lastToast()?.message).toBe('Set aside until tomorrow');
+		expect(lastToast()?.action?.label).toBe('Undo');
+
+		await toasts.runAction(lastToast()!.id);
+		await settle();
+		expect(writes[1]).toEqual({
+			url: '/api/attention/places/restore', method: 'POST',
+			body: { key: second.key, side: { person_place: null, person_until: null, person_set_at: null } },
+		});
+	});
+
+	it('offers Back to Today on a Later row and sends today', async () => {
+		render();
+		await settle();
+		laterToggle()!.click();
+		await settle();
+		const set = served[6];
+		asideOf(set.title).click();
+		await settle();
+		menuItem('today')!.click();
+		await settle();
+		expect(writes[0].body).toEqual({ key: set.key, place: 'today' });
+		expect(lastToast()?.message).toBe('Back to Today');
+	});
+
+	it('moves on to the next Today item when the open one is set aside', async () => {
+		render();
+		await settle();
+		const first = served[0];
+		expect(openRow()?.textContent).toContain(first.title);
+		asideOf(first.title).click();
+		await settle();
+		menuItem('later')!.click();
+		served = [served[1], served[2], served[3], later(first, { by: 'person', reason: 'set_aside' }), ...served.slice(4)];
+		await settle();
+		expect(writes[0].body).toEqual({ key: first.key, place: 'later' });
+		expect(openRow()?.textContent).toContain(served[0].title);
+		expect(lastToast()?.message).toBe('Set aside');
+	});
+
+	it('keeps a past day’s item in Today, open, and says so', async () => {
+		render();
+		await settle();
+		const first = served[0];
+		asideOf(first.title).click();
+		await settle();
+		menuItem('pick')!.click();
+		await settle();
+		const input = document.body.querySelector<HTMLInputElement>('#set-aside-day')!;
+		expect(input.hasAttribute('min')).toBe(false);
+		input.value = '2025-12-20';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await settle();
+		input.form!.requestSubmit();
+		await settle();
+		expect(writes[0].body).toEqual({ key: first.key, place: 'later', until: '2025-12-20' });
+		expect(lastToast()?.message).toBe('That day has passed, so it stays in Today');
+		expect(openRow()?.textContent).toContain(first.title);
+	});
+
+	it('shows a refused move’s own message and leaves the row where it was', async () => {
+		moveAnswer = () => respond(409, { detail: { code: 'ask_closed', message: 'This is no longer waiting on you.' } });
+		render();
+		await settle();
+		const second = served[1];
+		asideOf(second.title).click();
+		await settle();
+		menuItem('later')!.click();
+		await settle();
+		expect(lastToast()).toMatchObject({ message: 'This is no longer waiting on you.', type: 'error' });
+		expect(rows()[1].textContent).toContain(second.title);
+	});
+});
+
+describe('A row’s own menu', () => {
+	const openMenu = async (title: string) => {
+		const row = rows().find((r) => r.textContent!.includes(title))!;
+		row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 30 }));
+		await settle();
+		return row;
+	};
+	const groups = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] :is([role="menuitem"], [role="separator"])')]
+		.reduce<string[][]>((all, el) => {
+			if (el.getAttribute('role') === 'separator') all.push([]);
+			else all.at(-1)!.push(el.dataset.menuId!);
+			return all;
+		}, [[]]);
+	const ASIDE = ['later', 'tomorrow', 'next-week', 'pick'];
+	const ofKind = (kind: string) => served.find((item) => item.kind === kind && item.place !== 'later')!;
+	const settled = () => writes.filter((write) => write.url.includes('/mutations'));
+
+	it('offers a task set aside, then Done and Won’t do; a question only Won’t do; the rest set aside only', async () => {
+		const expected: Record<string, string[][]> = {
+			task: [ASIDE, ['mark_done', 'close_node']], decision: [ASIDE, ['close_node']],
+			review: [ASIDE], draft: [ASIDE], message: [ASIDE], approval: [ASIDE],
+		};
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		const kinds = new Set(served.map((item) => item.kind));
+		expect(kinds.has('task') && kinds.has('decision')).toBe(true);
+		for (const kind of kinds) {
+			await openMenu(ofKind(kind).title);
+			expect(groups(), kind).toEqual(expected[kind]);
+			document.body.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+			await settle();
+		}
+	});
+
+	const choose = async (id: string) => { menuItem(id)!.click(); await settle(); };
+	/** The server lets the item go as it answers. */
+	const leaves = (item: ActivityQueueItem) => { settleAnswer = () => { served = served.filter((row) => row !== item); return respond(200, {}); }; };
+
+	it.each([['mark_done'], ['close_node']])('sends %s for a task as its own row on the plan does, and moves focus on', async (action) => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		served = [ofKind('decision'), task, ...served.filter((item) => item.kind === 'review')];
+		const detail = task.detail as { plan_id: string; node_id: string; revision: number };
+		render();
+		await settle();
+		leaves(task);
+		await openMenu(task.title);
+		await choose(action);
+
+		expect(settled()).toHaveLength(1);
+		expect(settled()[0].url).toContain(`/api/plans/${detail.plan_id}/mutations`);
+		expect(settled()[0].body).toMatchObject({ operation: action, params: { node_id: detail.node_id, expected_revision: detail.revision } });
+		expect(rows().some((row) => row.textContent!.includes(task.title))).toBe(false);
+		expect(document.activeElement?.hasAttribute('data-activity-row')).toBe(true);
+	});
+
+	it.each([
+		['the open one', true],
+		['one that isn’t open', false],
+	])('keeps focus in the list when the last row finished is %s', async (_which, opened) => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		const last: ActivityQueueItem = opened ? task : { ...task, place: 'later' };
+		served = [last];
+		render();
+		await settle();
+		expect(Boolean(openRow())).toBe(opened);
+		if (!opened) {
+			host.querySelector<HTMLButtonElement>('.later-group button')!.click();
+			await settle();
+		}
+		leaves(last);
+		await openMenu(task.title);
+		await choose('mark_done');
+		expect(rows()).toHaveLength(0);
+		expect(document.activeElement?.id).toBe('activity-panel');
+	});
+
+	it('closes a question at its plan row’s revision, not the question’s own', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const question = ofKind('decision');
+		const detail = question.detail as { node_id: string };
+		render();
+		await settle();
+		leaves(question);
+		await openMenu(question.title);
+		await choose('close_node');
+		expect(settled()[0].body).toMatchObject({ operation: 'close_node', params: { node_id: detail.node_id, expected_revision: 7 } });
+	});
+
+	it('opens the next item when the open one is finished from its row', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		const other = served.find((item) => item.kind === 'review')!;
+		served = [task, other];
+		render();
+		await settle();
+		expect(openRow()!.textContent).toContain(task.title);
+		leaves(task);
+		await openMenu(task.title);
+		await choose('mark_done');
+		expect(openRow()!.textContent).toContain(other.title);
+	});
+
+	it('says why a refused Won’t do was refused, and leaves the row with focus', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		render();
+		await settle();
+		settleAnswer = () => respond(422, { detail: 'Another task still needs this one.' });
+		await openMenu(task.title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Another task still needs this one.');
+		expect(document.activeElement?.textContent).toContain(task.title);
+	});
+
+	it('names Won’t do when it could not be sent, and sends nothing for a question no longer waiting', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		settleAnswer = () => { throw new TypeError('offline'); };
+		await openMenu(ofKind('task').title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Couldn’t close this task. Try again.');
+		await openMenu(ofKind('decision').title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Couldn’t close this decision. Try again.');
+
+		writes = [];
+		nodeRevision = null;
+		await openMenu(ofKind('decision').title);
+		await choose('close_node');
+		expect(settled()).toHaveLength(0);
+		expect(lastToast()!.message).toBe('This decision isn’t waiting on you anymore.');
+	});
+
+	it('offers a document’s waiting comments Dismiss all, as their plan row does, never Done or Won’t do', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		(task.detail as { comment_artifact_id?: string }).comment_artifact_id = 'doc-7';
+		render();
+		await settle();
+		await openMenu(task.title);
+		expect(groups()).toEqual([ASIDE, ['dismiss_comments']]);
+		const reads = queueReads;
+		await choose('dismiss_comments');
+		expect(settled()).toHaveLength(0);
+		expect(writes.map((write) => write.url)).toEqual([expect.stringContaining('/api/artifacts/doc-7/comments/dismiss-all')]);
+		expect(queueReads).toBeGreaterThan(reads);
+	});
+
+	it('marks the row its menu was opened from until the menu closes', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		await openMenu(ofKind('task').title);
+		expect(document.querySelector('[data-menu-open]')?.textContent).toContain(ofKind('task').title);
+		document.body.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
+	it('hands focus back to the row when Pick a day, opened from its menu, is dismissed', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		const { title } = ofKind('task');
+		await openMenu(title);
+		await choose('pick');
+		const input = document.body.querySelector('#set-aside-day')!;
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(document.activeElement?.matches('[data-activity-row]')).toBe(true);
+		expect(document.activeElement?.textContent).toContain(title);
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
+	it('offers the clock button’s menu no way to finish', async () => {
+		render();
+		await settle();
+		asideOf(served[0].title).click();
+		await settle();
+		expect(groups()).toEqual([ASIDE]);
+	});
+});
+
+describe('Reading again and the time zone', () => {
+	it('reads again when the person moves an item on another device', async () => {
+		render();
+		await settle();
+		const reads = queueReads;
+		listeners.get('activity_places_changed')!();
+		await settle();
+		expect(queueReads).toBe(reads + 1);
+	});
+
+	it('reads again once when the next dated item comes back, and never on its own otherwise', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		extra = { next_change_at: '2026-12-17T20:00:05+00:00' };
+		render();
+		await settle();
+		const reads = queueReads;
+		vi.advanceTimersByTime(5_500);
+		await settle();
+		expect(queueReads).toBe(reads);
+		vi.advanceTimersByTime(1_000);
+		await settle();
+		expect(queueReads).toBe(reads + 1);
+		// The same time answered again is not read for again.
+		vi.advanceTimersByTime(60_000);
+		await settle();
+		expect(queueReads).toBe(reads + 1);
+	});
+
+	it('never writes the zone on a load, a pushed reload, or a script’s event', async () => {
+		extra = { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Tokyo' ? 'Europe/Paris' : 'Asia/Tokyo' };
+		render();
+		await settle();
+		listeners.get('activity_places_changed')!();
+		listeners.get('plans_changed')!();
+		await settle();
+		window.dispatchEvent(new PointerEvent('pointerdown'));
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+		await settle();
+		expect(writes.filter((write) => write.url.endsWith('/api/me/time-zone'))).toEqual([]);
+	});
+});

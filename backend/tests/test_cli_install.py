@@ -173,6 +173,33 @@ def test_a_failed_installer_logs_its_output_tail_at_warning(monkeypatch, tmp_pat
     assert "Connection reset by peer" in caplog.text
 
 
+@pytest.mark.parametrize("line", [
+    "Authorization: Bearer {value}",
+    "Authorization: {value}",
+    "authorization=<{value}>",
+    "Authorization: Digest username=me, response={value}",
+    '{{"authorization": "{value}"}}',
+    "--token={value}",
+    "--password={value}",
+    "--api-key={value}",
+    "-token={value}",
+    "password=ab;{value}",
+    '{{"api_key": "{value}"}}',
+    "https:" "//user:{value}@example.test/archive.tgz",
+    # The log keeps the last characters only; here the cut falls between the name and its value.
+    "API_KEY={value}" + "." * 1_990,
+])
+def test_a_failed_installers_log_hides_these_credential_forms(monkeypatch, caplog, line):
+    from api import cli_install
+
+    value = "made-up-value-1234567890"
+    output = f"Downloading...\n{line.format(value=value)}".encode()
+    with caplog.at_level("WARNING", logger=cli_install.log.name):
+        cli_install._failure_reason("codex", subprocess.CompletedProcess(["bash"], 1, output, b""))
+    assert "ended with return code 1" in caplog.text
+    assert not any(part in caplog.text for part in (value, value[-10:]))
+
+
 def test_a_failed_download_logs_its_underlying_error_at_warning(monkeypatch, caplog):
     from api import cli_install
 
@@ -504,8 +531,10 @@ def test_installer_env_passes_only_the_minimal_variables(monkeypatch):
     monkeypatch.setenv("CORSIA_API_TOKEN", "secret-value")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-value")
+    monkeypatch.setattr(cli_install, "curl_settings", lambda: {"SSL_CERT_FILE": "/list.pem"})
     env = cli_install._installer_env()
-    assert set(env) == {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "PATH", "CODEX_NON_INTERACTIVE"}
+    assert set(env) == {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "PATH",
+                        "CODEX_NON_INTERACTIVE", "SSL_CERT_FILE"}
     assert env["PATH"] == cli_install.service_path() and env["CODEX_NON_INTERACTIVE"] == "1"
     assert "secret-value" not in env.values()
 
@@ -515,6 +544,7 @@ def test_installer_env_omits_unset_variables(monkeypatch):
 
     for name in ("USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli_install, "curl_settings", dict)
     assert set(cli_install._installer_env()) <= {"HOME", "SHELL", "PATH", "CODEX_NON_INTERACTIVE"}
 
 

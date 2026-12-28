@@ -346,7 +346,6 @@
 	.save { display: inline-flex; }
 	.save :global(.btn.loading) { color: transparent; }
 	.save :global(.spinner) { position: absolute; inset: 0; margin: auto; border-color: var(--accent-on-fill); border-right-color: transparent; }
-	.actions :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 	/* The confirmation line takes the body's padding, and the dock holds it in the middle of the height the question had. */
 	.done { padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--safe-bottom, 0px)); font-size: var(--text-subhead); color: var(--text-secondary); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

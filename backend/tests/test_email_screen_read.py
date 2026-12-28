@@ -25,7 +25,7 @@ from llm.isolated_structured import (
     IsolatedStructuredTimeoutError,
     IsolatedStructuredUnavailableError,
 )
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.email_read import EmailReadTool
 
 ACCOUNT = "person@example.com"
@@ -133,7 +133,7 @@ def mail(isolated_db, tmp_path, monkeypatch):
 @pytest.fixture
 def conductor(mail):
     db = get_db()
-    thread_id = make_session(db, prefix="conductor")
+    thread_id = make_thread(db, prefix="conductor")
     assert set_corsia_agent(thread_id, db=db)
     return thread_id
 

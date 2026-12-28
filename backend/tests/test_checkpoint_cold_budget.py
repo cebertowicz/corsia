@@ -420,6 +420,7 @@ async def test_cc_context_timeout_starts_at_control_write_not_process_spawn(monk
 @pytest.mark.usefixtures("seeded_cc_thread")
 async def test_cc_configured_mcp_failure_refuses_tool_free_generation(monkeypatch):
     from core.fork_types import ProviderForkRejected
+    monkeypatch.setattr("core.fork_cc_cold._CONTEXT_ADMISSION_TIMEOUT_S", 0.05)  # pending is waited out (#3857)
     cc, process, _launches = _claude_process(monkeypatch, mcp_tokens=0, init_mcp_status=None, mcp_status="pending")
     request = replace(_admission(monkeypatch, "claude-code").provider_request, mcp_config="fixture-mcp.json")
     with pytest.raises(ProviderForkRejected, match=r"MCP tools.*MCP status: pending.*elapsed from process spawn: [0-9.]+s"):

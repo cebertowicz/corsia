@@ -13,6 +13,8 @@ THREAD_KIND_SQL = (
     "CASE WHEN t.spawned_by IS NOT NULL THEN 'temporary_worker' "
     "WHEN coalesce(t.agent_enabled,0)=1 THEN 'persistent_agent' ELSE 'other_chat' END"
 )
+#: Every kind it can give.
+THREAD_KINDS = ("other_chat", "persistent_agent", "temporary_worker")
 
 
 def read_agent_hours(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
@@ -37,7 +39,7 @@ def read_agent_hours(db: sqlite3.Connection, metric: str, user_id: str, project_
         "THEN 'caller_project' ELSE 'another_project' END AS location, "
         "CASE WHEN u.vendor_account_id IS NULL THEN CASE WHEN instr(u.model,'/')>0 "
         "THEN substr(u.model,1,instr(u.model,'/')-1) ELSE u.model END END AS provider "
-        f"FROM {usage_source('user_threads')} u JOIN threads t ON t.id=u.thread_id) "
+        f"FROM {usage_source('user_threads', wide_scope=True)} u JOIN threads t ON t.id=u.thread_id) "
     )
     if metric == "agent_hours":
         sql = base + (

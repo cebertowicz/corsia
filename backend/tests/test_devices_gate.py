@@ -27,10 +27,10 @@ _SESSIONS = {
 def sessions(monkeypatch):
     """One credential table behind both the gate and the real `require_human_user` the routes use."""
 
-    async def fake_run_in_db(function, *args):
-        return _SESSIONS.get(args[0])
+    async def fake_authenticate_async(token):
+        return _SESSIONS.get(token)
 
-    monkeypatch.setattr(devices_listener, "run_in_db", fake_run_in_db)
+    monkeypatch.setattr(devices_listener, "authenticate_async", fake_authenticate_async)
     monkeypatch.setattr(infra.auth, "authenticate", _SESSIONS.get)
 
 
@@ -174,11 +174,11 @@ def test_a_query_token_and_a_different_authorization_token_are_refused_but_the_s
 async def test_the_gate_refuses_an_ambiguous_request_before_authenticating_anything(monkeypatch):
     calls = []
 
-    async def fake_run_in_db(function, *args):
-        calls.append(args)
+    async def fake_authenticate_async(token):
+        calls.append((token,))
         return {"token_kind": "session"}
 
-    monkeypatch.setattr(devices_listener, "run_in_db", fake_run_in_db)
+    monkeypatch.setattr(devices_listener, "authenticate_async", fake_authenticate_async)
 
     assert await DevicesApp._has_human_session({"query_string": b"token=a&token=b"}) is False
     assert await DevicesApp._has_human_session(

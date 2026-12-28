@@ -14,8 +14,7 @@ from urllib.parse import parse_qs
 import psutil
 from starlette.responses import JSONResponse
 
-from infra.auth import authenticate, is_person_session, token_from_request
-from infra.db_async import run_in_db
+from infra.auth import authenticate_async, is_person_session, token_from_request
 from infra.devices_events import emit_pairing_failure
 from infra.devices_identity import ensure_host_key
 from infra.devices_server import DevicesServer
@@ -100,7 +99,7 @@ class DevicesApp:
         token, ambiguous = cls._handshake_token(scope)
         if ambiguous:
             return False
-        user = await run_in_db(authenticate, token)
+        user = await authenticate_async(token)
         return user is not None and is_person_session(user)
 
     @staticmethod

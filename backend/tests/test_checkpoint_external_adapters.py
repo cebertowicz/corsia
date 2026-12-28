@@ -490,9 +490,12 @@ async def test_cc_capture_refuses_a_short_proven_prefix(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cc_registered_capture_fails_closed_after_real_cleanup(tmp_path, monkeypatch):
-    """A cleaned registered process cannot warm with only part of its launch."""
+    """A cleaned registered process cannot warm with only part of its launch.
+
+    Changed on purpose: the deletes run on a worker, so capture must refuse while a slow disk still holds the files.
+    """
     from core import fork_cc as cc
-    from subagents import cc_destination
+    from subagents import cc_destination, cc_runtime_quiescence
     from subagents.cc_invocation import ClaudeInvocation
     from subagents.cc_runtime_quiescence import cleanup_ephemeral_live
 
@@ -518,9 +521,10 @@ async def test_cc_registered_capture_fails_closed_after_real_cleanup(tmp_path, m
         tool_registry=object(),
         seed_file=str(seed_file),
     )
+    release = threading.Event()
+    unlink = cc_runtime_quiescence._unlink
+    monkeypatch.setattr(cc_runtime_quiescence, "_unlink", lambda path: release.wait(20) and unlink(path))
     cleanup_ephemeral_live(live)
-    assert not seed_file.exists()
-    assert not mcp_config.exists()
     assert live.session.mcp_config is None
     monkeypatch.setattr(cc, "_live_identity", lambda _thread: _async_value(None))
     monkeypatch.setattr(
@@ -534,11 +538,20 @@ async def test_cc_registered_capture_fails_closed_after_real_cleanup(tmp_path, m
         lambda *_args: ("source-session", "same seed"),
     )
 
-    source = await cc.capture_warm_source(
-        "thread-1", _boundary(), target=_target("claude-code"), binary="claude"
-    )
+    async def capture():
+        return await cc.capture_or_refusal(
+            "thread-1", _boundary(), target=_target("claude-code"), binary="claude"
+        )
 
-    assert source is None
+    try:
+        assert await capture() == "launch_files_missing"
+        assert seed_file.exists() and mcp_config.exists()
+    finally:
+        release.set()
+    async with asyncio.timeout(20):
+        while seed_file.exists() or mcp_config.exists():
+            await asyncio.sleep(0.01)
+    assert await capture() == "launch_files_missing"
 
 
 @pytest.mark.asyncio

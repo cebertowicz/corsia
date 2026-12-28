@@ -17,7 +17,8 @@ async def owner():
     def run():
         asyncio.set_event_loop(loop)
         app_loop.capture(loop)
-        ready.set()
+        # The loop itself gives the signal: await_on_owner refuses a loop that isn't running yet.
+        loop.call_soon(ready.set)
         loop.run_forever()
         loop.close()
     thread = threading.Thread(target=run)
@@ -148,6 +149,10 @@ async def test_cancelled_drain_keeps_receipt_until_actual_two_loop_db_completion
             finished.append('owner_done')
     caller = asyncio.create_task(app_loop.await_on_owner(work(), owner=owner))
     assert await asyncio.to_thread(entered.wait, 5)
+    # The job can start before the owner task is waiting on it. A job that ends first hands its
+    # result over at once (Python 3.13+), and the cancel would find the task finished. The owner
+    # loop runs this only after the task has suspended on the job.
+    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.sleep(0), owner))
     receipt = next(iter(app_loop._AWAITED))
     app_loop.clear()
     awaitable = app_loop.drain_awaited()
@@ -161,6 +166,10 @@ async def test_cancelled_drain_keeps_receipt_until_actual_two_loop_db_completion
         assert not receipt.result.done(), 'cleanup cancellation settled the completion receipt'
         assert not caller.done() and not drain.done()
         assert app_loop.awaited_count() == 1
+        # The drain's cancel is queued on the owner loop. This runs behind it, so the cancel has
+        # reached the owner task, which is still running, before the job may end.
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.sleep(0), owner))
+        assert receipt.task.cancelling() == 1 and not receipt.task.done()
         release.set()
         if wrapped:
             result, cancellation = await drain

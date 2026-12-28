@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import time
-from typing import Literal
+from typing import Iterator, Literal, Sequence
 
 from host_access import browser_cli, browser_identity as identity
 from host_access.browser_chrome import ChromeProcess
@@ -30,6 +31,8 @@ class BrowserSessionRecord:
     profile: str | None = field(default=None, repr=False)
     # The thread whose open session holds that profile; this session starts from a copy of its sign-in.
     copy_of: str | None = field(default=None, repr=False)
+    # This throwaway browser stands in for the saved profile's, whose Chrome failed its signature check.
+    stand_in: bool = field(default=False, repr=False)
     # The saved profile whose sign-in this session holds, in it or in a copy; a site clear there fences it.
     site_profile: str | None = field(default=None, repr=False)
     profile_notice: str | None = field(default=None, repr=False)
@@ -38,6 +41,11 @@ class BrowserSessionRecord:
     def pid(self) -> int | None:
         """Read the daemon PID from its canonical immutable binding."""
         return self.binding.pid if self.binding is not None else None
+
+    @property
+    def saved_sign_in(self) -> bool:
+        """Whether agents work under a saved sign-in's limits: on the profile, a copy of it, or its stand-in."""
+        return bool(self.profile or self.copy_of or self.stand_in)
 
 
 @dataclass(slots=True)
@@ -56,13 +64,47 @@ class BrowserRuntime:
     # Set when a failed close's leftovers were not all confirmed gone; the site-clear fence then stays up.
     leftover: bool = False
 
+    @property
+    def close_acknowledged(self) -> bool:
+        """Whether the daemon answered this session's close; it may still be exiting."""
+        close = self.close_task
+        return close is not None and close.done() and not close.cancelled() and close.exception() is None
+
 
 class BrowserSessionError(RuntimeError):
     """A browser session could not be admitted or safely used."""
 
+    # Whether the command may have acted before this error. False only where the error is known to come before that.
+    may_have_run = True
+
+
+@contextmanager
+def nothing_sent() -> Iterator[None]:
+    """For the part of a command that comes before it acts: an error raised in it says the command can't have run."""
+    try:
+        yield
+    except BrowserSessionError as exc:
+        exc.may_have_run = False
+        raise
+
+
+class PageCrashed(BrowserSessionError):
+    """The page, or a frame of it, crashed. A question under way then has no answer, so what it asked for may have been done."""
+
+
+class CdpCallError(BrowserSessionError):
+    """Chrome refused one command. ``reason`` is its own text, for the caller to compare; it can quote the
+    request's params, so never log or show it."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class BrowserSetupError(BrowserSessionError):
     """Installation, version or mode refusal before any session effect."""
+
+    may_have_run = False
 
     @property
     def tool_message(self) -> str:
@@ -94,3 +136,10 @@ class BrowserSessionCleanupError(BrowserSessionError):
         return ("Error: the browser stopped responding. CORSIA stops what is left of it at the next browser command. "
                 "Run the browser command again; a fresh browser starts once nothing is left holding its profile, "
                 "and you may need to sign in again.")
+
+
+def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
+    unresolved = [failure for failure in failures if failure is not None]
+    if unresolved:
+        pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]

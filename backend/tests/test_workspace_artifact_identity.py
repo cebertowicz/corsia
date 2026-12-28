@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session, seed_artifact
+from tests.registry_helpers import make_thread, seed_artifact
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def identity_scope(isolated_db, tmp_path, monkeypatch):
         lambda **_kwargs: [workspace.resolve(), repository.resolve()],
     )
     db = get_db()
-    thread_id = make_session(db, prefix="identity")
+    thread_id = make_thread(db, prefix="identity")
     return workspace, repository, thread_id, db
 
 

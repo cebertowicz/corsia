@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage } from '../support/corsia';
 import { openLiveDocument } from '../support/liveDocument';
 import { layouts } from '../support/liveConcurrency';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
@@ -27,7 +27,7 @@ test.afterEach(async ({ request }) => {
 });
 
 async function openAgent(request: APIRequestContext, viewer: Page, title: string, promote: boolean) {
-	const id = await createSession(request, title);
+	const id = await createThread(request, title);
 	if (promote) promoted.push(id);
 	const page = await viewer.context().newPage();
 	await loginByUrl(page);

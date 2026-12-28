@@ -19,8 +19,8 @@ let component: Record<string, unknown> | null = null;
 beforeEach(() => {
 	token.set('test-token');
 	connectionState.set('connected');
-	activeThreadId.set('session-ctx');
-	threads.set([{ id: 'session-ctx', title: 'CTX Thread' } as never]);
+	activeThreadId.set('thread-ctx');
+	threads.set([{ id: 'thread-ctx', title: 'CTX Thread' } as never]);
 	activeModelId.set('model-ready');
 	models.set([{
 		id: 'model-ready',
@@ -102,12 +102,12 @@ function mountContextRow(canSendToModel = true, queueUntilSwitch = false) {
 
 it('shows Send for a comment-only draft during an active turn', () => {
 	const identity = { turnId: 'turn-comment', turnOrder: 1 };
-	applyLifecycle('session-ctx', identity);
+	applyLifecycle('thread-ctx', identity);
 	const onSendClick = vi.fn();
 	component = mount(InputBarControls, {
 		target: host,
 		props: {
-			surface: 'row', threadId: 'session-ctx', sheetView: null, toggleSheet: vi.fn(),
+			surface: 'row', threadId: 'thread-ctx', sheetView: null, toggleSheet: vi.fn(),
 			isMobile: false, hasImageAttachments: false, inputText: '',
 			pendingAttachmentCount: 0, hasMessageToSend: true,
 			canSendToModel: true, queueUntilSwitch: false,
@@ -122,7 +122,7 @@ it('shows Send for a comment-only draft during an active turn', () => {
 	expect(button.classList.contains('stop-btn')).toBe(false);
 	button.click();
 	expect(onSendClick).toHaveBeenCalledOnce();
-	applyTerminal('session-ctx', identity);
+	applyTerminal('thread-ctx', identity);
 });
 
 it('warns when an image attachment is paired with a non-vision model', () => {
@@ -176,7 +176,7 @@ function measuredContextReceipt(
 		continuity_mode: continuityMode,
 		was_trimmed: false,
 		history_messages: 2,
-		thread_id: 'session-ctx',
+		thread_id: 'thread-ctx',
 		catalog_model_id: 'model-ready',
 	};
 }
@@ -206,7 +206,7 @@ function setCheckpoint(
 	status: 'running' | 'captured' | 'installed' | 'overtaken' | 'failed' | 'cancelled',
 	trigger: 'manual' | 'pressure' | 'model_switch' = 'model_switch',
 ) {
-	checkpointsByThread.set(new Map([['session-ctx', {
+	checkpointsByThread.set(new Map([['thread-ctx', {
 		checkpoints: [{
 			id: 'checkpoint-1', trigger, mode: 'warm', status,
 			writerModel: 'model-ready', error: status === 'failed' ? 'failed' : null,
@@ -294,7 +294,7 @@ describe('InputBarControls context sources', () => {
 		'cancelled',
 	] as const)('keeps lifecycle status out of the context chip when checkpoint state is %s', async (status) => {
 		setCheckpoint(status);
-		setContextUsage('session-ctx', measuredContextReceipt(200));
+		setContextUsage('thread-ctx', measuredContextReceipt(200));
 		const fetchMock = vi.fn(async () => previewResponse());
 		vi.stubGlobal('fetch', fetchMock);
 		mountContextRow();
@@ -307,7 +307,7 @@ describe('InputBarControls context sources', () => {
 	});
 
 	it('uses the safe-boundary receipt until the exact context sheet opens', async () => {
-		setContextUsage('session-ctx', measuredContextReceipt(600));
+		setContextUsage('thread-ctx', measuredContextReceipt(600));
 		const fetchMock = vi.fn(async () => (
 			contextPreviewResponse(200, 'estimated', 'checkpoint-preview')
 		));
@@ -320,7 +320,7 @@ describe('InputBarControls context sources', () => {
 		expect(marker?.classList.contains('estimated')).toBe(false);
 		expect(chip?.title).toBe('Context window');
 		expect(fetchMock).not.toHaveBeenCalled();
-		setContextUsage('session-ctx', measuredContextReceipt(700));
+		setContextUsage('thread-ctx', measuredContextReceipt(700));
 		flushSync();
 		expect(chip?.textContent).toContain('70%');
 		expect(fetchMock).not.toHaveBeenCalled();
@@ -345,7 +345,7 @@ describe('InputBarControls context sources', () => {
 	});
 
 	it('refreshes the preview when the same snapshot changes from stale to measured', async () => {
-		setContextUsage('session-ctx', {
+		setContextUsage('thread-ctx', {
 			model_context_window: 1000,
 			system_tokens: 0,
 			tool_def_tokens: 0,
@@ -384,7 +384,7 @@ describe('InputBarControls context sources', () => {
 				.toContain('100');
 		});
 
-		setContextUsage('session-ctx', {
+		setContextUsage('thread-ctx', {
 			model_context_window: 1000,
 			system_tokens: 0,
 			tool_def_tokens: 0,
@@ -400,7 +400,7 @@ describe('InputBarControls context sources', () => {
 		flushSync();
 		await vi.waitFor(() => expect(previewCalls).toBe(2));
 
-		setContextUsage('session-ctx', {
+		setContextUsage('thread-ctx', {
 			model_context_window: 1000,
 			system_tokens: 0,
 			tool_def_tokens: 0,
@@ -435,7 +435,7 @@ describe('InputBarControls context sources', () => {
 	});
 
 	it('keeps the closed context chip on its safe-boundary receipt', () => {
-		setContextUsage('session-ctx', measuredContextReceipt(600));
+		setContextUsage('thread-ctx', measuredContextReceipt(600));
 		const fetchMock = vi.fn(async () => previewResponse());
 		vi.stubGlobal('fetch', fetchMock);
 		mountContextRow();
@@ -450,7 +450,7 @@ describe('InputBarControls context sources', () => {
 	});
 
 	it('keeps checkpoint controls visible while the sheet preview refreshes', async () => {
-		setContextUsage('session-ctx', measuredContextReceipt(600));
+		setContextUsage('thread-ctx', measuredContextReceipt(600));
 		let previewCalls = 0;
 		vi.stubGlobal('fetch', vi.fn(async () => {
 			previewCalls += 1;
@@ -478,7 +478,7 @@ describe('InputBarControls context sources', () => {
 	});
 
 	it('opens on the last measured usage without waiting for the preview', async () => {
-		setContextUsage('session-ctx', measuredContextReceipt(600));
+		setContextUsage('thread-ctx', measuredContextReceipt(600));
 		vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})));
 		mountContextControls();
 
@@ -490,7 +490,7 @@ describe('InputBarControls context sources', () => {
 	});
 
 	it('does not show another thread\'s last measured usage while its preview loads', async () => {
-		setContextUsage('session-ctx', { ...measuredContextReceipt(600), thread_id: 'some-other-thread' });
+		setContextUsage('thread-ctx', { ...measuredContextReceipt(600), thread_id: 'some-other-thread' });
 		vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})));
 		mountContextControls();
 
@@ -532,7 +532,7 @@ describe('InputBarControls context sources', () => {
 		clearAllContextUsage();
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
 			const url = String(input);
-			if (url.includes('/api/threads/session-ctx/context-snapshot/next-turn')) {
+			if (url.includes('/api/threads/thread-ctx/context-snapshot/next-turn')) {
 				return {
 					ok: true,
 					json: async () => ({
@@ -614,7 +614,7 @@ describe('InputBarControls context sources', () => {
 		form.appendChild(host);
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
 			const url = String(input);
-			if (url.includes('/api/threads/session-ctx/context-snapshot/next-turn')) {
+			if (url.includes('/api/threads/thread-ctx/context-snapshot/next-turn')) {
 				return {
 					ok: true,
 					json: async () => ({
@@ -702,13 +702,13 @@ describe('InputBarControls context sources', () => {
 
 	it('shows next-turn preview only and does not request latest delivered context', async () => {
 		threads.set([{
-			id: 'session-ctx',
+			id: 'thread-ctx',
 			title: 'CTX Thread',
 			bootloader_files: ['/Users/alice/Documents/projects/corsia/working/proof/thread-context.md'],
 		} as never]);
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 			const url = String(input);
-			if (url.includes('/api/threads/session-ctx/context-snapshot/next-turn')) {
+			if (url.includes('/api/threads/thread-ctx/context-snapshot/next-turn')) {
 				return {
 					ok: true,
 					json: async () => ({
@@ -770,7 +770,7 @@ describe('InputBarControls context sources', () => {
 		const sourcePath = '/Users/alice/Documents/projects/corsia/PROJECT.md';
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 				const url = String(input);
-				if (url.includes('/api/threads/session-ctx/context-snapshot/next-turn')) {
+				if (url.includes('/api/threads/thread-ctx/context-snapshot/next-turn')) {
 				return {
 					ok: true,
 					json: async () => ({
@@ -822,7 +822,7 @@ describe('InputBarControls context sources', () => {
 		expect(action).toBeTruthy();
 		action?.click();
 
-		const tabs = get(threadWorkspaces)['session-ctx']?.tabs ?? [];
+		const tabs = get(threadWorkspaces)['thread-ctx']?.tabs ?? [];
 		expect(tabs).toHaveLength(1);
 		expect(tabs[0]).toMatchObject({ path: sourcePath, title: 'PROJECT.md' });
 	});
@@ -836,7 +836,7 @@ describe('the donut chip and the sheet headline share the sheet\'s preview (#195
 	// and could show a different number than the sheet right after a
 	// checkpoint, when the sheet switches to an estimated preview.
 	it('publishes the fetched preview so a sibling row instance can read it', async () => {
-		setContextUsage('session-ctx', measuredContextReceipt(500) as never);
+		setContextUsage('thread-ctx', measuredContextReceipt(500) as never);
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async () => contextPreviewResponse(50, 'estimated', 'post-checkpoint')),
@@ -845,8 +845,8 @@ describe('the donut chip and the sheet headline share the sheet\'s preview (#195
 		mountContextControls();
 		await vi.waitFor(() => expect(host.textContent).toContain('Estimated'));
 
-		expect(get(contextPreviewByThread).get('session-ctx')?.usage?.snapshot_id).toBe('post-checkpoint');
-		expect(get(contextPreviewByThread).get('session-ctx')?.usage?.total_used).toBe(50);
+		expect(get(contextPreviewByThread).get('thread-ctx')?.usage?.snapshot_id).toBe('post-checkpoint');
+		expect(get(contextPreviewByThread).get('thread-ctx')?.usage?.total_used).toBe(50);
 
 		unmount(component as never);
 		component = null;
@@ -884,7 +884,7 @@ describe('context chip and sheet agree on one percentage', () => {
 
 	it('shows the same percentage the sheet computes, with no inventory', () => {
 		const usage = preRoundedReceipt();
-		setContextUsage('session-ctx', usage as never);
+		setContextUsage('thread-ctx', usage as never);
 		mountContextRow();
 
 		const chip = host.querySelector<HTMLButtonElement>('button.context-chip');
@@ -897,7 +897,7 @@ describe('context chip and sheet agree on one percentage', () => {
 
 	it('still agrees when an inventory is present', () => {
 		const usage = { ...preRoundedReceipt(), total_used: 600, utilization: 0.6 };
-		setContextUsage('session-ctx', usage as never);
+		setContextUsage('thread-ctx', usage as never);
 		mountContextRow();
 
 		const chip = host.querySelector<HTMLButtonElement>('button.context-chip');

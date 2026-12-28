@@ -12,7 +12,7 @@ import pytest
 from doceditor.document_scope import MAX_TEXT_BYTES
 from doceditor.live_document import LiveDocument
 from doceditor.live_lane import DocumentLane, Operation
-from doceditor.document_save import write_atomic_plain
+from doceditor.document_file_write import write_atomic_plain
 from doceditor.live_runtime import LiveDocuments
 from doceditor.live_store import BrowserMessage
 from doceditor.live_text import clone

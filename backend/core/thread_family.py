@@ -14,16 +14,17 @@ from __future__ import annotations
 
 from typing import Any
 
-_TEMPORARY_FAMILY_SQL = """
+from core.correction_erase import erase_chat_corrections
+from core.thread_identity import never_standing_sql
+
+_TEMPORARY_FAMILY_SQL = f"""
     WITH RECURSIVE family(id, depth, path) AS (
         SELECT id, 0, json_array(id) FROM threads WHERE id = ?
         UNION ALL
         SELECT child.id, family.depth + 1, json_insert(family.path, '$[#]', child.id)
         FROM threads AS child
         JOIN family ON child.spawned_by = family.id
-        WHERE COALESCE(child.agent_enabled, 0) = 0
-        AND TRIM(COALESCE(child.agent_responsibility, '')) = ''
-        AND COALESCE(child.agent_status, 'active') = 'active'
+        WHERE {never_standing_sql("child")}
         AND NOT EXISTS (SELECT 1 FROM json_each(family.path) WHERE value = child.id)
     )
     SELECT id FROM family ORDER BY depth DESC
@@ -40,9 +41,7 @@ def _durable_agent_edge_ids(db: Any, family_ids: list[str]) -> list[str]:
     marks = ",".join("?" for _ in family_ids)
     rows = db.execute(
         f"SELECT id FROM threads WHERE spawned_by IN ({marks}) "
-        "AND (COALESCE(agent_enabled, 0) <> 0 "
-        "OR TRIM(COALESCE(agent_responsibility, '')) <> '' "
-        "OR COALESCE(agent_status, 'active') <> 'active')",
+        f"AND NOT ({never_standing_sql()})",
         family_ids,
     ).fetchall()
     return [str(row[0]) for row in rows]
@@ -56,9 +55,8 @@ def _delete_one_thread_rows(
 ) -> None:
     """Delete one already-quiesced thread and its thread-scoped state.
 
-    Delete removes at least what purge removes: the checkpoint narrative, the
-    entry index derived from it, the continuity store, and the chat-comment
-    answer index and read stamps, through the same helpers retention uses (#2291).
+    That includes the checkpoint narrative, the entry index derived from it, the
+    continuity store, and the chat-comment answer index and read stamps (#2291).
     """
     from core.native_last_send import forget_last_send
     from infra import saved_login_scope
@@ -112,6 +110,7 @@ def _delete_one_thread_rows(
     )
     runtime_boundary.bump_history_epoch(db, thread_id)
     delete_thread_history(db, thread_id)
+    erase_chat_corrections(db, thread_id)
     append_agent_roster_transition(
         db,
         before=thread,

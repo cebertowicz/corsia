@@ -30,6 +30,9 @@ function addTasks(thread: string, prefix: string, count: number, first: number) 
 	});
 }
 
+/** The phone header's way back to a list. Its name adds " · Needs you" while something waits on the person. */
+const backTo = (page: Page, list: 'Notifications' | 'Your tasks') => page.locator('main').getByRole('button', { name: new RegExp(`^${list}(?: · Needs you)?$`) });
+
 async function activity(page: Page, width: number) {
 	await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 	await openAppPastLanding(page);
@@ -95,7 +98,8 @@ for (const width of [1440, 393]) test(`replying keeps its now-read Activity row 
 	addTasks(doc.threadId, 'Another item', 2, 10);
 	await activity(page, width);
 	await page.getByRole('tab', { name: /Notifications/ }).click();
-	const row = page.locator('[data-activity-row]').filter({ hasText: doc.name });
+	// Notifications names a document by its own heading.
+	const row = page.locator('[data-activity-row]').filter({ hasText: 'Rollout plan' });
 	await expect(row).toBeVisible();
 	const queueBefore = await (await request.get('/api/attention/queue', { params: { token: TEST_TOKEN, view: 'activity' } })).json();
 	expect(queueBefore.notifications.items.some((item: { key: string }) => item.key === `doc:${doc.artifactId}`)).toBe(true);
@@ -109,7 +113,7 @@ for (const width of [1440, 393]) test(`replying keeps its now-read Activity row 
 		await page.getByRole('button', { name: 'Close comments' }).click();
 		// Wait for the sheet's close transition before reopening (#3328).
 		await expect(page.getByRole('dialog', { name: 'Document comments' })).toBeHidden();
-		await page.locator('main').getByRole('button', { name: 'Notifications', exact: true }).click();
+		await backTo(page, 'Notifications').click();
 	}
 	const top = (await row.boundingBox())!.y;
 	const position = await row.evaluate((el) => [...document.querySelectorAll('[data-activity-row]')].indexOf(el));
@@ -168,7 +172,7 @@ for (const width of [1440, 393]) test(`replying keeps its now-read Activity row 
 	}
 	await frame('opened');
 	if (width === 393) {
-		await page.locator('main').getByRole('button', { name: 'Notifications', exact: true }).click();
+		await backTo(page, 'Notifications').click();
 		await checkRow();
 		await row.click();
 	} else await checkRow();
@@ -193,11 +197,11 @@ for (const width of [1440, 393]) test(`replying keeps its now-read Activity row 
 		await expect(page.getByRole('dialog', { name: 'Document comments' })).toBeHidden();
 	} else await page.keyboard.press('Escape');
 	await frame('sent');
-	if (width === 393) await page.locator('main').getByRole('button', { name: 'Notifications', exact: true }).click();
+	if (width === 393) await backTo(page, 'Notifications').click();
 	await checkRow();
 	await page.getByRole('tab', { name: /Your tasks/ }).click();
 	await page.locator('[data-activity-row]').filter({ hasText: 'Another item 00' }).click();
-	if (width === 393) await page.locator('main').getByRole('button', { name: 'Your tasks', exact: true }).click();
+	if (width === 393) await backTo(page, 'Your tasks').click();
 	await page.getByRole('tab', { name: /Notifications/ }).click();
 	await expect(row).toHaveCount(0);
 	await frame('another');
@@ -227,7 +231,8 @@ for (const width of [1440, 393]) {
 		await activity(page, width);
 		await page.locator('[data-activity-row]').filter({ hasText: 'Review the document with the draft' }).click();
 		await expect(page.locator('.pane-col .cm-content')).toContainText('Step 1:');
-		await page.locator('.pane-col [data-comments-entry]').click();
+		// On a phone the document's controls are in the app's header, outside the pane.
+		await page.locator('[data-comments-entry]').click();
 		const card = page.locator(`[data-comment-id="${rootId}"]`).last();
 		await expect(card).toBeVisible();
 		const field = card.locator('textarea').first();
@@ -258,7 +263,7 @@ for (const width of [1440, 393]) {
 		await open.click();
 		if (width === 393) {
 			// The phone keeps the selected row in the hidden list while the pane is open.
-			await page.locator('main').getByRole('button', { name: 'Your tasks', exact: true }).click();
+			await backTo(page, 'Your tasks').click();
 		}
 		await open.scrollIntoViewIfNeeded();
 		const before = (await open.boundingBox())!.y;

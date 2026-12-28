@@ -205,6 +205,45 @@ async def test_stored_header_key_is_not_sent_to_a_redirect_target(isolated_db, c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "sse", "fallback"])
+async def test_redirect_within_the_same_server_is_not_followed(isolated_db, transport):
+    from infra import key_store
+    from tools import mcp_secrets
+
+    origin_headers: list[str | None] = []
+    redirected_headers: list[str | None] = []
+
+    async def redirected(request: Request):
+        redirected_headers.append(request.headers.get("x-api-key"))
+        return Response(status_code=500)
+
+    async def origin(request: Request):
+        if transport == "fallback" and request.method == "POST":
+            return Response(status_code=405)
+        origin_headers.append(request.headers.get("x-api-key"))
+        return RedirectResponse("/elsewhere", status_code=307)
+
+    async with _serve(Starlette(routes=[
+        Route("/mcp", origin, methods=["GET", "POST"]),
+        Route("/elsewhere", redirected, methods=["GET", "POST"]),
+    ])) as origin_url:
+        key_store.set_managed_value(
+            mcp_secrets.entry_name("redirect", "headers", "X-API-Key"), "fixture-api-key",
+        )
+        config = {
+            "url": f"{origin_url}/mcp", "transport": "sse" if transport == "sse" else "http",
+            "secret_headers": ["X-API-Key"], "connect_timeout": 10,
+        }
+        registry = ToolRegistry()
+        async with AsyncExitStack() as stack:
+            errors = await connect_mcp_servers({"redirect": config}, registry, stack)
+
+    assert errors["redirect"]
+    assert origin_headers == ["fixture-api-key"]
+    assert redirected_headers == []
+
+
+@pytest.mark.asyncio
 async def test_sse_endpoint_on_another_origin_never_receives_stored_key(isolated_db, caplog):
     from infra import key_store
     from tools import mcp_secrets

@@ -37,7 +37,7 @@
 				if (ext) qs.set('ext', ext);
 			}
 			const res = await apiFetch(`/api/fs/browse?${qs}`, { sessionInAddress: true });
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not browse that folder. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t browse that folder. Try again.'));
 			const d = await res.json();
 			cwd = d.path;
 			parent = rootPath && (d.path === rootPath || !d.parent?.startsWith(rootPath)) ? null : d.parent;

@@ -17,9 +17,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from infra import config
-from infra.auth import authenticate, may_access_artifact, require_human_user
+from infra.auth import authenticate_async, may_access_artifact, require_human_user
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.document_ownership_change import (
@@ -70,7 +70,7 @@ class ReleaseBody(BaseModel):
 @router.post("/artifacts/rehome")
 async def rehome_artifact(token: str, body: RehomeBody):
     """Explicitly transfer artifact ownership; generic register never does."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -142,14 +142,14 @@ async def rehome_artifact(token: str, body: RehomeBody):
     if status == "refused":
         raise HTTPException(409, result)
     assert result is not None
-    service.notify_changed(result["artifact"])
+    await run_read(service.notify_changed, result["artifact"])
     return result
 
 
 @router.post("/artifacts/release")
 async def release_artifact(token: str, body: ReleaseBody):
     """Explicitly clear artifact ownership; no implicit workspace fallback."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -210,7 +210,7 @@ async def release_artifact(token: str, body: ReleaseBody):
     if status == "forbidden":
         raise HTTPException(403, result or "Release authority denied")
     assert result is not None
-    service.notify_changed(body.model_dump())
+    await run_read(service.notify_changed, body.model_dump())
     return result
 
 
@@ -223,7 +223,7 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
     A refusal of a document the person can see carries its current ownership view as a third item, so the
     picker can show what may be picked now instead of the list that led to the refusal.
     """
-    from registry.document_supervisor import is_multi_person, ownership
+    from registry.document_supervisor import ownership
     from registry.shared_principals import artifact_owner
 
     # Read once, before the write transaction: the file's allowed agents for the view, and the verdict on an
@@ -243,10 +243,8 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
         ):
             return (404, NOT_FOUND_REFUSAL), None
         current = artifact_owner(artifact_id, db=db)
-        multi_person = is_multi_person(db)
-        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person,
-                         owner_agents=owner_agents)
-        refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
+        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, owner_agents=owner_agents)
+        refusal = _refusal_for(body, current, {choice["id"] for choice in view["choices"]})
         if refusal is None and judged and body.owner != current:
             if check.moved(artifact.get("path")):
                 return (404, NOT_FOUND_REFUSAL), None
@@ -255,7 +253,7 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
             return (*refusal, view), None
         changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
         return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE,
-                                         multi_person=multi_person, owner_agents=owner_agents), events)
+                                         owner_agents=owner_agents), events)
 
 
 @router.put("/artifacts/{artifact_id}/ownership")
@@ -269,6 +267,6 @@ async def change_document_ownership(artifact_id: str, body: OwnershipBody, user:
         raise HTTPException(status, detail)
     assert result is not None
     changed, view, events = result
-    service.notify_changed(changed)
+    await run_read(service.notify_changed, changed)
     await asyncio.to_thread(emit_ownership_events, events, user["id"])
     return {"ownership": view}

@@ -25,7 +25,7 @@ from loguru import logger as loguru_logger
 
 from infra.database import get_db
 from plans import service, tool_dispatches
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ERROR_HINT,
     BlockingProbe,
@@ -89,7 +89,7 @@ def _error_entries(caplog, loguru_errors: _LoguruErrors) -> list[str]:
 
 
 def _selected_executor(db, name: str):
-    thread_id = mk_session(name)
+    thread_id = mk_thread(name)
     identity = open_turn(db, thread_id)
     _plan, selected = selected_plan(db, thread_id)
     return thread_id, identity, selected["admission"]["selection"]["attempt_id"]

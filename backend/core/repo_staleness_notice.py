@@ -48,12 +48,14 @@ from typing import Any
 
 from infra.backend_git import git_argv
 from infra.config import WORKSPACE
+from infra.https_context import git_settings
 from infra.product_events import emit_product_event
 from infra.project_repo_policy import (
     RepoPolicy,
     RepoPolicyQueryError,
     list_registered_repo_policies,
 )
+from infra.repo_branch_identity import branch_from_head_ref
 from tools.filesystem_gate import join_and_resolve
 from tools.sandbox_config import registered_repo_for_path, repo_worktree_root
 
@@ -243,7 +245,7 @@ def _run_git(
         text=True,
         timeout=timeout,
         check=False,
-        env={**os.environ, **_GIT_ENV_OVERRIDES},
+        env={**os.environ, **_GIT_ENV_OVERRIDES, **(git_settings(repo_root, "origin") if args[0] == "ls-remote" else {})},
     )
 
 
@@ -251,12 +253,13 @@ def _probe(repo_root: Path) -> _RepoProbe | None:
     """Answer whether ``repo_root`` is behind its remote, or None if unknown."""
     try:
         branch_result = _run_git(
-            repo_root, ["symbolic-ref", "--quiet", "--short", "HEAD"],
+            repo_root, ["symbolic-ref", "--quiet", "HEAD"],
             _LOCAL_GIT_TIMEOUT_SECONDS,
         )
-        if branch_result.returncode != 0:
+        ref = branch_result.stdout.strip()
+        if branch_result.returncode != 0 or not ref.startswith("refs/heads/"):
             return None  # detached HEAD
-        branch = branch_result.stdout.strip()
+        branch = branch_from_head_ref(ref)
 
         local_result = _run_git(
             repo_root, ["rev-parse", "HEAD"], _LOCAL_GIT_TIMEOUT_SECONDS,
@@ -266,7 +269,7 @@ def _probe(repo_root: Path) -> _RepoProbe | None:
         local_sha = local_result.stdout.strip()
 
         remote_result = _run_git(
-            repo_root, ["ls-remote", "--heads", "origin", branch],
+            repo_root, ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"],
             _NETWORK_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
@@ -291,7 +294,9 @@ def _probe(repo_root: Path) -> _RepoProbe | None:
             },
         )
         return None
-    lines = [line for line in remote_result.stdout.splitlines() if line.strip()]
+    remote_ref = f"refs/heads/{branch}"
+    lines = [line for line in remote_result.stdout.splitlines()
+             if len(parts := line.split()) > 1 and parts[1] == remote_ref]
     if len(lines) != 1:
         return None  # no such remote branch, or an ambiguous match
     remote_sha = lines[0].split()[0]

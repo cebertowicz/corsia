@@ -12,10 +12,11 @@ import pytest
 async def test_codex_captured_owner_already_gone_is_a_success(monkeypatch, caplog) -> None:
     """An exited Codex process still needs its durable provider thread retired."""
     from subagents import codex_retirement, codex_runtime
+    from subagents import codex_runtime_retire
 
     retired = Mock(return_value=True)
     monkeypatch.setattr(codex_runtime, "current_handle_fingerprint", lambda _thread_id: None)
-    monkeypatch.setattr(codex_runtime, "_retire_registered_thread_artifacts", retired)
+    monkeypatch.setattr(codex_runtime_retire, "_retire_registered_thread_artifacts", retired)
     caplog.set_level(logging.INFO, logger=codex_retirement.__name__)
 
     assert await codex_runtime.retire_if_current(

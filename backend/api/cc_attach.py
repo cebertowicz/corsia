@@ -1,7 +1,7 @@
 """Claude Code loopback tool-bridge routes.
 
-GET  /api/cc/_tool-bridge/{session_id} → the live handle's tool definitions
-POST /api/cc/_tool-bridge/{session_id} → execute one tool under that handle
+GET  /api/cc/_tool-bridge/{thread_id} → the live handle's tool definitions
+POST /api/cc/_tool-bridge/{thread_id} → execute one tool under that handle
 
 Loopback-only and authenticated by the live handle's rotating tool token; the
 admission gates live here so an in-flight call can tell a settling handle
@@ -17,7 +17,7 @@ import anyio
 from fastapi import APIRouter, Header, HTTPException, Request
 from starlette.responses import StreamingResponse
 
-from infra import state
+from infra.app_loop import shutting_down
 from infra.db_async import run_in_db
 from infra.local_connection import is_direct_loopback
 from subagents.cc_runtime_state import (
@@ -26,7 +26,7 @@ from subagents.cc_runtime_state import (
     _SPAWN_LOCK_TIMEOUT_S,
     TOOL_TOKEN_ROTATED_DETAIL,
     is_grace_tool_token,
-    session_recently_rotated,
+    thread_recently_rotated,
 )
 from subagents.harness_tool_bridge import execute_tool
 
@@ -100,7 +100,7 @@ def _tool_live(
             # admission gates as a current-token call.
         elif live is not None:
             raise HTTPException(401, "Invalid Claude Code tool token")
-        elif session_recently_rotated(thread_id):
+        elif thread_recently_rotated(thread_id):
             raise HTTPException(401, "Claude Code session has no live handle")
         else:
             raise HTTPException(401, "Unknown Claude Code session")
@@ -117,6 +117,7 @@ def _require_tool_execution_admitted(live: _Live) -> None:
     if (
         not getattr(live, "turn_active", False)
         or getattr(live, "interrupt_requested", False)
+        or shutting_down()
     ):
         raise HTTPException(
             409,

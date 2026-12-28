@@ -39,7 +39,6 @@ def _seed(client) -> str:
     return sid
 
 
-@pytest.mark.integration
 class TestFocusRoute:
     def _get(self, client, sid, query):
         return client.get(f"/api/threads/{sid}/messages", params={**_AUTH, **dict(parse_qsl(query))})

@@ -21,7 +21,7 @@ from registry import service as registry_service
 from registry.document_ownership import gate_existing_document
 from registry.shared_documents import _creation_owner
 from registry.shared_write_errors import DocumentOwnershipRefused, DurableWritePolicyError
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.project_ref_helpers import project_ref, select_workspace, write_project_context
 
 HAND = "Handing it to the person from an agent that may not own it"
@@ -52,7 +52,7 @@ def world(isolated_db, tmp_path, monkeypatch):
         for thread_id, title, project in (("lead", "Lead agent", None), ("cond", "Alpha conductor", "alpha"),
                                           ("plain", "Plain chat", None), ("plain-p", "Plain chat", "alpha"),
                                           ("agent-a", "Agent A", None), ("ship-owner", "Ship owner", None)):
-            mk_session(thread_id, project_id=project)
+            mk_thread(thread_id, project_id=project)
             db.execute("UPDATE threads SET title=?, agent_enabled=? WHERE id=?",
                        (title, 0 if thread_id.startswith("plain") else 1, thread_id))
         db.commit()
@@ -152,7 +152,7 @@ async def test_a_project_owned_instruction_file_still_gets_the_old_project_refus
 
 def _ship_owned_by(monkeypatch, owner):
     monkeypatch.setattr("registry.instruction_owners.workflow_owner",
-                        lambda file, db: owner if file.workflow_ref == "ship" else None)
+                        lambda file, db, workflows=None: owner if file.workflow_ref == "ship" else None)
 
 
 @pytest.mark.asyncio
@@ -179,9 +179,9 @@ async def test_the_hand_over_reads_no_workflow_inside_its_write_transaction(worl
     seen = []
     real = instruction_owners.workflow_owner
 
-    def recording(file, db):
+    def recording(file, db, workflows=None):
         seen.append(db.in_transaction)
-        return real(file, db=db)
+        return real(file, db=db, workflows=workflows)
 
     monkeypatch.setattr("registry.instruction_owners.workflow_owner", recording)
     for holder in ("agent-a", "lead"):

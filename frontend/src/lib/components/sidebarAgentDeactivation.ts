@@ -17,7 +17,7 @@ export async function deactivateSidebarAgent(id: string): Promise<string | null>
 	let message: string;
 	switch (response.status) {
 		case 401:
-			message = 'CORSIA couldn’t verify your sign-in. In Settings → System, select Log out, then sign in again.';
+			message = 'CORSIA couldn’t verify your sign-in. In Settings → System, select Sign out, then sign in again.';
 			break;
 		case 403:
 			message = 'You don’t have access to deactivate this agent. You can continue in another chat.';

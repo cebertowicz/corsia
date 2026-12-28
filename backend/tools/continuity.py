@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 from functools import partial
 from typing import Any
@@ -20,11 +22,12 @@ from infra.continuity_store import (
     store_revision,
 )
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db, run_read
 import tools.continuity_learning as continuity_learning
 import tools.continuity_runtime as continuity_runtime
 from tools.base import Tool
-from tools.continuity_place import _place, _place_error, _queued, _trial_text
+from tools.delegation import read_context
+from tools.continuity_place import _place, _place_error, _queued, _trial_text, check_queued
 from tools.continuity_schema import (
     _FIELD_SCHEMAS,
     _OPERATIONS,
@@ -35,8 +38,10 @@ from tools.continuity_schema import (
 )
 
 
-def _live_operation(db, thread_id: str, operation: str, params: dict[str, Any]):
-    learning = continuity_learning.live_operation(db, thread_id, operation, params)
+def _live_operation(
+    db, thread_id: str, operation: str, params: dict[str, Any], checked: dict[str, Any] | None = None,
+):
+    learning = continuity_learning.live_operation(db, thread_id, operation, params, checked)
     if learning is not None:
         return learning
     epoch = continuity_runtime.epoch(db, thread_id)
@@ -79,7 +84,7 @@ def _live_operation(db, thread_id: str, operation: str, params: dict[str, Any]):
         )
         return {"operation": operation, "entry_id": entry_id, "field": params["field"]}
     if operation == "place":
-        return _place(db, thread_id, epoch, params)
+        return _place(db, thread_id, epoch, params, checked)
     if operation == "replace":
         replace_entry(
             db,
@@ -120,8 +125,9 @@ def _result_text(result: dict[str, Any], *, staged: bool) -> str:
         return f"Entry {entry_id} queued; CORSIA writes the lesson line and retires the entry."
     if operation == "place" and result["verdict"] == "proposed":
         return (
-            f"Entry {entry_id} queued; CORSIA files the proposal and marks "
-            "it proposed."
+            f"Entry {entry_id} queued; CORSIA files the proposal and marks it "
+            "proposed. If it can't be filed, for example because the project's "
+            "GitHub repository isn't private, the entry stays with you."
         )
     if operation == "place":
         return (
@@ -137,6 +143,16 @@ def _result_text(result: dict[str, Any], *, staged: bool) -> str:
         return f"Recorded as entry {entry_id} in {result['field']}."
     verb = "replaced" if operation == "replace" else "retired"
     return f"Entry {entry_id} {verb}."
+
+
+@contextmanager
+def _read_snapshot(db) -> Iterator[Any]:
+    """Hold one committed state for a read, without the write lock."""
+    db.execute("BEGIN")
+    try:
+        yield db
+    finally:
+        db.execute("ROLLBACK")
 
 
 def _run(
@@ -168,7 +184,15 @@ def _run(
             if gate.refusal is not None:
                 lesson_gate.record_refusal(db, thread_id, str(params["verdict"]), gate)
                 return gate.refusal
-        with write_transaction(db, scope="continuity_edit") as connection:
+        checked = None
+        if _asks_git(operation, params):  # before the write transaction opens
+            checked = _check_answer(db, thread_id, operation, params, checkpoint_id)
+        elif operation == "triage":  # its walk of the thread's history can take seconds
+            checked = continuity_learning.read_first(db, thread_id, params)
+        # An inspect only reads, so it neither waits for the write lock nor holds it.
+        inspecting = operation == "inspect"
+        scope = f"continuity_edit_{operation}"  # names the call in the log when it holds the lock for long
+        with _read_snapshot(db) if inspecting else write_transaction(db, scope=scope) as connection:
             if checkpoint_id:
                 result = stage_edit(
                     connection,
@@ -176,9 +200,10 @@ def _run(
                     thread_id=thread_id,
                     operation=operation,
                     params=params,
+                    answer=partial(_checked_answer, connection, thread_id, checked),
                 )
             else:
-                result = _live_operation(connection, thread_id, operation, params)
+                result = _live_operation(connection, thread_id, operation, params, checked)
                 if gate is not None:
                     lesson_gate.record_accepted(connection, thread_id, str(params["verdict"]), gate)
         return _result_text(result, staged=bool(checkpoint_id))
@@ -186,6 +211,47 @@ def _run(
         return f"Error: {exc}"
     finally:
         db.close()
+
+
+def _check_answer(
+    db, thread_id: str, operation: str, params: dict[str, Any], checkpoint_id: str | None,
+) -> dict[str, Any]:
+    """Check the answer this call would store, before its write opens: links are judged and Git asked here."""
+    from core.placement_answer import stage
+    from core.placement_keepable import check_keepable
+
+    check_keepable(db, thread_id, params, operation=operation)
+    if checkpoint_id is None:
+        return check_queued(db, thread_id, continuity_runtime.epoch(db, thread_id), params)
+    checked: dict[str, Any] = {}
+
+    def answer(entry: dict[str, Any], placement: object, room: object) -> dict[str, Any]:
+        checked.update(stage(db, thread_id, entry, placement, room))
+        return checked
+
+    stage_edit(
+        db, checkpoint_id=checkpoint_id, thread_id=thread_id, operation=operation,
+        params=params, answer=answer, insert=lambda **_row: None,
+    )
+    return checked
+
+
+def _checked_answer(
+    db, thread_id: str, checked: dict[str, Any] | None, entry: dict[str, Any], *_given: object,
+) -> dict[str, Any]:
+    """The answer already checked for ``entry``: a checkpoint's view of it cannot have changed since."""
+    from core.placement_answer import record_flags
+
+    assert checked is not None
+    record_flags(db, thread_id, entry, checked)
+    return checked
+
+
+def _asks_git(operation: str, params: dict[str, Any]) -> bool:
+    """Whether this call names a file to write, which the workspace's Git may ignore."""
+    if operation == "review":
+        return params.get("verdict") == "select"
+    return operation == "place" and _queued(params)
 
 
 def _execution_error(operation: Any, params: dict[str, Any]) -> str | None:
@@ -275,13 +341,17 @@ class ContinuityEditTool(Tool):
         if error is not None:
             return error
         assert isinstance(operation, str)
-        context = continuity_runtime.require_context(kwargs)
+        context = await read_context(kwargs, continuity_runtime.require_context)
         if isinstance(context, str):
             return context
         thread_id, _ = context
         params = {key: value for key, value in kwargs.items() if not key.startswith("_")}
         checkpoint_id = kwargs.get("_checkpoint_id") or current_checkpoint_id()
-        result = await run_in_db(
+        if operation == "inspect":  # never queues behind saves waiting on the default pool
+            run = run_read
+        else:  # a Git wait holds no database worker
+            run = run_off_db if _asks_git(operation, params) else run_in_db
+        result = await run(
             partial(_run, thread_id, operation, params, checkpoint_id, self._registry)
         )
         if operation == "place" and _queued(params) and not result.startswith("Error"):

@@ -27,7 +27,7 @@ def _accounts(world, monkeypatch, *, rollover: bool, sibling: str, scope_model: 
     """
     from connections import harness_usage
     from connections.account_evidence import mark_discovery
-    from connections.account_policy import set_policy
+    from connections.provider_policy import set_policy
     from connections.account_receipts import capture_receipt
     from connections.vendor_accounts import add_account, default_account, set_account_state
     from infra.database import get_db

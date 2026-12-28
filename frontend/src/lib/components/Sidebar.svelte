@@ -118,7 +118,7 @@
 		closeContextMenu();
 		if (!id || !$token) return;
 		if (await markThreadSeen(id, !unread)) reloadThreadPlanStates([id]);
-		else toasts.show(unread ? "Couldn't mark read" : "Couldn't mark unread", 'error');
+		else toasts.show(unread ? "Couldn’t mark read" : "Couldn’t mark unread", 'error');
 	}
 
 	async function contextMenuAgentSettings() {

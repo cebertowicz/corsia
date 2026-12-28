@@ -20,7 +20,7 @@ def test_durable_outcome_uses_one_safe_correlation_envelope(monkeypatch) -> None
     durable_outcome_events.emit_durable_outcome(
         "delivery",
         "cold_recovery_succeeded",
-        thread_id="session-1",
+        thread_id="thread-1",
         turn_id="turn-1",
         message_id="message-1",
         operation_id="operation-1",
@@ -38,14 +38,14 @@ def test_durable_outcome_uses_one_safe_correlation_envelope(monkeypatch) -> None
         (
             "durable_outcome",
             "delivery",
-            "session-1",
+            "thread-1",
             {
                 "schema_version": 1,
                 "signal": "delivery",
                 "outcome": "cold_recovery_succeeded",
                 "reason": "historical_image_warm_rejected",
                 "correlation": {
-                    "thread_id": "session-1",
+                    "thread_id": "thread-1",
                     "turn_id": "turn-1",
                     "message_id": "message-1",
                     "operation_id": "operation-1",
@@ -82,7 +82,7 @@ def test_durable_outcome_uses_one_safe_correlation_envelope(monkeypatch) -> None
 def test_durable_outcome_rejects_unsafe_or_invalid_values(field: str, value) -> None:
     from infra.durable_outcome_events import emit_durable_outcome
 
-    kwargs = {"thread_id": "session-1", field: value}
+    kwargs = {"thread_id": "thread-1", field: value}
     with pytest.raises((TypeError, ValueError)):
         emit_durable_outcome("delivery", "failed", **kwargs)
 
@@ -99,11 +99,11 @@ def test_durable_outcome_omits_absent_optional_fields(monkeypatch) -> None:
     durable_outcome_events.emit_durable_outcome(
         "malformed_head",
         "rescheduled",
-        thread_id="session-2",
+        thread_id="thread-2",
         revision=3,
     )
 
-    assert captured[0]["correlation"] == {"thread_id": "session-2"}
+    assert captured[0]["correlation"] == {"thread_id": "thread-2"}
     assert captured[0]["dimensions"] == {}
     assert captured[0]["measurement"] == {"revision": 3}
     assert "reason" not in captured[0]

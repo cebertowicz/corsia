@@ -6,6 +6,8 @@ export async function routeDocumentSaves(context: BrowserContext, delayMs = 0) {
 	let blocked = false;
 	let gate: Promise<void> | undefined;
 	let openGate: (() => void) | undefined;
+	let holdOpening = false;
+	let heldAcks = 0;
 	let starts = 0;
 	let completed = 0;
 	const sockets: Array<{ page: WebSocketRoute; server: WebSocketRoute }> = [];
@@ -20,7 +22,8 @@ export async function routeDocumentSaves(context: BrowserContext, delayMs = 0) {
 		});
 		server.onMessage(message => {
 			const type = JSON.parse(String(message)).type;
-			if (gate && (type === 'doc_saved' || (type === 'doc_ack' && starts > 0))) {
+			if (gate && (type === 'doc_saved' || (type === 'doc_ack' && (starts > 0 || holdOpening)))) {
+				if (type === 'doc_ack') heldAcks += 1;
 				void gate.then(() => {
 					if (blocked) return;
 					if (type === 'doc_saved') completed += 1;
@@ -42,10 +45,12 @@ export async function routeDocumentSaves(context: BrowserContext, delayMs = 0) {
 	return {
 		get starts() { return starts; },
 		get completed() { return completed; },
+		get heldAcks() { return heldAcks; },
 		setDelay(ms: number) { delay = ms; },
-		/** Hold save replies until release(), for a cue that must outlast a slow page rather than a fixed delay. */
-		hold() { gate = new Promise<void>(resolve => { openGate = resolve; }); },
-		release() { gate = undefined; openGate?.(); },
+		/** Hold save replies until release(), for a cue that must outlast a slow page rather than a fixed delay.
+		 * With `opening`, the acknowledgement of a document's opening sync is held too. */
+		hold({ opening = false } = {}) { holdOpening = opening; gate = new Promise<void>(resolve => { openGate = resolve; }); },
+		release() { gate = undefined; holdOpening = false; openGate?.(); },
 		async cut() {
 			blocked = true;
 			for (const timer of timers) clearTimeout(timer);

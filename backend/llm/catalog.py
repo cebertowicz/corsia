@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from infra.database import get_db, write_transaction
-from llm.catalog_cloud import discover_cloud_models
-from llm.catalog_network_models import discover_network_models
+from llm.catalog_cloud import discover_cloud_models as discover_cloud_models
+from llm.catalog_network_models import discover_network_models as discover_network_models
 
 
 def _now() -> str:
@@ -36,7 +36,7 @@ def get_model_by_litellm(litellm_model: str) -> dict | None:
     For ``omlx@<server_id>/<model_id>`` strings we also try a
     server_id-agnostic fallback, since a physical install keeps the same
     ``instance_id`` but can be represented by different server rows (and
-    thus different server_ids) across restarts / DB moves. Old session rows
+    thus different server_ids) across restarts / DB moves. Old thread rows
     reference an outdated server_id; this lets them resolve cleanly. The
     fallback resolves only when one server serves the model: with several,
     it returns None rather than choose a machine.
@@ -64,8 +64,6 @@ def list_models(
     """Return models from DB, optionally filtered."""
     clauses: list[str] = []
     params: list = []
-    if not include_disabled:
-        clauses.append("enabled = 1")
     if provider:
         clauses.append("provider = ?")
         params.append(provider)
@@ -77,12 +75,8 @@ def list_models(
     rows = db.execute(
         f"SELECT * FROM models{where} ORDER BY provider, display_name", params
     ).fetchall()
-    return [row for row in _projected(rows, db) if include_unavailable or row["available"]]
-
-
-def get_selectable_models() -> list[dict]:
-    """Return only models eligible for selectors (enabled + available)."""
-    return list_models(include_disabled=False, include_unavailable=False)
+    return [row for row in _projected(rows, db)
+            if (include_unavailable or row["available"]) and (include_disabled or row["enabled"])]
 
 
 def get_model_status_catalog_rows() -> list[dict]:
@@ -153,14 +147,26 @@ def get_display_name(litellm_model: str) -> str:
 
 
 def update_model(model_id: str, updates: dict) -> bool:
-    """Update fields on a model row. Returns True if row existed."""
+    """Update fields on a model row. Returns True if row existed.
+
+    ``enabled`` is someone's choice, which later releases never change. It covers a Claude Code or
+    Codex model's second names too, or switching it off would list it again under one.
+    """
+    from llm.harness_catalog import KEPT_ON, second_names
+
     allowed = {"enabled", "alias", "available", "context_window", "display_name", "description"}
     filtered = {k: v for k, v in updates.items() if k in allowed}
     if not filtered:
         return False
     filtered["updated_at"] = _now()
+    names = second_names(model_id) if "enabled" in filtered else []
+    kept = (f", metadata_json = json_set(COALESCE(metadata_json, '{{}}'), '$.{KEPT_ON}', 1)"
+            if filtered.get("enabled") and model_id.partition("/")[0] in ("claude-code", "codex") else "")
     with write_transaction(None, scope="update_model") as db:
-        set_parts = ", ".join(f"{k} = ?" for k in filtered)
+        set_parts = ", ".join(f"{k} = ?" for k in filtered) + kept
         params = list(filtered.values()) + [model_id]
-        cursor = db.execute(f"UPDATE models SET {set_parts} WHERE id = ?", params)
-        return cursor.rowcount > 0
+        found = db.execute(f"UPDATE models SET {set_parts} WHERE id = ?", params).rowcount > 0
+        if names:
+            db.execute(f"UPDATE models SET enabled = ?, updated_at = ?{kept} WHERE id IN ({','.join('?' * len(names))})",
+                       (filtered["enabled"], filtered["updated_at"], *names))
+        return found

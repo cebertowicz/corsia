@@ -13,9 +13,10 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from connections import harness_usage
+from connections import harness_usage, refresh_github_connection
 from connections.source_state import HARNESS_PROVIDERS, check_harness_source, harness_state
 from infra.auth import require_user, require_user_header_only
+from infra.background_tasks import track_background_task
 from infra.db_async import run_in_db, run_off_db
 from llm import local_sources, network_discovery
 from llm.local_sources import CHECK_AGAIN, external_sources, omlx_source
@@ -29,7 +30,7 @@ _HARNESS_SOURCES = {
     "claude-code": ("Claude Code", APP_FIX, APP_FIX),
     "codex": ("Codex", APP_FIX, APP_FIX),
 }
-_inflight: asyncio.Task | None = None
+_inflight: asyncio.Task[bool] | None = None
 _INCOMPLETE = "Model source checks could not be completed. Check again."
 
 
@@ -84,15 +85,16 @@ def list_sources() -> list[dict[str, Any]]:
             omlx_source(membership), *external_sources(membership)]
 
 
-async def _recheck() -> None:
-    """Run existing checks and settle every child before reporting completion.
+async def _recheck() -> bool:
+    """Run existing checks and settle every child; return True if any did not complete.
 
     External endpoints take the same probe, sweep and discovery as their Test
     button, and GitHub the same refresh as startup. A failed receipt is a
-    request failure, not another source store.
+    request failure, not another source store. An incomplete check is an
+    ordinary result (an endpoint switched off, GitHub unreachable), so it is
+    returned, not raised; anything outside the gathered checks still raises.
     """
     from api.external_connection_check import check_external_server
-    from connections import refresh_github_connection
 
     servers = await run_in_db(network_discovery.get_servers)
     live = [s for s in servers if s.get("status") != "disabled"]
@@ -112,9 +114,8 @@ async def _recheck() -> None:
         *(check_external_server(s["id"], s) for s in live if s.get("kind") == "external"),
         return_exceptions=True,
     )
-    if any(isinstance(r, BaseException) or isinstance(r, dict) and not r.get("ok", False)
-           for r in results):
-        raise RuntimeError("Model source checks incomplete")
+    return any(isinstance(r, BaseException) or isinstance(r, dict) and not r.get("ok", False)
+               for r in results)
 
 
 @router.get("/sources")
@@ -143,11 +144,13 @@ async def setup_local_source(
 
 
 @router.post("/local/cancel")
-async def cancel_local_source(_user: dict = Depends(require_user_header_only)) -> dict[str, Any]:
-    """Cancel a running local-model download; a completed flight is a no-op."""
+async def cancel_local_source(
+    delete_files: bool = Body(False, embed=True), _user: dict = Depends(require_user_header_only),
+) -> dict[str, Any]:
+    """Cancel a running local-model download, deleting its files when asked; a completed flight is a no-op."""
     from llm.local_setup import cancel_local_setup
 
-    return await cancel_local_setup()
+    return await cancel_local_setup(delete_files=delete_files)
 
 
 @router.get("/local/setup")
@@ -168,9 +171,11 @@ async def recheck_sources_once() -> list[dict[str, Any]]:
     """
     global _inflight
     if _inflight is None or _inflight.done():
-        _inflight = asyncio.create_task(_recheck())
+        _inflight = asyncio.create_task(_recheck(), name="provider_sources:recheck")
+        track_background_task(_inflight)
     try:
-        await asyncio.shield(_inflight)
+        if await asyncio.shield(_inflight):
+            raise RuntimeError("Model source checks incomplete")
         return await run_in_db(list_sources)
     except Exception:
         log.warning("one or more model source checks could not be completed")

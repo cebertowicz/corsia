@@ -30,7 +30,7 @@ GUARD = (
     "2.00 GB) but the prefill limit is 20.75 GB (metal_cap ceiling 22.56 GB - "
     "safety margin 1.80 GB)"
 )
-# Turn & Delivery's dev.917 pin: L 22.0, C 19.5, K 3.2 GB at P 33,270 fits 25,992
+# The dev.917 pin: L 22.0, C 19.5, K 3.2 GB at P 33,270 fits 25,992
 # tokens, under that seat's 29,075-token fixed prompt and tools.
 PINNED = ("prefill memory guard rejected this prompt: (current 19.5 GB + KV+SDPA "
           "3.2 GB) but the prefill limit is 22.0 GB")
@@ -244,11 +244,11 @@ def test_execution_target_carries_the_capped_window(monkeypatch):
 
 def test_finish_turn_ends_the_cap_its_turn_learned():
     from infra.thread_driver import finish_turn
-    from tests.test_clean_turn_terminal import _db as schema_db, _running_turn, _session
+    from tests.test_clean_turn_terminal import _db as schema_db, _running_turn, _insert_thread
 
     db = schema_db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         _refuse(33_270, turn_id="turn-1", text=PINNED)

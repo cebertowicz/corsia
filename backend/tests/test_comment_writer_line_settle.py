@@ -11,8 +11,6 @@ import pytest
 from delegation_docs_fixtures import _OWNER, _comment_by_thread_a, _mk_thread, _post, _registrable_roots, doc
 from test_comment_writer_turn import _end, _fresh_turns, _frame, _line, _replies, _rows, _wake_turn, driven
 
-pytestmark = pytest.mark.integration
-
 __all__ = ["_fresh_turns", "_registrable_roots", "doc", "driven"]
 
 

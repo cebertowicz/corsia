@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
-from doceditor import page_claims
-from plans import admission, node_states, node_time, operator_stopped, service, user_steering, wait_causes
+from plans import admission, comment_task_facts, node_states, node_time, operator_stopped, service
+from plans import user_steering, wait_causes
 from plans.admission_projection import executor_of
 from plans import operator_node_facts as facts, operator_intent
 from plans.operator_display_state import (
-    NODE_LABEL_KEYS, PLAN_LABEL_KEYS, TERMINAL_DISPLAY, TONE_KEYS, _HUMAN_REVIEWS,
-    ask_deferred, display_from_facts, node_paused, plan_paused, retired_display,
-    review_deferred, row_asks_user, shown_condition_from_facts,
+    _HUMAN_REVIEWS,
+    ask_deferred, display_from_facts, node_paused, plan_paused,
+    review_deferred, row_ask_listed, row_asks_user, shown_condition_from_facts,
 )
 #: Leaves whose shown condition makes them current work. Being current does
 #: not open a path by itself: the sheet opens a current leaf's path only while
@@ -244,8 +244,7 @@ def project(
     if titles is None:
         titles = {node["id"]: node["title"] for node, _plan in node_plans}
     executions = admission.project_many(node_plans, db=db, memo=memo)
-    # A page a run holds shows its task working: one read, carried by the display alone.
-    claimed = page_claims.held(db, [node["id"] for node, _plan in node_plans])
+    claimed, begun = comment_task_facts.read(node_plans, attempt_counts, lean=lean, db=db)
     stops = operator_stopped.nodes(node_plans, executor_by_node, executions, db=db)
     commitment_costs, node_costs, initiatives = node_time.operator_costs(facts.project_costs(
         node_plans, db=db, now=now or datetime.now(timezone.utc), wanted=costs,
@@ -253,6 +252,7 @@ def project(
     ), named=stable and costs)
     states: dict[str, dict] = {}
     for item in projected:
+        parents = node_states.parent_ids(item.nodes)
         for node in item.nodes:
             execution = executions[node["id"]]
             executor_id = executor_by_node[node["id"]]
@@ -272,6 +272,7 @@ def project(
                 "display": _display(node, execution, review, asks_user=asks_user, stopped=stopped, claimed=claimed),
                 "status_reason": settled_because.get(node["id"]) or _status_reason(
                     execution, sequenced_after, stopped, deferred_ask=paused_ask) or _sent_back(node),
+                "begun": node["id"] in begun,  # for ``queued_reason``; not a field of the row
                 "evidence": evidence.get(node["id"]),
                 "later_reason": later_because.get(node["id"]),
                 # The commitment total is true only at its one root; every other node in the tree
@@ -281,6 +282,7 @@ def project(
                 "initiative": initiatives.get(node["id"]),
                 "last_transition_at": None if lean else changed[node["id"]],
                 "requires_user_action": asks_user and not (paused_ask or ask_deferred(later=bool(node.get("later")))),
+                "ask_open": row_ask_listed(node, review, execution, parent=node["id"] in parents),
                 "executor_stopped": stopped is not None,
             }
     return states
