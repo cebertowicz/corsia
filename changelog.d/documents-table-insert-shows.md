@@ -1,0 +1,1 @@
+- A row or a line an agent suggests adding after a row of a table now shows in the table, underlined like other suggested text, and its card says where it goes. Before, it showed only on the card, so you had to accept or reject it without seeing it in the document.
