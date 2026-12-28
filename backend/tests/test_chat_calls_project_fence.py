@@ -425,7 +425,7 @@ _NOT_ASKED = {
     },
     "leaves out the words itself": {"GET /api/costs/summary", "GET /api/threads/{thread_id}/active-turn-state"},
     "answers as ``conductor_api_words`` lets this agent read it": {
-        "GET /api/measurement/agent-kpis", "GET /api/measurement/agents", "GET /api/measurement/lessons",
+        "GET /api/conductor", "GET /api/measurement/agent-kpis", "GET /api/measurement/agents", "GET /api/measurement/lessons",
         "GET /api/measurement/no-task-calls", "GET /api/measurement/where-to-look", "GET /api/measurement/workflows",
     },
     "answers with figures and no chat's words": {
@@ -463,7 +463,7 @@ _NOT_ASKED = {
 
 
 def _names_a_chat_or_project(field: str) -> bool:
-    return field in {"target_id", "scope_id", "project", "agent"} or field.endswith(("thread_id", "project_id"))
+    return field in {"target_id", "scope", "scope_id", "project", "agent"} or field.endswith(("thread_id", "project_id"))
 
 
 def test_every_call_that_names_a_chat_or_project_is_asked_or_listed_with_a_reason():
