@@ -35,6 +35,8 @@ _REFUSALS = Refusals(
     client.NOT_CONNECTED, google_accounts.NONE_AVAILABLE, _NAME_AN_ACCOUNT, _NAME_AN_ACCOUNT,
 )
 _PATH_FLAGS = ("--upload", "--output", "-o")
+# gws commands the preview can't check, refused before gws is called.
+_NO_PREVIEW_WORDS = frozenset({"auth", "generate-skills"})
 
 
 def _account(selector: object, thread_id: object) -> dict:
@@ -120,7 +122,7 @@ class GoogleWorkspaceTool(Tool):
         args = kwargs.get("args")
         if not isinstance(args, list) or not args or not all(isinstance(word, str) for word in args):
             return _refused(gws_messages.BAD_ARGS)
-        if "auth" in args:
+        if not _NO_PREVIEW_WORDS.isdisjoint(args):
             return _refused(gws_messages.NO_PREVIEW)
         if refusal := _file_word_refusal(args):
             return _refused(refusal)
