@@ -337,10 +337,11 @@ def test_signal_during_the_drain_releases_the_exact_hold_once(
         pytest.param("Linux", False, ("stop", "--stop-local-model"), id="linux-direct-stop"),
     ],
 )
+@_SIGNALS
 def test_signal_during_a_linux_drain_releases_the_exact_hold_once(
-    install, platform: str, managed: bool, command: tuple[str, ...]
+    install, platform: str, managed: bool, command: tuple[str, ...], signum: int
 ) -> None:
-    _assert_drain_interrupted(install(platform, managed=managed), signal.SIGTERM, command)
+    _assert_drain_interrupted(install(platform, managed=managed), signum, command)
 
 
 @_SIGNALS

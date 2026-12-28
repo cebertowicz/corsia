@@ -327,6 +327,7 @@ cancel_drain_if_confirmed() {
 # exits. The lifecycle command can acquire that id after this wrapper begins.
 _corsia_manual_restart_cleanup() {
     local status="$1" operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
+    trap '' HUP INT TERM
     trap - EXIT
     if [ -z "$operation_id" ]; then
         :
@@ -334,7 +335,7 @@ _corsia_manual_restart_cleanup() {
         # Teardown has not begun, so the running backend survives and nothing
         # else will settle its hold. A signal that ends this shell inside the
         # drain wait reaches here with the wait's DRAIN_FAILURE_ACTION=hold still
-        # set, and with status 0 for TERM and HUP, so neither may decide this.
+        # set, and with status 0 for TERM, so neither may decide this.
         DRAIN_FAILURE_ACTION=release cancel_drain_if_confirmed \
             "$(current_drain_url)" "$operation_id" || :
     elif [ "$status" -ne 0 ] && [ "$status" -lt 128 ] \
@@ -357,10 +358,16 @@ run_owned_restart_lifecycle() {
     fi
     local status
     trap '_corsia_manual_restart_cleanup "$?"' EXIT
+    # A closed terminal signals twice: a command substitution that gets HUP sends
+    # it to the whole process group again. Bash 5 dies on the second one without
+    # finishing the EXIT clean-up, so HUP needs a handler. INT and TERM are not
+    # sent again, and a handler would make TERM wait for the running command.
+    trap 'trap "" HUP INT TERM; exit 129' HUP
     "$@"
     status=$?
-    trap - EXIT
-    _corsia_manual_restart_cleanup "$status"
+    _corsia_manual_restart_cleanup "$status" || :
+    trap - HUP INT TERM
+    return "$status"
 }
 
 parse_started_drain_operation() {
