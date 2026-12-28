@@ -9,6 +9,7 @@ from infra import credential_generations, credential_scope, saved_items, saved_l
 from infra import saved_login_fills as fills
 from infra.database import get_db, write_transaction
 from infra.key_store_values import KeyStoreError
+from infra.own_sites import is_own_site
 from infra.thread_title_constants import DEFAULT_THREAD_TITLE
 
 
@@ -141,13 +142,23 @@ def matching_requests(db, clean_thread, root, kind, credential_id, generation, s
 
 
 def may_fill(thread_id: str, login_id: str, *, db=None) -> bool:
-    """Allow a current standing choice or an exact-thread timed grant for a usable login."""
+    """Allow a current standing choice or an exact-thread timed grant for a usable login, never one for CORSIA's own
+    address (C8). The approval is left as it is, for the person to end."""
     if not isinstance(thread_id, str) or not thread_id or not isinstance(login_id, str) or not login_id:
         return False
+    conn = db or get_db()
+    if not _approved(thread_id, login_id, conn):
+        return False
+    try:
+        return not is_own_site(saved_logins.get_login(login_id, db=conn).site, db=conn)
+    except KeyStoreError:
+        return False
+
+
+def _approved(thread_id: str, login_id: str, conn) -> bool:
     running = fills._context_thread()
     if running is not None and running != thread_id:
         return False
-    conn = db or get_db()
     result = credential_scope.check(conn, fills.LOGIN, login_id, thread_id)
     if result.status == 'unavailable':
         return False
