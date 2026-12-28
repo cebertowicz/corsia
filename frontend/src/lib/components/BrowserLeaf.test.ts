@@ -855,11 +855,11 @@ describe('BrowserLeaf reconnect', () => {
 		socket.drop();
 		flushSync();
 		expect(buttons()).toEqual(['Reconnect']);
-		vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 502, text: async () => 'no page' } as Response);
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{"detail": "Browser URL must be http or https"}', { status: 422 }));
 		submit('https://example.test/next');
 		flushSync();
 		expect(buttons()).toEqual([]);
-		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL'));
+		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL: Browser URL must be http or https'));
 		expect(buttons()).toEqual(['Retry']);
 		expect(host.querySelector('.browser-page.ended')).not.toBeNull();
 		setVisible(true);

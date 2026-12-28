@@ -1,0 +1,1 @@
+- When the shared browser can't open the address you typed, the message now gives only the reason. Before, the reason came wrapped in code, such as `{"detail":"Browser URL must be http or https"}`.
