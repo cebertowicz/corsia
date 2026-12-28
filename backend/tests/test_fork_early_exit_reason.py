@@ -18,6 +18,7 @@ from loguru import logger
 
 from core import fork_cc_cold as cold
 from core import fork_cc_io
+from core.checkpoint_fork_kind import CHECKPOINT_KIND
 from core.fork_account import admit_fork
 from core.fork_types import ProviderForkRejected
 from tests.test_checkpoint_cold_budget import (
@@ -62,7 +63,7 @@ async def _run(monkeypatch, script: str, *, warm: bool = False):
     try:
         return await asyncio.wait_for(fork_cc_io.communicate_fork(
             process, await asyncio.to_thread(admit_fork, request), asyncio.Event(),
-            spawned_at=time.monotonic(),
+            kind=CHECKPOINT_KIND, spawned_at=time.monotonic(),
         ), 20)
     finally:
         assert process.returncode is not None, "the refused fork is still running"
