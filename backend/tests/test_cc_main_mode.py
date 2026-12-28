@@ -19,7 +19,8 @@ from tests.registry_helpers import artifact_rows_for_thread
 from tests.vendor_account_fixtures import point_default_home
 
 from tests.cc_main_mode_fixtures import (  # noqa: F401
-    RESUME_HOLD_SECONDS,
+    RESUME_FEED_SECONDS,
+    RESUME_STEP_SECONDS,
     fake_claude_crash,
     fake_claude_init_then_reject_resume,
     fake_claude_oneshot,
@@ -1017,13 +1018,13 @@ class TestLoudFailure:
         monkeypatch.setattr(CCStreamSession, "feed", feed_then_release)
 
         casts: list[tuple[str, dict]] = []
-        await _feed_main(
+        await asyncio.wait_for(_feed_main(
             "main-1",
             "resume after rejection",
             binary=fake_claude,
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
-        )
+        ), timeout=RESUME_FEED_SECONDS)
 
         ok = await _wait(lambda: any(
             sid == "main-1"
@@ -1074,8 +1075,7 @@ class TestLoudFailure:
                 assert len(launches) == 1 and session.resume_session_id is not None
                 assert session._proc is not None
                 hold_path.unlink(missing_ok=True)
-                # Released fake: one process step, the same bound as the fake's hold.
-                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS))
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_STEP_SECONDS))
                 if failure == "broken_pipe":
                     raise BrokenPipeError("pipe closed before write")
             return await original(session, *args, **kwargs)
@@ -1088,7 +1088,7 @@ class TestLoudFailure:
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
             turn_id=turn_id, fenced_write=True,
-        ), timeout=2 * RESUME_HOLD_SECONDS)  # Covers the fake's hold plus the hook's wait.
+        ), timeout=RESUME_FEED_SECONDS)
         assert await _wait(lambda: any(
             sid == "main-1" and m.get("type") == "step_text"
             and (m.get("content") or "").startswith("echo:resume after exit")
@@ -1126,10 +1126,10 @@ class TestLoudFailure:
             await start(session)
             if len(launches) == 1:
                 assert session._proc is not None
-                await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS)
+                await asyncio.wait_for(session._proc.wait(), timeout=RESUME_STEP_SECONDS)
 
         async def observe_exit_after_replacement(*args, **kwargs):
-            await asyncio.wait_for(replaced.wait(), timeout=RESUME_HOLD_SECONDS)
+            await asyncio.wait_for(replaced.wait(), timeout=RESUME_STEP_SECONDS)
             await observe_exit(*args, **kwargs)
 
         monkeypatch.setattr(CCStreamSession, "start", start_then_die)
@@ -1241,7 +1241,7 @@ class TestLoudFailure:
                 assert writer is first_writer
                 hold_path.unlink(missing_ok=True)
                 with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                    await asyncio.wait_for(writer.wait_closed(), RESUME_HOLD_SECONDS)
+                    await asyncio.wait_for(writer.wait_closed(), RESUME_STEP_SECONDS)
             drains.append("drain")
             return await original(writer, on_accepted)
 
@@ -1251,14 +1251,14 @@ class TestLoudFailure:
         )
         casts: list[tuple[str, dict]] = []
         turn_id = str(uuid.uuid4())
-        await _feed_main(
+        await asyncio.wait_for(_feed_main(
             "main-1",
             "resume after a closed pipe",
             binary=fake_claude_reject_resume_once,
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
             turn_id=turn_id, fenced_write=True,
-        )
+        ), timeout=RESUME_FEED_SECONDS)
 
         assert await _wait(lambda: any(
             sid == "main-1"
@@ -1299,11 +1299,11 @@ class TestLoudFailure:
             hold_path.unlink(missing_ok=True)
 
         monkeypatch.setattr(CCStreamSession, "feed", record)
-        await _feed_main(
+        await asyncio.wait_for(_feed_main(
             "main-1", "what is in this picture", binary=fake_claude_reject_resume_once,
             claude_dir=str(tmp_path / "claude"), broadcast=lambda sid, m: None,
             turn_id=str(uuid.uuid4()), media_projection=media,
-        )
+        ), timeout=RESUME_FEED_SECONDS)
 
         assert written == [media, media]
         await rt.retire("main-1")
