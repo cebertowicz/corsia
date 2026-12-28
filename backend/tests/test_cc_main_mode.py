@@ -961,22 +961,6 @@ def _seed_native_resume(main_db, tmp_path, monkeypatch) -> tuple[list[int], str]
     return launches, cc_sid
 
 
-def _resumed_transcript(live, tmp_path) -> str:
-    """Read the transcript the live process resumes, whichever launch rebuilt it.
-
-    A refusal still unread at the replacement check starts the next process on the
-    session the first launch rebuilt, so that process has no rebuilt path (#5616).
-    """
-    from pathlib import Path
-    from subagents.cc_transcript_store import _transcript_path_for_cwd
-
-    return Path(_transcript_path_for_cwd(
-        claude_dir=str(tmp_path / "claude"),
-        working_dir=live.session.working_dir,
-        cc_session_id=live.session.resume_session_id,
-    )).read_text(encoding="utf-8")
-
-
 def _track_resume_verdict_wait(monkeypatch) -> asyncio.Event:
     """Signal once the feed is inside its wait for Claude's resume verdict."""
     from subagents import cc_feed
@@ -1015,8 +999,22 @@ class TestLoudFailure:
         self, main_db, fake_claude_fixture, tmp_path, request, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents.cc_stream import CCStreamSession
+
         fake_claude = request.getfixturevalue(fake_claude_fixture)
         _, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        # Claude refuses only once the first write is out. An exit any earlier can
+        # land in the replacement check, which resumes the same session (#5616):
+        # test_a_launch_that_dies_before_its_exit_is_observed_is_replaced.
+        hold_path = tmp_path / f"{fake_claude_fixture}.hold"
+        hold_path.touch()
+        original = CCStreamSession.feed
+
+        async def feed_then_release(session, *args, **kwargs):
+            await original(session, *args, **kwargs)
+            hold_path.unlink(missing_ok=True)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_then_release)
 
         casts: list[tuple[str, dict]] = []
         await _feed_main(
@@ -1040,7 +1038,9 @@ class TestLoudFailure:
             for _, m in casts
         )
         live = rt._LIVE.get("main-1")
-        assert "prior anchor" in _resumed_transcript(live, tmp_path)
+        rebuilt_path = live.session.reconstructed_transcript_path
+        rebuilt = open(rebuilt_path, encoding="utf-8").read()
+        assert "prior anchor" in rebuilt
         assert live.session.resume_session_id == live.session.session_id
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
@@ -1111,6 +1111,7 @@ class TestLoudFailure:
         import subagents.cc_runtime as rt
         from subagents import cc_startup_process
         from subagents.cc_stream import CCStreamSession
+        from subagents.cc_transcript_store import _transcript_path_for_cwd
 
         launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
         if exit_reason == "crash":
@@ -1150,7 +1151,12 @@ class TestLoudFailure:
         assert _write_outcome(main_db, turn_id) == "accepted"
         live = rt._LIVE.get("main-1")
         assert live.session.session_id != cc_sid
-        assert "prior anchor" in _resumed_transcript(live, tmp_path)
+        # The exit was unread, so this process resumes the transcript the first launch built.
+        resumed = _transcript_path_for_cwd(
+            claude_dir=str(tmp_path / "claude"), working_dir=live.session.working_dir,
+            cc_session_id=live.session.resume_session_id,
+        )
+        assert "prior anchor" in Path(resumed).read_text(encoding="utf-8")
         await rt.retire("main-1")
 
     @pytest.mark.asyncio

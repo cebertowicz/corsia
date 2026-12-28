@@ -39,8 +39,8 @@ _FAKE_ONESHOT = textwrap.dedent(
 	    '''
 )
 
-# How long the first rejecting fake waits for a pre-write test's hook to release
-# it. Basis: the 15 s per-step bound every asyncio.wait_for in test_cc_main_mode.py
+# How long a rejecting fake waits for a test's hook to release its first
+# refusal. Basis: the 15 s per-step bound every asyncio.wait_for in test_cc_main_mode.py
 # already uses for one fake-process step. It limits no work: the hold ends as soon
 # as the hook removes the .hold file, and this deadline only stops a fake whose
 # hook never runs from waiting forever. Tests waiting on this fake derive their
@@ -60,7 +60,7 @@ _FAKE_REJECT_RESUME_ONCE = textwrap.dedent(
     with open(count_path, "w") as f:
         f.write(str(count + 1))
     if "--resume" in sys.argv and count == 0:
-        # A pre-write test can hold this first rejection until its feed hook is ready.
+        # A test can hold this first rejection until its feed hook is ready.
         hold = sys.argv[0] + ".hold"
         deadline = time.monotonic() + {hold_seconds}
         while os.path.exists(hold) and time.monotonic() < deadline:
@@ -103,6 +103,11 @@ _FAKE_REJECT_RESUME_DELAYED_ONCE = textwrap.dedent(
     with open(count_path, "w") as f:
         f.write(str(count + 1))
     if "--resume" in sys.argv and count == 0:
+        # Held like the fake above.
+        hold = sys.argv[0] + ".hold"
+        deadline = time.monotonic() + {hold_seconds}
+        while os.path.exists(hold) and time.monotonic() < deadline:
+            time.sleep(0.01)
         sid = sys.argv[sys.argv.index("--resume") + 1]
         # Reject around the provider write rather than at spawn.
         time.sleep(0.2)
@@ -217,7 +222,7 @@ def fake_claude_reject_resume_once(tmp_path):
 @pytest.fixture
 def fake_claude_reject_resume_delayed_once(tmp_path):
     p = tmp_path / "fake_claude_reject_resume_delayed_once"
-    p.write_text(_FAKE_REJECT_RESUME_DELAYED_ONCE.format(python=sys.executable))
+    p.write_text(_FAKE_REJECT_RESUME_DELAYED_ONCE.format(python=sys.executable, hold_seconds=RESUME_HOLD_SECONDS))
     p.chmod(p.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return str(p)
 
@@ -225,7 +230,7 @@ def fake_claude_reject_resume_delayed_once(tmp_path):
 @pytest.fixture
 def fake_claude_reject_resume_after_window_once(tmp_path):
     p = tmp_path / "fake_claude_reject_resume_after_window_once"
-    p.write_text(_FAKE_REJECT_RESUME_AFTER_WINDOW_ONCE.format(python=sys.executable))
+    p.write_text(_FAKE_REJECT_RESUME_AFTER_WINDOW_ONCE.format(python=sys.executable, hold_seconds=RESUME_HOLD_SECONDS))
     p.chmod(p.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return str(p)
 
