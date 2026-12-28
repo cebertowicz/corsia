@@ -337,3 +337,56 @@ def test_an_empty_recreated_tree_is_gone_after_the_heal(isolated_db, roots):
 
     assert not (legacy / "runtime").exists()
     assert legacy.is_dir()
+
+
+def _signed_in_again(source, runtime, *, recorded_source, recorded_runtime):
+    """An account signed in again on a build that never cleared its earlier login's link."""
+    entry = {"source": str(recorded_source / "auth.json"), "destination": str(recorded_runtime / "auth.json"),
+             "home": str(recorded_runtime), "kind": "live", "old_login_seq": 1, "cleanup_login_seq": 2,
+             "cleanup_revision": 0, "phase": "pending", "at": "then"}
+    (runtime / "auth.json").symlink_to(recorded_source / "auth.json")
+    (source / "auth.json").write_text("{}")
+    return {"auth_state": "known", "login_seq": 2, "login_revision": 0,
+            "discovery": {"status": "ready", "receipt": {"account_revision": 0, "login_seq": 2},
+                          "cache_receipt": None, "models": {"codex/test": {}}},
+            "auth_projection": {"failed": None, "stale": [entry], "homes": {}}}
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_startup_releases_an_account_already_signed_in_again(isolated_db, roots, moved):
+    from connections.account_evidence import readiness_reason
+    from connections.account_projection import repair_moved_projections
+    from connections.vendor_accounts import get_account
+
+    legacy, current = roots
+    source, runtime = _make_homes(current, "x7")
+    old = legacy / "runtime/vendor-accounts/x7"
+    record = _signed_in_again(source, runtime, recorded_source=old / "source" if moved else source,
+                              recorded_runtime=old / "runtime" if moved else runtime)
+    _insert("x7", "codex", str(source), str(runtime), record)
+    assert readiness_reason(get_account("x7")) == "codex_auth_projection_changed"
+
+    repair_moved_projections(legacy_root=legacy, state_root=current)
+
+    account = get_account("x7")
+    assert account["discovery"]["auth_projection"]["stale"] == []
+    assert readiness_reason(account) is None
+    # A link to the moved folder is gone and the next launch makes it; a right one stays.
+    assert (runtime / "auth.json").is_symlink() is not moved
+
+
+def test_startup_leaves_a_signed_out_accounts_earlier_link_to_its_next_sign_in(isolated_db, roots):
+    from connections.account_projection import repair_moved_projections
+    from connections.vendor_accounts import get_account
+
+    legacy, current = roots
+    source, runtime = _make_homes(current, "x8")
+    record = _signed_in_again(source, runtime, recorded_source=source, recorded_runtime=runtime)
+    _insert("x8", "codex", str(source), str(runtime), record)
+    get_db().execute("UPDATE vendor_accounts SET state='signed_out' WHERE id='x8'")
+    get_db().commit()
+
+    repair_moved_projections(legacy_root=legacy, state_root=current)
+
+    assert get_account("x8")["discovery"]["auth_projection"] == record["auth_projection"]
+    assert (runtime / "auth.json").is_symlink()

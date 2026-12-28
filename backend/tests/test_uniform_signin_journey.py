@@ -366,3 +366,73 @@ def test_a_cleanup_the_database_refuses_leaves_the_sign_in_standing(isolated_db,
     assert account['state'] == 'signed_in' and account_receipt(account) == receipt
     assert 'database is locked' in caplog.text
     db.close()
+
+
+def _signed_in_after_a_turn(db):
+    """The converted account, signed in, launched once and signed out; returns how to sign in again."""
+    from connections.account_lifecycle import change_state
+    from connections.account_projection import ensure_projection
+    from connections.account_signin_commit import commit_signed_in
+    from connections.vendor_accounts import get_account
+    from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
+
+    _pre_upgrade_install(db, 'codex', 'available')
+    migrate_166_to_167(db)
+    db.commit()
+    account = get_account('ambient', db=db)
+    home = Path(account['runtime_home'])
+    (home / 'auth.json').unlink(missing_ok=True)  # every test here converts the same account's folders
+    (Path(account['source_home']) / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt'}))
+
+    def sign_in():
+        revision = get_account('ambient', db=db)['revision']
+        return commit_signed_in('ambient', revision, {'account_fp': 'journey'})[1]
+
+    ensure_projection(sign_in(), home=home, kind='live')
+    change_state('ambient', 'signed_out', expected_revision=get_account('ambient', db=db)['revision'], db=db)
+    db.commit()
+    return sign_in, home
+
+
+def test_a_link_that_cannot_be_removed_is_named_in_the_log_with_its_cause(isolated_db, monkeypatch, caplog):
+    from connections.account_evidence import readiness_reason
+    from connections.vendor_accounts import get_account
+    from infra.database import get_db
+
+    db = get_db()
+    sign_in, home = _signed_in_after_a_turn(db)
+    left = home / 'auth.json'
+    left.unlink()
+    left.write_text('left by the old login')
+    unlink = Path.unlink
+
+    def refused(path, *args, **kwargs):
+        if path == left:
+            raise PermissionError(13, 'Permission denied', str(path))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', refused)
+    sign_in()
+
+    account = get_account('ambient', db=db)
+    assert account['state'] == 'signed_in'
+    assert readiness_reason(account) == 'codex_auth_projection_changed'
+    assert str(left) in caplog.text and 'Permission denied' in caplog.text
+    db.close()
+
+
+def test_a_sign_in_walks_the_accounts_chats_again_only_after_clearing_something(isolated_db, monkeypatch):
+    from connections import account_holds
+    from infra.database import get_db
+
+    db = get_db()
+    walks = []
+    refresh = account_holds.refresh_account_holds
+    monkeypatch.setattr(account_holds, 'refresh_account_holds',
+                        lambda account_id, **kwargs: (walks.append(account_id), refresh(account_id, **kwargs)))
+    sign_in, _home = _signed_in_after_a_turn(db)
+    assert walks == []  # the first sign-in had nothing to clear
+
+    sign_in()
+    assert walks == ['ambient']
+    db.close()

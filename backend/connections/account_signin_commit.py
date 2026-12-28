@@ -70,10 +70,7 @@ def commit_signed_in(account_id: str, revision: int, identity: dict[str, str]):
 
         # After the commit: a file removal cannot be rolled back with it, and the sign-in stands either way.
         try:
-            cleared = cleanup_stale(receipt)
+            cleanup_stale(receipt)
         except (sqlite3.Error, OSError) as exc:
             log.warning("account %s: clearing the previous login's links failed: %s", account_id, exc)
-        else:
-            if not cleared:
-                log.warning("account %s: links of the previous login could not be cleared", account_id)
     return duplicate, receipt
