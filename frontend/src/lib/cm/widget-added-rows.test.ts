@@ -113,6 +113,14 @@ describe("the card's label for text suggested after a table row", () => {
 		expect(label('| Alpha | Dana |', '\n| First | 1 |')).toBe('After “Alpha”');
 	});
 
+	it('names a row by its place when its first cell is empty', () => {
+		const doc = '| | Owner |\n|---|---|\n| | Dana |\n| Bravo | Eli |';
+		const blank = EditorState.create({ doc, extensions: [markdown({ extensions: GFM })] });
+		const after = (row: string) => cardQuoteLabel(blank, doc.indexOf(row), doc.indexOf(row) + row.length, row, '\n| First | 1 |');
+		expect(after('|---|---|')).toBe('After the header row');
+		expect(after('| | Dana |')).toBe('After row 1');
+	});
+
 	it('keeps the cell label for a change to the row and for words added inside a cell', () => {
 		expect(cardQuoteLabel(state, DOC.indexOf('| Bravo'), END, '| Bravo | Eli |')).toBe('2 cells, from “Bravo”');
 		expect(label('Dana', ' Smith')).toBe('“Dana” · Alpha, Owner');

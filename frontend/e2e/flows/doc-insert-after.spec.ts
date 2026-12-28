@@ -36,3 +36,53 @@ for (const [width, height, project] of layouts) {
 		await page.screenshot({ path: process.env.CORSIA_INSERT_FRAMES ? path.join(process.env.CORSIA_INSERT_FRAMES, `insert-decided-${width}.png`) : info.outputPath(`insert-decided-${width}.png`) });
 	});
 }
+
+const table = '# Plan\n\nIntro line.\n\n| Item | Owner | Due |\n| --- | --- | --- |\n| Alpha | Ana | Mon |\n| Bravo | Ben | Tue |\n\nClosing line.\n';
+const lastRow = '| Bravo | Ben | Tue |';
+const rowFacts = [
+	{ quote: lastRow, replacement: '\n| Charlie | Cam | Wed |', body: 'Add Charlie', insert_after: true },
+	{ quote: lastRow, replacement: '\nA new line.', body: 'Add a line', insert_after: true },
+	{ quote: '| Alpha | Ana | Mon |', replacement: '\n| Middle | Mia | Mon |', body: 'Add a row between', insert_after: true },
+];
+
+for (const [width, height, project] of layouts) {
+	for (const colorScheme of ['light', 'dark'] as const) {
+		test(`lines suggested after a table row are drawn in the table at ${width} ${colorScheme}`, async ({ page, request }, info) => {
+			test.skip(info.project.name !== project);
+			test.setTimeout(90_000);
+			await page.setViewportSize({ width, height });
+			await page.emulateMedia({ colorScheme });
+			const frame = (name: string) => page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES || info.outputPath(), `table-row-${name}-${width}-${colorScheme}.png`) });
+			const { drawer, ids, row, accept, reject, storedText } = await openSuggestionDocument(page, request, table, rowFacts);
+			const rows = page.locator('.cm-md-table tr');
+			const drawn = (id: string) => rows.locator(`.cm-suggestion-insert[data-suggestion-id="${id}"]`);
+			const shown = () => rows.evaluateAll((all) => all.map((tr) => [...tr.querySelectorAll('th, td')].map((cell) =>
+				cell.textContent || [...cell.querySelectorAll<HTMLElement>('.cm-suggestion-insert')].map((el) => `+${el.dataset.insert}`).join('')).join(' ').trim()));
+			await expect.poll(shown).toEqual(['Item Owner Due', 'Alpha Ana Mon', '+Middle +Mia +Mon', 'Bravo Ben Tue', '+Charlie +Cam +Wed', '+A new line.']);
+			await expect(page.locator('.cm-suggestion-del')).toHaveCount(0);
+			await frame('drawn');
+
+			// Pressing the drawn row opens its card, marks the row and leaves it in view beside or above the card.
+			await drawn(ids[0]).first().click();
+			await expect(row(ids[0])).toBeVisible();
+			await expect(row(ids[0])).toContainText('After the last row');
+			await expect(rows.locator('.cm-suggestion-focus')).toHaveCount(3);
+			await expect(drawn(ids[0]).first()).toBeInViewport({ ratio: 1 });
+			const uncovered = () => drawn(ids[0]).first().evaluate((el) => {
+				const box = el.getBoundingClientRect();
+				return el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+			});
+			await expect.poll(uncovered, 'the row is not under its card').toBe(true);
+			await frame('focused');
+
+			await openComments(page);
+			await showAllThreads(drawer);
+			await expect(row(ids[2])).toContainText('After “Alpha”');
+			await accept(ids[0]).click();
+			await expect.poll(storedText).toBe(table.replace(lastRow, `${lastRow}\n| Charlie | Cam | Wed |`));
+			await reject(ids[1]).click();
+			await expect.poll(shown).toEqual(['Item Owner Due', 'Alpha Ana Mon', '+Middle +Mia +Mon', 'Bravo Ben Tue', 'Charlie Cam Wed']);
+			await frame('decided');
+		});
+	}
+}

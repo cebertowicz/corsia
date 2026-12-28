@@ -149,7 +149,7 @@ function addedLinesLabel(state: EditorState, at: number, insert: string): string
 	if (lines.last) return lines.rows.length ? 'After the last row' : 'After the table';
 	const first = tableCells(src).find((span) => span.row === lines.after && span.col === 0);
 	const name = first ? snippet(clean(plainQuote(src.slice(first.from, first.to)))) : '';
-	return name ? `After “${name}”` : `After row ${lines.after}`;
+	return name ? `After “${name}”` : lines.after ? `After row ${lines.after}` : 'After the header row';
 }
 
 /**
