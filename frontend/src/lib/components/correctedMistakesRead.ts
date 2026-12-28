@@ -120,17 +120,27 @@ export function lookedAt(root: HTMLElement, box: HTMLElement, pressed: boolean):
 }
 
 /**
- * Runs `apply` whenever `page` changes, until the person scrolls or presses, or the returned stop is called; then `done`.
- * The first observer answers new content before a frame is drawn with it, the second what only layout changes.
+ * Runs `apply` whenever `page` changes, until the person scrolls `box` or presses, or the returned stop is called; then
+ * `done`. The first observer answers new content before a frame is drawn with it, the second what only layout changes.
  */
-export function holdPlace(page: HTMLElement, apply: () => void, done: () => void) {
-	const drawn = new MutationObserver(apply);
+export function holdPlace(page: HTMLElement, box: HTMLElement, apply: () => void, done: () => void) {
+	let at = box.scrollTop;
+	const hold = () => { apply(); at = box.scrollTop; };
+	const drawn = new MutationObserver(hold);
 	drawn.observe(page, { childList: true, subtree: true, characterData: true });
-	const sized = new ResizeObserver(apply);
+	const sized = new ResizeObserver(hold);
 	sized.observe(page);
 	const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-	const stop = () => { drawn.disconnect(); sized.disconnect(); for (const input of inputs) window.removeEventListener(input, stop); done(); };
+	const stop = () => {
+		drawn.disconnect(); sized.disconnect();
+		for (const input of inputs) window.removeEventListener(input, stop);
+		box.removeEventListener('scroll', scrolled);
+		done();
+	};
+	// A scroll can come with none of those, as from find in page or a screen reader. One to where `apply` left it is its own.
+	const scrolled = () => { if (Math.abs(box.scrollTop - at) >= 1) stop(); };
 	for (const input of inputs) window.addEventListener(input, stop, { passive: true });
+	box.addEventListener('scroll', scrolled, { passive: true });
 	return stop;
 }
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -61,6 +61,38 @@ async function readBelow(page: Page, last?: Locator) {
 	const before = await drawn(page);
 	expect(before.selected, 'nothing was selected under the section').not.toBe('');
 	return before;
+}
+/** Reads a height on every frame while `press` runs and for a while after, and gives the different ones in order. */
+async function heightsOver(page: Page, selector: string, press: () => Promise<void>) {
+	await page.evaluate((target) => {
+		const el = document.querySelector<HTMLElement>(target)!;
+		const seen = window as unknown as { heights: number[]; looking: boolean };
+		seen.heights = []; seen.looking = true;
+		const look = () => { seen.heights.push(Math.round(el.getBoundingClientRect().height)); if (seen.looking) requestAnimationFrame(look); };
+		requestAnimationFrame(look);
+	}, selector);
+	await press();
+	await page.waitForTimeout(700);
+	return await page.evaluate(() => {
+		const seen = window as unknown as { heights: number[]; looking: boolean };
+		seen.looking = false;
+		return seen.heights.filter((value, index, all) => value !== all[index - 1]);
+	});
+}
+/** Notes where the row whose first link is `opener` is drawn on every frame. The returned function stops and gives the different places in order. */
+async function follow(page: Page, opener: string) {
+	await page.evaluate((name) => {
+		const el = document.querySelector(`[data-opener="${name}"]`)!;
+		const seen = window as unknown as { tops: number[]; looking: boolean };
+		seen.tops = []; seen.looking = true;
+		const look = () => { seen.tops.push(Math.round(el.getBoundingClientRect().top)); if (seen.looking) requestAnimationFrame(look); };
+		requestAnimationFrame(look);
+	}, opener);
+	return () => page.evaluate(() => {
+		const seen = window as unknown as { tops: number[]; looking: boolean };
+		seen.looking = false;
+		return seen.tops.filter((value, index, all) => value !== all[index - 1]);
+	});
 }
 /** How far up and down from its middle a button takes a tap, and how tall it is drawn. */
 const tapArea = (button: Locator) => button.evaluate((el) => {
@@ -693,34 +725,127 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('the row left with its line, the other list stayed open, and the heading took the focus');
 		});
 		await step('7. Nothing pops: heights over time as a list opens and closes, a row says why it failed, and the mark leaves', 'ideal', async (page, seen) => {
-			// Reads a height on every frame, and gives the different ones. A busy computer can draw no frame for as long as a move
-			// takes (180 ms), so one jump proves nothing: a move is done up to five times, and one that really pops never shows a height between.
-			const over = async (selector: string, press: () => Promise<void>) => {
-				await page.evaluate((target) => {
-					const el = document.querySelector<HTMLElement>(target)!;
-					const heights: number[] = [];
-					(window as unknown as { heights: number[] }).heights = heights;
-					const look = () => { heights.push(Math.round(el.getBoundingClientRect().height)); if (heights.length < 240) requestAnimationFrame(look); };
-					requestAnimationFrame(look);
-				}, selector);
-				await press();
-				await page.waitForTimeout(700);
-				return await page.evaluate(() => (window as unknown as { heights: number[] }).heights.filter((value, index, all) => value !== all[index - 1]));
-			};
-			const group = '[data-list="sorted"]';
-			const press = () => over(group, () => countButton(page, 'sorted').click());
+			// A busy computer can draw no frame for as long as a move takes (180 ms), so one jump proves nothing: a move is done up
+			// to five times, and one that really pops never shows a height between.
+			const over = (press: () => Promise<void>) => heightsOver(page, '[data-list="sorted"]', press);
+			const press = () => over(() => countButton(page, 'sorted').click());
 			const moves: Record<string, number[][]> = { 'list opening': [], 'list closing': [], 'error line arriving': [] };
 			const shown = (what: string) => moves[what].some((heights) => heights.length > 2);
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
 			for (let turn = 0; turn < 5 && !Object.keys(moves).every(shown); turn++) {
 				moves['list opening'].push(await press());
-				moves['error line arriving'].push(await over(group, () => link(page, 1).click()));
+				moves['error line arriving'].push(await over(() => link(page, 1).click()));
 				await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toBeVisible();
 				moves['list closing'].push(await press());
 			}
 			await page.unroute('**/api/delegation/threads/*/status*');
 			for (const [what, turns] of Object.entries(moves)) seen.push(`${what}, heights drawn: ${turns.map((heights) => heights.join(', ')).join(' / again: ')}`);
 			for (const what of Object.keys(moves)) expect(shown(what), `${what} was drawn in one jump every time`).toBe(true);
+		});
+		await step('11a. After coming back, a scroll with no press or wheel stays where it was put', 'ideal', async (page, seen) => {
+			await openList(page, 'waiting');
+			await openList(page, 'sorted');
+			await settle(page);
+			await openAndReturn(page, 'sorted', 2);
+			await holdsFocus(page, link(page, 2), 'back');
+			await settle(page);
+			const change = () => page.evaluate(async () => {
+				document.querySelector('.measurement-page')!.append(document.createComment('a change on the page'));
+				await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+			});
+			const back = await top(link(page, 2));
+			await change();
+			expect(await top(link(page, 2)), 'a change on the page moved the pressed row').toBe(back);
+			// A scroll that comes with no wheel, touch, press or key, as from find in page or a screen reader.
+			await scroller(page).evaluate((box) => { box.scrollTop -= 120; });
+			await settle(page);
+			const put = await top(link(page, 2));
+			expect(put - back, 'the page did not scroll').toBe(120);
+			await change();
+			const after = await top(link(page, 2));
+			seen.push(`the pressed row was at ${back}, the scroll put it at ${put}, and the next change on the page left it at ${after}`);
+			expect(after, 'the scroll was undone').toBe(put);
+		});
+		for (const [part, which, reduced] of [['b', 0, false], ['c', 0, true], ['d', 4, false], ['e', 4, true]] as const) await step(`11${part}. A deleted chat’s row closes as the next one opens, so the list never grows and shrinks back: ${which ? 'the last row shown' : 'the first row'}${reduced ? ', with reduced motion' : ''}`, 'many', async (page, seen) => {
+			await settle(page);
+			const gone = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=6')).items[which];
+			const before = await listItems(page, 'sorted').allInnerTexts();
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: 999 } });
+				const limit = Number(url.searchParams.get('limit'));
+				url.searchParams.set('limit', String(limit + 1));
+				const body = listBody('many', seeded, url);
+				return route.fulfill({ json: { ...body, items: body.items.filter((item) => item.subject_key !== gone.subject_key || item.point !== gone.point).slice(0, limit) } });
+			});
+			const heights = await heightsOver(page, '[data-list="sorted"]', async () => {
+				await link(page, which).click();
+				await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			});
+			await expect(listItems(page, 'sorted')).toHaveCount(before.length);
+			expect((await listItems(page, 'sorted').allInnerTexts()).slice(0, -1), 'the rows left are not the ones there were without the deleted one').toEqual(before.filter((_, index) => index !== which));
+			const ends = [heights[0], heights[heights.length - 1]];
+			seen.push(`${before.length} rows before and after; heights drawn: ${heights.join(', ')}`);
+			expect(Math.max(...heights) - Math.max(...ends), 'the list grew taller than it started and ended').toBeLessThanOrEqual(2);
+			expect(Math.min(...ends) - Math.min(...heights), 'the list shrank below where it started and ended').toBeLessThanOrEqual(2);
+		}, reduced);
+		await step('11f. A correction that arrives above as a deleted chat’s row leaves does not move the rows being read', 'many', async (page, seen) => {
+			// Chromium keeps the reading place by itself; the desktop app's engine does not.
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const twelve = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=12')).items;
+			let served = twelve;
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.length } });
+				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit'));
+				return route.fulfill({ json: { items: served.slice(from, to), next_offset: to < served.length ? to : null } });
+			});
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await settle(page);
+			await listItems(page, 'sorted').nth(3).evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 10; });
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			served = [{ ...twelve[0], subject_key: 'arrived' }, ...twelve.filter((_, index) => index !== 5)];
+			// The row being read, found again by its own name: its place in the list changes.
+			const places = await follow(page, (await link(page, 3).getAttribute('data-opener'))!);
+			await link(page, 5).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await expect(section(page).locator('[data-opener^="sorted:arrived#"]'), 'the new correction is not in the list').toHaveCount(1);
+			const tops = await places();
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
+		});
+		await step('11g. A correction that arrives at the end of an open list does not move the rows being read in the next list, as a deleted chat’s row leaves there', 'many', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const first = (list: string, limit: number) => listBody('many', seeded, new URL(`http://x/corrected-mistakes/list?list=${list}&offset=0&limit=${limit}`)).items;
+			const served: Record<string, ReturnType<typeof first>> = { waiting: [], sorted: first('sorted', 8), set_aside: first('set_aside', 12) };
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.sorted.length, set_aside: served.set_aside.length } });
+				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit')), all = served[url.searchParams.get('list')!];
+				return route.fulfill({ json: { items: all.slice(from, to), next_offset: to < all.length ? to : null } });
+			});
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(8);
+			await openList(page, 'set_aside');
+			await settle(page);
+			await listItems(page, 'set_aside').nth(1).evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 10; });
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			served.sorted = [...served.sorted, { ...served.sorted[0], subject_key: 'arrived' }];
+			served.set_aside = served.set_aside.filter((_, index) => index !== 2);
+			const places = await follow(page, (await madeLink(listItems(page, 'set_aside').nth(1)).getAttribute('data-opener'))!);
+			await madeLink(listItems(page, 'set_aside').nth(2)).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			await expect(listItems(page, 'sorted'), 'the new correction is not in the list above').toHaveCount(9);
+			const tops = await places();
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
 		});
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
