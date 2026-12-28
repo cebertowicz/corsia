@@ -294,6 +294,7 @@ READ_BY_HAND = frozenset({
     "POST /api/messages/connect",
     "POST /api/microsoft/connect",
     "PATCH /api/models/{model_id:path}/profile",
+    "POST /api/providers/local/cancel",
     "POST /api/providers/local/downloads",
     "POST /api/providers/local/setup",
     "PUT /api/relay/connection",

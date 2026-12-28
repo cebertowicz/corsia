@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Coroutine, IO
 
-from llm import local_model, local_setup_download, local_setup_operation
+from llm import local_model, local_setup_download, local_setup_operation, local_setup_stop
 from llm.local_model import LocalModel
 from llm.local_profiles import format_size
 from llm.local_setup_disk import require_free_disk
@@ -41,6 +41,8 @@ class _Flight:
     download_stalled: bool = False
     download_percent: int | None = None
     operation_lock: IO[str] | None = None
+    # A stop said the files are deleted; whichever of two overlapping stops ends the flight does it.
+    delete_files: bool = False
 
 
 _flight = _Flight()
@@ -99,7 +101,7 @@ def start_flight(work: Coroutine[Any, Any, dict], stage: str, *,
         _flight.onboarding = operation.onboarding
         _flight.downloaded = False
     _flight.result, _flight.stage, _flight.finishing = None, stage, False
-    _flight.server_id = None
+    _flight.server_id, _flight.delete_files = None, False
     _flight.download_eta_seconds, _flight.download_stalled, _flight.download_percent = None, False, None
     _flight.task = asyncio.create_task(work)
     _flight.task.add_done_callback(_observe_setup_task)
@@ -199,6 +201,7 @@ async def _download(server_id: str, report: Callable[[str], None], model: LocalM
     _flight.server_id = server_id
     _download_progress(None, False, None)
     model_dir = await local_setup_download.download_dir(server_id)
+    await local_setup_stop.note_own_download(model_dir, model.repository)
     await asyncio.to_thread(require_free_disk, model.download_size_bytes, model_dir, model.repository)
     report(f"Downloading {model.model} ({format_size(model.download_size_bytes)})")
     await _wait_for_download(server_id, report, model)
@@ -343,8 +346,8 @@ async def _notify_terminal_setup_download(result: dict) -> None:
         log.exception("Couldn't notify first-run chat of terminal local setup download")
 
 
-async def cancel_local_setup() -> dict:
-    """Cancel exactly the owned download task and publish cancellation once."""
+async def cancel_local_setup(*, delete_files: bool = False) -> dict:
+    """Cancel exactly the owned download task and publish it once; ``delete_files`` also deletes what setup downloaded."""
     from llm.providers.omlx_endpoints import admin_request, path_name
 
     task = _flight.task
@@ -352,19 +355,35 @@ async def cancel_local_setup() -> dict:
         return {"ok": True, "cancelled": False}
     operation = local_setup_operation.read()
     task_id = operation.task_id if operation else None
-    if task_id and _flight.server_id:
-        response = await admin_request(
-            {"server_id": _flight.server_id}, "POST", f"/hf/cancel/{path_name(task_id)}", timeout=15.0,
-        )
-        if response.status_code not in (200, 202, 204, 404, 409):
-            raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")
-    task.cancel()
+    _flight.delete_files = _flight.delete_files or delete_files
+    unfinished = False
     try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    finish_flight({"ok": True, "cancelled": True})
-    _download_progress(None, False, None)
-    _notify_models_changed()
-    _emit("cancelled", model=operation.repository if operation else None)
+        if task_id and _flight.server_id:
+            response = await admin_request(
+                {"server_id": _flight.server_id}, "POST", f"/hf/cancel/{path_name(task_id)}", timeout=15.0,
+            )
+            if response.status_code not in (200, 202, 204, 404, 409):
+                raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")
+            unfinished = response.status_code not in (404, 409)
+            if not unfinished and _flight.delete_files:  # nothing to cancel: it may have finished
+                unfinished = await local_setup_download.ended_unfinished(_flight.server_id, task_id, operation.repository)
+    except BaseException:
+        _flight.delete_files = False  # this stop failed; the next one says for itself what happens to the files
+        raise
+    task.cancel()
+    await asyncio.wait({task})
+    if _flight.task is not task:  # another stop ended it, and a new download has begun
+        return {"ok": True, "cancelled": True}
+    taken, current = None, local_setup_operation.read()
+    if (delete_files or _flight.delete_files) and unfinished and current and current.in_flight and not _flight.downloaded:
+        # Only while the saved operation hasn't ended, and with no await before it does: from then on what is in the
+        # folder can be anyone's.
+        taken = local_setup_stop.take_stopped_download(current)
+    if not (_flight.result or {}).get("cancelled"):  # not already published by a stop that overlapped this one
+        finish_flight({"ok": True, "cancelled": True})
+        _download_progress(None, False, None)
+        _notify_models_changed()
+        _emit("cancelled", model=operation.repository if operation else None)
+    if taken is not None:
+        await asyncio.to_thread(local_setup_stop.delete_taken, taken)
     return {"ok": True, "cancelled": True}

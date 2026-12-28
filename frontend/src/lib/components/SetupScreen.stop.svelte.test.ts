@@ -88,6 +88,8 @@ describe('SetupScreen stopping the local download', () => {
 		cancel = async () => { local = { ...local, local_state: 'stopped' }; return json({ ok: true, cancelled: true }); };
 		await stopDownload();
 		expect(cancels).toBe(2);
+		// The row said what was downloaded is deleted, so its stop asks for that.
+		expect(vi.mocked(fetch).mock.calls.findLast(([url]) => url === '/api/providers/local/cancel')?.[1]?.body).toBe('{"delete_files":true}');
 		expect(row().textContent).not.toContain(STOP_FAILED);
 		expect(row().textContent).not.toContain('Downloading');
 	});
