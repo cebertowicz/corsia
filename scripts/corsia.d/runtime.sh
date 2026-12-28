@@ -892,14 +892,16 @@ stop_direct_backend() {
 }
 
 stop_backend() {
-    local PID=$(backend_pids | head -1)
+    local PID=$(backend_pids | head -1) waited
     if [ -n "$PID" ]; then
         backend_pid_serves_this_checkout "$PID" || {
             fail "Port :$BACKEND_PORT is served by a process from another checkout (PID $PID); refusing to stop it"
             return 1
         }
         kill "$PID" 2>/dev/null
-        for _ in $(seq 1 15); do
+        # Counted here, not with `seq`: Bash drops a Ctrl-C that arrives while a
+        # helper is exiting normally, and the stop would go on to force the kill.
+        for ((waited = 0; waited < 15; waited++)); do
             kill -0 "$PID" 2>/dev/null || { ok "Backend stopped (PID $PID)"; return 0; }
             sleep 1
         done

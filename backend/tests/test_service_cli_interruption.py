@@ -22,7 +22,11 @@ from service_script_fixtures import fake_checkout
 # One program behind every stand-in, sharing its state as files in one folder.
 # The server is a real process, so a stop really signals it and waits for it.
 _STAND_IN = r'''
-import json, os, plistlib, signal, subprocess, sys, time
+import signal
+# Die of Ctrl-C as the real programs do. Python's own handler can absorb it while
+# exiting, and Bash then drops the signal and goes on.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+import json, os, plistlib, subprocess, sys, time
 from pathlib import Path
 
 root, name, args = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]

@@ -1,0 +1,1 @@
+- Pressing Ctrl-C while `corsia stop` waits for the server to exit now always ends the command. Now and then the key press was ignored: the command carried on and, if the server took more than 15 seconds, forced it to quit.
