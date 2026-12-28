@@ -149,8 +149,9 @@ function addedLinesLabel(state: EditorState, at: number, insert: string): string
 	if (lines.last) return lines.rows.length ? 'After the last row' : 'After the table';
 	const first = tableCells(src).find((span) => span.row === lines.after && span.col === 0);
 	const name = first ? snippet(clean(plainQuote(src.slice(first.from, first.to)))) : '';
-	const place = name ? `After “${name}”` : lines.after ? `After row ${lines.after}` : 'After the header row';
-	return lines.splits ? `${place}, rows below leave the table` : place;
+	const place = name ? `after “${name}”` : lines.after ? `after row ${lines.after}` : 'after the header row';
+	// The card shows one line of this: what accepting does comes first, so only the row's name can be cut.
+	return lines.splits ? `Splits the table ${place}` : `A${place.slice(1)}`;
 }
 
 /**

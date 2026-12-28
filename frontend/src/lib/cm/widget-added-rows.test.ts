@@ -128,8 +128,8 @@ describe("the card's label for text suggested after a table row", () => {
 	});
 
 	it('says when accepting it splits the table', () => {
-		expect(label('| Alpha | Dana |', '\n\nA new paragraph.')).toBe('After “Alpha”, rows below leave the table');
-		expect(label('| Alpha | Dana |', '\n| First | 1 |\n')).toBe('After “Alpha”, rows below leave the table');
+		expect(label('| Alpha | Dana |', '\n\nA new paragraph.')).toBe('Splits the table after “Alpha”');
+		expect(label('| Alpha | Dana |', '\n| First | 1 |\n')).toBe('Splits the table after “Alpha”');
 		expect(label('| Bravo | Eli |', '\n| Charlie | Fay |\n\nA new paragraph.')).toBe('After the last row');
 	});
 
