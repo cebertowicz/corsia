@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+import sqlite3
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -66,7 +67,6 @@ def test_an_idle_owner_is_started_once_after_the_commit_and_a_refused_one_is_not
     from core.workflow_verdict_rules import Evaluation, decide
     from events import delivery
     from infra import app_loop, thread_execution
-    from infra.database import get_db
     from infra.send_types import SendRejected
     from jobs import workflow_verdicts
     from tests.test_workflow_verdicts import history, plan_for, runs
@@ -79,6 +79,7 @@ def test_an_idle_owner_is_started_once_after_the_commit_and_a_refused_one_is_not
         plan = plan_for(source, version)
         evaluations.append(Evaluation(plan.subject, owner, plan, decide(source, plan, NOW), True))
     enqueue, started = delivery.enqueue_event_wake, []
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
 
     def accept(thread_id, *args, **kwargs):
         if thread_id == "capped":
@@ -86,13 +87,10 @@ def test_an_idle_owner_is_started_once_after_the_commit_and_a_refused_one_is_not
         return enqueue(thread_id, *args, **kwargs)
 
     async def drive(thread_id) -> None:
-        """Record who is started and how many verdict messages a separate connection can already read."""
-        reader = get_db()
-        try:
+        """Record who is started and how many verdict messages are committed: ``get_db`` would be the job's own."""
+        with closing(sqlite3.connect(path)) as reader:
             (queued,) = reader.execute("SELECT COUNT(*) FROM messages WHERE thread_id=? AND id LIKE 'verdict:wake:%'",
                                        (thread_id,)).fetchone()
-        finally:
-            reader.close()
         started.append((thread_id, queued))
 
     monkeypatch.setattr(delivery, "enqueue_event_wake", accept)
