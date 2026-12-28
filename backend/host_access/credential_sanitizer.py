@@ -170,6 +170,8 @@ def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]
                 start = gap.end()
             # The quote that ended the match counts too: the backslashes before it are the string's.
             end = found.start() if (found := in_string.search(text, start, end + 1)) else end
+            if text[end:end + 1] in ('"', "'"):  # A quote inside the string: these backslashes are the quote's.
+                end = start + len(text[start:end].rstrip("\\"))
         if start < end and not _is_placeholder_at(text, start, end):
             yield start, end
 

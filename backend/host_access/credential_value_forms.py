@@ -11,14 +11,15 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from host_access.credential_value_patterns import (
-    ANY_LINE_END_RE, AUTH_ASSIGNMENT_RE, BETWEEN_RE, BLOCK_HOLDERS, BLOCK_LEAD_RE, BLOCK_LINES, BLOCK_RE, CODE_RE,
-    COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, LINE_END_RE, LIST_LINE_RE, LIST_START_RE,
-    LONG_OPENING_RE, MARK_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE, SPACE_RE, STRING_RE, TEMPLATE_RE,
-    TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE, YAML_MARK_RE, end_after_break,
+    ANY_LINE_END_RE, AUTH_ASSIGNMENT_RE, BETWEEN_RE, BLOCK_HOLDERS, BLOCK_LEAD_RE, BLOCK_LINES, BLOCK_RE,
+    CLOSING_QUOTE, CODE_RE, COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, LINE_END_RE,
+    LIST_LINE_RE, LIST_START_RE, LONG_OPENING_RE, MARK_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE, SPACE_RE,
+    STRING_CLOSED_RE, STRING_RE, TEMPLATE_RE, TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE,
+    YAML_MARK_RE, end_after_break,
 )
 
 
@@ -342,6 +343,20 @@ class _Reader:
         end = self._unbroken(label, at)
         return LabelledValue(at, end, "words", before) if end > at else None
 
+    def within(self, in_string: re.Pattern[str], value: LabelledValue, label: int, at: int) -> LabelledValue | None:
+        """The value as far as the string that the label stands in goes: a value left open there has no end of its own."""
+        if self.text[at] == "'" and STRING_CLOSED_RE.match(self.text, at + 1):
+            return None
+        end = self._next(CLOSING_QUOTE[in_string], at)
+        if (key := ("closed", in_string, end)) not in self._ends:
+            quote = CLOSING_QUOTE[in_string].match(self.text, end)
+            self._ends[key] = bool(quote and STRING_CLOSED_RE.match(self.text, quote.end()))
+        if not self._ends[key]:
+            return value  # A quote that closes no string is the value's own, in text that isn't JSON.
+        if value.start >= end:
+            return self.words(label, at) if at < end else None
+        return replace(value, end=min(value.end, end))
+
     def ends_inline_code(self, label: int, at: int) -> bool:
         """Whether the backtick at ``at`` closes the inline code that the label stands in, as in `name:`.
 
@@ -373,6 +388,8 @@ def labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[LabelledVal
             value = reader.words(label.start(), at)
         else:
             value = reader.value(label.start(), at, after_colon=colon)
+        if value and in_string:
+            value = reader.within(in_string, value, label.start(), at)
         if value is None:
             continue
         # Unquoted words after ``cookie:`` are a header's; after ``authorization`` they are as often a sentence's.

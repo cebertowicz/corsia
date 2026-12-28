@@ -96,6 +96,37 @@ def test_the_string_around_an_unquoted_value_and_the_field_after_it_stay(case, d
     assert safe.endswith(after)
 
 
+# What a report may stop at: nothing after the name, or a value that is only begun.
+UNFINISHED = ["", " ", "b", "$", "\\", '"', "'", "`", '""', "''", '"" +', "''+", "(", "[", '["a",', "|\n", "!x ", "b\"a"]
+
+
+@pytest.mark.parametrize("name", [
+    f"{WORD}=", f"{WORD}: ", f"{TOKEN}=", f"{COOKIE.title()}: ", f"Set-{COOKIE.title()}: ", f"{AUTH}: ", f"{AUTH}: Bearer ",
+    f"default login ann {WORD} ", f"oauth_{TOKEN} ",
+])
+@pytest.mark.parametrize("gap", ["\n", "\t"], ids=["n", "t"])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("indent", [None, 2], ids=["line", "indented"])
+def test_a_value_left_empty_or_open_ends_with_the_string_around_it(name, gap, depth, indent):
+    for value in UNFINISHED:
+        text = f"x{gap}{name}{value}"
+        for _ in range(depth):
+            text = json.dumps({"log": text, "state": "fine"}, indent=indent)
+        safe = sanitize_credential_text(text)
+
+        assert value or safe == text
+        for _ in range(depth):
+            outer = json.loads(safe)
+            safe = outer["log"]
+            assert outer["state"] == "fine", value
+        assert safe.startswith(f"x{gap}{name}".rstrip())
+
+
+@pytest.mark.parametrize("value", [f'"{SHOWN}"', f'" {SHOWN}"', f'["a", "{SHOWN}"]', f'"a" + "{SHOWN}"', f"' {SHOWN}'"])
+def test_a_quote_with_no_backslash_opens_a_value_where_the_text_is_not_json(value):
+    assert SHOWN not in sanitize_credential_text(rf"print(x\n{WORD}={value})")
+
+
 def test_a_break_written_one_string_deeper_is_part_of_an_unquoted_value():
     safe = sanitize_credential_text(rf"x\n{WORD}=ab\\n{SHOWN}\nstatus: ready")
 
@@ -140,6 +171,16 @@ def test_text_that_only_looks_like_a_break_and_a_name_stays_as_written(text):
 ])
 def test_the_time_after_escaped_breaks_grows_with_the_text_not_its_square(unit):
     text = unit * (200_000 // len(unit))
+    started = time.perf_counter()
+    sanitize_credential_text(text)
+
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("value", ["", "a", '"a', "'"])
+@pytest.mark.parametrize("after", ['"' + " " * 200_000 + "x", "\\" * 200_000 + '"'], ids=["gap", "backslashes"])
+def test_the_end_of_the_string_around_many_names_is_read_once(value, after):
+    text = json.dumps("x" + f"\n{TOKEN}={value}" * 20_000)[:-1] + after
     started = time.perf_counter()
     sanitize_credential_text(text)
 

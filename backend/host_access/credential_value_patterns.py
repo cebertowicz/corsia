@@ -69,6 +69,13 @@ HOLDER_RE = re.compile(r"(?<![\\\"'`])\\{0,7}[\"'`]\Z")
 LONG_OPENING_RE = re.compile(rf"{_STRING_PREFIX}{_ESCAPE}(?:\"\\*\"\\*\"|'\\*'\\*'|(?P<template>`))", re.IGNORECASE)
 _GAP = r"(?:\s|\\{1,7}[nrt])*+"
 JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
+# After the closing quote of a string that holds a value: what JSON or code writes next, or the line's end.
+STRING_CLOSED_RE = re.compile(rf"{_GAP}(?:[,;:)}}\]]|\Z)|[ \t]*[\r\n]")
+# By what ends an unquoted value in a string: the string's own closing quote. Quotes in the string have more backslashes.
+CLOSING_QUOTE = {
+    in_string: re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+\\{{0,{depth - 1}}}\"")
+    for depth, in_string in enumerate(_ENDS_IN_STRING, 1)
+}
 # In a shell, 'abc'def and 'it'\''s' are one value.
 GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*|\\{1,8}'(?=')")
 
