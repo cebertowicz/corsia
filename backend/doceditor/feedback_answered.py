@@ -63,14 +63,14 @@ def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
 
 
 def begun(db, node_ids: list[str]) -> set[str]:
-    """The page tasks among ``node_ids`` on which the agent has answered a comment, in any of its runs.
+    """The page tasks among ``node_ids`` on which any run of the agent has answered a comment or checked an edit.
 
     One query for any number of tasks, none included, through the delivered-node index.
     """
     return {str(row[0]) for row in db.execute(
         """SELECT DISTINCT b.delivered_node_id FROM doc_feedback_batches b
-           JOIN doc_feedback_batch_items i ON i.batch_id=b.id
-           WHERE b.delivered_node_id IN (SELECT value FROM json_each(?)) AND i.answered_at IS NOT NULL""",
+           WHERE b.delivered_node_id IN (SELECT value FROM json_each(?)) AND (b.edit_checked_at IS NOT NULL
+             OR EXISTS(SELECT 1 FROM doc_feedback_batch_items i WHERE i.batch_id=b.id AND i.answered_at IS NOT NULL))""",
         (json.dumps(node_ids),))}
 
 

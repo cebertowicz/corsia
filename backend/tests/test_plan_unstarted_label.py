@@ -2,16 +2,18 @@
 
 A comment task is created already ``active``, so its state alone can't tell a
 task nobody has reached from one an agent started and left. An attempt says so,
-or a comment answered by a run that records none.
+or a comment answered, or an edit checked, by a run that records none.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import feedback_answered, page_claims
-from infra.database import get_db
+from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_claims
+from infra.database import get_db, write_transaction
 from page_claim_helpers import side_run_page
 from plans import admission, operator_projection, service, status
 from plans.boundary import PlanActor
@@ -111,6 +113,27 @@ def test_a_task_whose_side_run_stopped_before_answering_anything_reads_not_start
 
     assert _pane_reason(db, page, "owner") == "Not started"
     assert _agent_reason(db, page, "owner") == "Not started"
+
+
+def test_a_task_whose_side_run_only_checked_an_edit_never_reads_not_started(db, monkeypatch) -> None:
+    """A clean end marks the edit checked and leaves the unanswered comment, so the task stays open."""
+    monkeypatch.setattr(page_claims, "start_side_run", lambda _fork_id: None)
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    with write_transaction(db, scope="test_unstarted_label") as connection:
+        edit = feedback_batch_edits.record_edit(
+            connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
+            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
+            path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n")
+    feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+    with write_transaction(db, scope="test_unstarted_label") as connection:
+        feedback_answered.give(connection, [edit], run=fork_id)
+        page_claims.release_side_run(connection, fork_id, note=None, writes=0, settle=True)
+    assert feedback_answered.unanswered(db, page) and not feedback_answered.unchecked_edits(db, page)
+    assert page_claims.holder(db, page) is None
+    assert _attempts(db, page) == 0
+
+    assert _pane_reason(db, page, "owner") == "Set aside"
+    assert _agent_reason(db, page, "owner") == "Set aside"
 
 
 def _answer_reads(db) -> list[str]:

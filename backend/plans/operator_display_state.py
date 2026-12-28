@@ -230,7 +230,7 @@ def queued_reason(node: dict, *, begun: bool = False) -> str | None:
     """Why a presented leaf that nothing blocks is not moving, or ``None``.
 
     A comment task is created ``active``, so its state can't say whether its agent has begun it: an
-    attempt does, or ``begun``, a comment answered by a run that records none (``comment_task_facts``).
+    attempt does, or ``begun``, what a run that records none has done on it (``comment_task_facts``).
     """
     if node["display"]["label_key"] != "waiting" or node["execution"]["condition"] != "ready":
         return None
