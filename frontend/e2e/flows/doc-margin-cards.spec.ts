@@ -128,11 +128,18 @@ test('@flow:doc-margin-cards where the cards above a picked card do not fit, it 
 	const doc = await open(page, request);
 	await card(page, doc, BRAVO).locator('.ct-head').click({ position: { x: 14, y: 10 } });
 	await expect(card(page, doc, BRAVO).locator('.ct.focused')).toHaveCount(1);
-	// The gap is placeCards' GAP. Below its line, not at it: the cards above it fill the space.
+	// The gap is placeCards' GAP. At rest there is slack in the stack above bravo, so a pick that moved nothing would not pass.
 	await expect.poll(async () => {
-		const [, alpha, bravo] = await geometry(page, doc.ids);
-		return bravo.card!.top > bravo.line! && Math.abs(bravo.card!.top - (alpha.card!.bottom + 8)) <= 0.5;
-	}, { message: 'bravo directly under alpha, below its own line' }).toBe(true);
+		const top = await page.locator('.drawer-comments.in-margin').evaluate((column) => column.getBoundingClientRect().top);
+		const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
+		const stack = rows.slice(0, rows.findIndex((row) => row.id === doc.ids[BRAVO]) + 1);
+		const bravo = stack[stack.length - 1];
+		return {
+			cards: stack.length,
+			fromColumnTop: stack.every((row, i) => Math.abs(row.card!.top - (i ? stack[i - 1].card!.bottom + 8 : top)) <= 0.5),
+			belowItsLine: bravo.card!.top > bravo.line!,
+		};
+	}, { message: 'the cards above bravo stack from the column top, and bravo follows them, below its own line' }).toEqual({ cards: 4, fromColumnTop: true, belowItsLine: true });
 	// Whichever card is picked, none is lifted above the column's top, where nothing could scroll to it.
 	for (let i = 0; i < doc.ids.length; i++) {
 		await card(page, doc, i).locator('.ct-head').click({ position: { x: 14, y: 10 } });
