@@ -308,7 +308,7 @@ def _save(
     expected: dict[Path, str | None] | None, atomic: bool, binary_safe_history: bool,
     write: Callable[[Path, bytes], object], timing: dict[str, float],
 ) -> SaveResult:
-    from infra.history_record import Version, put_back, record, write_checked, write_whole
+    from infra.history_record import Version, old_copies, put_back, record, undo, write_checked, write_whole
 
     not_recorded = SAVE_NOT_KEPT if atomic else SAVE_FAILED
 
@@ -340,10 +340,10 @@ def _save(
         return unrecorded("deferred", "deferred-guidance-lock", not_recorded.format(error=exc))
     except (GitFault, ValueError) as exc:
         return unrecorded("failed", str(exc), not_recorded.format(error=exc))
-    with _locked(handle):
+    with _locked(handle), old_copies() as copies:
         # A caller's own write says itself what a failure left, so only the default one is undone here.
         whole = atomic and write is _write_bytes
-        prior = write_whole(writes, expected) if whole else write_checked(writes, expected, write)
+        prior = write_whole(writes, expected, copies) if whole else write_checked(writes, expected, write)
         if isinstance(prior, SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
         started = time.monotonic()
@@ -351,7 +351,10 @@ def _save(
         landed_all, lines, fault = record(repo, [version], directory)
         timing["commit_ms"] = (time.monotonic() - started) * 1000
         if fault is not None or not landed_all:
-            if atomic:
+            if whole:
+                if (left := undo(prior, writes, copies)) is not None:
+                    raise left  # the line below would say the change was not kept
+            elif atomic:
                 put_back(prior, writes)
             return SaveResult("failed", str(fault), line="\n".join([*lines, not_recorded.format(error=fault)]))
         landed = landed_all[0]

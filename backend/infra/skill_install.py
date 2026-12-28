@@ -22,6 +22,7 @@ from core.skill_sidecar import (
 )
 from core.skill_validation import parse_frontmatter
 from core.skill_workflow_validation import WORKFLOW_KEYS, validate_workflow
+from infra.fs_durability import is_beside
 from infra.guidance_git import SaveResult, save_with_history
 from infra.guidance_messages import saver_author
 from infra.guidance_targets import HistoryTarget
@@ -149,7 +150,7 @@ def _current_files(target: Path) -> dict[str, bytes] | None:
 
 
 def _remove_empty_bundle(target: Path) -> bool:
-    """Remove empty bundle directories and Finder metadata without following links."""
+    """Remove empty bundle directories, Finder metadata and copies a failed save left, without following links."""
     try:
         if target.is_symlink():
             return False
@@ -157,7 +158,7 @@ def _remove_empty_bundle(target: Path) -> bool:
             folder = Path(directory)
             for name in names:
                 path = folder / name
-                if name == ".DS_Store" and not path.is_symlink() and path.is_file():
+                if (name == ".DS_Store" or is_beside(name)) and not path.is_symlink() and path.is_file():
                     path.unlink()
             folder.rmdir()
     except OSError:

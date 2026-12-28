@@ -11,14 +11,15 @@ from __future__ import annotations
 import hashlib
 import os
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
-from uuid import uuid4
+from typing import Callable, Iterator
 
 from loguru import logger
 
 from core.document_history_paths import is_history_text
+from infra.fs_durability import beside
 from infra.guidance_cas import stale_result
 from infra.guidance_history_paths import keep_copy, read_regular, write_bytes
 from infra.guidance_messages import REASON_PREFIX, UNRECORDED_REASON
@@ -48,33 +49,12 @@ def write_checked(writes: dict[Path, bytes | None], expected, write: Callable[[P
     return prior
 
 
-def write_whole(writes: dict[Path, bytes | None], expected):
-    """:func:`write_checked` for guidance bytes, where a failure leaves every file as it was.
-
-    Files are written in place, so each keeps all the system holds with it, once a copy of every old one is
-    on disk. A delete moves the file aside until the rest is done. A stale save touches nothing."""
-    if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
-        return stale
+@contextmanager
+def old_copies() -> Iterator[dict[Path, Path | None]]:
+    """Each saved file's old content on disk, held until the save is recorded or undone, then removed."""
     copies: dict[Path, Path | None] = {}
     try:
-        for path, data in writes.items():
-            if data is not None:
-                copies[path] = keep_copy(path)
-        if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
-            return stale
-        prior = {path: read_regular(path) for path in writes}
-        for path, data in writes.items():
-            try:
-                if data is not None:
-                    write_bytes(path, data)
-                elif prior[path] is not None:
-                    aside = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-                    os.replace(path, aside)
-                    copies[path] = aside
-            except Exception:
-                _undo(prior, writes, copies, path)
-                raise
-        return prior
+        yield copies
     finally:
         for copy in filter(None, copies.values()):
             try:
@@ -83,9 +63,48 @@ def write_whole(writes: dict[Path, bytes | None], expected):
                 logger.opt(exception=True).warning("a guidance save left its copy {} behind", copy)
 
 
-def _undo(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None], copies: dict[Path, Path | None], failed: Path) -> None:
-    """Give every file a failed write changed its old state back. One that can't be is logged and stops no
-    other; its copy is taken out of ``copies``, so it stays on disk."""
+def write_whole(writes: dict[Path, bytes | None], expected, copies: dict[Path, Path | None]):
+    """:func:`write_checked` for guidance bytes, where a failure leaves every file as it was.
+
+    Files are written in place, so each keeps all the system holds with it, once a copy of every old one is
+    on disk, in ``copies``. A delete moves the file aside into it. A stale save touches nothing."""
+    if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
+        return stale
+    for path, data in writes.items():
+        if data is not None:
+            copies[path] = keep_copy(path)
+    if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
+        return stale
+    prior = {path: read_regular(path) for path in writes}
+    for path, data in writes.items():
+        try:
+            if data is not None:
+                write_bytes(path, data)
+            elif prior[path] is not None:
+                copies[path] = _move_aside(path)
+        except Exception:
+            undo(prior, writes, copies, path)
+            raise
+    return prior
+
+
+def _move_aside(path: Path) -> Path | None:
+    """Where a file being deleted went; None when something else removed it first, which is as good as deleted."""
+    aside = beside(path)
+    try:
+        os.replace(path, aside)
+    except FileNotFoundError:
+        return None
+    return aside
+
+
+def undo(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None], copies: dict[Path, Path | None],
+         failed: Path | None = None) -> Exception | None:
+    """Give every file :func:`write_whole` changed its old state back; ``failed`` is the one whose write failed.
+
+    One that can't be is logged and stops no other; its copy is taken out of ``copies``, so it stays on disk.
+    Returns the first such failure."""
+    first: Exception | None = None
     for path, old in prior.items():
         copy = copies.get(path)
         try:
@@ -94,14 +113,16 @@ def _undo(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None], cop
                 continue  # not changed yet, or changed since by someone else
             if old is None:
                 path.unlink(missing_ok=True)
-            elif writes[path] is None and copy is not None:
-                os.replace(copy, path)
-            else:
+            elif writes[path] is not None:
                 _write_back(path, old, copy)
-        except Exception:
+            elif copy is not None:  # else something other than this save removed it
+                os.replace(copy, path)
+        except Exception as exc:
+            first = first or exc
             copies.pop(path, None)
             logger.opt(exception=True).error("a failed guidance save could not put {} back; copy of its old content: {}",
                                              path, copy or "none")
+    return first
 
 
 def _write_back(path: Path, old: bytes, copy: Path | None) -> None:
@@ -115,7 +136,7 @@ def _write_back(path: Path, old: bytes, copy: Path | None) -> None:
 
 
 def put_back(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None]) -> None:
-    """Undo a write whose version was not recorded, wherever the file still holds what it wrote."""
+    """Undo a caller's own write whose version was not recorded, wherever the file still holds what it wrote."""
     for path, old in prior.items():
         if read_regular(path) == writes[path]:
             write_bytes(path, old) if old is not None else path.unlink(missing_ok=True)

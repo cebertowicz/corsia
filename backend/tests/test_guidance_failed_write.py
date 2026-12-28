@@ -278,3 +278,116 @@ def test_a_callers_own_write_that_fails_is_left_to_the_caller(history_scope):  #
         _save(workspace, {folder / "a.md": b"new a\n"}, write=renamed_then_failed)
 
     assert (folder / "a.md").read_bytes() == b"new a\n"
+
+
+def _commit_fails(monkeypatch, then=lambda: None) -> None:
+    from infra import guidance_git
+
+    def failing(*_args, **_kwargs):
+        then()
+        raise guidance_git.GitFault("injected commit fault")
+
+    monkeypatch.setattr(guidance_git, "_commit", failing)
+
+
+def test_a_failed_commit_on_a_full_disk_leaves_every_file_as_it_was(history_scope, monkeypatch):  # noqa: F811
+    """The disk fills up after the new content is written: no old content can be written back into its file."""
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    (folder / "a.md").write_bytes(TOO_BIG)
+    (folder / "gone.md").chmod(0o755)
+    inode = (folder / "gone.md").stat().st_ino
+    before = _held(folder)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    _commit_fails(monkeypatch, then=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard)))
+    try:
+        result = _save(workspace, {folder / "a.md": b"new a\n", folder / "b.md": b"new b\n", folder / "new.md": b"new\n"},
+                       {folder / "gone.md": digest("old gone.md\n")})
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+    assert result.outcome == "failed" and "injected commit fault" in result.line
+    assert _held(folder) == before
+    back = (folder / "gone.md").stat()
+    assert (stat.S_IMODE(back.st_mode), back.st_ino) == (0o755, inode)
+
+
+def test_a_file_that_cannot_be_put_back_after_a_failed_commit_is_not_called_undone(history_scope, monkeypatch):  # noqa: F811
+    """The reply for a failed commit says the change was not kept, so it is not given while a file still differs."""
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    before = _held(folder)
+    real_write = Path.write_bytes
+
+    def write(path, data):
+        if path.name == "a.md" and data == before["a.md"]:
+            raise OSError(errno.ENOSPC, "no room to put it back")
+        return real_write(path, data)
+
+    def no_rename(*_args, **_kwargs):
+        raise OSError(errno.EIO, "no rename either")
+
+    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(os, "replace", no_rename)
+    _commit_fails(monkeypatch)
+    with pytest.raises(OSError, match="no rename either"):
+        _save(workspace, {folder / "a.md": b"new a\n", folder / "b.md": b"new b\n"})
+    monkeypatch.undo()
+
+    held = _held(folder)
+    [copy] = set(held) - set(before)
+    assert held == {**before, "a.md": b"new a\n", copy: before["a.md"]}
+
+
+def _removed_meanwhile(monkeypatch, name: str) -> None:
+    """Something else removes the file right before the save moves it aside."""
+    real_replace = os.replace
+
+    def replace(source, target, **kwargs):
+        if Path(source).name == name:
+            os.unlink(source)
+        return real_replace(source, target, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def test_a_file_already_gone_counts_as_deleted(history_scope, monkeypatch):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    _removed_meanwhile(monkeypatch, "gone.md")
+
+    result = _save(workspace, {folder / "a.md": b"new a\n"}, {folder / "gone.md": digest("old gone.md\n")})
+
+    assert result.outcome == "written"
+    assert _held(folder) == {"a.md": b"new a\n", "b.md": b"old b.md\n"}
+    assert "gone.md" not in _git(["ls-tree", "-r", "--name-only", "HEAD"], cwd=workspace)
+
+
+def test_a_failed_save_does_not_bring_back_a_file_something_else_removed(history_scope, monkeypatch):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    _removed_meanwhile(monkeypatch, "gone.md")
+    _commit_fails(monkeypatch)
+
+    result = _save(workspace, {folder / "a.md": b"new a\n"}, {folder / "gone.md": digest("old gone.md\n")})
+
+    assert result.outcome == "failed"
+    assert _held(folder) == {"a.md": b"old a.md\n", "b.md": b"old b.md\n"}
+
+
+def test_a_copy_left_behind_never_enters_history(history_scope):  # noqa: F811
+    from infra.guidance_history_paths import keep_copy
+
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    evals = workspace / "skills" / "one" / "evals"
+    evals.mkdir(parents=True)
+    (evals / "case.md").write_bytes(b"a case\n")
+    (evals / ".case.md.notes.tmp").write_bytes(b"someone's own file\n")
+    copy = keep_copy(evals / "case.md")
+
+    assert _save(workspace, {folder / "a.md": b"new a\n"}).outcome == "written"
+
+    recorded = _git(["ls-tree", "-r", "--name-only", "HEAD", "skills"], cwd=workspace).splitlines()
+    assert recorded == ["skills/one/evals/.case.md.notes.tmp", "skills/one/evals/case.md"]
+    assert copy.read_bytes() == b"a case\n"

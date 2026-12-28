@@ -22,6 +22,7 @@ from core.context_source_paths import (
     classify_context_source,
 )
 from core.workspace_facts import WorkspaceFacts, configured_source_paths
+from infra.fs_durability import is_beside
 
 _TIERS = {"workspace_context": "workspace", "project_context": "project", "thread_context": "agent"}
 # Pathspecs that only bound the sweep's status walk; each candidate is still classified.
@@ -35,6 +36,8 @@ def _skill_tier(parts: tuple[str, ...]) -> str | None:
     if len(parts) >= 2 and parts[0] == _THREADS_DIR:
         parts, tier = parts[2:], "agent"
     if len(parts) < 3 or parts[0] != "skills" or parts[1] in ("", ".", ".."):
+        return None
+    if is_beside(parts[-1]):  # a copy a crash or a failed save left in evals is no one's edit
         return None
     return tier if parts[2] in (("SKILL.md", "corsia.yaml") if len(parts) == 3 else ("evals",)) else None
 

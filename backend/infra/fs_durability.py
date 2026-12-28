@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import sys
 from uuid import uuid4
 
 _CREATE_NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+_BESIDE = re.compile(r"\..+\.[0-9a-f]{32}\.tmp", re.DOTALL)
 
 
 def fsync_directory(path: Path) -> None:
@@ -35,6 +37,16 @@ def fsync_file(path: Path) -> None:
         os.close(descriptor)
 
 
+def beside(path: Path) -> Path:
+    """A new hidden name beside ``path`` for a temporary copy of it."""
+    return path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+
+
+def is_beside(name: str) -> bool:
+    """Whether a file has a name :func:`beside` gives, so a crash or a failed save may have left it."""
+    return _BESIDE.fullmatch(name) is not None
+
+
 def stage_beside(path: Path, data: bytes, *, mode: int | None = None) -> Path:
     """Write and flush ``data`` to a temporary file beside ``path``, for the caller to rename over it.
 
@@ -42,7 +54,7 @@ def stage_beside(path: Path, data: bytes, *, mode: int | None = None) -> Path:
     umask's default, as ``open(path, "w")`` would; otherwise it is created owner-only and set to
     ``mode`` before any byte is written. A failure leaves no temporary file.
     """
-    staged = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    staged = beside(path)
     descriptor = os.open(staged, _CREATE_NEW, 0o666 if mode is None else 0o600)
     try:
         try:
