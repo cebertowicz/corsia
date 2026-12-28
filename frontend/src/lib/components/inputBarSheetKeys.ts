@@ -17,6 +17,9 @@ function stepThrough(sheet: HTMLElement, backwards: boolean): boolean {
 	return false;
 }
 
+/** A dialog is the layer on top, one opened from the sheet above all: until it is gone, presses and keys are not the sheet's. */
+const dialogOnTop = () => !!document.querySelector('.modal-layer');
+
 /**
  * How a sheet open above a composer is left and walked: a press outside it or Escape closes it, and Tab goes round its
  * controls. One place for all four sheets, so none answers the keyboard differently.
@@ -32,7 +35,7 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 		target === document.body || (target instanceof Node && !!composer()?.contains(target));
 	const onPointerDown = (event: PointerEvent) => {
 		const target = event.target;
-		if (!(target instanceof Element)) return;
+		if (!(target instanceof Element) || dialogOnTop()) return;
 		// Another composer's chip is outside: opening its sheet closes this one, so one sheet at a time answers the keys.
 		if (composer()?.contains(target) && target.closest('.action-sheet, [data-sheet-trigger]')) return;
 		close();
@@ -42,9 +45,7 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 		if (event.defaultPrevented || event.isComposing) return;
 		const root = composer();
 		const sheet = root?.querySelector<HTMLElement>('.action-sheet');
-		if (!root || !sheet) return;
-		// A dialog opened from the sheet is the layer on top.
-		if (document.querySelector('.modal-layer')) return;
+		if (!root || !sheet || dialogOnTop()) return;
 		if (event.key === 'Tab') {
 			if (stepThrough(sheet, event.shiftKey)) event.preventDefault();
 			return;

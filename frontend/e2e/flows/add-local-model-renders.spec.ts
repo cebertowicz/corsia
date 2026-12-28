@@ -312,3 +312,47 @@ test('renders ownership, picker, recommender-failure, and picker-download eviden
 		await capture(page, `f-picker-downloading-${viewport.name}-${theme}`);
 	}
 });
+
+for (const viewport of [{ name: '1440', width: 1440, height: 900 }, { name: '393', width: 393, height: 852 }]) {
+	test(`the Add model window opened from the chat stays open while its controls are pressed (${viewport.name})`, async ({ page }, testInfo) => {
+		test.skip(testInfo.project.name !== 'chromium-desktop', 'This test sets its desktop and phone viewports itself.');
+		await page.setViewportSize({ width: viewport.width, height: viewport.height });
+		const source = { source: 'omlx', name: 'Local model', state: 'ready', eligible: true, corsia_omlx: true, corsia_omlx_online: true };
+		await fixtureOwnershipState(page, [studio, server], source, [studioPickerModel]);
+		const picked = recommendations.models[0];
+		const requested: unknown[] = [];
+		await page.route('**/api/providers/local/downloads', async (route) => {
+			if (route.request().method() !== 'POST') return route.fulfill({ json: [] });
+			requested.push(route.request().postDataJSON());
+			return route.fulfill({ json: { ok: true } });
+		});
+		// Once asked for, the download is under way.
+		await page.route('**/api/providers/sources', async (route) => route.fulfill({ json: { sources: [{
+			...source, settings_download: requested.length ? { repository: picked.repository, name: picked.name, percent: 5, failed: false } : null,
+		}] } }));
+
+		await loginByUrl(page);
+		await page.locator('button.model-chip').click();
+		const picker = page.locator('.model-sheet');
+		await picker.getByRole('button', { name: 'Add a local model', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Add model' });
+		await expect(dialog.getByRole('button', { name: /Download/ })).toHaveCount(recommendations.models.length);
+
+		await dialog.getByRole('radio', { name: 'Speed', exact: true }).click();
+		await expect(dialog.getByRole('radio', { name: 'Speed', exact: true })).toBeChecked();
+		await capture(page, `g-chat-speed-${viewport.name}`);
+
+		await dialog.locator('section').filter({ hasText: picked.name }).getByRole('button', { name: /Download/ }).click();
+		await expect(dialog).toContainText(`${picked.name} is downloading.`);
+		expect(requested).toEqual([{ repository: picked.repository }]);
+		await capture(page, `g-chat-downloading-${viewport.name}`);
+
+		// A press beside the window closes it alone, and the next one closes the picker under it.
+		await page.mouse.click(4, 4);
+		await expect(dialog).toHaveCount(0);
+		await expect(picker).toBeVisible();
+		await capture(page, `g-chat-picker-after-${viewport.name}`);
+		await page.mouse.click(viewport.width / 2, 120);
+		await expect(picker).toHaveCount(0);
+	});
+}
