@@ -676,10 +676,8 @@ async def test_a_person_closing_a_completed_run_does_not_tell_its_own_plan_it_wa
     assert _causes(task) == ([], {})
 
 
-async def test_accepting_a_worker_whose_last_step_ends_its_started_run_tells_one_outcome(
-    isolated_db, tmp_path, monkeypatch,
-):
-    """The acceptance takes the returned step, which ends the run, and then closes the run's own row."""
+async def accept_workers_returned_step(run, monkeypatch, step):
+    """The run's owner returns ``step`` as a worker, and the parent that handed the work out accepts it."""
     import uuid
 
     from plans import delegation_harvest, mutations, review_verification, service
@@ -688,11 +686,8 @@ async def test_accepting_a_worker_whose_last_step_ends_its_started_run_tells_one
     from tests.plan_execution_helpers import finish_turn
     from tests.plan_review_helpers import submit_review_evidence
 
-    run, phase, (draft, review), other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
-    await _start(run, phase)
-    await _done(run, draft)
-    await _start(run, review)
-    returned = await run.update("request_review", _args(run, review, evidence="Reviewed"))
+    await _start(run, step)
+    returned = await run.update("request_review", _args(run, step, evidence="Reviewed"))
     assert not isinstance(returned, str), returned
     parent = mk_thread("run-end-worker-parent")
     # An idle worker is what lets the acceptance end the rest of its work.
@@ -725,6 +720,17 @@ async def test_accepting_a_worker_whose_last_step_ends_its_started_run_tells_one
         db.commit()
     finally:
         db.close()
+
+
+async def test_accepting_a_worker_whose_last_step_ends_its_started_run_tells_one_outcome(
+    isolated_db, tmp_path, monkeypatch,
+):
+    """The acceptance takes the returned step, which ends the run, and then closes the run's own row."""
+    run, phase, (draft, review), other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    await _start(run, phase)
+    await _done(run, draft)
+
+    await accept_workers_returned_step(run, monkeypatch, review)
 
     states = {row["id"]: row["state"] for row in run.rows("SELECT id,state FROM plan_nodes WHERE plan_id=?", run.plan_id)}
     assert (states[review], states[phase]) == ("accepted", "closed")
