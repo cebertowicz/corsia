@@ -1,15 +1,13 @@
 # Changelog
 
 Shipped behavior, releases newest first. When a later entry changes an earlier
-design, the later entry describes the current behavior; under Unreleased, edit
-the earlier line instead of adding another. A repair of something that is not
-yet in a release adds no line of its own: it is folded into the line for the
-thing it repaired, or left out.
+design, the later entry describes the current behavior.
 
 ## Unreleased
 
-_Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
+_Changes merged since the last release. Some or all of them may still be separate files in the repository's `changelog.d/` folder; they join this list when a release is made. To add one, see Pull requests in `CONTRIBUTING.md`._
 
+- A blueprint pack an agent fetched from the skill library no longer counts as changed because its folder was opened in Finder. Before, the hidden `.DS_Store` file Finder adds made the next fetch tell the agent to remove the folder.
 - A calendar invite sent from a mail account other than Google or Microsoft now gives its start and end as an exact moment. Before, it named a time zone that calendar apps couldn't look up, so guests in another time zone, and your own calendar, could show the wrong hour.
 - A chat no longer stays stuck as working, with nothing running, when its agent stops while CORSIA is slow to save. Before, the chat showed as working until you stopped it or restarted CORSIA. That happened if Claude Code closed while one of the agent's tool calls was waiting on a save, if the start of a reply or of another agent was cut off during one, or if a tool call's result couldn't be saved as the agent stopped.
 - A chat on Claude Code whose working folder has a very long path can start again from its saved messages. Before, CORSIA gave the rebuilt chat's folder a name longer than the disk allows, so the chat couldn't be saved and the message failed.
@@ -60,6 +58,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - A task or question that waits on you now has the same menu in Activity and in its chat's plan (right-click its row, or press and hold it on a phone): set it aside, then finish it, with Won't do last. In Activity you can now finish one from its row, and in the plan you can set one aside. Moving a task up or down stays in the plan's menu, and Mark done there now reads Done, as in Activity. A task or question that waits on you no longer offers Pause, because Later does that job and keeps it in Activity; one you already paused still offers Resume. A menu taller than the window now scrolls. After a press and hold, Escape now closes the menu; before, it often did nothing.
 - A very large HEIC photo stored as one piece, such as one saved with almost no compression, now opens. Before, CORSIA said it was corrupt or unreadable. The library that opens HEIC photos is updated to pillow-heif 1.9.0.
 - Agents can now find, comment on and re-describe only the shared documents of their own project and those in your workspace's top `shared` folder. An agent can still review a document it was asked to review, and answer a comment it was sent. The CORSIA agent still covers every project, but in a project set to Local models only, it does so only while its own chat is set to Local only.
+- After an agent's browser takes a long time to close, the agent can use a new one as soon as the old one is gone. Before, every step it tried in the browser was refused until it asked to close the browser again.
 - After you send a message, the chat now stays at the newest message. Before, it could stop short, with your message or the reply partly behind the message box and the scroll-to-bottom arrow showing though you hadn't scrolled. On a phone, a message sent just after opening a chat from the sidebar could also leave empty space below it.
 - Agents can keep a file from cleanup again when a project's repository can't be read, because its folder was deleted or its disk isn't connected. Before, a single repository like that made CORSIA refuse every file an agent tried to keep, stopped the 7-day cleanup of working folders everywhere, and left the day a file leaves out of each chat's Files list. While a repository can't be read, cleanup leaves every folder that holds a linked working copy, since it may belong to that repository.
 - Agents can keep a file from cleanup again when one of your projects has no folder, such as an old archived one. Before, a single project like that made CORSIA refuse every file an agent tried to keep, stopped the 7-day cleanup of working folders everywhere, and left the day a file leaves out of each chat's Files list.
@@ -105,6 +104,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - An agent's search of what CORSIA has saved in its knowledge base now matches the words as they are written on every install, such as `--files`, `cost (2026)` or `$5`. It also finds an entry by its tag, and entries in a hidden folder or one Git is set to ignore. Before, some of these searches missed them on an install that had the search program ripgrep. There, characters such as `.*` and `|` no longer act as a pattern.
 - An agent's search of its knowledge base no longer fails when a matching entry isn't UTF-8 text, and no longer comes back empty when the workspace's path holds a colon.
 - An agent's search of its knowledge base now applies CORSIA's hiding of passwords and keys to everything it shows.
+- An agent's search of the skill library no longer fails when the library's list was fetched but CORSIA couldn't save its copy for offline use, such as on a full disk. Before, the agent got an error instead of the results.
 - An agent's search, list or save in its knowledge base no longer holds up the rest of CORSIA while it runs. A save over an entry that has older comments on it now also keeps the text those comments were made on.
 - An agent's search through your files is now fast on every Mac with the CORSIA app, with nothing to install: the app brings its own copy of the search program ripgrep. Before, a Mac without ripgrep used a much slower search. On those Macs, a search now also skips the files Git is set to ignore.
 - An answer you type to an agent's question, or a note you add to your pick, can now be any length. Before, it was refused past 2,000 characters. A long comment on a page an agent is working on now also reaches that agent whole. Before, the note telling the agent about it could leave out the end without saying so.
