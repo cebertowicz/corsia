@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.workspace_layout import resolve_thread_working_root
+from doceditor.comment_transfer import refuse_if_occupied
+from registry import service
 from registry.shared_documents import _scope_root, resolve_shared_target
 from registry.shared_target import SharedTarget
 from registry.shared_write_errors import DurableWritePolicyError
@@ -38,8 +40,10 @@ def checked_promotion(
     """``(source_path, target)`` for a promote of ``source`` into ``category``, else a refusal.
 
     Nothing is written or held here: a taken name is refused, and for a new one the shared-target check only
-    reads. ``promote_file`` calls it first, and so does a caller that must hold the file's path before the
-    move, so a call refused here never touches anyone's open document.
+    reads. Comments on both the file and a document already registered at the new path are refused too, on the
+    same two rows ``settle_promoted_source`` would join once the file has moved. ``promote_file`` calls it
+    first, and so does a caller that must hold the file's path before the move, so a call refused here never
+    touches anyone's open document.
     """
     scope_root, source_path = _promotion_source(
         source, category, thread_id=thread_id, project_id=project_id, workspace=workspace, db=db,
@@ -53,4 +57,8 @@ def checked_promotion(
     )
     if shared is None:  # pragma: no cover - target is constructed under shared/
         raise DurableWritePolicyError("Promotion destination is not durable shared scope.")
+    leaving = service.find_file_identity(str(source_path), db=db)
+    there = service.find_file_identity(str(shared.path), db=db)
+    if leaving is not None and there is not None:
+        refuse_if_occupied(db, from_artifact_id=leaving["id"], to_artifact_id=there["id"])
     return source_path, shared
