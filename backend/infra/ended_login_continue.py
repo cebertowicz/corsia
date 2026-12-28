@@ -28,11 +28,13 @@ def queue_ended_login_continue(db: sqlite3.Connection, turn_id: str, thread_id: 
     """Queue the continue of an errored Turn whose account is now signed out; False when it leaves none.
 
     Each continue needs one more signed-in account, so a chain ends when none is left. A Turn a
-    restart ended has its own recovery, and a chat since switched to another vendor is left alone.
+    restart ended has its own recovery, and a chat since switched to another vendor, or being
+    deleted, is left alone.
     """
     from connections.account_policy import thread_scope
     from connections.account_rollover import rollover_destination
     from connections.vendor_accounts import get_account
+    from infra.admission_fence import is_fenced
     from infra.thread_recovery import RESTART_TURN_ERROR
     from infra.vendor_turn_binding import model_vendor
     from llm.model_status import harness_base_row
@@ -43,7 +45,7 @@ def queue_ended_login_continue(db: sqlite3.Connection, turn_id: str, thread_id: 
         "AND a.vendor_account_id IS NOT NULL AND t.lifecycle_state='active'",
         (turn_id, RESTART_TURN_ERROR),
     ).fetchone()
-    if turn is None:
+    if turn is None or is_fenced(thread_id):
         return False
     account = get_account(str(turn["account_id"]), db=db)
     provider, model = account["provider"], str(turn["model"] or "")

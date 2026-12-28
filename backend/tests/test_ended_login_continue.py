@@ -129,6 +129,58 @@ async def test_every_chat_that_asked_the_same_check_goes_on(chat, accounts, vend
         assert _turns(db, name) == [("error", first), ("running", second)]
 
 
+async def test_a_login_found_ended_by_a_manual_check_goes_on_too(chat, monkeypatch):
+    """Verify gets the same signed-out answer as the usage check, so its sign-out continues the chat too."""
+    db, thread, first, second = chat(signed_in=True)
+    _end(db)
+    await _settle()
+
+    async def signed_out(_provider, _home, _binary):
+        return False, {}, None
+
+    monkeypatch.setattr(account_controls, "_vendor_status", signed_out)
+    assert (await account_controls.verify(first))["state"] == "signed_out"
+    await _settle()
+
+    assert _turns(db, thread) == [("error", first), ("running", second)]
+
+
+async def test_a_manual_check_still_signs_out_an_account_with_no_login_receipt(chat):
+    from connections.account_evidence import discovery_record, store_record
+
+    db, _thread, first, _second = chat()
+    store_record(first, discovery_record(get_account(first, db=db)) | {"auth_state": "unknown"}, db=db)
+    db.commit()
+    assert receipt_of("claude-code", first, db=db) is None
+
+    assert (await account_controls.verify(first))["state"] == "signed_out"
+    await _settle()
+
+
+@pytest.mark.parametrize("signed_out_first", [False, True])
+async def test_a_chat_being_deleted_is_skipped_and_the_others_go_on(chat, accounts, vendors, signed_out_first):  # noqa: F811
+    from connections.account_policy import select_account
+    from infra.admission_fence import fence
+
+    db, thread, first, second = chat()
+    db.execute("INSERT INTO threads(id,user_id,model,project_id,created_at,updated_at) "
+               "VALUES ('other','user','claude-code/test','destination-project','t','t')")
+    db.commit()
+    select_account("other", "claude-code", account_id=first, db=db)
+    _running_turn(db, "other", turn="t-other", message="m-other")
+    if signed_out_first:
+        sign_out_expired(receipt_of("claude-code", first, db=db), db=db)
+
+    with fence() as deleting:
+        deleting.add([thread])
+        _end(db)
+        _end(db, "t-other")
+        await _settle()
+
+    assert _continues(db, thread) == [] and _turns(db, thread) == [("error", first)]
+    assert _turns(db, "other") == [("error", first), ("running", second)]
+
+
 async def test_a_chat_that_failed_earlier_is_not_revived(chat):
     """A Turn that failed before the login last answered failed for another reason."""
     db, thread, first, _second = chat()
