@@ -20,6 +20,7 @@ from connections.mailhost.endpoints import Endpoints
 
 TIMEOUT_SECONDS = 20.0
 MAX_RESPONSE_BYTES = 4_000_000
+PARSE_SLICE_BYTES = 65_536
 MAX_CALENDARS = 5
 MAX_EVENTS = 250
 D, C = "{DAV:}", "{urn:ietf:params:xml:ns:caldav}"
@@ -65,9 +66,24 @@ async def _request(client: httpx.AsyncClient, method: str, url: str, body: str, 
     return response.content
 
 
+class _ReplyTree(ET.TreeBuilder):
+    """Builds a reply's tree and refuses one that declares a document type."""
+
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+        raise ET.ParseError
+
+
+def _parsed(content: bytes) -> ET.Element:
+    """The reply's root element."""
+    parser = ET.XMLParser(target=_ReplyTree())
+    for start in range(0, len(content), PARSE_SLICE_BYTES):
+        parser.feed(content[start:start + PARSE_SLICE_BYTES])
+    return parser.close()
+
+
 def _responses(content: bytes) -> list[tuple[str, dict[str, ET.Element]]]:
     try:
-        root = ET.fromstring(content)
+        root = _parsed(content)
     except ET.ParseError:
         raise CalendarUnavailable from None
     found = []
