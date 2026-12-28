@@ -67,8 +67,8 @@ class Operation:
 
     @property
     def in_flight(self) -> bool:
-        """True until the flight has a terminal result; a download still running in oMLX stays in flight."""
-        return self.result is None or bool(self.result.get("downloading"))
+        """True until the flight has a terminal result."""
+        return self.result is None
 
     @property
     def model(self) -> LocalModel | None:
@@ -116,10 +116,13 @@ def read() -> Operation | None:
         logger.warning("discarding an invalid or retired local setup operation record")
         clear()
         return None
+    result = payload.get("result")
+    if result and result.get("downloading"):
+        result = None  # an earlier version stopped following this download before it ended, so it has no result yet
     return replace(
         Operation.for_model(model, kind, task_id, onboarding=payload.get("onboarding") is True),
         flight_id=payload.get("flight_id") or (model.repository if model else "local-model"),
-        result=payload.get("result"), downloaded=payload.get("downloaded") is True,
+        result=result, downloaded=payload.get("downloaded") is True,
         notified=payload.get("notified") is True,
         delete_from=payload["delete_from"] if isinstance(payload.get("delete_from"), str) else None,
     )

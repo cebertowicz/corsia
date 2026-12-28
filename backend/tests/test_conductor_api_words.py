@@ -271,8 +271,9 @@ def _facts(value, key="", at=""):
     return {at: value}
 
 
-#: The attention and plan reads; ``test_conductor_api_measurement_words`` has Measurement's.
-GUARDED = {path for path in READS if not path.startswith("/api/measurement")}
+#: The attention and plan reads; ``test_conductor_api_measurement_words`` has Measurement's, and
+#: ``test_conductor_api_comment_words`` the comment and review reads.
+GUARDED = {path for path in READS if path.startswith(("/api/attention", "/api/plans"))}
 
 
 def _cloud_off(db, on=True):

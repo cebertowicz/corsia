@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { LightboxFile } from '$lib/lightbox';
 	import { onMount, tick } from 'svelte';
 	import { watchActivityOpenRequests } from '$lib/stores/activityOpen';
 	import { get } from 'svelte/store';
@@ -42,7 +43,7 @@
 	import { clearDocPickerTarget, docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { showArtifactThreadRequest } from '$lib/openArtifactInThread';
 	import { canvasCompact, artifactTabSheetOpen } from '$lib/stores/artifactCanvas';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveSurface } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, shownWorkspace, getActiveTab, hasChangedTab, setActiveSurface } from '$lib/stores/artifactWorkspace';
 	import { checkThreadRevisions, startDocumentRealtime } from '$lib/documentRealtime';
 	import { returnToPlanNode } from '$lib/planLeafReturn';
 	import { getTurnState, resetTurnState, restoreTurnState } from '$lib/ws/turnState';
@@ -74,8 +75,7 @@
 	});
 
 	let isDraggingOver = $state(false);
-	let lightboxUrl = $state('');
-	let lightboxOpen = $state(false);
+	let lightbox = $state<LightboxFile | null>(null);
 
 	let systemStatus = $state<{ memory?: any; cpu?: any; llama_server?: any }>({});
 	let deleteConfirmId = $state<string | null>(null);
@@ -209,9 +209,8 @@
 		loadSettings();
 	}
 
-	function openLightbox(url: string) {
-		lightboxUrl = url;
-		lightboxOpen = true;
+	function openLightbox(file: LightboxFile) {
+		lightbox = file;
 		emitProductEvent('ui', 'modal_opened', { modal_name: 'lightbox' });
 	}
 
@@ -243,9 +242,7 @@
 		activeView = 'activity';
 	}
 
-	const activeWorkspace = $derived(
-		$activeThreadId ? ($threadWorkspaces[$activeThreadId] ?? emptyWorkspace()) : emptyWorkspace()
-	);
+	const activeWorkspace = $derived(shownWorkspace($threadWorkspaces, $activeThreadId));
 
 	$effect(() => {
 		const tab = $canvasCompact ? getActiveTab(activeWorkspace) : null;
@@ -456,7 +453,7 @@
 	isAuthenticated={$isAuthenticated} {activeView} bind:sidebarOpen bind:chatPanelRef
 	{conductorThreadId} {conductorKnownAbsent} {systemStatus} {isDraggingOver} {paneConfig}
 	onSetupFinished={() => { setupFinishedIntent = selectionIntent; setupFinishedHandoff++; }}
-	bind:lightboxUrl bind:lightboxOpen
+	bind:lightbox
 	{deleteConfirmId}
 	onNewChat={focusEmptyChat} onActivity={openActivity} onConductor={goConductor} onDocuments={goDocuments}
 	onAttachProject={attachThreadToProject} onSelectThread={(id) => selectThread(id, 'sidebar')}

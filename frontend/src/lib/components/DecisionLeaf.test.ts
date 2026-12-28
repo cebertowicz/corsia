@@ -387,7 +387,7 @@ describe('the leaf’s workspace key', () => {
 		mountLeaf(instanceId);
 		await settled();
 
-		// The lane keeps its document tab: the pane’s document opener closes every tab under the key it is given.
+		// The lane keeps its document tab: opening a decision adds a tab and closes none.
 		const tabs = get(threadWorkspaces)[LANE].tabs;
 		expect(tabs.map((tab) => tab.kind)).toEqual(['document', 'decision']);
 		expect(tabs.some((tab) => tab.instanceId === documentTab.instanceId)).toBe(true);

@@ -50,14 +50,15 @@ def _is_empty(folder: Path) -> bool:
     return not folder.exists() or not any(folder.iterdir())
 
 
-async def note_own_download(model_dir: Path | None, repository: str) -> None:
+async def note_own_download(model_dir: Path | None, repository: str, *, asked_again: bool = False) -> None:
     """Before a download is requested, record the folder a stop may delete.
 
     Only a folder with nothing in it yet. It can't be judged at the stop: by then this download's files are
     mixed with any that were there, and the person can have pointed oMLX at another model folder.
+    A download that goes on after a restart keeps its note, unless oMLX forgot it and it is ``asked_again``.
     """
     operation = local_setup_operation.read()
-    if operation is None or operation.repository != repository or operation.task_id is not None:
+    if operation is None or operation.repository != repository or (operation.task_id is not None and not asked_again):
         return
     folder = _download_folder(model_dir, repository)
     if folder is not None and (deleting := _deletes.pop(folder, None)) is not None:

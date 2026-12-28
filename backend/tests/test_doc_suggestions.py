@@ -409,10 +409,10 @@ def test_anchoring_programming_errors_propagate(integration_client, doc, monkeyp
 
     # A contextless row at its exact span backfills context, which persists.
     from_off, to_off = resolve_quote(doc.read_text(), "A unique")
-    monkeypatch.setattr(store, "list_for_artifact", lambda *_a, **_k: [{
+    monkeypatch.setattr(store, "list_with_moves", lambda *_a, **_k: ([{
         "id": "c", "parent_id": None, "review": 0, "anchor_text": "A unique",
         "from_off": from_off, "to_off": to_off, "anchor_prefix": None, "anchor_suffix": None,
-    }])
+    }], {}))
 
     def broken(*_args, **_kwargs):
         raise TypeError("bug")

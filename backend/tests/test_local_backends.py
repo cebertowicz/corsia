@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from llm.local_backends import (  # noqa: E402
@@ -290,7 +292,11 @@ def test_omlx_check_health_surfaces_unreachable(monkeypatch):
     assert "not reachable" in reason
 
 
-def test_omlx_check_health_rejects_selected_unloaded_model(monkeypatch):
+@pytest.mark.parametrize(("error", "text", "says"), [
+    ("OmlxModelNotLoadedError", "model not loaded: qwen3.5-vl", "not loaded"),
+    ("OmlxNoAnswerError", "no answer (ConnectError: All connection attempts failed)", "is not reachable"),
+])
+def test_omlx_check_health_says_why_the_model_cannot_be_used(monkeypatch, error, text, says):
     import asyncio
     from llm import network_discovery, network_endpoints
     from llm.providers import omlx as omlx_provider
@@ -305,21 +311,22 @@ def test_omlx_check_health_rejects_selected_unloaded_model(monkeypatch):
     async def fake_check_server(_cfg):
         return {"running": True, "api_base": "http://omlx.test/v1"}
 
-    async def unloaded(_api_base, _model, *, server_id=None):
+    async def refused(_api_base, _model, *, server_id=None):
         assert server_id == "ns-1"
-        raise omlx_provider.OmlxModelNotLoadedError("model not loaded: qwen3.5-vl")
+        raise getattr(omlx_provider, error)(text)
 
     monkeypatch.setattr(network_endpoints, "freshness_guard", fake_freshness)
     monkeypatch.setattr(omlx_provider, "check_server", fake_check_server)
-    monkeypatch.setattr(omlx_provider, "require_loaded_model", unloaded)
+    monkeypatch.setattr(omlx_provider, "require_loaded_model", refused)
 
     healthy, reason = asyncio.run(
         OmlxBackend().check_health("omlx@ns-1/qwen3.5-vl"),
     )
 
     assert healthy is False
-    assert "not loaded" in reason.lower()
+    assert says in reason.lower()
     assert "Studio" in reason
+    assert "ConnectError" not in reason
 
 
 def test_omlx_check_health_invokes_freshness_guard(monkeypatch):

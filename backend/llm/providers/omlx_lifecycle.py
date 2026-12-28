@@ -43,6 +43,10 @@ class OmlxLoadedStateError(RuntimeError):
     """The provider could not prove a model is already loaded."""
 
 
+class OmlxNoAnswerError(OmlxLoadedStateError):
+    """The server gave no answer, so nothing is known about the model."""
+
+
 class OmlxModelNotLoadedError(OmlxLoadedStateError):
     """The provider authoritatively reported that a model is not loaded."""
 
@@ -71,6 +75,12 @@ async def require_loaded_model(
         ) if server_id else {}
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             response = await client.get(f"{base}/models/status", headers=headers)
+    except httpx.TransportError as exc:
+        # Timeouts carry no text of their own, so the error's type is named too.
+        reason = ": ".join(filter(None, (type(exc).__name__, str(exc))))
+        raise OmlxNoAnswerError(
+            f"oMLX loaded-state check failed for {provider_model_id}: no answer ({reason})"
+        ) from exc
     except (httpx.HTTPError, OmlxPublicAuthError) as exc:
         raise OmlxLoadedStateError(
             f"oMLX loaded-state check failed for {provider_model_id}: {exc}"

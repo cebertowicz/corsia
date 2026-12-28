@@ -220,16 +220,23 @@ async def _broadcast_model_switch_breadcrumb(
     await broadcast_message_rows(thread_id, (breadcrumb["id"],))
 
 
-def _account_switch_is_current(receipt) -> bool:
+def _current_account_switch(receipt) -> dict | None:
+    """The thread's stored model-switch fields, or None once a later selection replaced this move.
+
+    A move leaves a failed switch in place, so its frame reports what is stored.
+    """
     from infra.database import get_db
 
     db = get_db()
     try:
-        row = db.execute('SELECT t.model,t.runtime_context_epoch,b.account_id FROM threads t '
+        row = db.execute('SELECT t.model,t.runtime_context_epoch,b.account_id,t.pending_model,t.switch_status,'
+            't.switch_error,t.switch_operation_id FROM threads t '
             'JOIN thread_vendor_accounts b ON b.thread_id=t.id AND b.provider=? WHERE t.id=?',
             (receipt['provider'], receipt['thread_id'])).fetchone()
-        return row is not None and (row['model'], row['runtime_context_epoch'], row['account_id']) == (
-            receipt['model'], receipt['runtime_context_epoch'], receipt['to_account_id'])
+        if row is None or (row['model'], row['runtime_context_epoch'], row['account_id']) != (
+                receipt['model'], receipt['runtime_context_epoch'], receipt['to_account_id']):
+            return None
+        return {field: row[field] for field in ('pending_model', 'switch_status', 'switch_error', 'switch_operation_id')}
     finally:
         db.close()
 
@@ -239,9 +246,10 @@ async def post_account_switch_effects(receipt) -> None:
     from infra.db_async import run_in_db
 
     await _broadcast_model_switch_breadcrumb(receipt['thread_id'], {'id': receipt['message_id']})
-    if await run_in_db(_account_switch_is_current, receipt):
+    switch = await run_in_db(_current_account_switch, receipt)
+    if switch is not None:
         _broadcast_model_selection(receipt['thread_id'], new_model=receipt['model'],
-            user_id=receipt['user_id'], committed_at=receipt['updated_at'], account_update={
+            user_id=receipt['user_id'], committed_at=receipt['updated_at'], account_update=switch | {
                 'account_id': receipt['to_account_id'], 'previous_account_id': receipt['from_account_id'],
                 'account_switch_reason': receipt['reason'], 'runtime_context_epoch': receipt['runtime_context_epoch']})
 

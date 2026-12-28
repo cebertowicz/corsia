@@ -7,8 +7,8 @@ version CORSIA runs; ``source_repo_id`` is empty for an ordinary download before
 differ only by case count as the same, as they do on a Mac's disk and on Hugging Face.
 
 oMLX can keep a load waiting long after whoever asked for it has gone, and looks the name up again
-when the load's turn comes. So while the server runs, an agent may not make a name another model's:
-see ``name_taken`` and ``shared_name``.
+when the load's turn comes. So an agent may not make a name another model's, or reuse a deleted one
+until oMLX or CORSIA next starts: see ``name_taken`` and ``shared_name``.
 """
 
 from __future__ import annotations

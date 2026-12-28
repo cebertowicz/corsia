@@ -130,10 +130,10 @@ def runtime_cache_root(home: Path | None = None) -> Path:
 
 def _pin(kind: str, arch: str | None = None) -> tuple[str, RuntimePin]:
     try:
-        selected = arch or macos_arch()
+        selected = arch or machine_key()
         return selected, RUNTIME_PINS[kind][selected]
     except KeyError as exc:
-        raise ManagedRuntimeError(f"CORSIA has no pinned {kind} runtime for this Mac") from exc
+        raise ManagedRuntimeError(f"CORSIA has no pinned {kind} runtime for this computer") from exc
 
 
 def _install_dir(kind: str, arch: str, pin: RuntimePin, root: Path) -> Path:
@@ -174,7 +174,7 @@ def pinned_executable_path(kind: str, *, root: Path | None = None) -> Path | Non
     None only when no pin exists for this machine.
     """
     try:
-        selected, pin = _pin(kind, machine_key())
+        selected, pin = _pin(kind)
     except ManagedRuntimeError:
         return None
     return _expected_executable(_install_dir(kind, selected, pin, root or runtime_cache_root()), pin)
@@ -183,7 +183,7 @@ def pinned_executable_path(kind: str, *, root: Path | None = None) -> Path | Non
 def remove_other_versions(kind: str, *, root: Path | None = None) -> None:
     """Delete installed versions of ``kind`` other than this machine's current pin."""
     try:
-        _selected, pin = _pin(kind, machine_key())
+        _selected, pin = _pin(kind)
     except ManagedRuntimeError:
         return
     parent = (root or runtime_cache_root()) / kind
@@ -198,8 +198,7 @@ def remove_other_versions(kind: str, *, root: Path | None = None) -> None:
 def installed_runtime_path(kind: str, *, root: Path | None = None) -> Path | None:
     """The verified executable of a pinned runtime for this machine, or None; fetches nothing."""
     try:
-        selected = machine_key()
-        _selected, pin = _pin(kind, selected)
+        selected, pin = _pin(kind)
     except ManagedRuntimeError:
         return None
     install = _install_dir(kind, selected, pin, root or runtime_cache_root())
@@ -207,12 +206,15 @@ def installed_runtime_path(kind: str, *, root: Path | None = None) -> Path | Non
 
 
 def runtime_fetch_plan(command: str, *, path: str | None = None, root: Path | None = None) -> tuple[str, RuntimePin] | None:
-    """Describe a missing pinned download without downloading it."""
+    """Describe a missing pinned download without downloading it; None when no pin exists for this machine."""
     kind = COMMAND_RUNTIME.get(command)
     if kind is None or shutil.which(command, path=path) is not None:
         return None
-    selected, pin = _pin(kind)
-    return None if runtime_is_installed(kind, root=root, arch=selected) else (kind, pin)
+    try:
+        _selected, pin = _pin(kind)
+    except ManagedRuntimeError:
+        return None
+    return None if runtime_is_installed(kind, root=root) else (kind, pin)
 
 
 def _matches_pin(sha256: str, archive: Path, pin: RuntimePin) -> bool:
@@ -380,8 +382,7 @@ def command_bin_dir(command: str, *, root: Path | None = None) -> Path | None:
 def installed_command_path(command: str, *, root: Path | None = None) -> str | None:
     """Return a previously verified CORSIA command without fetching anything."""
     kind = COMMAND_RUNTIME.get(command)
-    if kind is None or not runtime_is_installed(kind, root=root):
+    executable = installed_runtime_path(kind, root=root) if kind else None
+    if executable is None:
         return None
-    _arch, pin = _pin(kind)
-    executable = _expected_executable(_install_dir(kind, macos_arch(), pin, root or runtime_cache_root()), pin)
     return str(executable if command == "node" else executable.with_name(command))

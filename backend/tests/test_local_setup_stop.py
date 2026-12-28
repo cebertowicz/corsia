@@ -6,6 +6,7 @@ import asyncio
 import fcntl
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -491,3 +492,85 @@ def test_a_folder_that_cannot_be_removed_is_logged_and_left(monkeypatch, models,
     _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
     assert folder.exists()
     assert "couldn't delete stopped download" in caplog.text and "reference=" in caplog.text
+
+
+def _stop_after_a_restart(monkeypatch, *, omlx_lists: list[str], on_start, meanwhile=lambda: None) -> None:
+    """Restart CORSIA in the middle of a real setup download, then stop it. ``omlx_lists``: the running ids by then."""
+    tasks: list[dict] = []
+    requests: list[str] = []
+
+    def running(task_id):
+        return {"task_id": task_id, "repo_id": MODEL.repository, "status": "downloading"}
+
+    async def admin_request(_cfg, _method, path, **_kwargs):
+        if path == "/hf/download":
+            requests.append(path)
+            tasks.append(running(f"request-{len(requests)}"))
+            on_start()
+            return SimpleNamespace(status_code=200, json=lambda: {"success": True, "task": tasks[-1]})
+        if path.startswith("/hf/cancel/"):
+            (task,) = [task for task in tasks if path.endswith("/" + task["task_id"])]
+            task["status"] = "cancelled"
+        return SimpleNamespace(status_code=200, json=lambda: {"tasks": tasks})
+
+    async def setup(report, _events, _model, **_kwargs):
+        local_setup._record_model(MODEL)
+        await local_setup._download("server", report, MODEL)
+
+    async def followed():
+        while not (tasks and local_setup._flight.downloading and local_setup_operation.read().task_id == tasks[-1]["task_id"]):
+            await asyncio.sleep(0.01)
+
+    async def scenario():
+        assert local_setup._claim_operation("setup")
+        local_setup.start_flight(local_setup_flow._run_flight(), "Installing")
+        await asyncio.wait_for(followed(), 5)
+        ending = local_setup.flight_task()
+        ending.cancel()
+        await asyncio.wait({ending})
+        local_setup._flight = local_setup._Flight()
+        tasks[:] = [running(task_id) for task_id in omlx_lists]
+        meanwhile()
+        assert await local_setup_flow.resume_pending_setup()
+        await asyncio.wait_for(followed(), 5)
+        assert await local_setup.cancel_local_setup(delete_files=True) == {"ok": True, "cancelled": True}
+        await _deleted()
+
+    monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
+    monkeypatch.setattr(local_setup_flow, "_setup_new_omlx", setup)
+    monkeypatch.setattr(local_setup_flow, "local_memory_ok", lambda: True)
+    asyncio.run(scenario())
+    assert len(requests) == (1 if omlx_lists else 2)
+
+
+@pytest.mark.parametrize("omlx_lists", [["request-1"], ["another-id"]], ids=["oMLX kept running", "oMLX restarted too"])
+def test_a_stop_after_corsia_restarted_deletes_the_files(monkeypatch, models, omlx_lists):
+    folder = models / MODEL.repository
+    _stop_after_a_restart(monkeypatch, omlx_lists=omlx_lists, on_start=lambda: _write(folder, SHARDS[0]))
+    assert not folder.exists()
+
+
+def test_a_download_asked_for_again_after_a_restart_keeps_what_was_there_by_then(monkeypatch, models):
+    """oMLX forgot the first one, so anyone can have written in the folder since."""
+    folder = models / MODEL.repository
+    _stop_after_a_restart(monkeypatch, omlx_lists=[], on_start=lambda: _write(folder, SHARDS[0]),
+                          meanwhile=lambda: _write(folder, "notes.txt"))
+    assert {SHARDS[0], "notes.txt"} <= {path.name for path in folder.iterdir()}
+
+
+def test_a_download_asked_for_again_into_an_empty_folder_is_deleted_at_a_stop(monkeypatch, models, tmp_path):
+    """The model folder can have changed while CORSIA was closed: the one that is written now goes, not the old one."""
+    old, new = models / MODEL.repository, tmp_path / "second" / MODEL.repository
+    current = models
+
+    async def download_dir(_server_id):
+        return current
+
+    def choose_another_folder():
+        nonlocal current
+        current = tmp_path / "second"
+
+    monkeypatch.setattr(local_setup_download, "download_dir", download_dir)
+    _stop_after_a_restart(monkeypatch, omlx_lists=[], meanwhile=choose_another_folder,
+                          on_start=lambda: _write(current / MODEL.repository, SHARDS[0]))
+    assert (old / SHARDS[0]).exists() and not new.exists()

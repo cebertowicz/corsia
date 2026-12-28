@@ -117,14 +117,14 @@ describe('ArtifactTabStrip', () => {
 		expect(onSelect).toHaveBeenCalledWith('tab-3'); // wraps to the last tab
 	});
 
-	it('scrolls the active and keyboard-focused tab into view', async () => {
+	it('starts with the active tab in view, and scrolls to a keyboard-focused one', async () => {
 		const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
 		const scrollIntoView = vi.fn();
 		Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
 		try {
 			renderStrip({ activeKey: 'tab-3' });
 			await tick();
-			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
 
 			scrollIntoView.mockClear();
 			host.querySelectorAll<HTMLElement>('[role="tab"]')[1].focus();
