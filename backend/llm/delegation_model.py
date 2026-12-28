@@ -252,6 +252,7 @@ def eligible_switch_model(
     instead, with the models this chat can use; the route has refused such a name before it asks.
     """
     from connections.account_policy import thread_scope
+    from connections.vendor_accounts import AccountError
     from infra.database import get_db
     from infra.local_only import require_startable_model
     from llm.resolution import catalog_row
@@ -259,10 +260,13 @@ def eligible_switch_model(
     db = get_db()
     try:
         project_id = thread_scope(thread_id, db=db)["project_id"]
-        try:
-            listed = catalog_row(selector.strip(), db=db) is not None
-        except ValueError:  # two rows claim the name
-            listed = False
+        listed = catalog_row(selector.strip(), db=db) is not None
+    except AccountError:
+        # The chat was deleted after the caller found it: no hold is left to read, and the
+        # eligibility read below refuses a chat that is gone.
+        project_id, listed = None, False
+    except ValueError:  # two rows claim the name
+        listed = False
     finally:
         db.close()
     if listed:
