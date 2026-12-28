@@ -12,6 +12,8 @@ const kept = new Map<string, ReviewBarRead>();
 const reading = new Map<string, Promise<void>>();
 /** Kept documents that changed since they were last read. */
 const changed = new Set<string>();
+/** Documents that changed while the newest read of them was under way, so its answer may be from before the change. */
+const changedSince = new Set<string>();
 /** How many bars each document has on screen. */
 const shown = new Map<string, number>();
 
@@ -29,9 +31,10 @@ function keep(artifactId: string, read: ReviewBarRead): void {
 	else kept.delete(artifactId);
 }
 
-/** What the document's own bar read. That bar hears every change itself, so none it was told of is read again here. */
+/** What the document's own bar read. It answers every change from before that read began; a later one is still to be read. */
 export function keepReviewRead(artifactId: string, read: ReviewBarRead): void {
-	changed.delete(artifactId);
+	if (changedSince.has(artifactId)) changed.add(artifactId);
+	else changed.delete(artifactId);
 	keep(artifactId, read);
 }
 
@@ -42,6 +45,7 @@ export function forgetReviewRead(artifactId: string): void {
 
 /** Every read of a document's bar starts here, so a kept one is never read again beside a read still under way. */
 export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
+	changedSince.delete(artifactId);
 	const read = fetchReviewBar(artifactId);
 	const end = () => { if (reading.get(artifactId) === ended) reading.delete(artifactId); };
 	const ended: Promise<void> = read.then(end, end);
@@ -94,6 +98,11 @@ export function reviewBarShown(artifactId: string): () => void {
 }
 
 function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
+	for (const id of reading.keys()) {
+		const was = kept.get(id);
+		// A first read can't say yet whose change would touch it, so any may.
+		if (!was || touched(id, was)) changedSince.add(id);
+	}
 	for (const [id, read] of kept) {
 		if (!touched(id, read)) continue;
 		changed.add(id);
