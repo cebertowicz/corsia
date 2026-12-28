@@ -217,3 +217,48 @@ def test_a_document_recovered_after_a_folder_change_belongs_to_where_it_is_now(t
     there.rename(moved)
 
     assert recover_moved_file_identity(moved, actor_thread_id=scope["agent"], db=db)["id"] == scope["first"]
+
+
+def test_a_former_folder_that_became_a_link_still_says_whose_its_documents_are(two_projects, point_at):
+    """What stands at the old place when the project leaves it doesn't decide whether its records are noted."""
+    scope, db = two_projects, two_projects["db"]
+    before = _record(db, scope["first"])
+    renamed = scope["root"].with_name("alpha-renamed")
+    scope["root"].rename(renamed)
+    scope["root"].symlink_to(renamed, target_is_directory=True)
+    point_at("project-alpha", renamed)
+    (renamed / "shared" / "documents" / "plan.md").unlink()
+    scope["root"].unlink()
+    category = _shared(scope["root"])
+    point_at("project-beta", scope["root"])
+
+    copy = _create(scope, category / "copy.md", thread_id=scope["agent"], project_id="project-beta")
+
+    assert copy != scope["first"]
+    assert _record(db, scope["first"]) == before
+
+
+@pytest.mark.parametrize("leaves", ["the record's folder", "the folder the file came to"])
+def test_a_folder_change_between_planning_and_writing_stops_the_recovery(two_projects, point_at, leaves):
+    from registry.moved_files import apply_moved_file_recovery, plan_moved_file_recovery
+
+    scope, db = two_projects, two_projects["db"]
+    if leaves == "the folder the file came to":  # the record is noted already, so only the project's own row changes
+        renamed = scope["root"].with_name("alpha-renamed")
+        scope["root"].rename(renamed)
+        point_at("project-alpha", renamed)
+        moved = renamed / "shared" / "documents" / "plan-renamed.md"
+        (renamed / "shared" / "documents" / "plan.md").rename(moved)
+    else:
+        moved = scope["category"] / "plan-renamed.md"
+        scope["plan"].rename(moved)
+    before = _record(db, scope["first"])
+    plan = plan_moved_file_recovery(moved, actor_thread_id=scope["owner"], db=db)
+    assert plan is not None and plan.identity["id"] == scope["first"]
+    elsewhere = scope["workspace"] / "projects" / "alpha-elsewhere"
+    elsewhere.mkdir()
+
+    point_at("project-alpha", elsewhere)
+
+    assert apply_moved_file_recovery(plan, actor_thread_id=scope["owner"], db=db) is None
+    assert _record(db, scope["first"]) == before

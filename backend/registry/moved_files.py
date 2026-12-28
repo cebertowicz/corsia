@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from core.project_context import project_row_place
 from infra.database import write_transaction
 from registry import models, service
 from registry.file_identity import MovedFileRecovery, external_identity_for_path
@@ -31,8 +32,8 @@ def _missing_hash_candidates(db, *, zone: str, digest: str) -> list[dict]:
             if not Path(row["path"]).exists() and surely_gone(row["path"])]
 
 
-def _in_target_scope(candidates: list[dict], target: Path, *, db) -> list[dict]:
-    """The candidates known to be from the same scope as ``target``.
+def _in_target_scope(candidates: list[dict], target: Path, *, db) -> tuple[str | None, list[dict]]:
+    """The scope ``target`` is known to be in, and the candidates known to be from it.
 
     A file with the same bytes in another project is that project's copy, not this
     one moved, so its record keeps its owner and comments. A record is from the
@@ -43,15 +44,38 @@ def _in_target_scope(candidates: list[dict], target: Path, *, db) -> list[dict]:
     from registry.shared_principals import scope_reader
 
     if not candidates:
-        return []
+        return None, []
     known_scope = scope_reader(workspace=Path(WORKSPACE), db=db)
     scope = known_scope(target)
     if scope is None:
-        return []
-    return [
-        row for row in candidates
-        if (parse_metadata(row["metadata"]).get(relocate.LEFT_BY_PROJECT) or known_scope(row["path"])) == scope
-    ]
+        return None, []
+    return scope, [row for row in candidates if (_left_by(row) or known_scope(row["path"])) == scope]
+
+
+def _left_by(record) -> str | None:
+    """The project that had this record's folder and left it (``note_folder_left``)."""
+    return parse_metadata(record["metadata"]).get(relocate.LEFT_BY_PROJECT)
+
+
+def _still_in_scope(plan: MovedFileRecovery, current, *, db) -> bool:
+    """Whether both files are still in the scope ``plan`` found them in.
+
+    A project that leaves the record's folder notes the record, and one that leaves
+    the new file's folder names another folder in its own row. No project can take a
+    file of the workspace's: a project's folder is directly inside ``projects/``.
+    """
+    from infra.config import WORKSPACE
+    from registry.shared_principals import WORKSPACE_SCOPE
+
+    if plan.scope is None:
+        return True
+    if _left_by(current) != _left_by(plan.identity):
+        return False
+    if plan.scope == WORKSPACE_SCOPE:
+        return True
+    project = db.execute("SELECT name, path FROM projects WHERE id=?", (plan.scope,)).fetchone()
+    folder = project_row_place(Path(WORKSPACE), project) if project else None
+    return folder is not None and Path(str(plan.move["target_path"])).is_relative_to(folder)
 
 
 def note_folder_left(db, *, project_id: str, folder: Path) -> None:
@@ -132,7 +156,7 @@ def plan_moved_file_recovery(
     if normalized is None:
         return None
     _canonical, zone, _default = normalized
-    candidates = _in_target_scope(
+    scope, candidates = _in_target_scope(
         _missing_hash_candidates(db, zone=zone, digest=sha256_file(target)), target, db=db,
     )
     if len(candidates) != 1:
@@ -152,7 +176,7 @@ def plan_moved_file_recovery(
         zone=zone,
         actor_thread_id=actor_thread_id,
     )
-    return MovedFileRecovery(identity, move)
+    return MovedFileRecovery(identity, move, scope=scope)
 
 
 def apply_moved_file_recovery(
@@ -165,9 +189,11 @@ def apply_moved_file_recovery(
     identity, move = plan.identity, plan.move
     with write_transaction(db, scope="recover_moved_file_identity") as connection:
         current = connection.execute(
-            "SELECT path, state FROM artifact_identities WHERE id=?", (identity["id"],),
+            "SELECT path, state, metadata FROM artifact_identities WHERE id=?", (identity["id"],),
         ).fetchone()
         if current is None or current["state"] != "active" or current["path"] != identity["path"]:
+            return None
+        if not _still_in_scope(plan, current, db=connection):
             return None
         _reject_collision(connection, identity, move)
         artifact = relocate.write_existing_move(
