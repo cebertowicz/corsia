@@ -1,4 +1,4 @@
-"""The single public door for every thread model selection."""
+"""The single public door for every thread model selection is the function ``switch_model``."""
 
 from __future__ import annotations
 
@@ -125,34 +125,20 @@ async def _commit_and_apply(
     return (preparation, commit), None
 
 
-async def prepare_and_commit_model_switch(
-    thread_id: str,
+async def commit_prepared_model_switch(
+    preparation: ModelSwitchPreparation,
     destination_model: str,
     *,
     user_id: str | None,
-    now: str | None = None,
     reason: str | None = None,
     actor_thread_id: str | None = None,
     actor_title: str | None = None,
-    _prepared: ModelSwitchPreparation | None = None,
 ) -> ModelSwitchOutcome:
     """Commit one already-fitting destination and then transition its runtime."""
-    preparation = _prepared or await prepare_model_switch(
-        thread_id,
-        destination_model,
-        user_id=user_id,
-    )
-    if preparation is None:
-        return await _read_noop_model_switch_outcome(
-            thread_id,
-            destination_model,
-            user_id=user_id,
-            now=now,
-        )
     (preparation, commit), post_error = await _commit_and_apply(
         preparation,
         user_id=user_id,
-        requested_at=now or utc_now_iso(),
+        requested_at=utc_now_iso(),
         reason=reason,
         actor_thread_id=actor_thread_id,
         actor_title=actor_title,
