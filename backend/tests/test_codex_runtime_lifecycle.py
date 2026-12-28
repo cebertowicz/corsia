@@ -1931,7 +1931,7 @@ class TestOutOfBandTerminalContextUsage:
         [
             ("process_exit", "error"),
             ("hard_interrupt", "cancelled"),
-            ("rejected_input", "error"),
+            ("unverified_input_delivery", "error"),
         ],
     )
     def test_terminal_outside_app_server_notification_retains_usage(
@@ -1972,11 +1972,10 @@ class TestOutOfBandTerminalContextUsage:
                 )
             else:
                 _run(
-                    codex_turn_settlement._finish_rejected_input(
+                    codex_turn_settlement._finish_unverified_input_delivery(
                         "codex-sid",
                         live,
                         live.corsia_turn,
-                        "provider rejected input",
                         bcast,
                     )
                 )
