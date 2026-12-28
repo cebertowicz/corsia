@@ -4,9 +4,10 @@ usage: python3 scripts/join_release_notes.py
 
 Each pull request that changes what a person sees or does adds its note as its
 own file in changelog.d/, so two pull requests never edit the same lines. Run
-this when a release is cut: every note goes under ``## Unreleased`` before the
-first line that sorts after it, the lines already there stay as they are, and
-the joined files are deleted. Nothing is written if a file can't be joined.
+this when a release is cut, before the list is grouped into the release's
+section: every note goes under ``## Unreleased``, the whole list is put in
+alphabetical order, and the joined files are deleted. Nothing is written if a
+file can't be joined.
 The path of each joined file goes to standard output, one a line, so the same
 files can be deleted on another branch.
 """
@@ -35,24 +36,23 @@ def note_bullets(text: str) -> list[str]:
 
 
 def join(changelog: str, notes: list[str]) -> str:
-    """Return the changelog with each note in its alphabetical place."""
+    """Return the changelog with the notes added and Unreleased in alphabetical order."""
     lines = changelog.split("\n")
     if UNRELEASED not in lines:
         raise ValueError(f"CHANGELOG.md has no '{UNRELEASED}' heading")
     start = lines.index(UNRELEASED) + 1
     end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
-    section = lines[start:end]
-    while section and not section[-1].strip():
-        section.pop()
-    if not any(line.startswith("- ") for line in section):
-        section.append("")
-    for note in notes:
-        place = (
-            i for i, line in enumerate(section)
-            if line.startswith("- ") and line.casefold() > note.casefold()
-        )
-        section.insert(next(place, len(section)), note)
-    return "\n".join([*lines[:start], *section, "", *lines[end:]]).rstrip("\n") + "\n"
+    first = next((i for i in range(start, end) if lines[i].startswith("- ")), end)
+    intro = "\n".join(lines[:first]).rstrip("\n")
+    bullets = [[note] for note in notes]
+    for line in lines[first:end]:
+        if line.startswith("- "):
+            bullets.append([line])
+        elif line.strip():
+            bullets[-1].append(line)
+    bullets.sort(key=lambda bullet: bullet[0].casefold())
+    unreleased = "\n".join(line for bullet in bullets for line in bullet)
+    return "\n".join([intro, "", unreleased, "", *lines[end:]]).rstrip("\n") + "\n"
 
 
 def main(root: Path = REPO_ROOT) -> int:

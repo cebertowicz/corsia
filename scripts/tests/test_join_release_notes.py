@@ -63,6 +63,21 @@ def test_notes_land_in_alphabetical_place_and_their_files_go(tmp_path, capsys):
     assert "Joined 4 release notes from 3 files" in printed.err
 
 
+def test_a_list_that_is_out_of_order_comes_out_sorted(tmp_path):
+    jumbled = CHANGELOG.replace(
+        "- A chat keeps its title.\n", "- A chat keeps its title.\n- When an agent stops, it says so.\n- An agent rests.\n"
+    )
+    repo = _repo(tmp_path, {"search.md": "- Searching is faster.\n"}, jumbled)
+
+    assert main(repo) == 0
+
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG.replace(
+        "- A chat keeps its title.\n- Files open faster.\n  They used to wait.\n- The list scrolls.\n",
+        "- A chat keeps its title.\n- An agent rests.\n- Files open faster.\n  They used to wait.\n"
+        "- Searching is faster.\n- The list scrolls.\n- When an agent stops, it says so.\n",
+    )
+
+
 @pytest.mark.parametrize("ending", ["\n## v1.2.0 — Older\n", ""])
 def test_the_first_note_after_a_release_goes_below_the_instruction(tmp_path, ending):
     empty = "# Changelog\n\n## Unreleased\n\n_How to add a note._\n"

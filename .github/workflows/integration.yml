@@ -79,7 +79,7 @@ jobs:
           echo "CORSIA_STATE_DIR=$RUNNER_TEMP/corsia-ci-state" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/corsia-ci-workspace/.corsia" "$RUNNER_TEMP/corsia-ci-state"
 
-      # No pip cache here: this workflow never runs on a push to dev, so each pull request
+      # No pip cache here: this workflow never runs on dev, so each pull request
       # would save its own copy (about 250 MB) and crowd the shared cache store.
       - uses: actions/setup-python@v5
         with:

@@ -44,4 +44,4 @@ If your PR changes nothing a person sees or does (tests, refactors, CI, internal
 
 Before pushing, test your change and run the local gate as [Testing and review](docs/contributing/testing.md) describes; that page also explains the checks and the review your pull request gets. For system design and runtime boundaries, use the architecture documents above.
 
-Checked against the code at `310115261`.
+Checked against the code at `310115261`; the release note paragraphs checked at `4ef67d458`.

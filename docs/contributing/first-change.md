@@ -60,4 +60,4 @@ The same loop, with the project's rules around it:
 5. Open the pull request against `dev` and fill in its description. If the change needs no release note, write `none` under **Release note**.
 6. Accept the Contributor License Agreement on your first pull request from a fork, and read the checks and the review as [Testing and review](testing.md#after-you-push) describes.
 
-Checked against the code at `ea522c7d6`.
+Checked against the code at `ea522c7d6`; the release note steps checked at `4ef67d458`.

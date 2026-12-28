@@ -872,14 +872,14 @@ def test_the_test_dependency_set_has_exactly_one_owner() -> None:
     declared = requirement_names(TEST_REQUIREMENTS)
     assert declared, f"{TEST_REQUIREMENTS.name} declares no packages"
 
-    # Each workflow that builds the shared .venv installs requirements.txt
-    # before this file, so anything declared in both is a second owner that can
-    # only drift from the pinned runtime version.
+    # requirements.txt is installed before this file in every workflow that
+    # uses it, so anything declared in both is a second owner that can only
+    # drift from the pinned runtime version.
     also_runtime = declared & requirement_names(RUNTIME_REQUIREMENTS)
     assert not also_runtime, (
         f"{sorted(also_runtime)} are declared in both {TEST_REQUIREMENTS.name} "
         f"and {RUNTIME_REQUIREMENTS.name}. The runtime file is installed first "
-        "in the shared .venv, so remove the test-file declaration."
+        "everywhere, so remove the test-file declaration."
     )
 
     workflow_root = REPO_ROOT / ".github/workflows"
