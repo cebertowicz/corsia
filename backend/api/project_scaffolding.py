@@ -28,6 +28,7 @@ from api.source_entry_ownership import (
 )
 from infra import config
 from infra.database import TransactionOwnershipError, write_transaction
+from infra.git_pointer import git_directory, read_pointer
 from infra.project_folder import project_folder
 from infra.project_repo_policy import (
     branch_pin_support_error,
@@ -126,19 +127,13 @@ def list_source_repos(workspace_dir: Path) -> list[dict]:
 
 
 def _repo_row(name: str, path: Path, kind: str, missing: bool) -> dict:
-    git_dir = path / ".git"
-    is_repo = (not missing) and git_dir.exists()
+    is_repo = (not missing) and (path / ".git").exists()
     branch = None
-    if is_repo:
-        try:
-            head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
-            branch = (
-                head.removeprefix("ref: refs/heads/")
-                if head.startswith("ref:")
-                else head[:8]
-            )
-        except OSError:
-            branch = None
+    git_dir = git_directory(path) if is_repo else None
+    head = read_pointer(git_dir / "HEAD") if git_dir else None
+    # With reftable storage the real HEAD is in Git's tables, and this file holds a fixed placeholder.
+    if head is not None and (head := head.strip()) != "ref: refs/heads/.invalid":
+        branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref:") else head[:8]
     return {
         "name": name,
         "path": str(path),

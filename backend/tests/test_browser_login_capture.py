@@ -128,7 +128,7 @@ class FakeCdp:
         if method == "Page.enable":
             page.watchers.append(self.socket.queue)
             return {}
-        if method == "Target.setAutoAttach":
+        if method in {"Inspector.enable", "Target.setAutoAttach"}:
             return {}
         if method == "Page.getFrameTree":
             (top, origin), *children = page.frames
