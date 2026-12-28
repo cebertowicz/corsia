@@ -48,7 +48,7 @@ To add an authority of your own on a Mac, such as the one that signs your compan
 sudo /usr/bin/openssl certhash /etc/ssl/certs
 ```
 
-CORSIA's own connections to Google and Microsoft accounts don't read that folder.
+Not every connection reads that folder. Those to Google and Microsoft accounts don't, and neither does CORSIA's check of an API provider you add. When the desktop app downloads an update of itself, macOS checks the certificate instead. If your network uses its own authority, that authority must also be trusted in your Mac's keychain, or the update can't download.
 
 CORSIA itself can hold one connection open to a measurement relay, only if one was set up through its API. Measurements for one agent come in over that connection, and it opens no port (`backend/infra/relay_client.py`). See [Data and privacy](data-and-privacy.md) for what it sends.
 
