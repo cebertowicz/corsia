@@ -88,7 +88,7 @@ pillow==13.0.0
 pillow-heif==1.9.0
 platformdirs==4.10.0
 pluggy==1.6.0
-primp==2.0.1
+primp==2.0.2
 priority==2.0.0
 propcache==0.5.2
 protobuf==7.36.2
