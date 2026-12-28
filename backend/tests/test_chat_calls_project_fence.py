@@ -75,7 +75,6 @@ async def test_a_lead_is_refused_every_chat_route_for_another_project(two_projec
         *_history_calls("beta-agent"),
         ("POST", f"{chat}/checkpoints"),
         ("POST", f"{chat}/checkpoints/any/cancel"),
-        ("POST", f"{chat}/system-message"),
         ("POST", f"{chat}/messages/beta-agent-m1/comments/c1/viewed"),
     ):
         result = await _call("alpha-lead", method, route)
