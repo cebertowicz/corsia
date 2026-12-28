@@ -4,6 +4,7 @@ import { CLAIM_GRACE_MS } from '$lib/stores/livePreviewFeed';
 import {
 	beginSelect, endSelect, userTouchedAny, userTouchedSelect, type SelectOutcome, type Selecting,
 } from './typed-reveal-select';
+import { parseStored, spanToShown } from './stored-text';
 import { adoptPreviewSelect } from './typed-reveal-claims';
 import { endPreview, previewSlot } from './typed-reveal-preview';
 import { typedReveals, typedRevealOptions } from './typed-reveal-state';
@@ -122,9 +123,9 @@ function takeOver(view: EditorView, waiting: Settlements, request: ArrivalSelect
 	return preview.mode === 'comment' && preview.selectKey ? Promise.resolve('interrupted') : null;
 }
 
-/** The editor mounted inside `root`, if any: the same lookup the document canvas uses elsewhere. */
+/** Runs an arrival held in the document's own text in the editor mounted inside `root`, if any: the same lookup the document canvas uses elsewhere. */
 export function arrivalSelectIn(root: ParentNode | null | undefined, request: ArrivalSelect): Promise<SelectOutcome> | null {
 	const dom = root?.querySelector<HTMLElement>('.cm-editor');
 	const view = dom ? EditorView.findFromDOM(dom) : null;
-	return view ? startArrivalSelect(view, request) : null;
+	return view ? startArrivalSelect(view, { ...spanToShown(view.state, request), insert: request.insert && parseStored(request.insert).text }) : null;
 }
