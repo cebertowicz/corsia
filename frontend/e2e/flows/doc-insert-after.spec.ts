@@ -165,6 +165,8 @@ for (const [width, height, project] of layouts) {
 				if (project === 'chromium-mobile') await cell.tap(); else await cell.click();
 				await expect(page.locator('.cm-md-cell-editor .cm-content')).toBeFocused();
 				await page.keyboard.press('End');
+				// End brings the caret into view a frame later: let that finish, so it doesn't add to the scroll below.
+				await page.waitForTimeout(300);
 				// Nothing is typed yet: for a while after a keystroke the server holds back agents' suggestions for that section.
 				const top = (await tops())[held], cut = place.endsWith('top edge') ? box.y - 12 : place.endsWith('bottom edge') ? box.y + box.height - 12 : top;
 				await inEditorView(page, (view, by) => { view.scrollDOM.scrollTop += by; }, top - cut);
