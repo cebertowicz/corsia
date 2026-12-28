@@ -20,6 +20,9 @@ on:
       - backend/requirements_314t.py
       - .github/workflows/unit-tests-macos.yml
 
+permissions:
+  contents: read
+
 concurrency:
   # One group per dev commit, so a later merge never cancels an earlier one's cache save.
   group: unit-macos-${{ github.event_name == 'push' && github.sha || github.ref }}
@@ -31,7 +34,7 @@ concurrency:
 # tracked .md and .yaml (the source-redaction corpus and the skill-form checks
 # walk them all).
 env:
-  UNIT_TEST_RELEVANCE_PATTERNS: '^backend/|^frontend/|^requirements[^/]*\.txt$|^frontend/package[^/]*\.json$|^\.github/workflows/|^\.github/actions/relevance/action\.yml$|^(scripts|desktop|qa|testdata|bulletins|evals|benchmarks|tools|docs/coordination-models)/|\.(md|yaml)$'
+  UNIT_TEST_RELEVANCE_PATTERNS: '^backend/|^frontend/|^\.github/workflows/|^\.github/actions/relevance/action\.yml$|^(scripts|desktop|qa|testdata|bulletins|evals|benchmarks|tools|docs/coordination-models)/|\.(md|yaml)$'
 
 jobs:
   relevance:
@@ -57,7 +60,8 @@ jobs:
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
-    runs-on: macos-15
+    # A failed preflight only has to report itself, so it does not wait for a Mac.
+    runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}
     # 5m16s of tests (run 52173727162), 18m03s of cold setup (run 47144874464)
     # and about 6m headroom. Setup is cold when dev holds no wheels for this key: a changed
     # pin, an edit to this file, or an evicted cache.
@@ -79,7 +83,9 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          version: '0.14.0'
 
       - name: Derive source-build dependencies
         run: python3 backend/requirements_314t.py source-builds > .ci-314t-source-builds.txt

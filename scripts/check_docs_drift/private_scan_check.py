@@ -129,6 +129,8 @@ class PrivateScanResult:
     # source that resolved only one kind cannot claim the others.
     owner_identity_kinds: list[str] = field(default_factory=list)
     owner_identity_kind_reasons: dict[str, str] = field(default_factory=dict)
+    # Set only when no owner was given and the checkout's git identity stood in for one.
+    owner_identity_fallback: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -330,7 +332,10 @@ def check_private_names(
     read as a complete owner-identity scan.
     """
     result = PrivateScanResult(owner_identity_required=require_owner_identity)
-    owner_tokens = git_identity(repo_root) if owner_tokens is None else owner_tokens
+    if owner_tokens is None:
+        owner_tokens = git_identity(repo_root)
+        if owner_tokens:
+            result.owner_identity_fallback = "git config user.name and user.email"
     profile = owner_profile or OwnerProfileTokens()
     phone_patterns = _phone_patterns(profile.phone_tokens)
 

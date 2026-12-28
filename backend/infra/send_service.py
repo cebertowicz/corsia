@@ -11,6 +11,7 @@ from typing import Any, Callable
 from infra.db_async import run_in_db
 from infra.send_broadcast import broadcast_input_row, broadcast_newest_error
 from infra.send_post_admission import (
+    drive_earlier_inputs,
     fail_unrun_claim,
     publish_accepted_admission,
     publish_projection,
@@ -259,6 +260,8 @@ async def _deliver_admission(
                 lambda: request_boundary_for_admission(admission, target),
             )
         return queued
+    if await drive_earlier_inputs(admission.batch, admission.accepted.message_id):
+        return queued
     resolved = await resolve_claimed_target(
         admission, lambda: _target_for(admission, target),
     )
@@ -274,7 +277,7 @@ async def _deliver_admission(
             after_persist_before_dispatch=after_persist_before_dispatch,
         )
     except StoppedBeforeWrite:
-        return queued  # perhaps only earlier inputs' Turn: send_thread_input asks this input's own row
+        return queued  # send_thread_input asks this input's own row
 
 
 @_drain_admitted

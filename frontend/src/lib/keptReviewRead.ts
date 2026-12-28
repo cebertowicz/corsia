@@ -12,10 +12,15 @@ const kept = new Map<string, ReviewBarRead>();
 const reading = new Map<string, Promise<void>>();
 /** Kept documents that changed since they were last read. */
 const changed = new Set<string>();
+/** Documents that changed while the newest read of them was under way, so its answer may be from before the change. */
+const changedSince = new Set<string>();
+/** How many bars each document has on screen. */
+const shown = new Map<string, number>();
 
 function forgetAll(): void {
 	kept.clear();
 	changed.clear();
+	for (const id of reading.keys()) changedSince.add(id);
 }
 // Another person's session never sees this one's asks.
 token.subscribe(forgetAll);
@@ -27,9 +32,10 @@ function keep(artifactId: string, read: ReviewBarRead): void {
 	else kept.delete(artifactId);
 }
 
-/** What the document's own bar read. That bar hears every change itself, so none it was told of is read again here. */
+/** What the document's own bar read. It answers every change from before that read began; a later one is still to be read. */
 export function keepReviewRead(artifactId: string, read: ReviewBarRead): void {
-	changed.delete(artifactId);
+	if (changedSince.has(artifactId)) changed.add(artifactId);
+	else changed.delete(artifactId);
 	keep(artifactId, read);
 }
 
@@ -40,6 +46,7 @@ export function forgetReviewRead(artifactId: string): void {
 
 /** Every read of a document's bar starts here, so a kept one is never read again beside a read still under way. */
 export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
+	changedSince.delete(artifactId);
 	const read = fetchReviewBar(artifactId);
 	const end = () => { if (reading.get(artifactId) === ended) reading.delete(artifactId); };
 	const ended: Promise<void> = read.then(end, end);
@@ -50,10 +57,11 @@ export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
 /**
  * An ask can end while its document is closed (withdrawn, or answered on another device). Its kept read is read again
  * when the asking agent's plan or the document changes, so the document never opens under a bar that then goes away.
- * Counted from the last change, as a bar on screen counts its 150 ms (`ReviewBar`), and longer, so that bar reads first.
+ * Counted from the last change that touched this document. Each document has its own wait: a change to another never puts
+ * it off. While its bar is on screen only the bar reads it.
  */
 const REREAD_AFTER_MS = 400;
-let timer: ReturnType<typeof setTimeout> | undefined;
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Documents whose re-read is under way: one at a time each, so a later change waits for it and then is read once. */
 const rereading = new Set<string>();
@@ -63,6 +71,8 @@ async function reread(artifactId: string): Promise<void> {
 	rereading.add(artifactId);
 	for (;;) {
 		while (reading.has(artifactId)) await reading.get(artifactId);
+		// Its bar hears every change and reads for itself; what it hasn't read when it goes is read then (`reviewBarShown`).
+		if (shown.has(artifactId)) break;
 		const was = kept.get(artifactId);
 		// Nothing changed since the last read, its own bar's included, or the ask has ended.
 		if (!changed.delete(artifactId) || !was) break;
@@ -76,11 +86,30 @@ async function reread(artifactId: string): Promise<void> {
 	rereading.delete(artifactId);
 }
 
+/** A document's bar is on screen until the returned function is called. */
+export function reviewBarShown(artifactId: string): () => void {
+	shown.set(artifactId, (shown.get(artifactId) ?? 0) + 1);
+	return () => {
+		const left = shown.get(artifactId)! - 1;
+		if (left > 0) { shown.set(artifactId, left); return; }
+		shown.delete(artifactId);
+		// A wait still running reads it when it ends.
+		if (changed.has(artifactId) && !timers.has(artifactId)) void reread(artifactId);
+	};
+}
+
 function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
-	for (const [id, read] of kept) if (touched(id, read)) changed.add(id);
-	if (changed.size === 0) return;
-	clearTimeout(timer);
-	timer = setTimeout(() => { for (const id of changed) void reread(id); }, REREAD_AFTER_MS);
+	for (const id of reading.keys()) {
+		const was = kept.get(id);
+		// A first read can't say yet whose change would touch it, so any may.
+		if (!was || touched(id, was)) changedSince.add(id);
+	}
+	for (const [id, read] of kept) {
+		if (!touched(id, read)) continue;
+		changed.add(id);
+		clearTimeout(timers.get(id));
+		timers.set(id, setTimeout(() => { timers.delete(id); void reread(id); }, REREAD_AFTER_MS));
+	}
 }
 
 interface ChangedPlan { plan_id?: string; owner?: { id?: string } }

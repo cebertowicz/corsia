@@ -29,18 +29,24 @@ def change_state(account_id: str, state: str, *, expected_revision: int, db=None
 
 
 def sign_out_expired(receipt: ReceiptFence, *, db=None) -> dict:
-    """Sign out the account login ``receipt`` names after its Turn ended on the exact expired-login error.
+    """Sign out the account login ``receipt`` names once its end is definite.
 
-    That error is the definite answer, so a stale successful status read cannot
-    leave the account selectable with no way to sign in.
+    A Turn's exact expired-login error or the vendor's own "not signed in" is that
+    definite answer, so a stale successful status read cannot leave the account
+    selectable with no way to sign in.
     A newer login on the same account is not the one that expired and stays signed in.
+    Once it commits, chats the ended login stopped go on where rollover allows.
     """
+    from infra.ended_login_continue import continue_ended_login, login_last_answered
+
     with write_transaction(db, scope="vendor_account_hold_lifecycle") as connection:
         account = get_account(receipt.account_id, db=connection)
         if account["source_home"] is None or account_receipt(account) != receipt:
             return account
+        answered_at = login_last_answered(account["provider"], receipt.account_id, db=connection)
         account = set_account_state(receipt.account_id, "signed_out", expected_revision=account["revision"],
                                     db=connection)
         refresh_account_holds(receipt.account_id, db=connection)
         _publish_models_changed(connection)
+        after_commit(connection, lambda: continue_ended_login(receipt, answered_at))
         return account

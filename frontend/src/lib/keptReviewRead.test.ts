@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewBarRead } from '$lib/api/reviewBar';
 import { emit } from '$lib/ws/events';
-import { forgetReviewRead, keepReviewRead, keptReviewRead, readReviewBar } from './keptReviewRead';
+import { forgetReviewRead, keepReviewRead, keptReviewRead, readReviewBar, reviewBarShown } from './keptReviewRead';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn() }));
 vi.mock('$lib/api/reviewBar', async (original) => ({ ...(await original<object>()), ...api }));
@@ -56,6 +56,25 @@ describe('a kept read whose document is closed', () => {
 		planChanged('agent'); planChanged('agent'); emit('artifacts_changed', { artifact_id: 'doc' }); await later();
 		expect(api.fetchReviewBar).toHaveBeenCalledTimes(1);
 	});
+	it('is read on time while other agents’ plans and other documents keep changing', async () => {
+		keepReviewRead('doc', ask); api.fetchReviewBar.mockResolvedValue(none);
+		planChanged('agent');
+		for (let waited = 0; waited < 400; waited += 100) {
+			expect(api.fetchReviewBar).not.toHaveBeenCalled();
+			planChanged('someone'); emit('artifacts_changed', { artifact_id: 'unkept' }); await vi.advanceTimersByTimeAsync(100);
+		}
+		expect(api.fetchReviewBar.mock.calls).toEqual([['doc']]);
+		expect(keptReviewRead('doc')).toBeNull();
+	});
+	it('is read on time while another kept document keeps changing, which is read after its own last change', async () => {
+		keepReviewRead('doc', ask); keepReviewRead('other', { ...ask, asker: { id: 'someone', name: 'Someone' } });
+		api.fetchReviewBar.mockResolvedValue(none);
+		planChanged('agent');
+		for (let waited = 0; waited < 400; waited += 100) { planChanged('someone'); await vi.advanceTimersByTimeAsync(100); }
+		expect(api.fetchReviewBar.mock.calls).toEqual([['doc']]);
+		await vi.advanceTimersByTimeAsync(300);
+		expect(api.fetchReviewBar.mock.calls).toEqual([['doc'], ['other']]);
+	});
 	it('is not read again when its own bar on screen already did', async () => {
 		keepReviewRead('doc', ask); planChanged('agent');
 		keepReviewRead('doc', { ...ask }); await later();
@@ -86,12 +105,18 @@ describe('a kept read whose document is closed', () => {
 			expect(keptReviewRead('doc')).toBeNull();
 			expect(answers).toHaveLength(2);
 		});
-		it('starts none beside its own bar’s read, nor after it', async () => {
+		it('starts none beside its own bar’s read, and once the bar goes reads what changed during it', async () => {
+			const close = reviewBarShown('doc');
 			const bar = readReviewBar('doc').then((read) => keepReviewRead('doc', read));
 			planChanged('agent'); await later(); await later();
 			expect(answers).toHaveLength(1);
 			await settle(() => answers[0].resolve({ ...ask })); await bar; await later();
 			expect(answers).toHaveLength(1);
+			await settle(close);
+			expect(answers).toHaveLength(2);
+			await settle(() => answers[1].resolve(none)); await later();
+			expect(keptReviewRead('doc')).toBeNull();
+			expect(answers).toHaveLength(2);
 		});
 		it('leaves a run of changes to the bar on screen, which reads 150 ms after the last one', async () => {
 			for (let n = 0; n < 5; n++) { planChanged('agent'); await vi.advanceTimersByTimeAsync(140); }
@@ -104,11 +129,14 @@ describe('a kept read whose document is closed', () => {
 		});
 		it('waits for its bar’s read when the document opened during the first, and reads no more once that is in', async () => {
 			planChanged('agent'); await later();
+			planChanged('agent');
+			const close = reviewBarShown('doc');
 			const bar = readReviewBar('doc').then((read) => keepReviewRead('doc', read));
-			planChanged('agent'); await later();
+			await later();
 			await settle(() => answers[0].resolve({ ...ask })); await later();
 			expect(answers).toHaveLength(2);
 			await settle(() => answers[1].resolve({ ...ask, ask_reason: 'newest' })); await bar; await later();
+			await settle(close); await later();
 			expect(answers).toHaveLength(2);
 			expect(keptReviewRead('doc')?.ask_reason).toBe('newest');
 		});

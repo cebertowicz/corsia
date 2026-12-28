@@ -11,10 +11,10 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 from typing import Any
 
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
     DECISIONS, DocumentWriter, _record_decision_row, accept_lock, accepting,
@@ -198,14 +198,13 @@ async def _accept_batch(
 
 def _record_batch(
     comment_ids: list[str], decision: str, *, decided_by: str, actor_thread_id: str | None, reason: str | None,
-    hashes: tuple[str, str] | None = None, db=None,
+    hashes: tuple[str, str] | None = None,
 ) -> str:
     """Record one decision on every id in one transaction, returning its shared event id."""
-    owns_db = db is None
-    db = db or get_db()
+    db = get_db()
     try:
         with write_transaction(db, scope="record_suggestion_decisions") as connection:
-            decided_at = datetime.now(timezone.utc).isoformat()
+            decided_at = utc_now()
             decision_event_id = uuid.uuid4().hex
             decided_rows = [
                 _record_decision_row(
@@ -231,8 +230,7 @@ def _record_batch(
             landed_accepts.difference_update(comment_ids)
         return decision_event_id
     finally:
-        if owns_db:
-            db.close()
+        db.close()
 
 
 async def _decide_batch(

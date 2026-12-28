@@ -281,6 +281,7 @@ app_mode_service_restart() {
             || warn "Drain did not complete; restarting anyway"
     fi
     old_pid="$(service_loaded_pid)" || old_pid=""
+    _corsia_update_stopping=1
     if ! launchctl kickstart -k "$(service_domain)/$(service_label)"; then
         [ "$drain_attempted" = false ] \
             || cancel_failed_drain "$(current_drain_url)" "${CORSIA_RESTART_OPERATION_ID:-}" \
@@ -383,7 +384,9 @@ app_mode_swap_staged_update() {
             "update and restart" "$BACKEND_PORT" legacy-settings-update \
             || warn "Drain did not complete; updating anyway"
     fi
-    _corsia_update_stopping=1
+    # Exported for a direct command: it hands off by exec, and the new app's
+    # script must still know that teardown began.
+    export _corsia_update_stopping=1
     if service_is_loaded \
         && ! bootout_service_and_wait "$(service_domain)" "$(service_label)"; then
         if service_is_loaded; then

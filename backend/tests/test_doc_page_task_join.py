@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from doc_feedback_helpers import add_comment, add_person_comment, batches, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, batches, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import feedback_batch_edits, feedback_batches
 from infra.database import get_db, write_transaction
 from plan_blocked_wait_helpers import wait_on
@@ -29,7 +29,7 @@ def _edit(db, artifact_id: str, *, author_kind: str = "agent") -> None:
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
     if person:
-        feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+        deliver_person_comment(db, [batch_id], artifact_id)
     else:
         feedback_batches.close_batch(db, batch_id, "quiet")
 
@@ -131,7 +131,7 @@ def test_each_recipient_keeps_its_own_one_task(isolated_db):
             row, feedback = add_comment(
                 db, artifact_id, author_kind="user", author_id=None, author="Sam", parent_id=root["id"],
             )
-            feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+            deliver_person_comment(db, feedback["batch_ids"], artifact_id)
 
         assert len(_page_nodes(db, "owner", artifact_id)) == 1
         assert len(_page_nodes(db, "author", artifact_id)) == 1

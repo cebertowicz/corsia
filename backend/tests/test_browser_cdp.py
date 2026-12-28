@@ -124,7 +124,7 @@ async def test_cdp_records_parent_links_from_pushed_search_paths():
 async def test_page_endpoint_resolves_the_browser_url_to_the_page_the_session_shows(monkeypatch):
     resolved = []
     monkeypatch.setattr(browser_cdp, "_page_endpoint",
-                        lambda browser, url, title: resolved.append((browser, url, title)) or "ws://page.test/devtools/page/1")
+                        lambda browser, url, title: resolved.append((browser, url, title)) or ("ws://page.test/devtools/page/1", True))
     outputs = {
         ("get", "cdp-url"): '{"data":{"cdpUrl":"ws://browser.test/devtools/browser/1"}}',
         ("get", "url"): '{"data":{"url":"https://example.test/current"}}',
@@ -175,7 +175,7 @@ def test_page_endpoint_prefers_the_sessions_current_page(monkeypatch):
             pass
 
     monkeypatch.setattr(browser_cdp_targets, "urlopen", lambda *_args, **_kwargs: Response())
-    assert browser_cdp._page_endpoint("ws://browser.test/devtools/browser/1", "https://example.test/current", "Current") == "ws://page.test/devtools/page/current"
+    assert browser_cdp._page_endpoint("ws://browser.test/devtools/browser/1", "https://example.test/current", "Current") == ("ws://page.test/devtools/page/current", True)
 
 
 @pytest.mark.asyncio

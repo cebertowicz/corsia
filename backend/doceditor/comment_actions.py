@@ -15,11 +15,11 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from typing import Any, Protocol
 from weakref import WeakValueDictionary
 
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError, UnrecordedKept
 from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
@@ -225,7 +225,7 @@ def record_decision(
 ) -> dict[str, Any]:
     """Record one decision and return the decided row."""
     reason = validate_decision_reason(reason)
-    decided_at = datetime.now(timezone.utc).isoformat()
+    decided_at = utc_now()
     decision_event_id = uuid.uuid4().hex
     with write_transaction(db, scope="record_doc_suggestion_decision") as connection:
         row = _record_decision_row(

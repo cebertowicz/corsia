@@ -83,6 +83,11 @@ def _private_scan_section(r: PrivateScanResult) -> list[str]:
         lines.append(f"owner-identity sub-check SKIPPED: {r.owner_identity_skipped_reason}")
     elif r.owner_identity_kinds:
         lines.append(f"owner-identity kinds scanned: {'+'.join(r.owner_identity_kinds)}")
+    if r.owner_identity_fallback:
+        lines.append(
+            f"owner-identity source: {r.owner_identity_fallback}, because no owner was given; "
+            "OWNER IDENTITY lines below match that git identity, which may not be the owner's"
+        )
     for kind, reason in sorted(r.owner_identity_kind_reasons.items()):
         lines.append(f"owner-identity kind NOT scanned: {kind}: {reason}")
     if r.internal_names_skipped_reason:

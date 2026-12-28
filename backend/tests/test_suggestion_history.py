@@ -321,31 +321,6 @@ async def test_failed_accept_receipt_restores_text_and_allows_retry(integration_
 
 
 @pytest.mark.asyncio
-async def test_batch_decisions_join_the_callers_transaction(integration_client, doc, _registrable_roots):
-    from doceditor.comment_batch_actions import _record_batch
-    from infra.database import get_db, write_transaction
-
-    doc.write_text(BODY)
-    owner, _ = await _own(integration_client, doc)
-    first = await _suggest(owner, doc, replacement='# New design', quote=HEADING)
-    second = await _suggest(owner, doc, replacement='A concise tail sentence', quote=TAIL)
-    def check():
-        db = get_db()
-        try:
-            with pytest.raises(RuntimeError, match='roll back owner'):
-                with write_transaction(db, scope='test_batch_owner'):
-                    _record_batch([first['id'], second['id']], 'accept', decided_by='user',
-                                  actor_thread_id=None, reason=None, db=db)
-                    assert db.execute('SELECT decision FROM doc_comments WHERE id=?', (first['id'],)).fetchone()[0] == 'accepted'
-                    raise RuntimeError('roll back owner')
-            assert _row(first['id'])['decision'] is None
-            assert _row(second['id'])['decision'] is None
-        finally:
-            db.close()
-    await asyncio.to_thread(check)
-
-
-@pytest.mark.asyncio
 async def test_transition_record_joins_the_callers_transaction(integration_client, doc, _registrable_roots):
     from doceditor.suggestion_history_actions import _record
     from infra.database import get_db, write_transaction

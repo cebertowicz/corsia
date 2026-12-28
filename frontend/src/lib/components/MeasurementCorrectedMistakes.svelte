@@ -72,24 +72,33 @@
  let still = false;
  const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
  const { goes, comes, removing } = rowMotion(() => [...root?.querySelectorAll('li.point') ?? []]);
+ /** A list closes up only if the pressed row was in it and no other leaves with it. Otherwise all go at once, so change() finds what is under them in its new place. */
+ const closes = (node: HTMLElement) => {
+  const leaving = [...root?.querySelectorAll<HTMLElement>('[data-list]') ?? []].filter((list) => !lines.some((line) => line.id === list.dataset.list));
+  return leaving.length === 1 && opening?.startsWith(`${leaving[0].dataset.list}:`) ? goes(node) : { duration: 0 };
+ };
  /** A list on its way back to its first rows, cut to those in view. */
  let cut = $state<{ id: ListId; rows: number } | null>(null);
 
  /**
   * Puts what a read brought on the page without moving what the person is looking at. `pressed`: they asked for it with
-  * Retry. `instead` takes the focus if the change removed what had it.
+  * Retry, or by opening a row that is gone: then that row keeps its place, or the nearest one above it that stays.
+  * `instead` takes the focus if the change removed what had it.
   */
  async function change(apply: () => void, pressed = false, instead: () => HTMLElement | null | undefined = heading) {
   const box = scroller();
-  const held = box && root ? lookedAt(root, box, pressed) : null;
-  const from = held?.getBoundingClientRect().top ?? 0;
+  const gone = pressed && opening ? rowOf(opening)?.closest('li.point') : null;
+  const points = gone ? [...root!.querySelectorAll('li.point')] : [];
+  const holds = gone ? points.slice(0, points.indexOf(gone) + 1).reverse() : [box && root ? lookedAt(root, box, pressed) : null];
+  const places = holds.map((el) => ({ el, from: el?.getBoundingClientRect().top ?? 0 }));
   // It fades over what replaces it, so it gives up its height now and not once its fade has started.
   root?.querySelector('.skeleton')?.classList.add('leaving');
   still = true;
   await keepFocus(root, apply, instead);
   still = false;
   // A return holds its own place.
-  if (box && held?.isConnected && !stopHolding) box.scrollTop += held.getBoundingClientRect().top - from;
+  const held = places.find(({ el }) => el?.isConnected);
+  if (box && held && !stopHolding) box.scrollTop += held.el!.getBoundingClientRect().top - held.from;
  }
 
  function stopLists() {
@@ -337,7 +346,7 @@
       {@const rest = !!problem && !!page && problem.all && !full[line.id]}
       {@const folds = !!page && (page.items.length > OPENING || page.next_offset !== null)}
       {@const visible = !page ? [] : folds && !full[line.id] ? page.items.slice(0, FIRST) : cut?.id === line.id ? page.items.slice(0, cut.rows) : page.items}
-      <div class="group" data-list={line.id} out:goes>
+      <div class="group" data-list={line.id} out:closes>
        <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening' && !problem}{' '}<Spinner />{/if}</p>
        <div id={`corrected-${line.id}`} class="under">
         {#if problem && !rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load this list." show="Show this list" of={line.count} again={!!busy[line.id]} onpress={() => void reveal(line.id, false)} /></div>{/if}
