@@ -127,10 +127,15 @@ def curl():
         (root / "reached").touch()
         time.sleep(3)
     held = read("held")
+    if "operation_id=" in url and method in read("unanswered").split():
+        sys.exit(28)
     if method == "DELETE":
+        if url.rpartition("operation_id=")[2] != held:
+            print("409", end="")
+            sys.exit(22)
         with (root / "releases").open("a") as releases:
-            releases.write(url.rpartition("operation_id=")[2] + "\n")
-        (root / "held").unlink(missing_ok=True)
+            releases.write(held + "\n")
+        (root / "held").unlink()
     elif method == "GET":
         if held and read("active") != "0":
             (root / "reached").touch()
@@ -143,6 +148,9 @@ def curl():
         if "/ready?" not in url:
             for key in ("held", "operation"):
                 (root / key).write_text(operation)
+            if read("start") == "slow":
+                (root / "reached").touch()
+                time.sleep(3)
         print(json.dumps({"ok": True, "operation_id": operation}), end="\n200")
 
 
@@ -342,6 +350,46 @@ def test_signal_during_a_linux_drain_releases_the_exact_hold_once(
     install, platform: str, managed: bool, command: tuple[str, ...], signum: int
 ) -> None:
     _assert_drain_interrupted(install(platform, managed=managed), signum, command)
+
+
+@_SIGNALS
+@pytest.mark.parametrize(
+    _COMMAND, [_LAUNCHD_STOP, _LAUNCHD_RESTART, _DIRECT_STOP, _SYSTEMD_STOP, _SYSTEMD_RESTART]
+)
+def test_signal_before_the_server_answers_the_start_releases_the_hold(
+    install, platform: str, managed: bool, command: tuple[str, ...], signum: int
+) -> None:
+    """The server takes the hold before it replies, so the command cannot learn the id from the reply."""
+    service = install(platform, managed=managed)
+    service.put("start", "slow")
+
+    output = service.interrupt(signum, *command)
+
+    assert service.lines("releases") == service.lines("operation") != [], output
+    assert service.server_runs()
+
+
+@_SIGNALS
+def test_interrupted_command_releases_the_hold_when_status_cannot_be_read(install, signum: int) -> None:
+    service = install("Darwin", managed=True)
+    service.put("active", "1")
+    service.put("unanswered", "GET")
+
+    output = service.interrupt(signum, "stop")
+
+    assert service.lines("releases") == service.lines("operation") != [], output
+
+
+@_SIGNALS
+def test_interrupted_command_says_when_the_hold_could_not_be_released(install, signum: int) -> None:
+    service = install("Darwin", managed=True)
+    service.put("active", "1")
+    service.put("unanswered", "GET DELETE")
+
+    output = service.interrupt(signum, "stop")
+
+    assert service.lines("held") == service.lines("operation") != [], output
+    assert "Could not cancel drain mode" in output
 
 
 @_SIGNALS

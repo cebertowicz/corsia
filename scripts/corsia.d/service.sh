@@ -226,7 +226,7 @@ preserve_unquiesced_service_state() {
         fail "$label restart stopped because old-process teardown was not confirmed; $ingress_state and no service was bootstrapped. Preserved recovery copy: $previous_plist"
         return 1
     fi
-    fail "$label restart stopped because old-process teardown was not confirmed; the prior plist is restored on disk, $ingress_state, and no service was bootstrapped"
+    fail "$label restart stopped because old-process teardown was not confirmed; the prior plist is on disk, $ingress_state, and no service was bootstrapped"
     return 1
 }
 

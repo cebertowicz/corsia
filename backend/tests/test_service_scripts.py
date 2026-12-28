@@ -133,7 +133,7 @@ exit 1
     assert "CORSIA_DEVICES_DISABLE=1" in launched_environment
 
 
-def test_drain_does_not_cancel_an_unconfirmed_lost_start_response(
+def test_drain_releases_its_own_operation_after_a_lost_start_response(
     tmp_path: Path,
 ) -> None:
     trace = tmp_path / "curl.log"
@@ -156,8 +156,10 @@ drain_and_wait restart 9999
         for call in calls
         if "-X POST" in call and "/api/system/drain?" in call
     )
-    assert re.search(r'"operation_id":"([0-9a-f]{32})"', post)
-    assert not any("-X DELETE" in call for call in calls)
+    requested = re.search(r'"operation_id":"([0-9a-f]{32})"', post)
+    assert requested is not None
+    delete = next(call for call in calls if "-X DELETE" in call)
+    assert delete.endswith(f"operation_id={requested.group(1)}")
 
 
 def test_drain_surfaces_bounded_refusal_detail() -> None:
@@ -230,7 +232,10 @@ drain_and_wait restart 9999
     )
 
     assert result.returncode != 0
-    assert result.stderr == "WARN: Could not set drain mode\n"
+    assert result.stderr == (
+        "WARN: Could not set drain mode\n"
+        "WARN: Could not cancel drain mode after failed drain\n"
+    )
 
 
 def test_drain_starts_when_these_files_cannot_write_the_running_servers_data(
@@ -297,6 +302,7 @@ drain_and_wait restart 9999
     assert result.stderr == (
         "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\n"
         "WARN: Could not set drain mode\n"
+        "WARN: Could not cancel drain mode after failed drain\n"
     )
 
 
@@ -486,6 +492,46 @@ begin_legacy_settings_drain 'http://127.0.0.1:9999/api/system/drain?token=test'
     assert cancelled.read_text() == "01234567-89a"
 
 
+def test_interrupted_legacy_handoff_releases_its_operation(tmp_path: Path) -> None:
+    released = tmp_path / "released"
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+curl() {
+    case " $* " in
+        *" -X DELETE "*) request="$*"; printf '%s' "${request##*operation_id=}" > "$RELEASED" ;;
+        *" -X POST "*) kill -TERM $$ ;;
+        *) printf '%s' '{"active":true,"operation_id":"01234567-89a","reason":"update"}' ;;
+    esac
+}
+run_owned_restart_lifecycle drain_and_wait "update and restart" 9999 legacy-settings-update
+""",
+        env={"RELEASED": str(released)},
+    )
+
+    assert result.returncode != 0
+    assert released.read_text() == "01234567-89a"
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "warned"),
+    [("200", 0, False), ("409", 22, False), ("000", 7, False), ("000", 28, True), ("500", 22, True)],
+)
+def test_release_warns_only_when_a_hold_may_remain(answer: str, status: int, warned: bool) -> None:
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+curl() { printf '%s' "$ANSWER"; return "$STATUS"; }
+cancel_failed_drain 'http://127.0.0.1:9999/api/system/drain?x=y' op
+""",
+        env={"ANSWER": answer, "STATUS": str(status)},
+    )
+
+    assert (result.returncode != 0) is warned
+    assert ("Could not cancel drain mode" in result.stderr) is warned
+
+
 def test_request_bound_drain_reuses_the_backend_operation(tmp_path: Path) -> None:
     trace = tmp_path / "curl.log"
     result = _run_bash(
@@ -613,8 +659,7 @@ drain_and_wait restart 9999
 
     assert result.returncode != 0
     assert (
-        "-sf --max-time 5 -X DELETE "
-        "http://127.0.0.1:9999/api/system/drain?token=test-token"
+        "-X DELETE http://127.0.0.1:9999/api/system/drain?token=test-token"
     ) in trace.read_text()
     assert drain_state.read_text() == "inactive"
 
@@ -4456,7 +4501,7 @@ def test_outer_lifecycle_envelope_disables_nested_runtime_cleanup(tmp_path: Path
 source scripts/corsia.d/runtime.sh
 readonly _CORSIA_LIFECYCLE_ENVELOPE_ACTIVE=true
 CORSIA_RESTART_OPERATION_ID=abababababababababababababababab
-cancel_drain_if_confirmed() { touch "$CLEANUP_TRACE"; }
+cancel_failed_drain() { touch "$CLEANUP_TRACE"; }
 fail_late() { return 17; }
 run_owned_restart_lifecycle fail_late
 """,

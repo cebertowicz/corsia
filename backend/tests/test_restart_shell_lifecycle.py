@@ -28,7 +28,7 @@ BACKEND_PORT=9999
 CORSIA_RESTART_OPERATION_ID="$OPERATION_ID"
 source scripts/corsia.d/runtime.sh
 current_drain_url() { printf 'owned-drain-url'; }
-cancel_drain_if_confirmed() {
+cancel_failed_drain() {
     printf 'cancel %s %s\\n' "$1" "$2" >> "$TRACE"
 }
 late_failure() {
@@ -60,7 +60,7 @@ warn() { :; }
 BACKEND_PORT=9999
 source scripts/corsia.d/runtime.sh
 current_drain_url() { printf 'owned-drain-url'; }
-cancel_drain_if_confirmed() {
+cancel_failed_drain() {
     printf 'cancel %s %s\\n' "$1" "$2" >> "$TRACE"
 }
 acquire_then_fail() {
