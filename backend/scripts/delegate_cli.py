@@ -175,7 +175,7 @@ def cmd_set_model(args: argparse.Namespace) -> int:
         token, body=body,
     )
     print(json.dumps(out, indent=2))
-    return 0
+    return 1 if out.get("status") == "failed" else 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
