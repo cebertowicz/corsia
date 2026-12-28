@@ -19,6 +19,7 @@ is touched.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import os
@@ -35,7 +36,7 @@ REFUSAL = "This address is the person's own CORSIA, and the agents' browser does
 _WELL_KNOWN = frozenset({80, 443})  # a wildcard here would close the whole web; match machine names instead
 _SCHEME_PORT = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # Tailscale addresses
+_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _SCAN_TTL = 30.0  # how long a dev server started later can go unnoticed; the scan reads every process
 _STORED_DATA = "local_storage,indexeddb,service_workers,cache_storage,file_systems"  # never cookies: per host
 _frontend_scan: tuple[float, frozenset[int]] = (-_SCAN_TTL, frozenset())
@@ -89,12 +90,15 @@ def serving_ports() -> frozenset[int]:
 
 
 def tailnet_addresses() -> set[str]:
-    """This machine's Tailscale addresses, matched at any port."""
-    hosts: set[str] = set()
-    for entries in psutil.net_if_addrs().values():
-        hosts |= {item.address for item in entries
-                  if item.family == socket.AF_INET and ipaddress.ip_address(item.address) in _CGNAT}
-    return hosts
+    """This machine's Tailscale addresses, matched at any port; IPv6 without brackets, as a rule with no port takes it."""
+    found = {ipaddress.ip_address(item.address.partition("%")[0]) for entries in psutil.net_if_addrs().values()
+             for item in entries if item.family in (socket.AF_INET, socket.AF_INET6)}
+    return {str(address) for address in found if any(address in network for network in _TAILSCALE)}
+
+
+def _in_url(host: str) -> str:
+    """A host as a web address spells it: an IPv6 address goes in brackets."""
+    return f"[{host}]" if ":" in host else host
 
 
 def outside_endpoint() -> tuple[str, int] | None:
@@ -137,13 +141,15 @@ def is_own_address(url: str) -> bool:
         port = parts.port or _SCHEME_PORT.get(parts.scheme.lower())
     except ValueError:
         return False
-    host = f"[{host}]" if ":" in host else host  # an IPv6 literal, spelled as the machine names list it
+    if ":" in host:  # an IPv6 literal can be written several ways; Chrome matches the short one
+        with contextlib.suppress(ValueError):
+            host = str(ipaddress.ip_address(host))
     if host in tailnet_addresses() or (host, port) == outside_endpoint():
         return True
     ports = serving_ports()
     if port in ports - _WELL_KNOWN:
         return True
-    return port in ports and (host in _machine_hosts() or host.endswith(".localhost"))
+    return port in ports and (_in_url(host) in _machine_hosts() or host.endswith(".localhost"))
 
 
 def _serving_origins() -> list[str]:
@@ -152,7 +158,7 @@ def _serving_origins() -> list[str]:
     Only ports that serve pages: the measure receiver's candidates take logs and never hold a sign-in.
     """
     ports = {_page_port()} | _frontend_ports(_backend_ports())
-    tailnet = tailnet_addresses()
+    tailnet = {_in_url(host) for host in tailnet_addresses()}
     origins = [f"{scheme}://{host}:{port}" for scheme in ("http", "https")
                for host in _machine_hosts() | tailnet for port in ports]
     origins += [f"https://{host}" for host in tailnet]

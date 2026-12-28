@@ -5,7 +5,9 @@ import asyncio
 import socket
 import subprocess
 import sys
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from core.devices_runtime import runtime
@@ -16,7 +18,7 @@ from infra.devices_listener import DEFAULT_PORT, FALLBACK_PORTS
 
 SERVING, FRONTEND = 4242, 5173
 MACHINE = {"localhost", "127.0.0.1", "0.0.0.0", "[::1]", "studio", "studio.local", "192.168.1.20"}
-TAILNET = {"100.64.1.2"}
+TAILNET = {"100.64.1.2", "fd7a:115c:a1e0::1234:5"}
 OUTSIDE = ("mac.tail1234.ts.net", 443)
 
 
@@ -38,6 +40,7 @@ def serving(monkeypatch):
     f"http://192.168.1.20:{SERVING}/", f"https://127.0.0.1:{SERVING}/", f"ws://localhost:{SERVING}/socket",
     f"http://127.0.0.1:{FRONTEND}/", f"http://localhost:{DEFAULT_PORT}/", f"http://localhost:{FALLBACK_PORTS[-1]}/",
     "https://mac.tail1234.ts.net/", "https://mac.tail1234.ts.net:443/", "wss://Mac.Tail1234.ts.net./",
+    "https://[fd7a:115c:a1e0::1234:5]/", "http://[FD7A:115C:A1E0:0:0:0:1234:5]:9999/",
     "http://100.64.1.2:9999/", f"https://example.com:{SERVING}/",  # any name at the serving port: it may resolve here
 ])
 def test_the_serving_instance_is_its_own_address(serving, url):
@@ -47,7 +50,7 @@ def test_the_serving_instance_is_its_own_address(serving, url):
 @pytest.mark.parametrize("url", [
     f"http://127.0.0.1:{SERVING + 1}/", "http://localhost:3110/", f"http://[::1]:{SERVING - 1}/",
     f"http://a.localhost:{SERVING + 1}/", "https://example.com/", "http://studio.local:80/", "http://studio/",
-    "https://192.168.1.20/", "http://100.64.1.3:9999/", "about:blank", "http://[bad",
+    "https://192.168.1.20/", "http://100.64.1.3:9999/", "https://[fd7a:115c:a1e0::1234:6]/", "about:blank", "http://[bad",
     "http://mac.tail1234.ts.net/", "https://mac.tail1234.ts.net:8443/",  # the outside name at another port
 ])
 def test_another_instance_and_the_web_stay_reachable(serving, url):
@@ -71,8 +74,22 @@ def test_resolver_rules_name_each_port_and_each_tailscale_name(serving):
     for port in (SERVING, FRONTEND, DEFAULT_PORT, *FALLBACK_PORTS):
         assert f"MAP *:{port} ~NOTFOUND" in rules
     assert {"MAP mac.tail1234.ts.net:443 ~NOTFOUND", "MAP 100.64.1.2 ~NOTFOUND"} <= set(rules)
+    assert "MAP fd7a:115c:a1e0::1234:5 ~NOTFOUND" in rules  # no brackets: Chrome ignores a bracketed one with no port
     assert "MAP mac.tail1234.ts.net ~NOTFOUND" not in rules
     assert all(not rule.startswith(("MAP *:80 ", "MAP *:443 ")) for rule in rules)
+
+
+def test_only_tailscales_addresses_are_matched_at_any_port(monkeypatch):
+    def entry(address, family=socket.AF_INET6):
+        return SimpleNamespace(family=family, address=address)
+    monkeypatch.setattr(own.psutil, "net_if_addrs", lambda: {
+        "utun4": [entry("100.64.1.2", socket.AF_INET), entry("fd7a:115c:a1e0:0:0:0:1234:5"), entry("fe80::1%utun4")],
+        "en0": [entry("192.168.1.20", socket.AF_INET), entry("fd00::20"), entry("00:11:22:33:44:55", psutil.AF_LINK)],
+    })
+    assert own.tailnet_addresses() == TAILNET
+    origins = own._serving_origins()
+    assert "https://[fd7a:115c:a1e0::1234:5]" in origins
+    assert f"http://[fd7a:115c:a1e0::1234:5]:{own._page_port()}" in origins
 
 
 def test_this_backends_own_ports_are_found_and_an_in_process_page_server_is_not(monkeypatch):
