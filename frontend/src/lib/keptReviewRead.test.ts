@@ -80,7 +80,7 @@ describe('a kept read whose document is closed', () => {
 			planChanged('agent'); await later();
 			for (let n = 0; n < 5; n++) { planChanged('agent'); await later(); }
 			expect(answers).toHaveLength(1);
-			await settle(() => answers[0].resolve({ ...ask })); await later();
+			await settle(() => answers[0].resolve({ ...ask }));
 			expect(answers).toHaveLength(2);
 			await settle(() => answers[1].resolve(none)); await later();
 			expect(keptReviewRead('doc')).toBeNull();
@@ -102,10 +102,20 @@ describe('a kept read whose document is closed', () => {
 			await settle(() => answers[0].resolve({ ...ask })); await bar; await later();
 			expect(answers).toHaveLength(1);
 		});
+		it('waits for its bar’s read when the document opened during the first, and reads no more once that is in', async () => {
+			planChanged('agent'); await later();
+			const bar = readReviewBar('doc').then((read) => keepReviewRead('doc', read));
+			planChanged('agent'); await later();
+			await settle(() => answers[0].resolve({ ...ask })); await later();
+			expect(answers).toHaveLength(2);
+			await settle(() => answers[1].resolve({ ...ask, ask_reason: 'newest' })); await bar; await later();
+			expect(answers).toHaveLength(2);
+			expect(keptReviewRead('doc')?.ask_reason).toBe('newest');
+		});
 		it('reads for itself when the bar closed before its read was in', async () => {
 			void readReviewBar('doc').catch(() => null);
 			planChanged('agent'); await later();
-			await settle(() => answers[0].reject(new Error('offline'))); await later();
+			await settle(() => answers[0].reject(new Error('offline')));
 			expect(answers).toHaveLength(2);
 			await settle(() => answers[1].resolve(none));
 			expect(keptReviewRead('doc')).toBeNull();

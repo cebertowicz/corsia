@@ -8,8 +8,8 @@ import { on } from '$lib/ws/events';
  * the server refuses one that ended meanwhile.
  */
 const kept = new Map<string, ReviewBarRead>();
-/** The newest read of each document still under way, its bar's own included. */
-const reading = new Map<string, symbol>();
+/** The end of the newest read of each document still under way, its bar's own included. */
+const reading = new Map<string, Promise<void>>();
 /** Kept documents that changed since they were last read. */
 const changed = new Set<string>();
 
@@ -39,15 +39,12 @@ export function forgetReviewRead(artifactId: string): void {
 }
 
 /** Every read of a document's bar starts here, so a kept one is never read again beside a read still under way. */
-export async function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
-	const mine = Symbol();
-	reading.set(artifactId, mine);
-	try {
-		return await fetchReviewBar(artifactId);
-	} finally {
-		if (reading.get(artifactId) === mine) reading.delete(artifactId);
-		if (changed.has(artifactId)) rereadSoon();
-	}
+export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
+	const read = fetchReviewBar(artifactId);
+	const end = () => { if (reading.get(artifactId) === ended) reading.delete(artifactId); };
+	const ended: Promise<void> = read.then(end, end);
+	reading.set(artifactId, ended);
+	return read;
 }
 
 /**
@@ -58,28 +55,32 @@ export async function readReviewBar(artifactId: string): Promise<ReviewBarRead> 
 const REREAD_AFTER_MS = 400;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-async function reread(artifactId: string): Promise<void> {
-	const was = kept.get(artifactId);
-	if (!was) return;
-	const next = await readReviewBar(artifactId).catch(() => null);
-	// Its own bar read it, or the person answered, meanwhile.
-	if (kept.get(artifactId) !== was) return;
-	// A read that failed can't say the ask is still open, so the document opens without its bar, as on a first open.
-	if (next) keep(artifactId, next);
-	else forgetReviewRead(artifactId);
-}
+/** Documents whose re-read is under way: one at a time each, so a later change waits for it and then is read once. */
+const rereading = new Set<string>();
 
-function rereadSoon(): void {
-	clearTimeout(timer);
-	timer = setTimeout(() => {
-		// One still being read stays marked, and is read again once that read ends.
-		for (const id of [...changed]) if (!reading.has(id)) { changed.delete(id); void reread(id); }
-	}, REREAD_AFTER_MS);
+async function reread(artifactId: string): Promise<void> {
+	if (rereading.has(artifactId)) return;
+	rereading.add(artifactId);
+	for (;;) {
+		while (reading.has(artifactId)) await reading.get(artifactId);
+		const was = kept.get(artifactId);
+		// Nothing changed since the last read, its own bar's included, or the ask has ended.
+		if (!changed.delete(artifactId) || !was) break;
+		const next = await readReviewBar(artifactId).catch(() => null);
+		// Its own bar read it, or the person answered, meanwhile.
+		if (kept.get(artifactId) !== was) continue;
+		// A read that failed can't say the ask is still open, so the document opens without its bar, as on a first open.
+		if (next) keep(artifactId, next);
+		else forgetReviewRead(artifactId);
+	}
+	rereading.delete(artifactId);
 }
 
 function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
 	for (const [id, read] of kept) if (touched(id, read)) changed.add(id);
-	if (changed.size) rereadSoon();
+	if (changed.size === 0) return;
+	clearTimeout(timer);
+	timer = setTimeout(() => { for (const id of changed) void reread(id); }, REREAD_AFTER_MS);
 }
 
 interface ChangedPlan { plan_id?: string; owner?: { id?: string } }
