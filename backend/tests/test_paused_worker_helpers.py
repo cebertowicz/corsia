@@ -153,6 +153,32 @@ def test_a_finished_helpers_return_restarts_the_worker_so_the_parent_is_not_told
 
 
 @pytest.mark.parametrize("order", ["stopped_before_the_pause", "stopped_during_it"])
+def test_a_helper_whose_return_was_already_taken_is_not_waited_on(order) -> None:
+    """The harvest takes a return once, so nothing restarts the worker and the parent hears of the stop."""
+    db = seeded_db()
+    _step, plan, node = delegated(db)
+    handed, _helper_plan, part = _hand_to(db, plan, "helper", spawned_by="worker")
+    mutations.fail_node(part.id, actor_id="helper", db=db)
+    delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[])
+    assert service.get_node(handed.id, db=db).state == "review_requested"
+    # The worker has read the return and put off its verdict.
+    db.execute("UPDATE messages SET delivery_state='delivered' WHERE thread_id='worker'")
+    _set_aside(db, handed, "worker")
+    begin_worker_turn(db)
+    db.commit()
+
+    if order == "stopped_during_it":
+        _change(db, "parent", "pause")
+    _worker_news(db, plan, node, "stopped_with_later")
+    db.commit()
+
+    assert _told(db) == 1
+    if order == "stopped_during_it":
+        _change(db, "parent", "resume")
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
+
+
+@pytest.mark.parametrize("order", ["stopped_before_the_pause", "stopped_during_it"])
 @pytest.mark.parametrize("handed_is", ["ready", "set_aside"])
 @pytest.mark.parametrize("finished", ["before_it_was_given_the_step", "before_the_step_was_restated"])
 def test_a_helper_that_finished_only_older_work_is_not_waited_on(finished, handed_is, order) -> None:

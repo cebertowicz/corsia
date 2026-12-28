@@ -103,11 +103,11 @@ def _with_a_helper(db, plan, projected) -> bool:
 
     That helper counts when the step would wait on it with nothing paused, or
     when it has a return the harvest will take after the resume, which wakes the
-    worker. One left with only the user's work has neither, nor has one that
-    finished only work from before this hand-over or its latest requirements
-    (#5323), so the worker has stopped.
+    worker. One left with only the user's work has neither, nor has one whose
+    return was already taken, or that finished only work from before this
+    hand-over or its latest requirements (#5323), so the worker has stopped.
     """
-    from plans import delegation_harvest, projections, service, wait_causes
+    from plans import delegation_harvest, service, wait_causes
     from plans.lifecycle import carried_pauses
 
     steps = [
@@ -118,8 +118,7 @@ def _with_a_helper(db, plan, projected) -> bool:
 
     def returned(plan_id: str) -> bool:
         step = service._node_row(db, helpers[plan_id]["node_id"])
-        return (projections.delegated_work_returned(db, plan_id)
-                and delegation_harvest._returned_since(db, step, plan_id))
+        return delegation_harvest._ready_return(step, db) is not None
 
     return any(
         wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db) or returned(plan_id)
