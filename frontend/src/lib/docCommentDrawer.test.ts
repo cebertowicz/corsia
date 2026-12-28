@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickedOpener, listAnchorRect, onSheetMoved, openerFocus, presence, scrollListToCard, writingField } from './docCommentDrawer';
+import { sentFromSheet } from './sheetClearance';
 
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
@@ -117,6 +118,32 @@ describe('onSheetMoved', () => {
 		viewport.dispatchEvent(new Event('resize'));
 		await frame(); await frame();
 		expect(reveal).toHaveBeenCalledTimes(3);
+	});
+
+	it('leaves the page still for a movement after a reply is sent, until the reader writes in the sheet again', async () => {
+		const viewport = new EventTarget();
+		vi.stubGlobal('visualViewport', viewport);
+		const panel = document.createElement('div'), field = document.createElement('textarea'), reveal = vi.fn();
+		panel.append(field);
+		const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+		const move = async () => { viewport.dispatchEvent(new Event('resize')); await frame(); await frame(); };
+		const stop = onSheetMoved(panel, reveal);
+		await frame(); await frame();
+		sentFromSheet(panel);
+		await move();
+		sentFromSheet(panel);
+		await move();
+		expect(reveal.mock.calls).toEqual([[true]]);
+		field.dispatchEvent(new Event('input', { bubbles: true }));
+		await move();
+		expect(reveal.mock.calls).toEqual([[true], [false]]);
+		stop();
+		// Another comment opened in the same sheet is still placed.
+		sentFromSheet(panel);
+		const next = onSheetMoved(panel, reveal);
+		await frame(); await frame();
+		expect(reveal.mock.calls).toEqual([[true], [false], [true]]);
+		next();
 	});
 
 	it('watches nothing without a sheet or something to call', async () => {

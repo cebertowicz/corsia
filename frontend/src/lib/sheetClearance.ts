@@ -78,6 +78,22 @@ export function liftSheetCap(panel: HTMLElement): void {
 	panel.style.removeProperty('--drawer-text-cap');
 }
 
+/** Sheets a reply was sent from, until the reader writes in them again. */
+const sent = new WeakSet<HTMLElement>();
+
+/**
+ * The reader sent a reply from this sheet: the sheet changes size as the reply joins the thread and its field empties, and the page stays
+ * where it is through that, even when the sheet then covers the text (`onSheetMoved`). Writing in the sheet again ends it.
+ */
+export function sentFromSheet(panel: HTMLElement | null): void {
+	if (!panel || sent.has(panel)) return;
+	sent.add(panel);
+	panel.addEventListener('input', () => sent.delete(panel), { once: true });
+}
+
+/** Whether a reply was sent from this sheet and nothing has been written in it since. */
+export const sheetSent = (panel: HTMLElement): boolean => sent.has(panel);
+
 const roomAdded = new WeakMap<HTMLElement, string>();
 
 /**

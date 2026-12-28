@@ -17,6 +17,7 @@
 	import { suggestionName } from './suggestionName';
 	import CommentQuote from './CommentQuote.svelte';
 	import { plainQuote } from '$lib/plainQuote';
+	import { sentFromSheet } from '$lib/sheetClearance';
 	import { isLongMessageText } from '$lib/messageCollapse';
 	import NewMarker from './NewMarker.svelte';
 	import CommentPlacementLine from './CommentPlacementLine.svelte';
@@ -199,6 +200,7 @@
 		const t = submittedText.trim();
 		if (readOnly || !t || replyPosting || replyPending) return;
 		replyPosting = true;
+		sentFromSheet(el?.closest<HTMLElement>('.drawer-panel') ?? null);
 		try {
 			const mentions = replyField?.mentions() ?? [];
 			await onReply?.(comment.id, t, [...new Set(mentions.map(item => item.agent_id))], mentions);
