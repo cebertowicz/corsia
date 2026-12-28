@@ -5,6 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 
+def never_standing_sql(alias: str = "") -> str:
+    """The one test, on a row of ``threads``, for a thread never made a standing agent.
+
+    A demotion does not undo it: the row keeps its responsibility text, or an
+    inactive roster state once that text is cleared.
+    """
+    row = f"{alias}." if alias else ""
+    return (
+        f"COALESCE({row}agent_enabled, 0) = 0 "
+        f"AND TRIM(COALESCE({row}agent_responsibility, '')) = '' "
+        f"AND COALESCE({row}agent_status, 'active') = 'active'"
+    )
+
+
 def thread_agent_identity(
     thread_row: Any,
 ) -> tuple[bool | None, bool | None, str | None, str | None]:
