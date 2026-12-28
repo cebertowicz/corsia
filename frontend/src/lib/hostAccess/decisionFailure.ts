@@ -16,9 +16,10 @@ export const REJECT_CLOSED = 'This request is closed, so there’s nothing to re
 export const DENY_CLOSED = 'This request is closed, so there’s nothing to deny.';
 export const REVOKE_ENDED = 'This approval has ended, so there’s nothing to revoke.';
 
-/** A failed press's line, kept on that request's drawer while the request is listed. */
+/** A failed press: its line, and the request as the person saw it when they pressed. */
 export interface DecisionNotice {
-	leaseId: string;
+	pressed: HostAccessItem;
+	decision: HostAccessLeaseDecision;
 	message: string;
 }
 
@@ -79,11 +80,12 @@ function details(item: HostAccessItem): string {
 	return JSON.stringify([item.application_hash, item.kind === 'script' ? item.rules_hash : item.revision]);
 }
 
-/** The failed press's line once the list is read again: if the details changed, it says so instead of Try again. */
-export function noticeAfterRead(
-	notice: DecisionNotice | null, pressed: HostAccessItem, listed: HostAccessItem[], decision: HostAccessLeaseDecision,
-): DecisionNotice | null {
-	const now = listed.find((item) => item.id === pressed.id);
-	if (notice?.leaseId !== pressed.id || !now || details(now) === details(pressed)) return notice;
-	return { ...notice, message: changedLine(decision, pressed.kind) };
+/**
+ * The line a drawer shows for its last failed press, worked out from the request as it is listed now: whichever read
+ * brings other details, the line asks for a review instead of saying Try again. Once the request has moved to another
+ * state (approved after all, say), the press it speaks of is over and there is no line.
+ */
+export function noticeLine(notice: DecisionNotice | null, item: HostAccessItem): string | null {
+	if (notice?.pressed.id !== item.id || notice.pressed.state !== item.state) return null;
+	return details(notice.pressed) === details(item) ? notice.message : changedLine(notice.decision, item.kind);
 }

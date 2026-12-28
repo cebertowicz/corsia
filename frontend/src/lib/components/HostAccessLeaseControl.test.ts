@@ -1644,6 +1644,55 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(lines(dialog)).toEqual(['Couldn’t approve the request. Try again.']));
 	});
 
+	// A restart both causes the 403 and makes the chat reconnect, so another read can cut off the one after the 403.
+	const NEW_KEY = { decision_capability: 'decision-after-restart' };
+	it.each([
+		['is cut off by another', 'other', { revision: 5 }, 'This request has new details. Review them, then approve or reject it.'],
+		['is cut off by another', 'the same', {}, 'Couldn’t approve the request. Try again.'],
+		['fails before a later one', 'other', { revision: 5 }, 'This request has new details. Review them, then approve or reject it.'],
+		['fails before a later one', 'the same', {}, 'Couldn’t approve the request. Try again.'],
+	] as const)('when the read after a 403 %s that brings %s details, says so in the line', async (how, _details, patch, line) => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		let reads = 0;
+		let cutOff = false;
+		vi.stubGlobal('fetch', vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === 'POST') return Promise.resolve(response({ detail: 'A current interactive user decision is required' }, false, 403));
+			reads += 1;
+			if (reads === 1) return Promise.resolve(response({ leases: [waitingLease] }));
+			if (reads === 3) return Promise.resolve(response({ leases: [{ ...waitingLease, ...patch, ...NEW_KEY }] }));
+			if (how === 'fails before a later one') return Promise.resolve(response({ detail: 'offline' }, false, 503));
+			return new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => {
+				cutOff = true;
+				reject(new DOMException('Aborted', 'AbortError'));
+			}));
+		}));
+		const dialog = await pressRefused(waitingLease, 'Approve');
+		await vi.waitFor(() => expect(reads).toBe(2));
+		if (how === 'fails before a later one') await vi.waitFor(() => expect(press(dialog, 'Approve').disabled).toBe(false));
+		expect(lines(dialog)).toEqual(['Couldn’t approve the request. Try again.']);
+
+		emit('host_access_changed', { lease_id: waitingLease.id });
+		await vi.waitFor(() => expect(reads).toBe(3));
+		await vi.waitFor(() => expect(press(dialog, 'Approve').disabled).toBe(false));
+		await vi.waitFor(() => expect(lines(dialog)).toEqual([line]));
+		expect(cutOff).toBe(how === 'is cut off by another');
+	});
+
+	it('drops the failed line once the request turns out to be approved after all', async () => {
+		let listed: HostAccessItem = waitingLease;
+		vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => (init?.method === 'POST'
+			? response({ detail: 'Internal Server Error' }, false, 500) : response({ leases: [listed] }))));
+		const dialog = await pressRefused(waitingLease, 'Approve');
+		await vi.waitFor(() => expect(lines(dialog)).toEqual(['Couldn’t approve the request. Try again.']));
+
+		listed = activeLease();
+		emit('host_access_changed', { lease_id: waitingLease.id });
+		await vi.waitFor(() => expect(host.querySelector('.active-chip')).toBeTruthy());
+		const activeDialog = await openDrawerFor(listed);
+		expect(press(activeDialog, 'Revoke host access').disabled).toBe(false);
+		expect(lines(activeDialog)).toEqual([]);
+	});
+
 	it('says a script request has new details in its own words when Deny is refused (409)', async () => {
 		let getCount = 0;
 		vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {

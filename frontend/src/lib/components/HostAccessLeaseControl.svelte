@@ -30,7 +30,7 @@
 		type HostAccessLease, type HostAccessItem, type HostAccessTimed,
 		type HostAccessLeaseDecision, type FillChoice,
 	} from '$lib/api/hostAccess';
-	import { decisionFailure, noticeAfterRead, type DecisionNotice } from '$lib/hostAccess/decisionFailure';
+	import { decisionFailure, noticeLine, type DecisionNotice } from '$lib/hostAccess/decisionFailure';
 	import { token } from '$lib/stores/auth';
 	import { on } from '$lib/ws/events';
 
@@ -49,7 +49,7 @@
 	} = $props();
 
 	let leases = $state<HostAccessItem[]>([]);
-	/** The one line for a failed decision, kept on that request's drawer after the re-read while it is listed. */
+	/** The last failed decision, whose one line stays on that request's drawer while it is listed (`noticeLine`). */
 	let decisionNotice = $state<DecisionNotice | null>(null);
 	let activationFailure = $state('');
 	let failureIds = new Set<string>();
@@ -199,7 +199,7 @@
 			failed = true;
 			// One line in the drawer; the server's words never reach the status strip.
 			const failure = decisionFailure(caught, decision, lease.kind);
-			if (failure.notice) decisionNotice = { leaseId: lease.id, message: failure.notice };
+			if (failure.notice) decisionNotice = { pressed: lease, decision, message: failure.notice };
 			refreshTruth = failure.refresh;
 			if (failure.gone) {
 				focusRestoreIntent = focusRestoreIntentForDecision(decision, lease.id, decisionThreadId, control, true);
@@ -208,7 +208,6 @@
 		} finally {
 			if (refreshTruth && isCurrentDecision(lease.id, decisionAttempt) && threadId === decisionThreadId) {
 				await refresh(decisionThreadId);
-				decisionNotice = noticeAfterRead(decisionNotice, lease, leases, decision);
 			}
 			releaseDecision(lease.id, decisionAttempt);
 			// Still listed, so its drawer stays open: give focus back to what the person pressed.
@@ -316,7 +315,7 @@
 								open={openActiveLeaseId === lease.id}
 								deciding={decidingLeaseId === lease.id}
 								disabled={decisionBlocked(lease, decidingLeaseId)}
-								notice={decisionNotice?.leaseId === lease.id ? decisionNotice.message : null}
+								notice={noticeLine(decisionNotice, lease)}
 								onOpen={(event) => { openActiveDrawer(lease, event); }}
 								onClose={closeActiveDrawer}
 								onRevoke={(event) => { void decide(lease, 'revoke', event); }}
@@ -348,7 +347,7 @@
 						deciding={decidingLeaseId === currentPending.id}
 						rejectDisabled={decisionBlocked(currentPending, decidingLeaseId)}
 						approveDisabled={decidingLeaseId !== null}
-						notice={decisionNotice?.leaseId === currentPending.id ? decisionNotice.message : null}
+						notice={noticeLine(decisionNotice, currentPending)}
 						onApprove={(event, durationSeconds) => { void decide(currentPending, 'approve', event, durationSeconds); }}
 						onReject={(event) => { void decide(currentPending, 'reject', event); }}
 					/>
