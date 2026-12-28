@@ -449,6 +449,31 @@ async def test_an_accepted_suggestion_never_records_its_words_as_gone(
 
 
 @pytest.mark.asyncio
+async def test_deleting_by_hand_the_words_a_suggestion_would_delete_records_them_as_gone(
+        ownership_scope, tmp_path, monkeypatch):
+    """The text left is what an Accept would leave, but nobody accepted: the suggestion has no place left."""
+    from tests.test_document_live_file_tools import opened
+    from tests.test_document_live_suggestions import typing
+
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    suggestion_id = page.anchor("b", 2, 3, replacement="")
+    beside = page.anchor("second", 4, 10)
+    page.snapshot("a b\nsecond\n")
+    typing(entry, 2, delete=1, insert="")
+    try:
+        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (3, 9))
+        rows = {row["comment_id"]: (row["result"], row.get("cause"))
+                for row in _outcome_rows(ownership_scope["db"], "document.comment.reanchored")}
+        assert rows == {beside: ("kept", None), suggestion_id: ("text_gone", "unplaced")}
+        states = {state["id"]: state for state in
+                  (await live_comments.positions(entry, page.artifact_id, reload=True))["states"]}
+        assert states[suggestion_id]["orphaned"] is True
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
 async def test_a_live_publication_of_fifty_moved_comments_writes_fifty_rows(
         ownership_scope, tmp_path, monkeypatch):
     """The volume the measure is read at, counted through a publication rather than through the
