@@ -32,9 +32,7 @@ import json
 import logging
 import os
 import shutil
-import unicodedata
 from datetime import UTC, datetime
-from pathlib import Path
 
 import psutil
 
@@ -64,27 +62,17 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     return prompt > 0 and cached * 2 < prompt
 
 
-# A restart erases which process lost the folder and where the folder's drive was mounted, so the loss
-# is logged with both. A lookup that fails says why in its place; it never holds up the restart.
+# A restart erases which process was running and which drives were mounted, so a loss is logged with
+# both, as the system and the spawn record give them. The line draws no conclusion from them. A lookup
+# that fails says why in its place; it never holds up the restart.
 
 
-def _mount_of(folder: str) -> str:
-    """Where the folder's drive is mounted, from the system's own list of mounts.
-
-    When the drive is mounted under another name and the folder was made again at the old path, that
-    path is on the startup drive. The list answers this even when macOS refuses access to the drive,
-    and nothing on the drive is listed.
-    """
-    def same(path: str) -> str:  # macOS opens one folder under any capitals and either form of an accent
-        return unicodedata.normalize("NFC", path).casefold()
-
+def _mounts() -> str:
+    """Every mount point, from the system's own list, which it gives even when macOS refuses access to a drive."""
     try:
-        mounts = [mount.mountpoint for mount in psutil.disk_partitions(all=True)]
+        return ", ".join(mount.mountpoint for mount in psutil.disk_partitions(all=True))
     except (OSError, psutil.Error) as exc:
         return f"unknown ({exc!r})"
-    path = Path(same(os.path.realpath(folder)))
-    return max((mount for mount in mounts if path.is_relative_to(same(mount))), key=len,
-               default="unknown (not in the list of mounts)")
 
 
 def _spawned(server_id: str) -> str:
@@ -106,7 +94,7 @@ async def cache_out_of_reach(server_id: str) -> bool:
     from llm.providers.omlx_settings import get_settings
 
     cfg = {"server_id": server_id}
-    process = await asyncio.to_thread(_spawned, server_id)  # before oMLX answers: the one that answers may be replaced
+    before = await asyncio.to_thread(_spawned, server_id)
     stats = await get_cache_stats(cfg)
     if not stats.get("ok"):
         log.warning("oMLX %s reuses little of its cache and its cache list could not be read: %s",
@@ -139,9 +127,10 @@ async def cache_out_of_reach(server_id: str) -> bool:
     lost = least == 0 and most * 2 < listed
     evidence = ""
     if lost:
-        mount, now = await asyncio.to_thread(_mount_of, folder), await asyncio.to_thread(_spawned, server_id)
-        later = "" if now == process else f", now {now}"
-        evidence = f"; folder {folder} is on the drive mounted at {mount}; process {process}{later}"
+        after = await asyncio.to_thread(_spawned, server_id)
+        process = before if after == before else f"{before} before this check, {after} after it"
+        evidence = (f"; folder {await asyncio.to_thread(os.path.realpath, folder)}; process on record {process}; "
+                    f"mounts {await asyncio.to_thread(_mounts)}")
     log.log(logging.WARNING if lost else logging.INFO,
             "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d%s",
             server_id, listed, least, most, evidence)
