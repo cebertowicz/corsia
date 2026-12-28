@@ -4,10 +4,13 @@ Real tool, real routes and the two-project workspace of ``test_chat_calls_projec
 """
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
+import api.conductor as conductor_routes
 from api.conductor import read_designation
 from infra.project_fence import WITHHELD_LEFT_LOCAL_ONLY, WITHHELD_LOCAL_ONLY, WITHHELD_PROJECT
 from tests.test_artifact_tools_project_fence import _write, two_projects, workspace  # noqa: F401 - fixtures
@@ -86,6 +89,56 @@ async def test_a_lead_that_left_a_local_only_project_keeps_its_errors_back(two_p
     assert target["title"] == SAID and SAID in target["bootloader_files"]
 
 
+def _while_the_route_answers(monkeypatch, *, before=lambda: None, after=lambda: None) -> None:
+    """Run these around the route's last read, once it holds the lead's row."""
+    read = conductor_routes.read_runtime_truth
+
+    async def changed(*args, **kwargs):
+        before()
+        truth = await read(*args, **kwargs)
+        after()
+        return truth
+
+    monkeypatch.setattr(conductor_routes, "read_runtime_truth", changed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_only, withheld", [(False, WITHHELD_PROJECT), (True, WITHHELD_LOCAL_ONLY)])
+async def test_a_lead_that_moves_while_the_route_answers_is_judged_by_its_new_project(
+        two_projects, monkeypatch, local_only, withheld):  # noqa: F811
+    """Its last turn's error is read after the move, so the project it had before can't decide who reads it."""
+    _write("UPDATE threads SET project_id='alpha' WHERE id='beta-lead'")
+    if local_only:
+        _local_only()
+
+    def move():
+        _write("UPDATE threads SET project_id='beta' WHERE id='beta-lead'")
+        _write_the_leads_words("beta-lead")
+
+    _write("UPDATE threads SET title=? WHERE id='beta-lead'", SAID)
+    _while_the_route_answers(monkeypatch, before=move)
+
+    target = (await _lead("alpha-lead"))["target"]
+
+    assert [target["title"], target["last_turn"]["error"]] == [withheld] * 2
+    assert SAID not in json.dumps(target)
+
+
+@pytest.mark.asyncio
+async def test_a_lead_deleted_while_the_route_answers_reads_as_no_lead(two_projects, monkeypatch):  # noqa: F811
+    _write_the_leads_words("beta-lead")
+
+    def delete():
+        _write("UPDATE projects SET conductor_thread_id=NULL WHERE id='beta'")
+        _write("DELETE FROM active_turns WHERE thread_id='beta-lead'")
+        _write("DELETE FROM threads WHERE id='beta-lead'")
+
+    _while_the_route_answers(monkeypatch, after=delete)
+
+    assert await _lead("alpha-lead") == {
+        "scope": "beta", "thread_id": None, "target": None, "first_run_pending": False}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local_only", [False, True])
 async def test_the_corsia_agent_is_read_as_the_chat_list_shows_it(two_projects, local_only):  # noqa: F811
@@ -133,12 +186,29 @@ async def test_the_person_reads_every_word_of_a_local_only_projects_lead(two_pro
     assert all(SAID in value for value in _said(target).values()), target
 
 
-def test_every_read_of_a_scopes_lead_is_guarded():
-    """Such a route names its chat only in the answer, so a list of routes by their parameters can miss it."""
+def _uses_of(name: str) -> set[tuple[str, str]]:
+    """Every place in the backend, tests aside, that uses ``name``: its module and the function it is in."""
+    backend = Path(__file__).resolve().parents[1]
+    found = set()
+    for path in backend.rglob("*.py"):
+        module = path.relative_to(backend)
+        if module.parts[0] in {"tests", ".venv", "venv"} or name not in (source := path.read_text(encoding="utf-8")):
+            continue
+        for outer in ast.parse(source).body:
+            if any((isinstance(node, ast.Name) and node.id == name)
+                   or (isinstance(node, ast.Attribute) and node.attr == name)
+                   or (isinstance(node, ast.alias) and node.name == name and node.asname)
+                   for node in ast.walk(outer)):
+                found.add((module.with_suffix("").as_posix().replace("/", "."), getattr(outer, "name", "")))
+    return found
+
+
+def test_every_answer_that_holds_a_scopes_lead_is_guarded():
+    """Only the two guarded reads may use the lead's answer: a helper, or a write that returns it, fails here."""
     from main import app
 
-    found = {route.path for route in registered_routes(app)
-             if "GET" in (getattr(route, "methods", None) or ())
-             and "read_designation" in route.endpoint.__code__.co_names}
-    assert found == {"/api/conductor", "/api/corsia-agent"}
-    assert found <= set(READS)
+    guarded = {(route.endpoint.__module__, route.endpoint.__name__) for route in registered_routes(app)
+               if route.path in {"/api/conductor", "/api/corsia-agent"} and route.path in READS
+               and route.methods == {"GET"}}
+    assert len(guarded) == 2
+    assert _uses_of("read_designation") == guarded

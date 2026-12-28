@@ -157,19 +157,25 @@ class _Reader:
         return {row["id"]: line for row in homes if (line := fence.withheld_line(row["project_id"]))}
 
     def lead(self, answer: dict) -> dict:
-        """A scope's lead without the words the chat list withholds from this agent, its last turn's error too."""
+        """A scope's lead without the words the chat list withholds from this agent, its last turn's error too.
+
+        The chat's row is read here, after every word in ``answer`` was, and the fence after the row: a chat
+        that changed project while the route answered is judged by the project it is in now.
+        """
         target = answer["target"]
         if target is None:
             return answer
+        chat = self.db.execute("SELECT project_id, local_only_cut_seq FROM threads WHERE id=?",
+                               (target["thread_id"],)).fetchone()
+        if chat is None:  # deleted since: what the route answers for a scope whose chat is gone
+            return {**answer, "thread_id": None, "target": None, "first_run_pending": False}
         fence = HistoryFence.for_list(Reader.agent(self.actor), db=self.db)
-        chat = self.db.execute("SELECT local_only_cut_seq FROM threads WHERE id=?", (target["thread_id"],)).fetchone()
         turn = target["last_turn"]
         errors = fence.without_words({
-            "project_id": target["project_id"], "local_only_cut_seq": chat["local_only_cut_seq"],
-            "switch_error": target["switch_error"], "turn_error": turn and turn["error"],
+            **dict(chat), "switch_error": target["switch_error"], "turn_error": turn and turn["error"],
         }, "switch_error", "turn_error")
         # As in the chat list, a chat with a cut keeps its title and its instruction files.
-        shown = withhold(target, fence.withheld_line(target["project_id"]), "title", "bootloader_files")
+        shown = withhold(target, fence.withheld_line(chat["project_id"]), "title", "bootloader_files")
         return {**answer, "target": {
             **shown, "switch_error": errors["switch_error"],
             "last_turn": turn and {**turn, "error": errors["turn_error"]}}}
