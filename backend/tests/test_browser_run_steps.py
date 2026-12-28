@@ -5,10 +5,12 @@ import json
 
 import pytest
 
-from host_access import browser_cli, browser_control, browser_dom_write
+from host_access import browser_agent_verbs, browser_cli, browser_control, browser_dom_write, browser_output_blanking
 from host_access.browser_sessions import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from tests.skill_sidecar_helpers import POINTER
 from tools import browser_run_steps, browser_runtime
+
+NOT_FOUND = browser_agent_verbs.NOT_FOUND
 
 
 @pytest.fixture
@@ -122,7 +124,7 @@ async def test_off_domain_page_never_receives_a_type_or_click(tool, monkeypatch)
 @pytest.mark.asyncio
 async def test_miss_returns_only_safe_shape_without_page_text(tool, monkeypatch):
     secret = "client_secret_should_not_escape"
-    result, _calls = await invoke(tool, monkeypatch, ["Error: missing", "Console", "https://console.cloud.google.com/projectcreate"])
+    result, _calls = await invoke(tool, monkeypatch, [NOT_FOUND, "Console", "https://console.cloud.google.com/projectcreate"])
 
     assert result == {"ok": False, "step": "project-page", "says": "Open Google Cloud's project page.",
                       "saw": {"title": "Console", "url_path": "/projectcreate", "missing": "action"}}
@@ -141,8 +143,8 @@ async def test_miss_returns_only_safe_shape_without_page_text(tool, monkeypatch)
     ([], None, [], "project-page", True),  # the step's own command
     (["ok"], None, ["project-page"], "project-name", False),  # the look after it: the step has run
     (["ok", "Console"], None, ["project-page"], "project-name", False),
-    (["Error: missing"], None, [], "project-page", False),  # the look after a step that couldn't be done
-    (["Error: missing", "Console"], None, [], "project-page", False),
+    ([NOT_FOUND], None, [], "project-page", False),  # the look after a step that couldn't be done
+    ([NOT_FOUND, "Console"], None, [], "project-page", False),
     ([], "project-ready", [], "project-ready", True),
     ([], "project-name", [], "project-name", False),  # the look before the step
     (["Console"], "project-name", [], "project-name", False),
@@ -217,6 +219,50 @@ async def test_a_click_that_timed_out_may_have_run(tool, monkeypatch, note):
     assert result == {"ok": False, "error": (timed_out + note).removeprefix("Error: "), "steps": ["client-name"],
                       "step": "client-create", "says": result["says"], "may_have_run": True}
     assert calls[-1] == CREATE  # the page isn't looked at: the browser is busy, and what the click opened may show a secret
+
+
+def _answered(text):
+    return browser_cli.render_model_result(browser_cli.CommandResult(1, json.dumps({"success": False, "error": text}), ""),
+                                           redactions={})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer,says", [
+    (_answered("Operation timed out. The page may still be loading or the element may not exist."), browser_runtime.COMMAND_FAILED),
+    (_answered("CDP command timed out: Input.dispatchMouseEvent"), browser_runtime.COMMAND_FAILED),
+    (_answered("CDP response channel closed"), browser_runtime.COMMAND_FAILED),
+    (_answered("Evaluation error: Account 4417"), browser_runtime.COMMAND_FAILED),  # it can quote the page
+    (_answered(""), browser_runtime.COMMAND_FAILED),
+    # the click may have worked: only its answer was withheld
+    (browser_output_blanking.UNCHECKED, browser_output_blanking.UNCHECKED.removeprefix("Error: ")),
+])
+async def test_a_click_answered_with_an_error_may_have_run(tool, monkeypatch, answer, says):
+    result, calls = await _create_ends(tool, monkeypatch, answer)
+    assert result == {"ok": False, "error": says, "steps": ["client-name"],
+                      "step": "client-create", "says": result["says"], "may_have_run": True}
+    assert calls[-1] == CREATE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Element not found. Verify the selector is correct and the element exists in the DOM.",
+    "Element not found: role=button",
+    "Element exists but is not visible. Wait for it to become visible or scroll it into view.",
+    "Element '#create' is covered by <div>Account 4417</div> at its click point, so the input would land on that element instead.",
+])
+async def test_a_click_with_no_target_to_act_on_is_a_miss(tool, monkeypatch, text):
+    """agent-browser says so before it presses, and what covers the target can hold the page's own words."""
+    result, _calls = await _create_ends(tool, monkeypatch, _answered(text))
+    assert (result["step"], "may_have_run" in result, "error" in result) == ("client-create", False, False)
+    assert result["saw"]["missing"] == CREATE[1] and "4417" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_at,step", [(None, "project-page"), ("project-name", "project-name")])
+async def test_an_open_or_a_fill_answered_with_an_error_may_have_run(tool, monkeypatch, start_at, step):
+    looks = [] if start_at is None else ["Console", "https://console.cloud.google.com/projectcreate"]
+    result, _calls = await invoke(tool, monkeypatch, [*looks, _answered("CDP response channel closed")], start_at=start_at)
+    assert (result["step"], result["may_have_run"]) == (step, True)
 
 
 @pytest.mark.asyncio

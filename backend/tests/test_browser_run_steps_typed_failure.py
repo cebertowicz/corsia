@@ -15,7 +15,8 @@ import logging
 import pytest
 from loguru import logger
 
-from host_access import browser_control
+from host_access import browser_agent_verbs, browser_control
+from host_access.browser_session_state import nothing_sent
 from host_access.browser_sessions import BrowserSessionError
 from infra.tool_result_errors import is_error_result, reported_failure
 from tests.test_browser_run_steps import SAVED_LOGIN, invoke, mock_call, page_at, tool  # noqa: F401
@@ -87,7 +88,7 @@ async def test_a_raised_person_step_is_done(tool, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("responses, start_at", [
     ([f"Error: {SAVED_LOGIN}"], "project-page"),  # the step itself met the page
     (["ok", f"Error: {SAVED_LOGIN}"], "project-name"),  # the step ran, then the page asked for a password
-    (["Error: missing", f"Error: {SAVED_LOGIN}"], "project-page"),  # met while reading what a failed step left
+    ([browser_agent_verbs.NOT_FOUND, f"Error: {SAVED_LOGIN}"], "project-page"),  # met while reading what a failed step left
 ])
 async def test_a_sign_in_page_the_agent_can_fill_is_failed(tool, monkeypatch, responses, start_at):  # noqa: F811
     # No task opens for the person: the agent has to fill the saved login and call again.
@@ -112,9 +113,16 @@ async def test_a_raised_saved_login_refusal_is_failed(tool, monkeypatch):  # noq
 @pytest.mark.asyncio
 async def test_a_sign_in_page_with_no_task_for_the_person_is_failed(tool, monkeypatch):  # noqa: F811
     # This message also sends the person to the browser, but nobody has a task, so it is no pause.
-    unrecorded = f"Error: {browser_control.PASSWORD_PAGE_UNRECORDED}"
-    result = await _run(tool, monkeypatch, [unrecorded, unrecorded, unrecorded])
-    assert set(json.loads(result)) == {"ok", "step", "says", "saw"}
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+
+    async def run_browser(*_args, **_kwargs):
+        with nothing_sent():  # the guard raises it before the command
+            raise BrowserSessionError(browser_control.PASSWORD_PAGE_UNRECORDED)
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    result = await tool.execute("google-setup/console-project", _thread_id="thread")
+    assert json.loads(result) == {"ok": False, "error": browser_control.PASSWORD_PAGE_UNRECORDED, "steps": [],
+                                  "step": "project-page", "says": "Open Google Cloud's project page."}
     _failed(result)
 
 
@@ -133,7 +141,7 @@ async def test_a_step_the_person_declined_is_failed(tool, monkeypatch, responses
 @pytest.mark.asyncio
 @pytest.mark.parametrize("responses, keys", [
     # the step itself failed
-    (["Error: missing", "Console", "https://console.cloud.google.com/projectcreate"], {"ok", "step", "says", "saw"}),
+    ([browser_agent_verbs.NOT_FOUND, "Console", "https://console.cloud.google.com/projectcreate"], {"ok", "step", "says", "saw"}),
     # it ran, then the page was off the allowed site
     (["ok", "Elsewhere", "https://evil.example.test/path"], {"ok", "steps", "step", "says", "saw"}),
 ])

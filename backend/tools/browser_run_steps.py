@@ -17,7 +17,7 @@ from infra.database import get_db
 from infra.system_package import SYSTEM_VERSION
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
-from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_owned, _run_owned_checked
+from tools.browser_runtime import COMMAND_FAILED, BrowserOwnerError, _execution_context, _run_owned, _run_owned_checked
 
 _SAFE_NAME = re.compile(r"[a-z0-9-]+")
 _RETRY_PAUSE_S = 1.0  # between selector waits, so an instant error is not a tight loop of browser launches
@@ -26,6 +26,9 @@ _GUARD_REFUSALS = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP,
                    browser_control.PASSWORD_SAVED_LOGIN.partition("{site}")[0])  # its words before the site it names
 # The guard answers that put a task for the page in the person's list. Any other one leaves the next move to the agent.
 _HANDED_OVER = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP)
+_NATIVE = "agent-browser command failed"  # how browser_cli starts an error in agent-browser's own words
+# How agent-browser 0.31.2 starts its answer when it finds no target to act on. A covered one has its own sentence.
+_NO_TARGET = ("Element not found", "Element exists but is not visible")
 
 
 def _result(**value: object) -> str:
@@ -193,9 +196,9 @@ async def _perform(step: dict[str, Any], thread_id: str) -> str:
     while True:
         result = await _call(_command(step), thread_id=thread_id)
         message = result.removeprefix("Error: ")
-        if step["action"] != "wait_for" and result.startswith(f"Error: {browser_cli.BROWSER_BUSY}"):
-            # Its client gave up, and the browser may still be doing it.
-            raise BrowserOwnerError(result)
+        if step["action"] != "wait_for" and result.startswith("Error:") and not _came_first(message):
+            # agent-browser's own words can quote the page, so a fixed sentence stands in for them.
+            raise BrowserOwnerError(f"Error: {COMMAND_FAILED}" if message.startswith(_NATIVE) else result)
         if (step["action"] != "wait_for" or "selector" not in step or message.startswith(_GUARD_REFUSALS) or
                 not (result.startswith("Error:") or result.startswith(browser_cli.WAIT_TIMED_OUT)) or
                 time.monotonic() >= deadline):
@@ -205,6 +208,16 @@ async def _perform(step: dict[str, Any], thread_id: str) -> str:
     if step["action"] == "wait_for" and result.startswith(browser_cli.WAIT_TIMED_OUT):
         return "Error: wait timed out"
     return result
+
+
+def _came_first(message: str) -> bool:
+    """Whether an error is known to come before the step's command acts: a guard's refusal, or a target that can't be used.
+
+    Any other one may follow the action: a client that gave up, a lost connection, an answer that was withheld.
+    """
+    answer = message.removeprefix(f"{_NATIVE}: ")
+    return (message.startswith(_GUARD_REFUSALS) or answer.startswith(_NO_TARGET) or
+            answer.startswith("Element '") and "' is covered by <" in answer)
 
 
 def _named(sequence: list[dict[str, Any]], done: list[str]) -> dict[str, str]:
