@@ -144,3 +144,76 @@ def test_a_workspace_document_moved_inside_the_workspace_is_recovered(two_projec
     (category / "note.md").rename(moved)
 
     assert recover_moved_file_identity(moved, actor_thread_id=agent, db=db)["id"] == first
+
+
+@pytest.fixture
+def point_at(two_projects, monkeypatch):
+    """Change a project's folder the way a person or agent does, through the project route."""
+    import asyncio
+
+    from api import projects
+    from api.project_types import ProjectUpdate
+
+    async def signed_in(_token):
+        return {"id": "person"}
+
+    monkeypatch.setattr(projects, "authenticate_async", signed_in)
+
+    def change(project_id: str, folder) -> None:
+        asyncio.run(projects.update_project("t", project_id, ProjectUpdate(path=str(folder))))
+
+    return change
+
+
+def test_a_project_whose_folder_was_renamed_keeps_its_documents(two_projects, point_at):
+    scope, db = two_projects, two_projects["db"]
+    renamed = scope["root"].with_name("alpha-renamed")
+    scope["root"].rename(renamed)
+    point_at("project-alpha", renamed)
+    here = renamed / "shared" / "documents" / "plan.md"
+
+    assert _create(scope, here, thread_id=scope["owner"], project_id="project-alpha") == scope["first"]
+    assert _record(db, scope["first"]) == (str(here), scope["owner"], scope["first"])
+
+
+def test_a_former_folder_given_to_another_project_does_not_give_it_the_documents(two_projects, point_at):
+    scope, db = two_projects, two_projects["db"]
+    before = _record(db, scope["first"])
+    renamed = scope["root"].with_name("alpha-renamed")
+    scope["root"].rename(renamed)
+    point_at("project-alpha", renamed)
+    (renamed / "shared" / "documents" / "plan.md").unlink()
+    category = _shared(scope["root"])
+    point_at("project-beta", scope["root"])
+
+    copy = _create(scope, category / "copy.md", thread_id=scope["agent"], project_id="project-beta")
+
+    assert copy != scope["first"]
+    assert _record(db, scope["first"]) == before
+
+    # The other project leaves that folder too: what the first one left there is still the first one's.
+    last = scope["workspace"] / "projects" / "beta-last"
+    scope["root"].rename(last)
+    point_at("project-beta", last)
+    back = renamed / "shared" / "documents" / "plan-again.md"
+
+    assert _create(scope, back, thread_id=scope["owner"], project_id="project-alpha") == scope["first"]
+
+
+def test_a_document_recovered_after_a_folder_change_belongs_to_where_it_is_now(two_projects, point_at):
+    """Once CORSIA moves it to the other project, a later move by hand there is that project's own."""
+    from registry.moved_files import recover_moved_file_identity
+    from registry.relocate import relocate_artifact
+
+    scope, db = two_projects, two_projects["db"]
+    renamed = scope["root"].with_name("alpha-renamed")
+    scope["root"].rename(renamed)
+    point_at("project-alpha", renamed)
+    here = renamed / "shared" / "documents" / "plan.md"
+    recover_moved_file_identity(here, actor_thread_id=scope["owner"], db=db)
+    there = scope["beta"] / "plan.md"
+    relocate_artifact(scope["first"], str(there), actor_thread_id=scope["owner"], db=db)
+    moved = scope["beta"] / "plan-renamed.md"
+    there.rename(moved)
+
+    assert recover_moved_file_identity(moved, actor_thread_id=scope["agent"], db=db)["id"] == scope["first"]

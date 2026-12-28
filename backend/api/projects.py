@@ -42,6 +42,7 @@ from core.project_context import (
     resolve_project_paths,
 )
 from infra.workspace_paths import WorkspaceReference, looks_like_workspace_reference
+from registry.moved_files import note_folder_left
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -303,6 +304,10 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
                 ).fetchone()
                 if clash:
                     return "duplicate"
+
+            left = project_row_folder(config.WORKSPACE, project) if new_project_path else None
+            if left and left != new_project_path:
+                note_folder_left(db, project_id=project_id, folder=left)
 
             updates["updated_at"] = utc_now_iso()
             set_clause = ", ".join(f"{k} = ?" for k in updates)

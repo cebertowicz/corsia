@@ -9,7 +9,7 @@ from infra.database import write_transaction
 from registry import models, service
 from registry.file_identity import MovedFileRecovery, external_identity_for_path
 from registry.holding import surely_gone
-from registry.identity_metadata import sha256_file
+from registry.identity_metadata import parse_metadata, sha256_file
 from registry import relocate
 from registry.relocation_identity import target_identity
 
@@ -32,23 +32,44 @@ def _missing_hash_candidates(db, *, zone: str, digest: str) -> list[dict]:
 
 
 def _in_target_scope(candidates: list[dict], target: Path, *, db) -> list[dict]:
-    """The candidates whose recorded path is in the same known scope as ``target``.
+    """The candidates known to be from the same scope as ``target``.
 
     A file with the same bytes in another project is that project's copy, not this
-    one moved, so its record keeps its owner and comments. ``target`` is a file in
-    its project's folder, so a candidate kept here has a folder that is there.
+    one moved, so its record keeps its owner and comments. A record is from the
+    project that left its folder (``note_folder_left``), or else from the scope its
+    path is in.
     """
     from infra.config import WORKSPACE
-    from registry.shared_principals import known_scope, project_roots
+    from registry.shared_principals import scope_reader
 
     if not candidates:
         return []
-    workspace = Path(WORKSPACE)
-    roots = project_roots(workspace=workspace, db=db)
-    scope = known_scope(target, roots, workspace=workspace)
+    known_scope = scope_reader(workspace=Path(WORKSPACE), db=db)
+    scope = known_scope(target)
     if scope is None:
         return []
-    return [row for row in candidates if known_scope(row["path"], roots, workspace=workspace) == scope]
+    return [
+        row for row in candidates
+        if (parse_metadata(row["metadata"]).get(relocate.LEFT_BY_PROJECT) or known_scope(row["path"])) == scope
+    ]
+
+
+def note_folder_left(db, *, project_id: str, folder: Path) -> None:
+    """Note whose the records in ``folder`` are, in the write that gives the project another folder.
+
+    Their paths stay where they were, and a path says whose it is only while its
+    project has the folder: later it may be no project's, or another's. A record an
+    earlier project left there keeps that project's note, and a record that moves
+    loses its note (``relocate._move_identity_path``).
+    """
+    note = f"$.{relocate.LEFT_BY_PROJECT}"
+    db.execute(
+        """UPDATE artifact_identities SET metadata=json_set(metadata,?,?)
+           WHERE state='active' AND +integration='workspace' AND path>=? AND path<?
+             AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.zone') IS NOT NULL
+                       AND json_extract(metadata,?) IS NULL ELSE 0 END""",
+        (note, project_id, f"{folder}/", f"{folder}0", note),
+    )
 
 
 def _validated_move(

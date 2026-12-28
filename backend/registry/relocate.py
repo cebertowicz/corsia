@@ -23,6 +23,9 @@ from registry.relocation_authority import (
 )
 from registry.relocation_identity import target_identity
 
+#: Metadata key: the project that had this record's folder and left it, while the record's path is still there.
+LEFT_BY_PROJECT = "left_by_project"
+
 
 def checked_source_path(artifact_id: str, target_path: str, *, actor_thread_id: str, db) -> Path:
     """The file a relocation would move, after every check that can refuse it; nothing is written.
@@ -150,13 +153,15 @@ def _move_identity_path(db, artifact_id: str, source_path: str, target: dict, no
     ``target`` carries ``target_path``, ``target_external_id``, ``target_type`` and ``target_title``.
     They move together, and the document's saved calls are pointed at the new path in the same
     transaction: a wake asks an agent to repeat a saved call, and it must name the file where it now is.
+    The note naming the project that left the old folder goes, because it is about the old path.
     """
     from doceditor.writer_line_move import repoint_lines
 
     db.execute(
-        "UPDATE artifact_identities SET path=?,external_id=?,type=?,title=?,updated_at=? WHERE id=?",
+        "UPDATE artifact_identities SET path=?,external_id=?,type=?,title=?,updated_at=?,"
+        "metadata=CASE WHEN json_valid(metadata) THEN json_remove(metadata,?) ELSE metadata END WHERE id=?",
         (target["target_path"], target["target_external_id"], target["target_type"],
-         target["target_title"], now, artifact_id),
+         target["target_title"], now, f"$.{LEFT_BY_PROJECT}", artifact_id),
     )
     repoint_lines(db, artifact_id=artifact_id, old_path=source_path, new_path=target["target_path"])
 
