@@ -5,6 +5,7 @@ again. Only a switch that can still commit holds the chat on its account.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -20,6 +21,7 @@ from infra.model_switches import activate_ready_switch, fail_switch, request_swi
 from infra.thread_driver import admit_input
 from infra.thread_input_types import ClaimedBatch
 from infra.thread_inputs import start_idle_turn
+from thread.model_runtime import post_account_switch_effects
 from vendor_account_fixtures import accounts, receipt_of, set_legacy_policy, vendors  # noqa: F401
 
 CHAT, SOURCE, DESTINATION = "switched", "claude-code/claude-fable-5-2", "claude-code/claude-opus-5-6"
@@ -117,6 +119,31 @@ def test_a_move_after_a_failed_switch_keeps_the_failure_shown_and_lets_it_be_ret
     assert _ran_on(db, _send(db, "after")) == second
     row = db.execute("SELECT model,switch_operation_id FROM threads WHERE id=?", (CHAT,)).fetchone()
     assert tuple(row) == (DESTINATION, None)
+
+
+@pytest.mark.parametrize(("case", "shown"), [
+    ("failure still stands", (DESTINATION, "failed", "destination refused", "op1")),
+    ("retried since the move", (DESTINATION, "preparing", None, "op2")),
+    ("switched since the move", (None, None, None, None)),
+])
+def test_the_frame_an_open_chat_gets_after_a_move_reports_the_stored_switch(chat, monkeypatch, case, shown):
+    db, _first, second = chat
+    moved, frames = [], []
+    monkeypatch.setattr(account_moves, "_publish", moved.append)
+    monkeypatch.setattr("infra.state.broadcast_event", lambda _thread, _user, frame: frames.append(frame))
+    rebind_idle_account(CHAT, second, user_id="user", db=db)
+    if case == "retried since the move":
+        request_switch(CHAT, DESTINATION, operation_id="op2", requested_at="t2", user_id="user", db=db)
+    elif case == "switched since the move":
+        db.execute("UPDATE threads SET pending_model=NULL,switch_status=NULL,switch_error=NULL,"
+                   "switch_operation_id=NULL WHERE id=?", (CHAT,))
+    db.commit()
+
+    asyncio.run(post_account_switch_effects(moved[0]))
+    frame = next(item for item in frames if item["type"] == "thread_updated")
+    assert frame["account_id"] == second
+    assert (frame["pending_model"], frame["switch_status"], frame["switch_error"],
+            frame["switch_operation_id"]) == shown
 
 
 @pytest.mark.parametrize(("status", "applies_now"), [("failed", True), ("preparing", False), ("ready", False)])
