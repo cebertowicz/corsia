@@ -10,19 +10,24 @@ import { prefersReducedMotion } from '$lib/stores/viewport';
  */
 export function rowMotion(rows: () => Element[]) {
 	/** The rows there were before the press took any. */
-	let before: Element[] | null = null;
+	let before: Set<Element> | null = null;
 	/** With reduced motion they just go too: a fade would keep a row's height until it ends, with the next row already under it. */
 	const goes = (node: HTMLElement) => before && !get(prefersReducedMotion) ? clipFade(node) : { duration: 0 };
-	/** A row that comes in at the end opens as those that left close. One above a row that stays is there at once: the section measures its place right after the change. */
+	/**
+	 * A row opens only as one its list loses closes, so what is under them stays put. Any other is there at once, since the
+	 * section measures its place right after the change: one above a row that stays, and one that makes its list longer.
+	 */
 	const comes = (node: HTMLElement) => {
-		for (let row = before && node.nextElementSibling; row; row = row.nextElementSibling) {
-			if (before!.includes(row) && !(row as HTMLElement).inert) return { duration: 0 };
-		}
-		return goes(node);
+		if (!before) return { duration: 0 };
+		const list = [...node.parentElement!.children] as HTMLElement[];
+		const now = list.filter((row) => !row.inert);
+		const place = now.indexOf(node);
+		const replaces = place < list.filter((row) => before!.has(row)).length && !now.slice(place).some((row) => before!.has(row));
+		return replaces ? goes(node) : { duration: 0 };
 	};
 	/** Makes a change a press asked for that can take rows away. */
 	const removing = async (change: () => unknown) => {
-		before = rows();
+		before = new Set(rows());
 		await change();
 		await tick();
 		before = null;
