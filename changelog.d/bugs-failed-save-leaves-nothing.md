@@ -1,1 +1,1 @@
-- When an instruction or skill change can't be recorded in version history, its files now get their old content back even if the disk is full. Before, a file could be left cut short.
+- When updating or removing a skill, or saving a lesson, can't be recorded in version history, the old files are now put back even if the disk is full. If a file can't be put back, a copy of its old content is kept and the server log says where. Before, a file could be left cut short.

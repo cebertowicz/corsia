@@ -7,6 +7,7 @@ import errno
 import os
 import resource
 import stat
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -134,15 +135,20 @@ def test_a_file_with_a_second_name_keeps_it(history_scope):  # noqa: F811
     assert (folder / "a.md").read_bytes() == twin.read_bytes() == b"new a\n"
 
 
-def test_a_file_in_a_folder_that_takes_no_new_file_is_still_saved_or_left(history_scope):  # noqa: F811
+def test_a_file_in_a_folder_that_takes_no_new_file_is_still_saved_or_left(
+    history_scope, monkeypatch, tmp_path_factory,  # noqa: F811
+):
     workspace, _thread_id = history_scope
     folder = _folder(workspace)
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    monkeypatch.setattr(tempfile, "tempdir", str(elsewhere))
     folder.chmod(0o555)
     try:
         assert _save(workspace, {folder / "a.md": b"new a\n"}).outcome == "written"
         with _writes_stop_at(LIMIT), pytest.raises(OSError):
             _save(workspace, {folder / "b.md": b"new b\n", folder / "a.md": TOO_BIG})
         assert _held(folder) == {"a.md": b"new a\n", "b.md": b"old b.md\n", "gone.md": b"old gone.md\n"}
+        assert list(elsewhere.iterdir()) == []
     finally:
         folder.chmod(0o755)
 
@@ -347,6 +353,63 @@ def test_a_file_that_cannot_be_put_back_after_a_failed_commit_is_not_called_undo
     held = _held(folder)
     [copy] = set(held) - set(before)
     assert held == {**before, "a.md": b"new a\n", copy: before["a.md"]}
+
+
+def test_a_folder_that_can_no_longer_be_read_stops_no_other_undo(history_scope, monkeypatch):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    shut = folder / "a-shut"
+    shut.mkdir()
+    (shut / "a.md").write_bytes(b"old\n")
+    before = _held_files(folder)
+    _commit_fails(monkeypatch, lambda: shut.chmod(0o000))
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(message.record["message"]), level="ERROR")
+    try:
+        with pytest.raises(PermissionError):
+            _save(workspace, {shut / "a.md": b"new\n", folder / "b.md": b"new b\n"},
+                  {folder / "gone.md": digest("old gone.md\n")})
+    finally:
+        logger.remove(sink)
+        shut.chmod(0o755)
+
+    assert _held_files(folder) == before
+    [copy] = [path for path in shut.iterdir() if path.name != "a.md"]
+    assert copy.read_bytes() == b"old\n"
+    [line] = logged
+    assert str(shut / "a.md") in line and str(copy) in line
+
+
+def test_old_content_is_kept_when_its_folder_takes_no_new_file(history_scope, monkeypatch, tmp_path_factory):  # noqa: F811
+    """It can't be written back or replaced there, so the copy elsewhere is the only place it is."""
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    (folder / "a.md").write_bytes(TOO_BIG)
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    monkeypatch.setattr(tempfile, "tempdir", str(elsewhere))
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    _commit_fails(monkeypatch, lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard)))
+    folder.chmod(0o555)
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(message.record["message"]), level="ERROR")
+    try:
+        with pytest.raises(OSError):
+            _save(workspace, {folder / "a.md": b"new a\n", folder / "b.md": b"new b\n"})
+    finally:
+        logger.remove(sink)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        folder.chmod(0o755)
+
+    [copy] = elsewhere.iterdir()
+    assert copy.read_bytes() == TOO_BIG
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+    assert (folder / "b.md").read_bytes() == b"old b.md\n"
+    [line] = logged
+    assert str(folder / "a.md") in line and str(copy) in line
+
+
+def _held_files(folder: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
 
 
 def _removed_meanwhile(monkeypatch, name: str) -> None:

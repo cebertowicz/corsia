@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import tempfile
 from pathlib import Path
 
 from infra.fs_durability import stage_beside
@@ -33,14 +34,15 @@ def write_bytes(path: Path, data: bytes) -> None:
 def keep_copy(path: Path) -> Path | None:
     """Copy a file, with its permissions, beside itself so a write to it can be undone; the copy is on disk.
 
-    None when there is no file, or when its folder takes no new file."""
+    A file whose folder takes no new file is copied to the system's temporary folder, for its owner only:
+    that copy can't be renamed into place, but the old bytes are kept. None only when there is no file."""
     data = read_regular(path)
     if data is None:
         return None
     try:
         return stage_beside(path, data, mode=stat.S_IMODE(path.stat().st_mode))
     except PermissionError:
-        return None
+        return stage_beside(Path(tempfile.gettempdir()) / path.name, data, mode=0o600)
 
 
 def read_regular(path: Path) -> bytes | None:

@@ -50,7 +50,8 @@ def write_checked(writes: dict[Path, bytes | None], expected, write: Callable[[P
 
 
 def drop_copies(copies: dict[Path, Path | None]) -> None:
-    """Remove copies whose bytes are safe elsewhere: the save is recorded, or their files still hold them."""
+    """Remove copies the save no longer needs: it is recorded, their files hold the old bytes again, or it wrote
+    no file, so anything that differs from a copy is someone else's change."""
     for copy in filter(None, copies.values()):
         try:
             copy.unlink(missing_ok=True)
@@ -116,8 +117,9 @@ def undo(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None], copi
                 logger.warning("{} changed during a failed guidance save; copy of its old content: {}", path, copy)
         except Exception as exc:
             first = first or exc
-            logger.opt(exception=True).error("a failed guidance save could not fully put {} back; copy of its old content: {}",
-                                             path, copy if copy is not None and copy.exists() else "none")
+            # Asks the disk nothing: a second fault here would leave the files after this one as they are.
+            logger.opt(exception=True).error("a failed guidance save could not fully put {} back; its old content was copied to: {}",
+                                             path, copy)
     return first
 
 
