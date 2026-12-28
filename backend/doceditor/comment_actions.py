@@ -63,6 +63,15 @@ def accept_lock(artifact_id: str) -> asyncio.Lock:
     return lock
 
 
+def accept_under_way(artifact_id: str) -> bool:
+    """Whether a suggestion decision is between loading and recording on this document.
+
+    Safe off the event loop: it never makes a lock, so it can't leave two callers holding different ones.
+    """
+    lock = _accept_locks.get(artifact_id)
+    return lock is not None and lock.locked()
+
+
 
 
 

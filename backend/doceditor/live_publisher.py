@@ -7,6 +7,7 @@ from dataclasses import replace
 import logging
 
 from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor, typed_places
+from doceditor.comment_actions import accept_under_way
 from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
@@ -82,7 +83,7 @@ def roots_that_moved(current_rows: dict, applied: list[dict]) -> set[str]:
 
 
 def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
-                stopped: Callable[[], bool] = lambda: False, accepted: tuple[str, ...] = ()) -> None:
+                stopped: Callable[[], bool] = lambda: False) -> None:
     """Commit registration, exact owner events and stamp before deleting evidence."""
     if stopped():
         return
@@ -91,7 +92,7 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
         after = str(clone(row.mirror_state)["text"])
         register_publication(row.publication, after, row.result_hash,
                              stamp={"store_id": store.store_id, "seq": row.seq}, db=connection,
-                             state=row.mirror_state, accepted=accepted)
+                             state=row.mirror_state)
         if not stopped():
             store.delete_publication(row.seq)
     finally:
@@ -128,12 +129,10 @@ def _reanchor_outcomes(current_rows: dict, applied: list[dict], gone: list[tuple
 
 
 def register_publication(publication: Publication, text: str, result_hash: str, *,
-                         stamp: dict | None, db, state: bytes | None = None,
-                         accepted: tuple[str, ...] = ()) -> None:
+                         stamp: dict | None, db, state: bytes | None = None) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
 
-    ``state`` is the document state ``text`` came from, when the store still has it. ``accepted`` names the
-    suggestions the write applied, which may still be stored as open: the decision is recorded after the write.
+    ``state`` is the document state ``text`` came from, when the store still has it.
 
     With a store stamp, a row this store already published is skipped. With
     none (a damaged store's one save), the registration always runs.
@@ -150,6 +149,11 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     before = str(clone(publication.prior_mirror)["text"]).encode("utf-8")
     after = text.encode("utf-8")
     artifact = service.find_file_identity(prepared.identity, db=db)
+    # An Accept's save can be registered before its decision is stored, and until then its suggestion looks like one
+    # whose words are gone. Asked before the comments are read: an Accept over by now has its decision stored for that
+    # read, and one that starts later didn't make this save. A suggestion that did lose its words is judged again by
+    # the next save.
+    deciding = artifact is not None and accept_under_way(artifact["id"])
     expected, unplaced, typed, own_again = _unplaced_sources(
         db, artifact['id'], before.decode('utf-8'), text, publication, state) if artifact else ({}, set(), {}, set())
     positions, orphaned = comment_anchoring.prepare_positions(
@@ -177,18 +181,18 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             if applied:
                 comments.update_positions(artifact["id"], applied, db=db)
             # A quote can stop matching while its comment keeps its place, as an accepted suggestion's does.
-            # Only a comment with no place left has lost its words. A suggestion this save applied had them replaced
-            # as asked, and a comment the save didn't follow was made after it, on words it may not have held yet.
-            judged = eligible.difference(accepted)
-            if publication.ranges is not None:
-                judged &= publication.ranges.keys()
+            # Only a comment with no place left has lost its words.
+            replacement = _ROOT_COLUMNS.index("replacement")
+            undecidable = {identifier for identifier, root in expected.items()
+                           if deciding and root[replacement] is not None}
+            lost = orphaned - undecidable
             gone = [row for row in comment_snapshots.pair_published_positions(
-                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned & judged]
+                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in lost]
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
             typed_places.save(db, typed, text)
             typed_places.drop(db, own_again & eligible)
             health_records.reanchored(db, artifact["id"], "live_edit", _reanchor_outcomes(
-                current_rows, applied, gone, typed.keys(), (preserved & judged).difference(typed)))
+                current_rows, applied, gone, typed.keys(), preserved.difference(typed, undecidable)))
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)
@@ -214,10 +218,6 @@ class DocumentPublisher:
         self.stop_cause: StoreRefused | None = None
         self.requested = False
         self.drained = False
-        #: Suggestions an owed write applied, by the document state its row stores: two writes can leave the same text,
-        #: never the same state. Only the running process needs them: after a restart the stored decision answers, and
-        #: one never stored leaves a suggestion with no place, a real loss.
-        self.accepted: dict[bytes, tuple[str, ...]] = {}
         self.blocked = lambda kind, message, provenance: None
         self.on_drained: Callable[[], None] = lambda: None
         self.budget = FailureBudget(store, "publication_failed", PUBLICATION_ATTEMPTS,
@@ -276,11 +276,9 @@ class DocumentPublisher:
                     return
                 if self.closed:
                     return
-                await asyncio.to_thread(publish_one, self.store, row, stopped=lambda: self.closed,
-                                        accepted=self.accepted.get(row.mirror_state, ()))
+                await asyncio.to_thread(publish_one, self.store, row, stopped=lambda: self.closed)
                 if self.closed:
                     return
-                self.accepted.pop(row.mirror_state, None)
                 self._signal()
                 await self.budget.clear()
         except Exception as error:

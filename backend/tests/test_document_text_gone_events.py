@@ -8,9 +8,8 @@ import threading
 import pytest
 
 from doceditor import (
-    comment_actions, comment_anchoring, health_records, live_comments, live_publisher, snapshot_reanchor)
-from doceditor.live_lane import Operation
-from doceditor.live_publication_record import WriteActor
+    comment_actions, comment_anchoring, comment_batch_actions, health_records, live_comments, live_publisher,
+    snapshot_reanchor)
 from tests.test_document_health_events import (
     _LivePage, _anchored, _document, _outcome_rows, _publish, _version, db as db, events)
 from tests.test_document_live_file_tools import opened
@@ -67,56 +66,112 @@ async def test_an_accepted_suggestion_never_records_its_words_as_gone(
         rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
         assert [row["result"] for row in rows if row["comment_id"] == beside] == ["kept", "kept"]
         assert [row for row in rows if row["result"] == "text_gone"] == []
-        assert entry.publisher.accepted == {}, "a published write needs no note"
+    finally:
+        await manager.close()
+
+
+def _gone(scope):
+    return {row["comment_id"] for row in _outcome_rows(scope["db"], "document.comment.reanchored")
+            if row["result"] == "text_gone"}
+
+
+async def _accept_one(page, scope, suggestion_id):
+    return await comment_actions.decide_suggestion(
+        suggestion_id, "accept", user_id=user_id(scope), decided_by="user", actor_thread_id=None, write=legacy_writer)
+
+
+async def _accept_from_author(page, scope, suggestion_id):
+    return await comment_batch_actions.decide_all_from_author(
+        suggestion_id, "accept", user_id=user_id(scope), decided_by="user", actor_thread_id=None, write=legacy_writer)
+
+
+async def _accept_all(page, scope, suggestion_id):
+    return await comment_batch_actions.accept_all_open(
+        page.artifact_id, user_id=user_id(scope), decided_by="user", actor_thread_id=None, write=legacy_writer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accept", [_accept_one, _accept_from_author, _accept_all])
+@pytest.mark.parametrize("registered", ["before the decision", "after the decision"])
+async def test_an_accept_is_never_a_loss_whichever_is_stored_first(
+        ownership_scope, tmp_path, monkeypatch, accept, registered):
+    """The save that applies a suggestion is registered on its own time, before or after its decision is stored."""
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    suggestion_id = page.anchor("b", 2, 3, replacement="")
+    page.snapshot("a b\nsecond\n")
+    save_registered, decided, order = threading.Event(), threading.Event(), []
+    publish_one = live_publisher.publish_one
+
+    def publish(*args, **kwargs):
+        if registered == "after the decision":
+            assert decided.wait(20)
+        publish_one(*args, **kwargs)
+        order.append("save")
+        save_registered.set()
+
+    def recording(record):
+        def run(*args, **kwargs):
+            if registered == "before the decision":
+                assert save_registered.wait(20)
+            result = record(*args, **kwargs)
+            order.append("decision")
+            decided.set()
+            return result
+        return run
+
+    monkeypatch.setattr(live_publisher, "publish_one", publish)
+    monkeypatch.setattr(comment_actions, "record_decision", recording(comment_actions.record_decision))
+    monkeypatch.setattr(comment_batch_actions, "_record_batch", recording(comment_batch_actions._record_batch))
+    try:
+        await accept(page, ownership_scope, suggestion_id)
+        async with asyncio.timeout(10):
+            while not entry.publisher.drained:
+                await asyncio.sleep(0.02)
+        assert order == (["save", "decision"] if registered == "before the decision" else ["decision", "save"])
+        assert _gone(ownership_scope) == set()
+    finally:
+        decided.set()
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_loss_saved_during_an_accept_is_recorded_by_the_next_save(ownership_scope, tmp_path, monkeypatch):
+    """While an Accept is under way a suggestion with no place can't be told from an applied one, so it waits. A
+    comment is never applied, so its loss is recorded at once."""
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    suggestion_id = page.anchor("b", 2, 3, replacement="")
+    comment_id = page.anchor("a", 0, 1)
+    beside = page.anchor("second", 4, 10)
+    page.snapshot("a b\nsecond\n")
+    try:
+        async with comment_actions.accept_lock(page.artifact_id):
+            typing(entry, 0, delete=3, insert="")
+            await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (1, 7))
+            assert _gone(ownership_scope) == {comment_id}
+        typing(entry, 0, insert="Q")
+        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (2, 8))
+        assert _gone(ownership_scope) == {comment_id, suggestion_id}
     finally:
         await manager.close()
 
 
 @pytest.mark.asyncio
-async def test_an_older_save_that_left_the_same_text_never_takes_an_accepts_note(
-        ownership_scope, tmp_path, monkeypatch):
-    """The words are deleted and typed back, and an Accept then deletes them while the first of those saves is still
-    being registered. Both leave the same text; only the Accept's own registration knows what it applied. The first
-    save, registered after the suggestion was made, can't say its words are gone either: it never followed it."""
+async def test_a_comment_the_page_stopped_following_still_records_its_loss(ownership_scope, tmp_path, monkeypatch):
+    """A moved comment can be saved before the open page follows its new place, so a save that names no range for a
+    comment is no evidence that the comment is newer than the save."""
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     page = _LivePage(ownership_scope, entry)
-    accept_noted, published = threading.Event(), []
-    publish_one, note = live_publisher.publish_one, entry.lane.applied
-
-    def first_waits_for_the_accept(store, row, **kwargs):
-        if not published:
-            assert accept_noted.wait(20)
-        published.append((row, kwargs["accepted"]))
-        return publish_one(store, row, **kwargs)
-
-    def noted(*args):
-        note(*args)
-        accept_noted.set()
-
-    monkeypatch.setattr(live_publisher, "publish_one", first_waits_for_the_accept)
-    monkeypatch.setattr(entry.lane, "applied", noted)
-    typist = WriteActor(ownership_scope["owner"], "project-alpha")
+    comment_id = page.anchor("b", 2, 3)
+    beside = page.anchor("second", 4, 10)
+    page.snapshot("a b\nsecond\n")
+    entry.live.ranges.pop(comment_id)
+    typing(entry, 2, delete=1, insert="")
     try:
-        typing(entry, 2, delete=1, insert="")
-        await entry.lane.submit(Operation("flush", actor=typist))
-        typing(entry, 2, insert="b")
-        await entry.lane.submit(Operation("flush", actor=typist))
-        suggestion_id = page.anchor("b", 2, 3, replacement="")
-        page.snapshot("a b\nsecond\n")
-        await comment_actions.decide_suggestion(
-            suggestion_id, "accept", user_id=user_id(ownership_scope), decided_by="user",
-            actor_thread_id=None, write=legacy_writer)
-        async with asyncio.timeout(10):
-            while not entry.publisher.drained:
-                await asyncio.sleep(0.02)
-        (older, older_applied), _typed_back, (accept, accept_applied) = published
-        assert older.result_hash == accept.result_hash
-        assert (older_applied, accept_applied) == ((), (suggestion_id,))
-        rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
-        assert [row for row in rows if row["result"] == "text_gone"] == []
-        assert entry.publisher.accepted == {}
+        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (3, 9))
+        assert _gone(ownership_scope) == {comment_id}
     finally:
-        accept_noted.set()
         await manager.close()
 
 

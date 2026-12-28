@@ -242,8 +242,7 @@ class LiveDocuments:
                 await asyncio.to_thread(validate_live_write, path, text, caller)
             lane = DocumentLane(live, validate_actor=validate_actor, write=writer,
                                 policy=policy.decide, published=publisher.notify, artifact_id=artifact_id,
-                                admission=PublicationGate(publisher), promoted=lambda: self._compact(live),
-                                applied=publisher.accepted.__setitem__)
+                                admission=PublicationGate(publisher), promoted=lambda: self._compact(live))
             policy.schedule_setup = lane.schedule_setup
             try:
                 await lane.load()

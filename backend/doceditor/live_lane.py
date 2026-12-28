@@ -60,7 +60,6 @@ class DocumentLane:
         published: Callable[[], None] | None = None, artifact_id: str = "",
         admission: PublicationGate | None = None,
         promoted: Callable[[], Awaitable[None]] | None = None,
-        applied: Callable[[bytes, tuple[str, ...]], None] | None = None,
     ):
         self.live = live
         self.artifact_id = artifact_id
@@ -70,7 +69,6 @@ class DocumentLane:
         self.published = published
         self.admission = admission
         self.promoted = promoted
-        self.applied = applied
         self._queue: deque[_Queued] = deque()
         self._worker: asyncio.Task | None = None
         self.closed = False
@@ -323,8 +321,6 @@ class DocumentLane:
             self.live.pending_changed()
             raise
         await _checkpoint("rename")
-        if operation.accepted and self.applied:
-            self.applied(record.mirror_state, operation.accepted)
         server_saved, cleared = True, False
         try:
             await _checkpoint("promote")
