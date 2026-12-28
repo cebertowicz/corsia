@@ -7,7 +7,6 @@ from dataclasses import replace
 import logging
 
 from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor, typed_places
-from doceditor.comment_actions import accept_under_way
 from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
@@ -149,11 +148,6 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     before = str(clone(publication.prior_mirror)["text"]).encode("utf-8")
     after = text.encode("utf-8")
     artifact = service.find_file_identity(prepared.identity, db=db)
-    # An Accept's save can be registered before its decision is stored, and until then its suggestion looks like one
-    # whose words are gone. Asked before the comments are read: an Accept over by now has its decision stored for that
-    # read, and one that starts later didn't make this save. A suggestion that did lose its words is judged again by
-    # the next save.
-    deciding = artifact is not None and accept_under_way(artifact["id"])
     expected, unplaced, typed, own_again = _unplaced_sources(
         db, artifact['id'], before.decode('utf-8'), text, publication, state) if artifact else ({}, set(), {}, set())
     positions, orphaned = comment_anchoring.prepare_positions(
@@ -180,19 +174,15 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             applied = [p for p in positions if p['id'] in eligible - preserved]
             if applied:
                 comments.update_positions(artifact["id"], applied, db=db)
-            # A quote can stop matching while its comment keeps its place, as an accepted suggestion's does.
-            # Only a comment with no place left has lost its words.
-            replacement = _ROOT_COLUMNS.index("replacement")
-            undecidable = {identifier for identifier, root in expected.items()
-                           if deciding and root[replacement] is not None}
-            lost = orphaned - undecidable
+            # A quote can stop matching while its comment keeps its place. Only a comment with no place left has
+            # lost its words.
             gone = [row for row in comment_snapshots.pair_published_positions(
-                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in lost]
+                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned]
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
             typed_places.save(db, typed, text)
             typed_places.drop(db, own_again & eligible)
             health_records.reanchored(db, artifact["id"], "live_edit", _reanchor_outcomes(
-                current_rows, applied, gone, typed.keys(), preserved.difference(typed, undecidable)))
+                current_rows, applied, gone, typed.keys(), preserved - typed.keys()))
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)

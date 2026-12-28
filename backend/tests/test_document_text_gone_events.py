@@ -1,4 +1,4 @@
-"""When a comment's words are recorded as gone: only when it has no place left, and never for an Accept."""
+"""When a comment's words are recorded as gone: only when it has no place left."""
 
 from __future__ import annotations
 
@@ -44,11 +44,10 @@ def test_a_place_sent_for_older_text_records_only_words_that_are_gone(db, text, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replacement", ["better", ""])
-async def test_an_accepted_suggestion_never_records_its_words_as_gone(
-        ownership_scope, tmp_path, monkeypatch, replacement):
+async def test_an_accepted_replacement_never_records_its_words_as_gone(ownership_scope, tmp_path, monkeypatch):
     """Its words were replaced as asked: neither the save that applies it, which runs before the decision is
     stored, nor a later one records a loss. A comment beside it moves on both saves, so both did record."""
+    replacement = "better"
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     page = _LivePage(ownership_scope, entry)
     suggestion_id = page.anchor("b", 2, 3, replacement=replacement)
@@ -92,28 +91,24 @@ async def _accept_all(page, scope, suggestion_id):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accept", [_accept_one, _accept_from_author, _accept_all])
-@pytest.mark.parametrize("registered", ["before the decision", "after the decision"])
-async def test_an_accept_is_never_a_loss_whichever_is_stored_first(
-        ownership_scope, tmp_path, monkeypatch, accept, registered):
-    """The save that applies a suggestion is registered on its own time, before or after its decision is stored."""
+async def test_a_deletion_accepted_before_its_save_is_registered_is_not_a_loss(
+        ownership_scope, tmp_path, monkeypatch, accept):
+    """Once the decision is stored, the save that applied a suggested deletion doesn't record its words as gone.
+    A save registered before the decision still does: nothing it carries tells an Accept from a deletion by hand."""
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     page = _LivePage(ownership_scope, entry)
     suggestion_id = page.anchor("b", 2, 3, replacement="")
     page.snapshot("a b\nsecond\n")
-    save_registered, decided, order = threading.Event(), threading.Event(), []
+    decided, order = threading.Event(), []
     publish_one = live_publisher.publish_one
 
     def publish(*args, **kwargs):
-        if registered == "after the decision":
-            assert decided.wait(20)
+        assert decided.wait(20)
         publish_one(*args, **kwargs)
         order.append("save")
-        save_registered.set()
 
     def recording(record):
         def run(*args, **kwargs):
-            if registered == "before the decision":
-                assert save_registered.wait(20)
             result = record(*args, **kwargs)
             order.append("decision")
             decided.set()
@@ -128,32 +123,10 @@ async def test_an_accept_is_never_a_loss_whichever_is_stored_first(
         async with asyncio.timeout(10):
             while not entry.publisher.drained:
                 await asyncio.sleep(0.02)
-        assert order == (["save", "decision"] if registered == "before the decision" else ["decision", "save"])
+        assert order == ["decision", "save"]
         assert _gone(ownership_scope) == set()
     finally:
         decided.set()
-        await manager.close()
-
-
-@pytest.mark.asyncio
-async def test_a_loss_saved_during_an_accept_is_recorded_by_the_next_save(ownership_scope, tmp_path, monkeypatch):
-    """While an Accept is under way a suggestion with no place can't be told from an applied one, so it waits. A
-    comment is never applied, so its loss is recorded at once."""
-    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
-    page = _LivePage(ownership_scope, entry)
-    suggestion_id = page.anchor("b", 2, 3, replacement="")
-    comment_id = page.anchor("a", 0, 1)
-    beside = page.anchor("second", 4, 10)
-    page.snapshot("a b\nsecond\n")
-    try:
-        async with comment_actions.accept_lock(page.artifact_id):
-            typing(entry, 0, delete=3, insert="")
-            await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (1, 7))
-            assert _gone(ownership_scope) == {comment_id}
-        typing(entry, 0, insert="Q")
-        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (2, 8))
-        assert _gone(ownership_scope) == {comment_id, suggestion_id}
-    finally:
         await manager.close()
 
 
