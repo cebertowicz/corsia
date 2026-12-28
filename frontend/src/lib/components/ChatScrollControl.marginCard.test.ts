@@ -7,12 +7,16 @@ let host: HTMLElement;
 let component: ReturnType<typeof mount> | null = null;
 /** Where the New mark of the comment's card is; the view is 0 to 600. */
 let markTop = 100;
+/** What is watched for a change of size, with what to tell. */
+const sized: { el: Element; tell: () => void }[] = [];
 
 beforeEach(() => {
 	markTop = 100;
 	vi.stubGlobal('CSS', { escape: (value: string) => value });
 	vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 1; });
 	vi.stubGlobal('cancelAnimationFrame', () => {});
+	sized.length = 0;
+	vi.stubGlobal('ResizeObserver', class { constructor(private tell: () => void) {} observe(el: Element) { sized.push({ el, tell: this.tell }); } unobserve() {} disconnect() {} });
 	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
 		if (this.matches('.ct-new')) return { top: markTop, bottom: markTop + 12 } as DOMRect;
 		return { top: 0, bottom: 600 } as DOMRect;
@@ -54,4 +58,18 @@ it.each(['there from the start', 'opened later'])('offers a reply once its card 
 	markTop = 100;
 	host.querySelector<HTMLElement>('.margin-card')!.style.top = '0px';
 	await vi.waitFor(() => expect(label()).toBeNull());
+});
+
+it('looks again when a card changes size in its place: an older reply opening above the new one moves its New mark', async () => {
+	host.querySelector('.messages')!.insertAdjacentHTML('beforeend', COLUMN);
+	open();
+	await vi.waitFor(() => expect(sized.length).toBeGreaterThan(0));
+	expect(label()).toBeNull();
+	// The body opens over several frames; no class or style changes after the first.
+	markTop = 900;
+	await new Promise(resolve => setTimeout(resolve));
+	expect(label(), 'nothing said so yet').toBeNull();
+	sized.filter(({ el }) => el.matches('.margin-card')).forEach(({ tell }) => tell());
+	await vi.waitFor(() => expect(label()).toContain('Go to the next new reply below'));
+	expect(sized.length, 'each card is watched once').toBe(1);
 });

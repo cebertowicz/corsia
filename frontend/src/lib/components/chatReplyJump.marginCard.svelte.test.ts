@@ -15,7 +15,9 @@ let scroller: HTMLElement;
 let component: Record<string, unknown> | null = null;
 let jumper: ReturnType<typeof createChatReplyJumper>;
 let scrolled: { id: string; picked: string }[];
+/** The column starts 2,000 down the transcript, whose view is 0 to 600; its cards have no height here, so a landing puts one at 300. */
 let scrollTop = 0;
+const COLUMN_TOP = 2_000;
 let fetcher: ReturnType<typeof vi.fn>;
 
 const picked = () => host.querySelector<HTMLElement>('[data-picked]')!.dataset.picked;
@@ -37,6 +39,10 @@ beforeEach(() => {
 	vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
 		return (this.classList.contains('chat-margin') && !this.classList.contains('on-canvas') ? [] : [{}]) as unknown as DOMRectList;
 	});
+	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+		if (this.matches('.chat-margin')) return { top: COLUMN_TOP - scrollTop, bottom: 0 } as DOMRect;
+		return { top: 0, bottom: this.matches('.messages') ? 700 : 0 } as DOMRect;
+	});
 	scrolled = [];
 	HTMLElement.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push({ id: this.dataset.commentUuid ?? this.dataset.commentIds ?? this.className, picked: picked()! }); });
 });
@@ -55,9 +61,8 @@ async function open(comments: ReturnType<typeof comment>[], column = true) {
 	host.innerHTML = '<div class="canvas"><div class="messages"><div class="message assistant" data-message-id="m1"><div class="long-message-body">text more</div></div></div></div><div id="mount"></div>';
 	document.body.append(host);
 	scroller = host.querySelector<HTMLElement>('.messages')!;
-	// A jump to a card moves the transcript itself, to a place inside the card.
 	scrollTop = 0;
-	Object.defineProperty(scroller, 'scrollTop', { get: () => scrollTop, set: (to: number) => { scrollTop = to; scrolled.push({ id: 'card', picked: picked()! }); } });
+	Object.defineProperty(scroller, 'scrollTop', { get: () => scrollTop, set: (to: number) => { scrollTop = to; } });
 	activeThreadId.set('thread');
 	messages.set([{ id: 'm1', seq: 5, thread_id: 'thread', role: 'assistant', chat_comments: comments }] as never);
 	const pager = createPager({ hasMore: false, oldestId: 'm1' });
@@ -68,11 +73,23 @@ async function open(comments: ReturnType<typeof comment>[], column = true) {
 	await tick();
 }
 
+const go = (id: string) => jumper.jump({ pane: 'chat-replies', id: 'm1', seq: 5, cid: `c-${id}`, user_message_id: `u-${id}` });
+/** A jump that goes to an element by itself: a highlight, or the thread under the message. */
 async function jump(id: string) {
 	const before = scrolled.length;
-	jumper.jump({ pane: 'chat-replies', id: 'm1', seq: 5, cid: `c-${id}`, user_message_id: `u-${id}` });
+	go(id);
 	await vi.waitFor(() => expect(scrolled.length).toBe(before + 1));
 	await tick();
+}
+/** A jump the column lands: the comment's card ends in the middle of the view, wherever the reader was. */
+async function jumpToCard(id: string) {
+	scrollTop = 0;
+	go(id);
+	await vi.waitFor(() => {
+		expect(picked()).toBe(id);
+		expect(COLUMN_TOP + parseFloat(host.querySelector<HTMLElement>(`[data-margin-card="${id}"]`)!.style.top) - scrollTop).toBe(300);
+	});
+	expect(scrolled, 'nothing else moved the text').toEqual([]);
 }
 
 it('picks the card of a comment whose text has left the message, goes to the card itself and reads its reply', async () => {
@@ -80,9 +97,7 @@ it('picks the card of a comment whose text has left the message, goes to the car
 	const button = document.createElement('button');
 	host.append(button);
 	button.focus();
-	await jump('gone');
-	// The card was picked before the scroll, so the scroll goes to the place the pick gave it.
-	expect(scrolled).toEqual([{ id: 'card', picked: 'gone' }]);
+	await jumpToCard('gone');
 	await vi.waitFor(() => expect(unread()).toEqual([]));
 	expect(read()).toEqual(['gone']);
 	expect(document.activeElement, 'the jump takes no focus into the card or its reply field').toBe(button);
@@ -91,35 +106,22 @@ it('picks the card of a comment whose text has left the message, goes to the car
 
 it('finds each comment\'s own card when two on one message have lost their text', async () => {
 	await open([comment('first', 'Gone one'), comment('second', 'Gone two')]);
-	await jump('second');
-	expect(scrolled).toEqual([{ id: 'card', picked: 'second' }]);
+	await jumpToCard('second');
 	await vi.waitFor(() => expect(unread()).toEqual(['first']));
-	await jump('first');
-	expect(scrolled[1]).toEqual({ id: 'card', picked: 'first' });
+	await jumpToCard('first');
 	await vi.waitFor(() => expect(unread()).toEqual([]));
 });
 
 it('reads a reply that arrived while its card was already picked', async () => {
 	await open([comment('gone', 'Gone text')]);
-	await jump('gone');
+	await jumpToCard('gone');
 	await vi.waitFor(() => expect(unread()).toEqual([]));
 	messages.update(rows => rows.map(row => ({ ...row, chat_comments: row.chat_comments!.map(item => ({ ...item, answers: [...item.answers, { ...answer('gone'), assistant_message_id: 'later', created_at: '2026-12-01T00:02:00Z' }] })) })) as never);
 	flushSync();
 	await tick();
 	expect(unread(), 'a reply arriving on a picked card waits for the next press').toEqual(['gone']);
-	await jump('gone');
+	await jumpToCard('gone');
 	await vi.waitFor(() => expect(unread()).toEqual([]));
-});
-
-it.each([['whole, at the card\'s end', -300, -100 + 8 - 600], ['from its first line when it is longer than the view', -1200, -1200 - 8]])('shows the new reply of a card taller than the view %s', async (_how, replyTop, to) => {
-	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-		if (this.matches('.messages')) return { top: 0, bottom: 600 } as DOMRect;
-		if (this.matches('.margin-card')) return { top: -2000, bottom: -100 } as DOMRect;
-		return { top: this.matches('.ct-reply') && this.querySelector('.ct-new') ? replyTop : 0, bottom: 0 } as DOMRect;
-	});
-	await open([{ ...comment('gone', 'Gone text'), answers: [answer('gone', false), { ...answer('gone'), assistant_message_id: 'later', created_at: '2026-12-01T00:02:00Z' }] }]);
-	await jump('gone');
-	expect(scrollTop).toBe(to);
 });
 
 it('still goes to the highlight while the comment\'s text is in the message', async () => {

@@ -47,17 +47,13 @@ export const marginCards = (root: ParentNode): Map<string, HTMLElement> =>
 export const replyPlace = (root: ParentNode, messageId: string, comment: Pick<ChatComment, 'id'>, cards: Map<string, HTMLElement>): HTMLElement | null =>
 	commentHighlight(root, comment.id, messageId) ?? cards.get(comment.id) ?? commentLanding(root, messageId, comment);
 
-/** The part of the transcript a reader sees: below the header and above the composer, which both float over it. */
-export function transcriptView(root: HTMLElement): { top: number; bottom: number } {
+/** Find the nearest unread reply on each side of the transcript viewport, by the place a jump to it lands on. */
+export function unreadTargets(root: HTMLElement, messages: Message[], threadId: string | null) {
 	const bounds = root.getBoundingClientRect();
 	const header = document.querySelector<HTMLElement>('.shell-header')?.getBoundingClientRect();
 	const composer = root.closest('.chat-content')?.querySelector<HTMLElement>('.input-floater')?.getBoundingClientRect();
-	return { top: Math.max(bounds.top, header?.bottom ?? bounds.top), bottom: Math.min(bounds.bottom, composer?.top ?? bounds.bottom) };
-}
-
-/** Find the nearest unread reply on each side of the transcript viewport, by the place a jump to it lands on. */
-export function unreadTargets(root: HTMLElement, messages: Message[], threadId: string | null) {
-	const { top: visibleTop, bottom: visibleBottom } = transcriptView(root);
+	const visibleTop = Math.max(bounds.top, header?.bottom ?? bounds.top);
+	const visibleBottom = Math.min(bounds.bottom, composer?.top ?? bounds.bottom);
 	let above: UnreadTarget | null = null;
 	let below: UnreadTarget | null = null;
 	let count = 0;

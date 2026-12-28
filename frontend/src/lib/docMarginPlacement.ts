@@ -1,16 +1,22 @@
 /** The gap (px) kept between two stacked margin cards. */
 export const GAP = 8;
 
-/**
- * How far (px) the text scrolls up so a card that reaches below the view shows its lower end (its Send button); a card taller
- * than the view lets its top go, but never past the first line of the new reply it was picked for (`reply`).
- */
-export function revealShift(card: { bottom: number }, view: { top: number; bottom: number }, reply: { top: number } | null = null): number {
-	const over = Math.min(card.bottom + GAP - view.bottom, reply ? reply.top - GAP - view.top : Infinity);
+/** How far (px) the text scrolls up so a card that reaches below the view shows its lower end (its Send button); a card taller than the view lets its top go. */
+export function revealShift(card: { bottom: number }, view: { bottom: number }): number {
+	const over = card.bottom + GAP - view.bottom;
 	return over > 0.5 ? over : 0;
 }
 
-/** How far (px, down or up) the text scrolls to a card a jump picked: a card that fits sits in the middle of the view; a taller one shows as `revealShift` leaves it, so the two never pull against each other. */
+/** How long (ms) after a pick the column keeps bringing its card into view while the card grows. */
+export const PICK_MS = 800;
+
+/** A card a jump brought the reader to, and until when (`performance.now()`) the column keeps the text at its new reply. */
+export type MarginLanding = { id: string; until: number };
+
+/**
+ * How far (px, down or up) the text scrolls to a card a jump picked: a card that fits sits in the middle of the view; a taller
+ * one shows its end, or its new reply's first line when that reply is itself longer than the view.
+ */
 export function landingShift(card: { top: number; bottom: number }, view: { top: number; bottom: number }, reply: { top: number } | null): number {
 	if (card.bottom - card.top + 2 * GAP <= view.bottom - view.top) return (card.top + card.bottom - view.top - view.bottom) / 2;
 	return Math.min(card.bottom + GAP - view.bottom, (reply ?? card).top - GAP - view.top);

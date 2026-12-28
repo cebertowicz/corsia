@@ -2,6 +2,8 @@ import { fromStore } from 'svelte/store';
 import { observeCanvasWidth } from '$lib/docCommentDrawer';
 import { activeThreadId, messages } from '$lib/stores/threads';
 import type { MarginComposer } from '$lib/docMarginSource';
+import { PICK_MS, type MarginLanding } from '$lib/docMarginPlacement';
+import { pickChatCard } from '$lib/stores/docComments';
 
 /**
  * Whether the comment column fits beside a centred transcript without moving it: the free space on its right, half of
@@ -25,6 +27,8 @@ export function createChatCommentMargin(canvas: () => HTMLElement | null, paneOp
 	let selected = $state<string | null>(null);
 	/** A comment being written or edited on the transcript while the column is up: the column draws it as a card level with its text. */
 	let composer = $state<MarginComposer | null>(null);
+	/** The card a jump to a new reply just picked: a new one each time, so a jump to the card already picked goes there again. */
+	let landing = $state.raw<MarginLanding | null>(null);
 	$effect(() => {
 		const el = canvas();
 		return observeCanvasWidth(el, (width) => {
@@ -40,5 +44,11 @@ export function createChatCommentMargin(canvas: () => HTMLElement | null, paneOp
 		set selectedId(value: string | null) { selected = value; },
 		get composer() { return composer; },
 		set composer(value: MarginComposer | null) { composer = value; },
+		get landing() { return landing; },
+		/** Picks a comment's card as a press on its highlight does, and has the column go to its new reply. */
+		goToCard(id: string) {
+			pickChatCard(id, picked => { selected = picked; });
+			landing = { id, until: performance.now() + PICK_MS };
+		},
 	};
 }

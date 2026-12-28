@@ -5,9 +5,7 @@ import { chatReplyJump } from '$lib/stores/chatReplyJump';
 import type { AttentionDestination } from '$lib/api/attentionQueue';
 import type { PagerState } from '$lib/messagePager';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
-import { landingShift } from '$lib/docMarginPlacement';
-import { marginCards, replyPlace, transcriptView } from './chatUnreadTargets';
-import { newestNewReply } from './comments/newMark';
+import { marginCards, replyPlace } from './chatUnreadTargets';
 import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
@@ -22,8 +20,8 @@ export type JumpPort = {
 	generation: () => number;
 	/** The reader chose where to be: stops this visit's own landings (last read, live edge) and any re-pin already on its way. */
 	holdLandings?: () => void;
-	/** Picks a comment's card in the margin column, as a press on its highlight does. */
-	pickCard?: (commentId: string) => void;
+	/** Picks a comment's card in the margin column and has the column go to its new reply: only the column knows when a picked card has its place. */
+	goToCard?: (commentId: string) => void;
 	/** The message asked for is not in the chat, so nothing was gone to. */
 	missed?: () => void;
 };
@@ -131,16 +129,13 @@ export function createChatReplyJumper(port: JumpPort) {
 		if (!landing) return false;
 		const mark = landing.hasAttribute('data-comment-ids') ? landing : null;
 		if (landing === cards.get(comment.id)) {
-			// A pick can move the card within its stack and draws its replies: pick it, then go to where the new one now sits.
-			port.pickCard?.(comment.id);
-			await tick();
-			if (!current(item)) return false;
-			const card = landing.closest('.margin-card') ?? landing;
-			element.scrollTop += landingShift(card.getBoundingClientRect(), transcriptView(element), newestNewReply(card)?.getBoundingClientRect() ?? null);
-		} else landing.scrollIntoView({ block: 'center' });
+			// The pick marks the card, so it takes no mark of the jump's, and no focus.
+			port.goToCard?.(comment.id);
+			readerPlaced(element);
+			return false;
+		}
+		landing.scrollIntoView({ block: 'center' });
 		readerPlaced(element);
-		// A picked card is marked by its pick, and a message body draws no mark: neither takes one, or the focus.
-		if (!mark && !landing.closest('[data-message-id] .chat-comment-thread')) return false;
 		landing.focus({ preventScroll: true });
 		const landedClass = mark ? 'chat-reply-mark-landed' : 'chat-reply-landed';
 		landing.classList.add(landedClass);

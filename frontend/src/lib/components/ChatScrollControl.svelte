@@ -29,18 +29,20 @@
 		void $messages; void threadId;
 		if (!root) { target = null; loadedCount = 0; return; }
 		let frame = 0;
-		// The margin column places, moves and hides its cards by class and style alone; only there are those watched. It comes and goes with the room for it.
+		// The margin column places, moves and hides its cards by class and style alone, and a card that changes size moves the New mark inside it, animated or not; only there are those watched. It comes and goes with the room for it.
 		const look = () => {
 			update();
 			const column = root.querySelector('.chat-margin');
-			if (column) observer.observe(column, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
+			if (!column) return;
+			observer.observe(column, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
+			for (const card of column.querySelectorAll('.margin-card')) if (!sized.has(card)) { sized.add(card); sizes.observe(card); }
 		};
 		const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(look); };
 		root.addEventListener('scroll', schedule, { passive: true });
-		const observer = new MutationObserver(schedule);
+		const observer = new MutationObserver(schedule), sizes = new ResizeObserver(schedule), sized = new WeakSet<Element>();
 		observer.observe(root, { childList: true, subtree: true });
 		void tick().then(schedule);
-		return () => { root.removeEventListener('scroll', schedule); observer.disconnect(); cancelAnimationFrame(frame); };
+		return () => { root.removeEventListener('scroll', schedule); observer.disconnect(); sizes.disconnect(); cancelAnimationFrame(frame); };
 	});
 	const attention = $derived(threadId && $chatReplyAttention?.threadId === threadId
 		? $chatReplyAttention.items.find(item => item.detail.destination.pane === 'chat-replies') : undefined);
