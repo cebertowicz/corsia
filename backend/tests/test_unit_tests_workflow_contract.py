@@ -40,7 +40,7 @@ RELEVANCE_PATTERN_ENV = {
 }
 # unit tests read or import these paths, so a change to only them must run them
 _UNIT_TEST_PATTERN_CASES = {
-    "must_run": ("backend/module.py", "frontend/app.ts", "requirements-test.txt", "frontend/package-lock.json",
+    "must_run": ("backend/module.py", "frontend/app.ts", "frontend/package-lock.json",
                  ".github/workflows/integration.yml", ".github/workflows/e2e.yml",
                  "scripts/corsia", "scripts/corsia.d/service.sh", "desktop/scripts/corsia",
                  "qa/select-tests.mjs", "testdata/link-target-vectors.json", "bulletins/index.json",
@@ -60,7 +60,7 @@ RELEVANCE_PATTERN_CASES = {
         "must_skip": ("README.md",),
     },
     "integration.yml": {
-        "must_run": ("backend/module.py", "requirements-test.txt"),
+        "must_run": ("backend/module.py", "backend/requirements-test.txt"),
         "must_skip": ("frontend/app.ts",),
     },
     "lint.yml": {
@@ -75,7 +75,8 @@ HISTORICAL_SCENARIO_TESTS = (
     REPO_ROOT / "backend/tests/test_yaml_scenario_solver.py",
 )
 LINUX_RUNNER = "runs-on: ubuntu-24.04"
-MACOS_RUNNER = "runs-on: macos-15"
+# A Mac job whose preflight failed only reports that, so it runs on Linux instead of waiting for a Mac.
+MACOS_RUNNER = "runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}"
 MACOS_ONLY_TESTS = REPO_ROOT / "backend/tests/macos_only_tests.txt"
 # Every job runs on a GitHub-hosted runner. macOS only where a job needs it:
 # the L3 contract suite (Seatbelt + Safehouse) and the macOS-only L1 files.
@@ -151,7 +152,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
 
     for job in (relevance_job, frontend_job):
         assert LINUX_RUNNER in job
-        assert MACOS_RUNNER not in job
+        assert "macos-15" not in job
     assert LINUX_RUNNER in backend_job
     assert "PYTHON_GIL" not in backend_job.split("    steps:", 1)[0]
     test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
@@ -696,7 +697,7 @@ def test_every_workflow_uses_its_hosted_runner() -> None:
     for filename, expected_jobs in LINUX_WORKFLOW_JOBS.items():
         workflow = (workflow_root / filename).read_text()
         assert workflow.count(LINUX_RUNNER) == expected_jobs, filename
-        assert MACOS_RUNNER not in workflow, filename
+        assert "macos-15" not in workflow, filename
 
     for filename, expected_jobs in MACOS_WORKFLOW_JOBS.items():
         workflow = (workflow_root / filename).read_text()
@@ -790,6 +791,26 @@ def test_mac_workflows_start_pull_request_tests_only_when_marked_ready() -> None
             "branches": ["main", "dev"],
             "types": ["ready_for_review"],
         }, path.name
+
+
+def test_mac_jobs_take_a_mac_only_after_a_successful_preflight() -> None:
+    for path, job_names in ((INTEGRATION_WORKFLOW, ("integration", "live-reviewer")), (MACOS_WORKFLOW, ("backend-macos",))):
+        jobs = yaml.safe_load(path.read_text())["jobs"]
+        for job_name in job_names:
+            expression = jobs[job_name]["runs-on"].removeprefix("${{").removesuffix("}}").strip()
+            # `&&` and `||` return an operand here as `and` and `or` do in Python.
+            as_python = expression.replace("&&", "and").replace("||", "or")
+            chosen = {
+                result: eval(as_python.replace("needs.relevance.result", repr(result)), {"__builtins__": {}})
+                for result in ("success", "failure", "cancelled", "skipped")
+            }
+            assert chosen == {
+                "success": "macos-15", "failure": "ubuntu-24.04", "cancelled": "ubuntu-24.04", "skipped": "ubuntu-24.04",
+            }, (path.name, job_name)
+            # Whichever machine runs it, the job's first step still turns the check red.
+            first = jobs[job_name]["steps"][0]
+            assert first["if"] == "${{ needs.relevance.result != 'success' }}", (path.name, job_name)
+            assert first["run"].rstrip().endswith("exit 1"), (path.name, job_name)
 
 
 def test_unit_tests_workflow_has_no_macos_job() -> None:

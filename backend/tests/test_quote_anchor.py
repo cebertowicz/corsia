@@ -180,7 +180,13 @@ def test_read_orphans_a_contextless_comment_whose_quote_was_deleted(tmp_path, mo
     monkeypatch.setattr(store, "update_positions", lambda _a, updates, **_k: persisted.extend(updates))
     doc.write_text("keep target here / other there")  # the second occurrence is deleted
 
-    threads, anchored = comment_anchoring.anchored_threads("artifact", str(doc), None)
+    from infra.database import get_db
+
+    owned = get_db()
+    try:
+        threads, anchored = comment_anchoring.anchored_threads("artifact", str(doc), owned)
+    finally:
+        owned.close()
 
     assert anchored
     kept, gone = threads

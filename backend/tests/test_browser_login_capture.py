@@ -103,6 +103,7 @@ class FakeCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     async def __aenter__(self) -> FakeCdp:
         return self
@@ -712,7 +713,7 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
     """
     marked_at_finish: list[dict] = []
 
-    async def page_endpoint(_command):
+    async def page_endpoint(_command, _unmatched=None):
         return "ws://page"
 
     async def check_page_access(*_args, **_kwargs):
@@ -745,8 +746,17 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
 
 def _opens_at_the_pick(monkeypatch, page: FakePage) -> None:
     """Another page opens while an agent command picks its own."""
-    async def page_endpoint(_command):
+    async def page_endpoint(_command, _unmatched=None):
         page.pages.add("page-2")
+        return "ws://page"
+    monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
+
+
+def _misses_its_address(monkeypatch, _page: FakePage) -> None:
+    """No page is at the address agent-browser gave as an agent command picks its own."""
+    async def page_endpoint(_command, unmatched=None):
+        if unmatched is not None:
+            unmatched()
         return "ws://page"
     monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
 
@@ -817,14 +827,15 @@ async def test_rule7_a_page_that_opens_as_a_typing_command_picks_its_own_marks_e
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("opens", "site", "marked"), [
-    (False, "accounts.example.com", False), (True, "accounts.example.com", True), (False, "other.test", True),
-], ids=["nothing opened", "a page opened as it picked", "it ran on another site's page"])
-async def test_a_script_command_hands_the_fill_marks_its_pages_and_its_answer(monkeypatch, opens, site, marked):
+@pytest.mark.parametrize(("pick", "site", "marked"), [
+    (None, "accounts.example.com", False), (_opens_at_the_pick, "accounts.example.com", True), (None, "other.test", True),
+    (_misses_its_address, "accounts.example.com", True),
+], ids=["nothing opened", "a page opened as it picked", "it ran on another site's page", "no page at its address"])
+async def test_a_script_command_hands_the_fill_marks_its_pick_and_its_answer(monkeypatch, pick, site, marked):
     page = use_page(monkeypatch, FakePage())
     agent, _finish = _agent_path(monkeypatch, page, answer=json.dumps({"success": True, "data": {"origin": f"https://{site}/"}}))
-    if opens:
-        _opens_at_the_pick(monkeypatch, page)
+    if pick is not None:
+        pick(monkeypatch, page)
 
     async def marked_page(_endpoint):
         return "doc-1", "example.com"

@@ -1,15 +1,27 @@
 """Prepare feedback text and diff payloads before a publication transaction."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from doceditor.delivery_preference import lane_for_edit
-from doceditor.feedback_edits import _bounded_text, _sha256
+from doceditor.document_scope import MAX_TEXT_BYTES
 from registry.shared_edit_classification import capped_unified_diff, combine_capped_diffs
 
 
 class FeedbackPreparationChanged(RuntimeError):
     """The coalescing batch changed after preparation; retry the publication."""
+
+
+def _sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _bounded_text(content: bytes | str, field: str) -> str:
+    raw = content if isinstance(content, bytes) else content.encode("utf-8")
+    if len(raw) > MAX_TEXT_BYTES:
+        raise ValueError(f"{field} exceeds the {MAX_TEXT_BYTES}-byte document limit")
+    return raw.decode("utf-8", errors="replace")
 
 
 def prepare_edit(db, *, artifact_id: str, recipient_id: str, author_kind: str,

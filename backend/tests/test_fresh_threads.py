@@ -84,7 +84,8 @@ def fresh_db(tmp_path, monkeypatch):
         );
         CREATE TABLE context_change_journal (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            summary TEXT NOT NULL
+            object_kind TEXT, object_id TEXT,
+            summary TEXT NOT NULL, details_json TEXT
         );
         """
     )

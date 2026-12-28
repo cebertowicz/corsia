@@ -9,7 +9,6 @@ on:
       - 'scripts/assign-e2e-runner-ports'
       - 'scripts/e2e-local'
       - 'scripts/verify-mock-fidelity'
-      - 'playwright.config.ts'
       - '.github/workflows/e2e.yml'
   workflow_dispatch:
     inputs:
@@ -22,6 +21,9 @@ on:
         type: string
         required: false
         default: ''
+
+permissions:
+  contents: read
 
 # Each hosted job has its own VM, so superseded runs on this ref can cancel
 # without affecting another ref's E2E owner.
