@@ -90,6 +90,9 @@ def launchctl():
             print("\tpid = " + server())
         print("\tCORSIA_SERVICE_GENERATION => " + generation)
     elif args[0] == "bootstrap":
+        if read("bootstrap") == "busy":
+            (root / "bootstrap").unlink()
+            sys.exit(5)
         plist = plistlib.loads(Path(args[2]).read_bytes())
         (root / "generation").write_text(plist["EnvironmentVariables"]["CORSIA_SERVICE_GENERATION"])
         (root / "leaving").unlink(missing_ok=True)
@@ -186,7 +189,8 @@ def ps():
 
 
 def date():
-    print(int(time.time()) if args == ["+%s"] else time.strftime(args[-1][1:], time.gmtime()))
+    # A fixed time, so a clock change on this machine can't end the drain wait early.
+    print(1_800_000_000 if args == ["+%s"] else time.strftime(args[-1][1:], time.gmtime(1_800_000_000)))
     if read("held") and read("finishing") == "date":
         finish_despite_ctrl_c()
 
@@ -284,7 +288,13 @@ class _Install:
         return status, (self.root / "output").read_text()
 
     def interrupt(self, signum: int, *command: str) -> str:
-        """Signal the command once it reaches the marked point; return its output."""
+        """Signal the command at the marked point; it must die of it. Return its output."""
+        status, output = self.signal_at_mark(signum, *command)
+        assert status in {-signum, 128 + signum}, output
+        return output
+
+    def signal_at_mark(self, signum: int, *command: str) -> tuple[int, str]:
+        """Signal the command once it reaches the marked point; return how it ended."""
         process = self.spawn(*command)
         try:
             deadline = time.monotonic() + 30
@@ -303,9 +313,7 @@ class _Install:
             # would poll past this test's stand-ins into the real service manager.
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
-        output = (self.root / "output").read_text()
-        assert status in {-signum, 128 + signum}, output
-        return output
+        return status, (self.root / "output").read_text()
 
 
 @pytest.fixture
@@ -442,6 +450,21 @@ def test_signal_after_a_stop_began_teardown_keeps_the_hold(
 
     assert service.lines("held") == service.lines("operation") != [], output
     assert service.lines("releases") == []
+
+
+def test_ctrl_c_after_the_old_server_stopped_still_starts_the_new_one(install) -> None:
+    """The drain wait's Ctrl-C handler must end with the wait: ending here would leave no server."""
+    service = install("Darwin", managed=True)
+    before = service.lines("pid")
+    service.put("bootstrap", "busy")
+    service.put("finishing", "sleep")
+
+    status, output = service.signal_at_mark(signal.SIGINT, *_SERVICE_RESTART)
+
+    assert "retrying bootstrap" in output
+    assert status == 0, output
+    assert service.server_runs()
+    assert service.lines("pid") != before
 
 
 @pytest.mark.parametrize(

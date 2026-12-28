@@ -1,1 +1,1 @@
-- Pressing Ctrl-C while `corsia stop` or `corsia restart` waits for agents' running turns now ends the command. Before, the key press was sometimes ignored and you had to press it again.
+- Pressing Ctrl-C while `corsia stop` or `corsia restart` waits for agents' running turns is now much less likely to be ignored. If it ever is, press it again.
