@@ -60,7 +60,7 @@ class DocumentLane:
         published: Callable[[], None] | None = None, artifact_id: str = "",
         admission: PublicationGate | None = None,
         promoted: Callable[[], Awaitable[None]] | None = None,
-        applied: Callable[[str, tuple[str, ...]], None] | None = None,
+        applied: Callable[[bytes, tuple[str, ...]], None] | None = None,
     ):
         self.live = live
         self.artifact_id = artifact_id
@@ -324,7 +324,7 @@ class DocumentLane:
             raise
         await _checkpoint("rename")
         if operation.accepted and self.applied:
-            self.applied(record.result_hash, operation.accepted)
+            self.applied(record.mirror_state, operation.accepted)
         server_saved, cleared = True, False
         try:
             await _checkpoint("promote")

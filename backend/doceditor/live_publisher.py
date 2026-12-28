@@ -177,16 +177,18 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             if applied:
                 comments.update_positions(artifact["id"], applied, db=db)
             # A quote can stop matching while its comment keeps its place, as an accepted suggestion's does.
-            # Only a comment with no place left has lost its words, and a suggestion this save applied had them
-            # replaced as asked.
-            lost = orphaned.difference(accepted)
+            # Only a comment with no place left has lost its words. A suggestion this save applied had them replaced
+            # as asked, and a comment the save didn't follow was made after it, on words it may not have held yet.
+            judged = eligible.difference(accepted)
+            if publication.ranges is not None:
+                judged &= publication.ranges.keys()
             gone = [row for row in comment_snapshots.pair_published_positions(
-                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in lost]
+                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned & judged]
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
             typed_places.save(db, typed, text)
             typed_places.drop(db, own_again & eligible)
             health_records.reanchored(db, artifact["id"], "live_edit", _reanchor_outcomes(
-                current_rows, applied, gone, typed.keys(), preserved.difference(typed, accepted)))
+                current_rows, applied, gone, typed.keys(), (preserved & judged).difference(typed)))
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)
@@ -212,9 +214,10 @@ class DocumentPublisher:
         self.stop_cause: StoreRefused | None = None
         self.requested = False
         self.drained = False
-        #: Suggestions an owed write applied, by the write's result hash. Only the running process needs them: after a
-        #: restart the stored decision answers, and one never stored leaves a suggestion with no place, a real loss.
-        self.accepted: dict[str, tuple[str, ...]] = {}
+        #: Suggestions an owed write applied, by the document state its row stores: two writes can leave the same text,
+        #: never the same state. Only the running process needs them: after a restart the stored decision answers, and
+        #: one never stored leaves a suggestion with no place, a real loss.
+        self.accepted: dict[bytes, tuple[str, ...]] = {}
         self.blocked = lambda kind, message, provenance: None
         self.on_drained: Callable[[], None] = lambda: None
         self.budget = FailureBudget(store, "publication_failed", PUBLICATION_ATTEMPTS,
@@ -274,10 +277,10 @@ class DocumentPublisher:
                 if self.closed:
                     return
                 await asyncio.to_thread(publish_one, self.store, row, stopped=lambda: self.closed,
-                                        accepted=self.accepted.get(row.result_hash, ()))
+                                        accepted=self.accepted.get(row.mirror_state, ()))
                 if self.closed:
                     return
-                self.accepted.pop(row.result_hash, None)
+                self.accepted.pop(row.mirror_state, None)
                 self._signal()
                 await self.budget.clear()
         except Exception as error:

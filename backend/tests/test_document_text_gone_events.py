@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 
-from doceditor import comment_actions, comment_anchoring, health_records, live_comments, snapshot_reanchor
+from doceditor import (
+    comment_actions, comment_anchoring, health_records, live_comments, live_publisher, snapshot_reanchor)
+from doceditor.live_lane import Operation
+from doceditor.live_publication_record import WriteActor
 from tests.test_document_health_events import (
     _LivePage, _anchored, _document, _outcome_rows, _publish, _version, db as db, events)
 from tests.test_document_live_file_tools import opened
@@ -63,6 +69,54 @@ async def test_an_accepted_suggestion_never_records_its_words_as_gone(
         assert [row for row in rows if row["result"] == "text_gone"] == []
         assert entry.publisher.accepted == {}, "a published write needs no note"
     finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_an_older_save_that_left_the_same_text_never_takes_an_accepts_note(
+        ownership_scope, tmp_path, monkeypatch):
+    """The words are deleted and typed back, and an Accept then deletes them while the first of those saves is still
+    being registered. Both leave the same text; only the Accept's own registration knows what it applied. The first
+    save, registered after the suggestion was made, can't say its words are gone either: it never followed it."""
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    accept_noted, published = threading.Event(), []
+    publish_one, note = live_publisher.publish_one, entry.lane.applied
+
+    def first_waits_for_the_accept(store, row, **kwargs):
+        if not published:
+            assert accept_noted.wait(20)
+        published.append((row, kwargs["accepted"]))
+        return publish_one(store, row, **kwargs)
+
+    def noted(*args):
+        note(*args)
+        accept_noted.set()
+
+    monkeypatch.setattr(live_publisher, "publish_one", first_waits_for_the_accept)
+    monkeypatch.setattr(entry.lane, "applied", noted)
+    typist = WriteActor(ownership_scope["owner"], "project-alpha")
+    try:
+        typing(entry, 2, delete=1, insert="")
+        await entry.lane.submit(Operation("flush", actor=typist))
+        typing(entry, 2, insert="b")
+        await entry.lane.submit(Operation("flush", actor=typist))
+        suggestion_id = page.anchor("b", 2, 3, replacement="")
+        page.snapshot("a b\nsecond\n")
+        await comment_actions.decide_suggestion(
+            suggestion_id, "accept", user_id=user_id(ownership_scope), decided_by="user",
+            actor_thread_id=None, write=legacy_writer)
+        async with asyncio.timeout(10):
+            while not entry.publisher.drained:
+                await asyncio.sleep(0.02)
+        (older, older_applied), _typed_back, (accept, accept_applied) = published
+        assert older.result_hash == accept.result_hash
+        assert (older_applied, accept_applied) == ((), (suggestion_id,))
+        rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
+        assert [row for row in rows if row["result"] == "text_gone"] == []
+        assert entry.publisher.accepted == {}
+    finally:
+        accept_noted.set()
         await manager.close()
 
 
