@@ -11,6 +11,55 @@ from pathlib import Path
 
 DOCUMENT_EXTENSIONS = {".md", ".txt", ".markdown", ".rst"}
 
+# Files that are neither source code nor prose. They still render as a generic
+# workspace leaf, but must not be presented as code (whose icon is file-code).
+FILE_EXTENSIONS = {
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".odt",
+    ".rtf",
+    ".xls",
+    ".xlsx",
+    ".ods",
+    ".ppt",
+    ".pptx",
+    ".odp",
+    ".epub",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".7z",
+    ".rar",
+    ".parquet",
+    ".arrow",
+    ".feather",
+    ".h5",
+    ".hdf5",
+    ".npy",
+    ".npz",
+    ".pkl",
+    ".pickle",
+    ".sqlite",
+    ".db",
+    ".bin",
+    ".dat",
+    ".csv",
+    ".tsv",
+    ".wasm",
+    ".jar",
+    ".class",
+    ".o",
+    ".a",
+    ".so",
+    ".dylib",
+    ".dll",
+    ".exe",
+}
+
 IMAGE_MEDIA_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -27,7 +76,12 @@ def image_media_type(path: Path) -> str | None:
 
 
 def extension_type(path: Path) -> str:
-    """``image``, ``document`` or ``code`` for a file, by extension (case-insensitive)."""
+    """``image``, ``document``, ``code`` or ``file`` for a file, by extension (case-insensitive)."""
     if image_media_type(path) is not None:
         return "image"
-    return "document" if path.suffix.lower() in DOCUMENT_EXTENSIONS else "code"
+    suffix = path.suffix.lower()
+    if suffix in DOCUMENT_EXTENSIONS:
+        return "document"
+    if suffix in FILE_EXTENSIONS:
+        return "file"
+    return "code"

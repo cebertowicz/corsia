@@ -44,6 +44,9 @@ _DESCRIPTORS: dict[tuple[str, str], PresentationDescriptor] = {
     ("workspace", "code"): PresentationDescriptor(
         label="Code", icon="file-code", capability=CAPABILITY_LEAF_PACKAGE,
     ),
+    ("workspace", "file"): PresentationDescriptor(
+        label="File", icon="file-text", capability=CAPABILITY_LEAF_PACKAGE,
+    ),
     ("workspace", "image"): PresentationDescriptor(
         label="Image", icon="image", capability=CAPABILITY_LEAF_PACKAGE,
     ),
