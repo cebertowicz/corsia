@@ -9,6 +9,25 @@ from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
+async def _eligible(model: str, thread_id: str | None, account_id: str | None) -> tuple[str | None, str | None]:
+    """The model the switch uses, or the refusal the set-model route gives for the same ask.
+
+    A target the caller can't reach has no chat to read a hold from: the model's own answer comes
+    first there, then "Thread not found".
+    """
+    from infra.local_only import LocalityRefused
+    from llm import delegation_model
+    from tools import delegation
+
+    if thread_id is None:
+        return await run_in_db(partial(delegation.eligible_delegation_model, model, account_id=account_id))
+    try:
+        return await run_in_db(partial(
+            delegation_model.eligible_switch_model, model, thread_id=thread_id, account_id=account_id))
+    except LocalityRefused as exc:
+        return None, str(exc)
+
+
 class DelegateSetModelTool(Tool):
     """Switch a delegated thread's selected model."""
 
@@ -57,10 +76,7 @@ class DelegateSetModelTool(Tool):
         if not new_model:
             return "Error: model is required; there is no silent default."
         exists = await run_in_db(delegation._delegation_target_exists, thread_id, current["user_id"])
-        # Read on the account the target thread runs on, or the one it is moving to.
-        new_model, refusal = await run_in_db(partial(
-            delegation.eligible_delegation_model, new_model, thread_id=thread_id if exists else None,
-            account_id=kwargs.get("account_id")))
+        new_model, refusal = await _eligible(new_model, thread_id if exists else None, kwargs.get("account_id"))
         if refusal:
             return f"Error: {refusal}"
         checkpoint_override = kwargs.get("checkpoint_model")

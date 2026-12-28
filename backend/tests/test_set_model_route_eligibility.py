@@ -102,3 +102,28 @@ def test_the_same_model_is_accepted_where_the_project_allows_it(
 
     assert ask(client, model) is None
     assert _thread_models(deleg_db) == (model, None, None)
+
+
+@pytest.mark.parametrize("ask", [_by_route, _by_tool])
+@pytest.mark.parametrize("model", _MODELS)
+def test_a_held_chat_hears_the_hold_before_that_the_model_is_switched_off(
+    client, deleg_db, project_folder, quiet_effects, model, ask,  # noqa: F811
+) -> None:
+    _quiet_thread(deleg_db, cloud_off=True)
+    deleg_db.execute("UPDATE models SET enabled=0 WHERE id=?", (model,))
+    deleg_db.commit()
+
+    # "Hidden" would send the agent on to another cloud model, which the hold refuses too.
+    assert ask(client, model) == local_only_text(model, [], cause="project_cloud_off")
+    assert _thread_models(deleg_db) == (_LOCAL, None, None)
+
+
+def test_a_held_chat_is_still_told_when_the_tool_is_given_a_name_no_model_has(
+    client, deleg_db, project_folder, quiet_effects,  # noqa: F811
+) -> None:
+    _quiet_thread(deleg_db, cloud_off=True)
+
+    answer = _by_tool(client, "anthropic/never-listed")
+
+    assert answer is not None and answer.startswith("model 'anthropic/never-listed' is unknown")
+    assert _thread_models(deleg_db) == (_LOCAL, None, None)
