@@ -9,6 +9,7 @@ it means the host offers no calendar to CORSIA, and the row says mail only.
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
@@ -20,9 +21,10 @@ from connections.mailhost.endpoints import Endpoints
 
 TIMEOUT_SECONDS = 20.0
 MAX_RESPONSE_BYTES = 4_000_000
-PARSE_SLICE_BYTES = 65_536
 MAX_CALENDARS = 5
 MAX_EVENTS = 250
+# UTF-16 puts a zero byte between these characters; every other encoding the parser reads has them as they are.
+_DOCUMENT_TYPE = re.compile(rb"<\0?!\0?D\0?O\0?C\0?T\0?Y\0?P\0?E")
 D, C = "{DAV:}", "{urn:ietf:params:xml:ns:caldav}"
 _PROPFIND = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>{props}</d:prop></d:propfind>'
 _REPORT = (
@@ -67,20 +69,28 @@ async def _request(client: httpx.AsyncClient, method: str, url: str, body: str, 
 
 
 class _ReplyTree(ET.TreeBuilder):
-    """Builds a reply's tree and refuses one that declares a document type."""
+    """Builds a reply's tree; ``started`` says whether its root element has opened."""
 
-    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        raise ET.ParseError
+    started = False
+
+    def start(self, tag: str, attrs: dict[str, str]) -> ET.Element:
+        self.started = True
+        return super().start(tag, attrs)
 
 
 def _parsed(content: bytes) -> ET.Element:
-    """The reply's root element."""
-    parser = ET.XMLParser(target=_ReplyTree())
-    flush = getattr(parser, "flush", None)  # Python 3.11 has it from 3.11.9
-    for start in range(0, len(content), PARSE_SLICE_BYTES):
-        parser.feed(content[start:start + PARSE_SLICE_BYTES])
-        if flush:
-            flush()
+    """The reply's root element. A reply that declares a document type is refused, and the parser is never given it.
+
+    A document type can only come before the root element; the same characters after it are an event's own text.
+    """
+    tree = _ReplyTree()
+    parser = ET.XMLParser(target=tree)
+    if found := _DOCUMENT_TYPE.search(content):
+        parser.feed(content[:found.start()])
+        if not tree.started:
+            raise ET.ParseError
+        content = content[found.start():]
+    parser.feed(content)
     return parser.close()
 
 
