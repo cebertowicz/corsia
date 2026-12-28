@@ -186,6 +186,7 @@ def _persist_update(thread_id, text, node_id, idempotency_key, turn_id, replace=
                     saved = replay_result(db, prior, text, node_id, replace, replace_reason)
                     return str(prior["id"]), True, user_id, saved
             if shared := shared_answer_cids(text):  # After the retry check: an older saved update stays saved.
+                log.warning("post_update refused an answer naming %d comments, thread %s", len(shared), thread_id)
                 raise ValueError(one_answer_each(shared))
             if node_id is not None and not _own_plan_node(db, thread_id, node_id):
                 raise ValueError("node_id is not a node in your plan; omit it or use a node from plan_read.")

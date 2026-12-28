@@ -134,7 +134,7 @@ async def test_post_update_rejects_empty_and_too_long_text_without_writing(deleg
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text", ["[c12.3][c12.4] Both are fixed.", "Done.\n\n[c12.3] [c12.4] Both are fixed."])
-async def test_an_answer_naming_two_comments_is_refused_with_the_way_to_send_it(deleg_db, text):
+async def test_an_answer_naming_two_comments_is_refused_with_the_way_to_send_it(deleg_db, caplog, text):
     from tools.post_update import PostUpdateTool
 
     result = await PostUpdateTool().execute(_thread_id="sender-self", text=text, _host_access_turn_identity=TURN)
@@ -145,6 +145,7 @@ async def test_an_answer_naming_two_comments_is_refused_with_the_way_to_send_it(
         "only its own answer. If two comments ask the same thing, answer in one; in the other, say in a few words which "
         "comment has the answer, without its id: the person never sees ids."
     )
+    assert "post_update refused an answer naming 2 comments, thread sender-self" in caplog.text
     assert deleg_db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='sender-self'").fetchone()[0] == 0
 
 
