@@ -3,14 +3,11 @@ import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { assistantMessages, chatComposer, e2eModel, loginByUrl, saveEvidenceScreenshot, sendChatMessage, TEST_TOKEN, userMessages, waitForWsConnected, sidebarThread } from '../support/corsia';
 
-const TRIM_FIX_LANDED = process.env.CORSIA_E2E_TRIM_FIX === '1';
-
 const SKIP_PENDING_SPRINT_5_REDESIGN = true;
 
 const SEED_COUNT = Number(process.env.CORSIA_E2E_HISTORY_SEED ?? 350);
 
 test.describe('@flow:history @surface:chat history persists across reload', () => {
-	test.skip(!TRIM_FIX_LANDED, 'gated on Slice 5 _trim_to_window fix; set CORSIA_E2E_TRIM_FIX=1 to enable');
 	test.skip(SKIP_PENDING_SPRINT_5_REDESIGN, 'Sprint-5 carry-over: concurrent-turn-handling investigation + CORSIA_TEST_MODE=1 seed-endpoint redesign');
 
 	test.setTimeout(15 * 60_000);
