@@ -1,0 +1,1 @@
+- When CORSIA can't read its own record of which folder your data is in, it now stops right away and opens no other folder. Before, the app waited and then said the CORSIA service did not become ready in time, while the service kept running in the background. If your data was in a folder other than the usual one, that service was using a new, empty folder.

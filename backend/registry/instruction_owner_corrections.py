@@ -77,7 +77,8 @@ def corrections(workspace: str | Path, *, db, since: str | None = None) -> list[
 
     A standards file's workflow is read from disk here, so no caller runs this inside a write
     transaction. ``since`` bounds how old an ownership may be; the default is
-    :data:`FIRST_POSSIBLE`.
+    :data:`FIRST_POSSIBLE`. Raises while a project's folder doesn't resolve: the pass runs once, so
+    finishing without that project's files would leave them uncorrected for good.
     """
     from registry.document_supervisor import owner_kind
     from registry.instruction_owners import _instruction_files, agent_owners, classify, default_owner
@@ -86,7 +87,10 @@ def corrections(workspace: str | Path, *, db, since: str | None = None) -> list[
 
     floor = since or FIRST_POSSIBLE
     found: list[Correction] = []
-    for path in _instruction_files(workspace, db=db):
+    paths, left_out = _instruction_files(workspace, db=db)
+    if left_out:
+        raise ValueError(f"projects whose folder doesn't resolve: {left_out}")
+    for path in paths:
         file = classify(path, workspace=workspace, db=db)
         identity = find_file_identity(str(path), db=db)
         if file is None or identity is None or not file.path.is_file() or file.path.is_symlink():

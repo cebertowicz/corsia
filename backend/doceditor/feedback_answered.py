@@ -23,14 +23,12 @@ from datetime import datetime, timezone
 import json
 from typing import Any
 
+from doceditor.feedback_batch_core import utc_now
+
 # A delivered batch on the page task that held an edit nobody has checked yet. An edit delivered
 # before schema 223 is not owed a check (``check_owed=0``): never given, owed or counted.
 _UNCHECKED_EDIT = """b.delivered_node_id=? AND b.state='delivered' AND b.check_owed=1 AND b.edit_checked_at IS NULL
     AND b.item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id)"""
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
@@ -111,7 +109,7 @@ def mark_edits_checked(db, node_id: str, run: str) -> int:
     return db.execute(
         f"""UPDATE doc_feedback_batches SET edit_checked_at=?
             WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT} AND {given})""",
-        (_now(), node_id, *params),
+        (utc_now(), node_id, *params),
     ).rowcount
 
 

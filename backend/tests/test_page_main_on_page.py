@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from doc_feedback_helpers import add_comment
+from doc_feedback_helpers import add_comment, deliver_person_comment
 from doceditor import feedback_answered, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import busy_elsewhere
@@ -43,7 +43,7 @@ def _new_comment(db, artifact_id: str, body: str, parent_id: str | None = None) 
     """
     row, feedback = add_comment(
         db, artifact_id, author_kind="user", author_id=None, author="Sam", parent_id=parent_id, body=body)
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return row
 
 

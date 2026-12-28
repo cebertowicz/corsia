@@ -9,7 +9,7 @@ from api.locality_refusal import agent_locality_refused_response
 from infra.auth import RequestToken, authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
-from infra.local_only import LocalityRefused, require_startable_model
+from infra.local_only import LocalityRefused
 from infra.queries import get_thread_for_user
 from infra.thread_confinement import Reader
 from thread.model import switch_model
@@ -64,18 +64,16 @@ def _authorize_switch(thread_id: str, sender_id: str, user_id: str):
         target = get_thread_for_user(thread_id, user_id, db=db)
         if not target:
             return "not_found"
-        return {"actor_title": sender["title"] or "", "project_id": target["project_id"]}
+        return {"actor_title": sender["title"] or ""}
     finally:
         db.close()
 
 
-def _eligible_model(thread_id: str, project_id: str | None, model: str, account_id: str | None) -> str:
+def _eligible_model(thread_id: str, model: str, account_id: str | None) -> str:
     """Return the ready catalog id the switch uses, or answer as ``delegate_set_model`` does."""
-    from llm.delegation_model import eligible_delegation_model
+    from llm.delegation_model import eligible_switch_model
 
-    require_startable_model(model, project_id=project_id, started_by=(thread_id,), spawn=False)
-    # Read on the account the target thread runs on, or the one it is moving to.
-    selected, refusal = eligible_delegation_model(model, thread_id=thread_id, account_id=account_id)
+    selected, refusal = eligible_switch_model(model, thread_id=thread_id, account_id=account_id)
     if refusal or selected is None:
         raise HTTPException(422, refusal or f"model {model!r} cannot be selected.")
     return selected
@@ -100,7 +98,7 @@ async def set_thread_model(thread_id: str, token: RequestToken, body: dict):
         raise HTTPException(404, "Thread not found")
     try:
         new_model = await run_in_db(
-            _eligible_model, thread_id, authorization["project_id"], new_model, body.get("account_id"))
+            _eligible_model, thread_id, new_model, body.get("account_id"))
         result = await switch_model(
             thread_id,
             new_model,
