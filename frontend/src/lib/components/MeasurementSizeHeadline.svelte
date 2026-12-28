@@ -34,7 +34,6 @@
 	const size = $derived(latest?.size ?? null);
 	const current = $derived(view.current);
 	const rate = $derived(current.value);
-	const nowText = $derived(view.periods.length ? view.nowText : '');
 	const chart = $derived(grainChart(state.period, view.points, state.averagePeriods));
 	/** "+206% vs Sep 21 to Sep 27"; with no previous window, or one the series covers only in part, it reads new. */
 	const vsPrevious = (figure: (w: RateWindow) => number | null, withPreviousN = false) => periodChange(view, withPreviousN, figure);
@@ -62,7 +61,7 @@
 	{:else if !latest || !size}<p class="empty">No completed weeks in this range.</p>
 	{:else}
 		{#if view.periods.length}
-			<p class="stat"><b>{rate === null ? '–' : rate.toFixed(0)}</b> h of work per hour you spend, {nowText}, n&nbsp;{group(current.n)}, {vsPrevious((w) => w.value, true)}</p>
+			<p class="stat"><b>{rate === null ? '–' : rate.toFixed(0)}</b> h of work per hour you spend, {view.nowText}, n&nbsp;{group(current.n)}, {vsPrevious((w) => w.value, true)}</p>
 		{:else}
 			<p class="stat"><b>–</b> h of work per hour you spend</p>
 		{/if}
@@ -83,10 +82,10 @@
 				valueFormat={(value) => value.toFixed(0)}
 			/>
 		{/if}
-		<p class="nf fine">Hours of work use class midpoints ({midpoints || 'XS to XXL'}). {group(excluded)} of {group(current.size?.outcomes ?? 0)} accepted outcomes in {nowText} have no usable size rating and are left out of hours, never counted as zero. Windows with fewer than 20 size-rated outcomes read low n and are not a baseline.</p>
+		<p class="nf fine">Hours of work use class midpoints ({midpoints || 'XS to XXL'}). {group(excluded)} of {group(current.size?.outcomes ?? 0)} accepted outcomes in {view.nowText} have no usable size rating and are left out of hours, never counted as zero. Windows with fewer than 20 size-rated outcomes read low n and are not a baseline.</p>
 		{#if comparability}<p class="nf comparability">{comparability}</p>{/if}
 		<div class="why">
-			<h4>Why it moved, size-rated outcomes only, {nowText}</h4>
+			<h4>Why it moved, size-rated outcomes only, {view.nowText}</h4>
 			<div class="whyrow">
 				<div class="kpi sm"><div class="kl">Hours of work per size-rated outcome</div><div class="kv">{oneDecimal(hoursPerOutcome(current.size))}</div><div class="kc">{vsPrevious((w) => hoursPerOutcome(w.size))}</div></div>
 				<div class="kpi sm"><div class="kl">Your minutes per size-rated outcome</div><div class="kv">{oneDecimal(minutesPerOutcome(current.size))}</div><div class="kc">{vsPrevious((w) => minutesPerOutcome(w.size))}</div></div>
