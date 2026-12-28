@@ -8,8 +8,8 @@ from loguru import logger
 
 from infra import state
 from infra.send_service import SendRejected
+from infra.send_types import StoppedBeforeWrite
 from llm.resolution import ExecutionTarget
-from subagents.cc_runtime_errors import CCStoppedBeforeWrite
 from ws.ingress import (
     reserve_admission_receipt as _send_admission_receipt,
     send_input_accepted as _send_input_accepted,
@@ -175,13 +175,13 @@ async def _send_native_input(
         if not admission_receipt_sent:
             await _send_input_accepted(ws, thread_id, input_id, result)
             release_admission()
+    except StoppedBeforeWrite:
+        return  # Stop already settled the input and showed it cancelled.
     except SendRejected as e:
         logger.warning("Native WebSocket send rejected for {}: {}", thread_id, e.detail)
         await _send_error(
             ws, thread_id, e.detail, metadata=e.metadata, input_id=input_id,
         )
-    except CCStoppedBeforeWrite:
-        return  # Stop already settled the input and showed it cancelled.
     except Exception as e:
         logger.exception("Native WebSocket turn failed for {}", thread_id)
         await _send_error(ws, thread_id, f"Turn failed: {e}", input_id=input_id)
