@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,9 +23,6 @@ def models(monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(local_setup_operation, "_state_root", lambda: tmp_path / "state")
     monkeypatch.setattr(local_setup, "_emit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(local_setup_download, "DOWNLOAD_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(local_setup_download, "DOWNLOAD_BACKGROUND_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.05)
-    monkeypatch.setattr(local_setup_stop, "_deletes", {})
     root = tmp_path / "models"
     root.mkdir()
 
@@ -50,11 +47,15 @@ def _partial(folder: Path) -> Path:
     return staging
 
 
-def _writing(folder: Path):
-    """A file of this download that oMLX is writing: its partial file, and the lock held for as long as it is written."""
-    lock = (_partial(folder) / "part.lock").open("w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    return lock
+def _markers(folder: Path) -> Path:
+    """What a file that oMLX's cancel missed leaves: its lock and details, and the folders made for it."""
+    staging = folder / ".cache" / "huggingface" / "download"
+    (staging / "assets").mkdir(parents=True, exist_ok=True)
+    (folder / "assets").mkdir(exist_ok=True)
+    (staging / "assets" / "voice.bin.lock").touch()
+    (staging / "config.json.metadata").write_text("details")
+    (staging.parent / ".gitignore").write_text("*")
+    return staging
 
 
 def _began_before(folder: Path) -> None:
@@ -63,19 +64,15 @@ def _began_before(folder: Path) -> None:
     local_setup_operation.write(replace(operation, delete_from=str(folder), result={"ok": False}))
 
 
-async def _deleted() -> None:
-    if tasks := local_setup_stop.delete_tasks():
-        await asyncio.wait_for(asyncio.wait(tasks), 5)
-
-
 def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=lambda: None,
           downloaded: bool = False, cancel_status: int = 200, ended_as: str = "cancelled",
-          stops: int = 1, others: list[dict] | None = None,
+          stops: int = 1, others: list[dict] | None = None, afterwards=None,
           looks: list | None = None) -> list[tuple[str, str]]:
     """Stop a real setup download of which only oMLX's answers are faked.
 
     ``on_start`` and ``on_cancel`` are what oMLX does in the folder once asked to download and to cancel.
-    ``looks`` is how oMLX fails to answer each look after the stop: a status, or an error; it answers once they run out.
+    ``afterwards`` is awaited once the stop has answered.
+    ``looks`` is how oMLX fails to answer each question after the stop: a status, or an error; it answers once they run out.
     """
     calls: list[tuple[str, str]] = []
     cancelled: list[bool] = []
@@ -126,7 +123,8 @@ def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=l
         assert answers == [{"ok": True, "cancelled": True}] * stops
         assert local_setup.setup_status()["state"] == "stopped"
         assert not local_setup_operation.read().in_flight
-        await _deleted()
+        if afterwards is not None:
+            await afterwards()
 
     asked = asyncio.Event()
     monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
@@ -149,7 +147,7 @@ def test_the_finished_and_the_partial_file_are_both_gone(monkeypatch, models):
     calls = _stop(monkeypatch, delete_files=True, on_start=download)
 
     assert [path for method, path in calls if method != "GET"] == ["/hf/download", "/hf/cancel/task-1"]
-    assert not folder.exists() and not folder.parent.exists()
+    assert not folder.parent.exists()  # the copy that was moved aside is gone too
     assert {path.name for path in other.iterdir()} == set(SHARDS)
 
 
@@ -171,7 +169,7 @@ def test_files_that_arrive_after_a_finished_delete_are_kept(monkeypatch, models)
     """The earlier stop says nothing about what someone puts there afterwards."""
     folder = models / MODEL.repository
     _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
-    assert not folder.exists() and local_setup_stop.delete_tasks() == []
+    assert not folder.exists()
     _write(folder, SHARDS[0], "notes.txt")
     _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[1]))
     assert {SHARDS[0], SHARDS[1], "notes.txt"} <= {path.name for path in folder.iterdir()}
@@ -217,18 +215,18 @@ def test_a_record_from_before_the_note_never_allows_a_delete(monkeypatch, models
     folder = _write(models / MODEL.repository, SHARDS[0])
     local_setup_operation.write(local_setup_operation.Operation.for_model(MODEL, "setup", "task-1"))
     asyncio.run(local_setup_stop.note_own_download(models, MODEL.repository))
-    local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
-    assert local_setup_stop.delete_tasks() == [] and (folder / SHARDS[0]).exists()
+    assert local_setup_stop.take_stopped_download(local_setup_operation.read()) is None
+    assert (folder / SHARDS[0]).exists()
 
 
 def test_a_folder_that_cannot_be_read_is_kept(monkeypatch, models):
-    folder = models / MODEL.repository
-
-    def refused(_folder):
-        raise PermissionError("not permitted")
-
-    monkeypatch.setattr(local_setup_stop, "_is_empty", refused)
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    folder = _write(models / MODEL.repository)
+    closed = folder / "theirs"
+    closed.mkdir(mode=0o000)
+    try:
+        _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    finally:
+        closed.chmod(0o700)  # so pytest can clean up
     assert (folder / SHARDS[0]).exists()
 
 
@@ -246,6 +244,14 @@ def test_when_omlx_has_nothing_to_cancel_only_an_unfinished_download_goes(monkey
     assert folder.exists() is kept
 
 
+def test_when_the_model_is_being_downloaded_again_by_someone_else_nothing_goes(monkeypatch, models):
+    """This download had ended before the stop, so the folder is by now the newer one's. oMLX ignores letter case."""
+    folder = models / MODEL.repository
+    theirs = [{"task_id": "task-2", "repo_id": MODEL.repository.lower(), "status": "downloading"}]
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), cancel_status=404, others=theirs)
+    assert (folder / SHARDS[0]).exists()
+
+
 @pytest.mark.parametrize("linked", ["model", "owner"])
 def test_a_linked_folder_is_kept(monkeypatch, models, tmp_path, linked):
     real = tmp_path / "elsewhere"
@@ -259,6 +265,19 @@ def test_a_linked_folder_is_kept(monkeypatch, models, tmp_path, linked):
         link.parent.symlink_to(real)
     _stop(monkeypatch, delete_files=True)
     assert (link / SHARDS[0]).exists()
+
+
+def test_a_folder_that_became_a_link_during_the_download_is_kept(monkeypatch, models, tmp_path, caplog):
+    folder, real = models / MODEL.repository, tmp_path / "elsewhere"
+
+    def move_to_another_disk():
+        _write(folder, SHARDS[0])
+        folder.rename(real)
+        folder.symlink_to(real)
+
+    _stop(monkeypatch, delete_files=True, on_start=move_to_another_disk)
+    assert (folder / SHARDS[0]).exists()
+    assert "couldn't delete stopped download" in caplog.text
 
 
 @pytest.mark.parametrize("repository", ["model", "a/b/c", "../model", "owner/..", "owner/", "/model"])
@@ -277,20 +296,20 @@ def test_nothing_is_deleted_when_the_model_folder_is_unknown(monkeypatch, models
     assert (folder / SHARDS[0]).exists()
 
 
-def test_it_waits_for_a_writer_that_is_still_finishing_a_file(monkeypatch, models):
+def test_a_file_still_being_written_at_the_stop_goes_too(monkeypatch, models):
+    """oMLX answers before its writer has stopped. The writer has the file open, and moves it into place by name."""
     folder = models / MODEL.repository
-    seen: list[bool] = []
-    held: list = []
+    writer = []
 
-    def finish():
-        seen.append(folder.exists())
-        (folder / ".cache/huggingface/download/part.incomplete").rename(folder / "tokenizer.json")
-        held.pop().close()
+    async def finish():
+        writer[0].write(b"the rest")
+        writer[0].close()
+        with pytest.raises(FileNotFoundError):
+            shutil.move(writer[0].name, folder / "tokenizer.json")
 
-    _stop(monkeypatch, delete_files=True, on_start=lambda: held.append(_writing(_write(folder, SHARDS[0]))),
-          on_cancel=lambda: asyncio.get_running_loop().call_later(0.1, finish))
-    assert seen == [True]
-    assert not folder.exists()
+    _stop(monkeypatch, delete_files=True, afterwards=finish,
+          on_start=lambda: writer.append((_partial(folder) / "part.incomplete").open("ab")))
+    assert not folder.parent.exists()
 
 
 def test_a_partial_file_nobody_is_writing_does_not_hold_the_delete(monkeypatch, models):
@@ -309,188 +328,78 @@ def test_a_second_stop_during_the_first_does_not_keep_the_files(monkeypatch, mod
     assert published == [{"ok": True, "cancelled": True}]
 
 
-def test_a_file_that_begins_after_the_delete_goes_too(monkeypatch, models):
-    """oMLX's cancel can miss a file whose details were still being asked for; it brings the folder back."""
+@pytest.mark.parametrize("failures", [[], [503] * 3, [ConnectionError("refused")] * 3], ids=["answering", "errors", "silent"])
+@pytest.mark.parametrize("names", [(*SHARDS, "notes.txt"), ("assets/voice.bin",), (".cache/huggingface/download/part.incomplete",)],
+                         ids=["a whole copy", "in a subfolder", "a download that has just begun"])
+def test_what_is_put_there_after_the_stop_is_kept(monkeypatch, models, names, failures):
+    """By hand, by another program or by a newer download, and whether or not oMLX can be asked."""
     folder = models / MODEL.repository
-    seen: list[bool] = []
+    looks = list(failures)
 
-    def late():
-        seen.append(folder.exists())
-        _writing(folder).close()
-        (folder / "assets").mkdir()  # made for a file in a subfolder before that file is written
-
-    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]),
-          on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, late))
-    assert seen == [False]
-    assert not folder.exists()
-
-
-@pytest.mark.parametrize("names", [(*SHARDS, "notes.txt"), ("assets/voice.bin",)], ids=["a whole copy", "in a subfolder"])
-@pytest.mark.parametrize("writing", [False, True], ids=["nobody writing", "their next file being written"])
-def test_files_put_there_once_the_folder_is_gone_are_kept(monkeypatch, models, names, writing):
-    """oMLX doesn't list a copy made by hand or by another program, so only the files themselves show it."""
-    folder = models / MODEL.repository
-    remove, held = local_setup_stop.shutil.rmtree, []
-
-    def removed_then_filled(gone):
-        remove(gone)
+    async def fill():
+        await asyncio.sleep(0.05)
+        shutil.rmtree(folder, ignore_errors=True)
         for name in names:
             _write((folder / name).parent, Path(name).name)
-        held.append(_writing(folder))
-        if not writing:
-            held[-1].close()
+        await asyncio.sleep(0.3)
 
-    monkeypatch.setattr(local_setup_stop.shutil, "rmtree", removed_then_filled)
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
-    held[-1].close()
-    assert len(held) == 1
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), afterwards=fill, looks=looks)
     assert all((folder / name).exists() for name in names)
-    assert (folder / ".cache/huggingface/download/part.incomplete").exists()
+    assert looks == failures  # oMLX isn't asked anything after the stop
 
 
-def test_files_put_there_after_a_stop_that_found_no_folder_are_kept(monkeypatch, models):
-    folder = models / MODEL.repository
-    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
-    _stop(monkeypatch, delete_files=True,
-          on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, lambda: _write(folder, *SHARDS)))
-    assert all((folder / name).exists() for name in SHARDS)
-
-
-@pytest.mark.parametrize("asked_for", [MODEL.repository, MODEL.repository.lower()], ids=["same name", "other letter case"])
-def test_a_newer_download_of_the_model_by_someone_else_is_left_alone(monkeypatch, models, asked_for):
-    """An agent, or the person in oMLX itself, can ask for the same model right after the stop."""
-    folder = models / MODEL.repository
-    theirs: list[dict] = []
-
-    def begin():
-        assert not folder.exists()
-        theirs.append({"task_id": "task-2", "repo_id": asked_for, "status": "downloading"})
-        _partial(folder)  # between two tries of its first file: no lock, and no whole file yet
-
-    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), others=theirs,
-          on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, begin))
-    assert (folder / ".cache/huggingface/download/part.incomplete").exists()
-
-
-def _omlx_silent(monkeypatch, failure: int | Exception) -> asyncio.Event:
-    """oMLX that doesn't say what it is downloading until the returned event is set."""
-    answering = asyncio.Event()
-
-    class Response:
-        def __init__(self):
-            self.status_code = 200 if answering.is_set() else failure
-
-        def json(self):
-            return {"tasks": []}
-
-    async def admin_request(*_args, **_kwargs):
-        if isinstance(failure, Exception) and not answering.is_set():
-            raise failure
-        return Response()
-
-    monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
-    return answering
-
-
-@pytest.mark.parametrize("failure", [503, ConnectionError("refused")], ids=["an error status", "no answer"])
-def test_silence_from_omlx_never_ends_the_delete(monkeypatch, models, caplog, failure):
-    """Nothing is learned from a look without an answer, so it neither deletes anything nor uses the time up."""
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    _began_before(folder)
-    answering = _omlx_silent(monkeypatch, failure)
-
-    async def scenario():
-        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
-        (deleting,) = local_setup_stop.delete_tasks()
-        await asyncio.sleep(local_setup_stop.LATE_FILE_SECONDS * 6)
-        assert not deleting.done() and (folder / SHARDS[0]).exists()
-        assert caplog.text.count("reference=") == 1  # said once, not at every look
-        answering.set()
-        await asyncio.wait_for(asyncio.wait({deleting}), 5)
-
-    asyncio.run(scenario())
-    assert not folder.exists()
-
-
-def test_closing_corsia_ends_a_delete_that_waits_for_omlx(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    _began_before(folder)
-    _omlx_silent(monkeypatch, 503)
-
-    async def scenario():
-        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
-        (deleting,) = local_setup_stop.delete_tasks()
-        await asyncio.sleep(0.05)
-        deleting.cancel()
-        await asyncio.wait_for(asyncio.wait({deleting}), 5)
-        assert deleting.cancelled() and local_setup_stop.delete_tasks() == []
-
-    asyncio.run(scenario())
-    assert (folder / SHARDS[0]).exists()
-
-
-def test_a_new_download_does_not_wait_for_the_next_look_at_a_silent_omlx(monkeypatch, models):
-    """Those looks are far apart."""
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    _began_before(folder)
-    _omlx_silent(monkeypatch, 503)
-    monkeypatch.setattr(local_setup_download, "DOWNLOAD_BACKGROUND_POLL_SECONDS", 30.0)
-
-    async def scenario():
-        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
-        await asyncio.sleep(0.05)
-        assert local_setup._claim_operation("setup", MODEL)
-        await asyncio.wait_for(local_setup_stop.note_own_download(models, MODEL.repository), 2)
-
-    asyncio.run(scenario())
-    local_setup._release_operation_lock()
-    assert (folder / SHARDS[0]).exists()
-
-
-@pytest.mark.parametrize("failure", [503, ConnectionError("refused")], ids=["an error status", "no answer"])
-def test_the_files_go_once_omlx_says_nobody_is_downloading_the_model(monkeypatch, models, failure):
-    folder = models / MODEL.repository
-    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), looks=[failure] * 3)
-    assert not folder.exists()
-
-
-def test_the_same_model_started_again_takes_the_folder_over(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    writer = _writing(folder)
-    _began_before(folder)
-
-    async def nobody_else(_server_id, _repository):
-        return False
-
-    async def scenario():
-        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
-        (deleting,) = local_setup_stop.delete_tasks()
-        await asyncio.sleep(0.05)
-        assert local_setup._claim_operation("setup", MODEL)
-        await asyncio.wait_for(local_setup_stop.note_own_download(models, MODEL.repository), 5)
-        assert deleting.done()
-        writer.close()
-        await asyncio.sleep(0.05)
-
-    monkeypatch.setattr(local_setup_download, "being_downloaded", nobody_else)
-    asyncio.run(scenario())
-    local_setup._release_operation_lock()
-    assert (folder / SHARDS[0]).exists()  # which the new download goes on from
-    assert local_setup_operation.read().delete_from == ""
-
-
-def test_a_folder_that_cannot_be_removed_is_logged_and_left(monkeypatch, models, caplog):
+def test_the_next_stop_still_deletes_when_the_first_left_marker_files(monkeypatch, models):
+    """oMLX's cancel can miss a file whose details were still being asked for; it brings the folder back."""
     folder = models / MODEL.repository
 
-    def refused(_folder):
-        raise PermissionError("not permitted")
+    async def late():
+        _markers(folder)
 
-    monkeypatch.setattr(local_setup_stop.shutil, "rmtree", refused)
-    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), afterwards=late)
     assert folder.exists()
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[1]))
+    assert not folder.parent.exists()
+
+
+def test_part_of_someone_elses_file_is_kept(monkeypatch, models):
+    folder = models / MODEL.repository
+    theirs = _partial(folder) / "part.incomplete"
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    assert theirs.exists() and (folder / SHARDS[0]).exists()
+
+
+def test_the_folder_is_taken_before_a_new_download_can_begin(monkeypatch, models):
+    folder = models / MODEL.repository
+    seen: list[bool] = []
+    finish_flight = local_setup.finish_flight
+    monkeypatch.setattr(local_setup, "finish_flight", lambda result: seen.append(folder.exists()) or finish_flight(result))
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    assert seen == [False]
+
+
+def test_a_delete_cut_short_is_finished_at_the_next_download(monkeypatch, models):
+    folder = models / MODEL.repository
+    delete = local_setup_stop.delete_taken
+    monkeypatch.setattr(local_setup_stop, "delete_taken", lambda _taken: None)  # CORSIA was killed here
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    (left,) = folder.parent.iterdir()
+    assert left.name.startswith(".")  # oMLX doesn't list it as a model
+    monkeypatch.setattr(local_setup_stop, "delete_taken", delete)
+    _stop(monkeypatch, delete_files=False, on_start=lambda: _write(folder, SHARDS[1]))
+    assert [path.name for path in folder.parent.iterdir()] == [folder.name]
+
+
+@pytest.mark.parametrize("step", ["rename", "rmtree"])
+def test_a_folder_that_cannot_be_removed_is_logged_and_left(monkeypatch, models, caplog, step):
+    folder = models / MODEL.repository
+
+    def refused(*_args, ignore_errors=False):
+        if not ignore_errors:
+            raise PermissionError("not permitted")
+
+    monkeypatch.setattr(*((Path, "rename") if step == "rename" else (local_setup_stop.shutil, "rmtree")), refused)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    assert [path.name for path in folder.parent.rglob(SHARDS[0])] == [SHARDS[0]]
     assert "couldn't delete stopped download" in caplog.text and "reference=" in caplog.text
 
 
@@ -534,7 +443,6 @@ def _stop_after_a_restart(monkeypatch, *, omlx_lists: list[str], on_start, meanw
         assert await local_setup_flow.resume_pending_setup()
         await asyncio.wait_for(followed(), 5)
         assert await local_setup.cancel_local_setup(delete_files=True) == {"ok": True, "cancelled": True}
-        await _deleted()
 
     monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
     monkeypatch.setattr(local_setup_flow, "_setup_new_omlx", setup)

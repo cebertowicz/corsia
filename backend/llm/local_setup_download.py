@@ -84,23 +84,17 @@ async def wait_for_download(
         )
 
 
-async def ended_unfinished(server_id: str, task_id: str) -> bool:
-    """Whether oMLX says this task ended without a finished model; False when it doesn't say."""
-    from llm.providers.omlx_endpoints import admin_request
-
-    response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
-    task = task_from_payload(response.json(), task_id) if response.status_code == 200 else None
-    return task is not None and str(task.get("status") or "").lower() in _ENDED_UNFINISHED
-
-
-async def being_downloaded(server_id: str, repository: str) -> bool:
-    """Whether oMLX says it is downloading ``repository`` now. Raises when it doesn't say."""
+async def ended_unfinished(server_id: str, task_id: str, repository: str) -> bool:
+    """Whether oMLX says this task ended without a finished model, and that it isn't downloading the model again."""
     from llm.providers.omlx_endpoints import admin_request
 
     response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
     if response.status_code != 200:
-        raise RuntimeError(f"oMLX could not read its downloads (HTTP {response.status_code}).")
-    return any(_is_downloading(task, repository) for task in response.json()["tasks"])
+        return False
+    payload = response.json()
+    task = task_from_payload(payload, task_id)
+    ended = task is not None and str(task.get("status") or "").lower() in _ENDED_UNFINISHED
+    return ended and _running_task_id(payload, repository) is None
 
 
 async def _request_download(server_id: str, model: LocalModel) -> str:
@@ -125,18 +119,11 @@ async def _request_download(server_id: str, model: LocalModel) -> str:
     return task_id
 
 
-def _is_downloading(task: dict, repository: str) -> bool:
-    """Whether ``task`` is a running download of ``repository``.
-
-    Letter case doesn't count: oMLX takes names that differ only in it for one model, and so does a Mac's disk.
-    """
-    return task["repo_id"].casefold() == repository.casefold() and task["status"] in _ACTIVE
-
-
 def _running_task_id(payload: object, repository: str) -> str | None:
-    """The id of the download of ``repository`` that oMLX is running, if any."""
+    """The id of the download of ``repository`` that oMLX is running, if any. oMLX ignores letter case in names."""
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
-    return next((task["task_id"] for task in tasks or [] if _is_downloading(task, repository)), None)
+    return next((task["task_id"] for task in tasks or []
+                 if str(task.get("repo_id")).casefold() == repository.casefold() and task.get("status") in _ACTIVE), None)
 
 
 async def download_dir(server_id: str) -> Path | None:

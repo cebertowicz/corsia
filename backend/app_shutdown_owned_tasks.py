@@ -20,16 +20,17 @@ async def shutdown_owned_tasks(
     from jobs.corrections_realtime import shutdown as stop_corrections_classifier
     from llm.local_setup import flight_task
     from llm.local_setup_prepare import prepare_task
-    from llm.local_setup_stop import delete_tasks
     from llm.live_cost_map import refresh_task
     from tools.agent_shell_tools import prefetch_task as agent_tool_prefetch_task
     from tools.mcp_oauth_flow import stop_all as stop_app_signins
 
     owned_tasks = [
         *((label, getattr(state, attr, None)) for label, attr in RUNTIME_LOOP_TASKS),
-        ("GitHub ownership login refresh", getattr(state, "_github_ownership_login_task", None)),
+        (
+            "GitHub ownership login refresh",
+            getattr(state, "_github_ownership_login_task", None),
+        ),
         ("local model setup", flight_task()),
-        *(("stopped download delete", task) for task in delete_tasks()),
         ("local model pick", prepare_task()),
         ("agent tool prefetch", agent_tool_prefetch_task()),
         ("LiteLLM cost map refresh", refresh_task()),

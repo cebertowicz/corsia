@@ -361,16 +361,20 @@ async def cancel_local_setup(*, delete_files: bool = False) -> dict:
         if response.status_code not in (200, 202, 204, 404, 409):
             raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")
         if delete_files and response.status_code in (404, 409):  # nothing to cancel: it may have finished
-            delete_files = await local_setup_download.ended_unfinished(_flight.server_id, task_id)
+            delete_files = await local_setup_download.ended_unfinished(_flight.server_id, task_id, operation.repository)
     task.cancel()
     await asyncio.wait({task})
     if _flight.task is not task:  # another stop ended it, and a new download has begun
         return {"ok": True, "cancelled": True}
+    taken = None
+    if delete_files and operation is not None and not _flight.downloaded:
+        # Before the flight ends, with no await between: from then on a new download may write in the folder.
+        taken = local_setup_stop.take_stopped_download(operation)
     if not (_flight.result or {}).get("cancelled"):  # not already published by a stop that overlapped this one
         finish_flight({"ok": True, "cancelled": True})
         _download_progress(None, False, None)
         _notify_models_changed()
         _emit("cancelled", model=operation.repository if operation else None)
-    if delete_files and operation is not None and not _flight.downloaded:
-        local_setup_stop.delete_stopped_download(operation, _flight.server_id)
+    if taken is not None:
+        await asyncio.to_thread(local_setup_stop.delete_taken, taken)
     return {"ok": True, "cancelled": True}
