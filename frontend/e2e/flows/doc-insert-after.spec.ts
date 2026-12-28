@@ -93,6 +93,35 @@ for (const [width, height, project] of layouts) {
 			await expect.poll(shown).toEqual(['Item Owner Due', 'Alpha Ana Mon', '+Middle +Mia +Mon', 'Bravo Ben Tue', 'Charlie Cam Wed']);
 			await frame('decided');
 		});
+
+		test(`a suggestion that splits the table and words added in a cell are drawn at ${width} ${colorScheme}`, async ({ page, request }, info) => {
+			test.skip(info.project.name !== project);
+			test.setTimeout(90_000);
+			await page.setViewportSize({ width, height });
+			await page.emulateMedia({ colorScheme });
+			const frame = (name: string) => page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES || info.outputPath(), `table-split-${name}-${width}-${colorScheme}.png`) });
+			const alpha = '| Alpha | Ana | Mon |';
+			const { drawer, ids, row, accept, storedText } = await openSuggestionDocument(page, request, table, [
+				{ quote: alpha, replacement: '\n\nA new paragraph.', body: 'Add a paragraph', insert_after: true },
+				{ quote: 'Ben', replacement: ' Smith', body: 'Add a surname', insert_after: true },
+			]);
+			const gap = page.locator('.cm-md-table tr.cm-suggestion-split'), added = (id: string) => page.locator(`.cm-md-table .cm-suggestion-insert[data-suggestion-id="${id}"]`);
+			await expect(gap).toHaveCount(1);
+			await expect(gap.locator('.cm-suggestion-insert')).toHaveAttribute('data-insert', 'A new paragraph.');
+			await expect(added(ids[1])).toHaveAttribute('data-insert', ' Smith');
+			await expect(page.locator('.cm-md-table td').filter({ hasText: 'Ben' }).locator('.cm-suggestion-insert')).toHaveCount(1);
+			await expect(page.locator('.cm-suggestion-del')).toHaveCount(0);
+			await frame('drawn');
+			await openComments(page);
+			await showAllThreads(drawer);
+			await expect(row(ids[0])).toContainText('After “Alpha”, splitting the table');
+			await frame('listed');
+			// Accepting does what was drawn: the table ends after Alpha.
+			await accept(ids[0]).click();
+			await expect.poll(storedText).toBe(table.replace(alpha, `${alpha}\n\nA new paragraph.`));
+			await expect(page.locator('.cm-md-table tr')).toHaveCount(2);
+			await frame('accepted');
+		});
 	}
 }
 
@@ -101,7 +130,7 @@ const longTable = `# Plan\n\nIntro line.\n\n| Item | Owner |\n| --- | --- |\n${A
 
 for (const [width, height, project] of layouts) {
 	for (const typing of [true, false]) {
-		test(`the row being ${typing ? 'typed in' : 'read'} stays put as rows are suggested and rejected around it at ${width}`, async ({ page, request }, info) => {
+		test(`the row being ${typing ? 'edited' : 'read'} stays put as rows are suggested and rejected around it at ${width}`, async ({ page, request }, info) => {
 			test.skip(info.project.name !== project);
 			test.setTimeout(120_000);
 			await page.setViewportSize({ width, height });
@@ -114,15 +143,15 @@ for (const [width, height, project] of layouts) {
 			await page.waitForTimeout(300);
 			const box = (await page.locator('.cm-scroller').first().boundingBox())!;
 			const tops = () => page.locator('.cm-md-table tr:not(.cm-suggestion-added)').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().top));
-			const inView = (await tops()).map((top, row) => ({ top, row })).filter(({ top }) => top >= box.y && top < box.y + box.height);
-			// The row a reader's place is held on is the first whole one in view; the row typed in is in the middle.
+			const inView = (await tops()).map((top, row) => ({ top, row })).filter(({ top }) => top >= box.y - 0.5 && top < box.y + box.height);
+			// The row a reader's place is held on is the first whole one in view, to half a pixel; the row being edited is in the middle.
 			const held = inView[typing ? Math.floor(inView.length / 2) : 0].row, first = inView[0].row, last = inView.at(-1)!.row;
 			const cell = page.locator('.cm-md-table tr:not(.cm-suggestion-added)').nth(held).locator('td').nth(1);
 			if (typing) {
 				if (project === 'chromium-mobile') await cell.tap(); else await cell.click();
 				await expect(page.locator('.cm-md-cell-editor .cm-content')).toBeFocused();
 				await page.keyboard.press('End');
-				await page.keyboard.type('x');
+				// Nothing is typed yet: for a while after a keystroke the server holds back agents' suggestions for that section.
 			}
 			await page.waitForTimeout(300);
 			// Every painted position from here on: a frame's message runs after that frame is painted.
@@ -148,7 +177,7 @@ for (const [width, height, project] of layouts) {
 				await expect(drawn).toHaveCount(2);
 				await page.waitForTimeout(200);
 				expect.soft(await moved(), `a row suggested ${where}`).toBeLessThanOrEqual(1);
-				if (process.env.CORSIA_INSERT_FRAMES && row === held - 1) await page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES, `table-typing-${width}.png`) });
+				if (process.env.CORSIA_INSERT_FRAMES && row === held - 1) await page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES, `table-editing-${width}.png`) });
 				const rejected = await request.post(`/api/comments/${id}/decision`, { params, data: { decision: 'reject' } });
 				expect(rejected.ok(), await rejected.text()).toBeTruthy();
 				await expect(drawn).toHaveCount(0);
@@ -156,7 +185,8 @@ for (const [width, height, project] of layouts) {
 				expect.soft(await moved(), `that row rejected ${where}`).toBeLessThanOrEqual(1);
 			}
 			if (typing) {
-				await page.keyboard.type('y');
+				// The cell stayed open with its caret through every repaint.
+				await page.keyboard.type('xy');
 				await expect(cell).toContainText(/xy$/);
 			}
 		});
