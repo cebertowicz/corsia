@@ -245,7 +245,12 @@ async def test_a_failed_live_accept_all_puts_its_text_back(ownership_scope, tmp_
 # --- The leftover case: the text stays, a second Accept is refused, and the words say so. ---
 
 @pytest.mark.asyncio
-async def test_a_live_accept_whose_text_changed_in_between_is_left_and_refused(ownership_scope, tmp_path, monkeypatch):
+@pytest.mark.parametrize("replacement, insert_after, left", [
+    (" one", True, "USER a b one\nsecond\n"),
+    ("B!", False, "USER a B!\nsecond\n"),  # the quote itself is gone once this lands
+])
+async def test_a_live_accept_whose_text_changed_in_between_is_left_and_refused(
+        ownership_scope, tmp_path, monkeypatch, replacement, insert_after, left):
     from doceditor import comment_actions
     from doceditor.comment_action_errors import UnrecordedKept
     from tests.test_document_live_file_tools import opened
@@ -257,7 +262,7 @@ async def test_a_live_accept_whose_text_changed_in_between_is_left_and_refused(o
         "SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
     row, _ = store.create_with_status(artifact, body="", author="author", author_kind="agent",
         author_thread_id=scope["owner"], anchor_text="b", from_off=2, to_off=3,
-        replacement=" one", insert_after=True, db=scope["db"])
+        replacement=replacement, insert_after=insert_after, db=scope["db"])
     entry.live.track_range(row["id"], 2, 3)
 
     written, let_go = threading.Event(), threading.Event()
@@ -286,7 +291,7 @@ async def test_a_live_accept_whose_text_changed_in_between_is_left_and_refused(o
         assert re.fullmatch(PATTERN, kept.value.reference)
         assert kept.value.landed == (row["id"],)
         # The typing and the accepted text both stay.
-        assert entry.live.text == "USER a b one\nsecond\n"
+        assert entry.live.text == left
         assert row["id"] in comment_actions.landed_accepts
 
         with pytest.raises(comment_actions.CommentActionError) as refused:
@@ -294,7 +299,7 @@ async def test_a_live_accept_whose_text_changed_in_between_is_left_and_refused(o
         assert refused.value.kind == "unrecorded_kept"
         assert refused.value.message == KEPT
         assert refused.value.reference == kept.value.reference
-        assert entry.live.text == "USER a b one\nsecond\n"
+        assert entry.live.text == left
     finally:
         let_go.set()
         await manager.close()

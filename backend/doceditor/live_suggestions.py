@@ -12,13 +12,14 @@ from doceditor.live_tools import find_live
 
 def suggestion_text(live, operation: Operation):
     """Resolve immutable input at the lane start, refusing changed tracked quotes."""
-    from doceditor.comment_actions import CommentActionError, INSERT_STALE_MESSAGE, STALE_MESSAGE, suggestion_span
+    from doceditor.comment_actions import CommentActionError, INSERT_STALE_MESSAGE, STALE_MESSAGE, landed_accepts, suggestion_span
     from doceditor.comment_batch_actions import _batch_text
     rows = [json.loads(value) for value in operation.suggestions]
     valid, skipped = [], []
     for row in rows:
         if row["id"] in live.ranges:
-            if live.range_text(row["id"]) != row["anchor_text"]:
+            # One left in the document changed its own quote: ``suggestion_span`` says so, not "stale".
+            if row["id"] not in landed_accepts and live.range_text(row["id"]) != row["anchor_text"]:
                 reason = INSERT_STALE_MESSAGE if row.get("insert_after") else STALE_MESSAGE
                 if operation.single_suggestion:
                     raise CommentActionError("stale", reason)
