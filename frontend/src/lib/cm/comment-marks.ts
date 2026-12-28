@@ -1,6 +1,6 @@
 import { StateField, StateEffect, type EditorState } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
-import { hiddenBySheet, overlaySheet, sheetOverlays, visibleRegion, type Box } from './visible-region';
+import { overlaySheet, sheetOverlays, visibleRegion, type Box } from './visible-region';
 import { widgetTarget } from './widget-scroll';
 import { releasePlace } from '$lib/documentReadingPlace';
 import type { ImageRegion } from '$lib/api/docs';
@@ -107,7 +107,7 @@ const STEADY_CHECKS = 2;
 
 /**
  * `quote-tap` leaves a quoted passage at the top of the canvas for the half-height comment sheet. `draft` never scrolls a target
- * already placed in view. `comment-save` leaves the page where the reader has it, unless the phone sheet hides the comment's text.
+ * already placed in view. `comment-save` never scrolls: the page stays where the reader has it.
  */
 export type ScrollOrigin = 'navigation' | 'draft' | 'comment-save' | 'quote-tap';
 
@@ -177,6 +177,7 @@ export function createSheetCoverage() {
 const placedIn = new WeakMap<EditorView, () => void>();
 
 export function scrollToRange(view: EditorView, from: number, _to: number, origin: ScrollOrigin = 'navigation') {
+	if (origin === 'comment-save') return;
 	const target = Math.min(from, view.state.doc.length);
 	const widget = widgetTarget(view, target);
 	const quote = origin === 'quote-tap';
@@ -184,7 +185,6 @@ export function scrollToRange(view: EditorView, from: number, _to: number, origi
 	const requestedMargin = Number.parseFloat(getComputedStyle(view.dom).getPropertyValue('--comment-jump-margin'));
 	const quoteMargin = Number.isFinite(requestedMargin) && requestedMargin >= 0 ? requestedMargin : QUOTE_MARGIN;
 	const boxOf = (current: EditorView) => boxAt(current, target, widget);
-	if (origin === 'comment-save' && !hiddenBySheet(view, boxOf(view))) return;
 	if (origin === 'draft' && placed(boxOf(view), visibleRegion(view).band, quoteMargin)) return;
 	// With comments in the margin the cards move to the line, so a visible line never makes the document scroll.
 	if (view.dom.closest('.doc')?.querySelector('.canvas-comment-drawer.margin') && placed(boxOf(view), visibleRegion(view).band, quoteMargin)) return;

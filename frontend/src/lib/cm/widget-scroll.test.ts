@@ -138,7 +138,7 @@ describe('scrollToRange inside a table', () => {
 		expect(navigated.rowRect(1).top + 20).toBeCloseTo((BAND.top + BAND.bottom) / 2, 0);
 	});
 
-	it('moves a row that sits behind the sheet of its surface to above the sheet, and keeps one that is above it', () => {
+	it('moves a row behind the sheet of its surface to above the sheet when a draft opens, and never when a comment is saved', () => {
 		const backdrop = document.body.appendChild(document.createElement('div'));
 		backdrop.setAttribute('data-adaptive-drawer', '');
 		const panel = backdrop.appendChild(document.createElement('div'));
@@ -146,13 +146,13 @@ describe('scrollToRange inside a table', () => {
 		Object.defineProperty(panel, 'offsetHeight', { value: 200 });
 		const stop = trackOverlaySheet(document.body, () => panel);
 		const behind = editorWithTable([520, 560]);
-		scrollToRange(behind.view, DANA, DANA, 'comment-save');
+		scrollToRange(behind.view, DANA, DANA, 'draft');
 		vi.advanceTimersByTime(300);
 		// The sheet rests at 400: the row ends above it.
 		expect(behind.rowRect(1).bottom).toBeLessThanOrEqual(BAND.bottom - 200);
 		expect(behind.rowRect(1).top).toBeGreaterThanOrEqual(BAND.top);
-		// Above the sheet, running under it with its first lines showing, scrolled past, and further down than the pane shows.
-		for (const [top, height] of [[240, 40], [200, 700], [20, 40], [700, 40]]) {
+		// Above the sheet, behind it, running under it with its first lines showing, scrolled past, and further down than the pane shows.
+		for (const [top, height] of [[240, 40], [560, 40], [200, 700], [20, 40], [700, 40]]) {
 			const kept = editorWithTable([top - 40, top], height);
 			scrollToRange(kept.view, DANA, DANA, 'comment-save');
 			vi.advanceTimersByTime(300);

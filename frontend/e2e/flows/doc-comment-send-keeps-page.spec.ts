@@ -7,7 +7,8 @@ import { setDebugVersionOverlay } from '../support/heldComments';
 
 /**
  * Sending a comment leaves the page where the reader has it: on a word low in a table cell taller than the window, on a line the
- * pane's edge cuts, late in a paragraph that starts above the view, and after the reader scrolled away from the text while writing.
+ * pane's edge cuts, late in a paragraph that starts above the view, after the reader scrolled away from the text while writing, and
+ * after a long comment.
  */
 const filler = (label: string) => Array.from({ length: 24 }, (_, i) => `Paragraph ${label}${i} with ordinary text in it.`).join('\n\n');
 const tallCell = Array.from({ length: 180 }, (_, i) => `word${i} and some more`).join(' ');
@@ -18,8 +19,10 @@ const DOC = [
 	'| Item | Notes |', '| --- | --- |', `| tall | ${tallCell} cellword end |`, '', filler('c'),
 ].join('\n');
 
+const LONG_NOTE = Array.from({ length: 30 }, (_, i) => `Line ${i} of a long comment.`).join('\n');
+
 /** `at` is how far down the pane the word is when it is selected; `to`, where the reader scrolls it before Send (outside 0 to 1 is out of view). */
-const CASES = [
+const CASES: { name: string; word: string; at: number; to: number; width: 1440 | 393; note?: string }[] = [
 	{ name: 'low in a tall table cell', word: 'cellword', at: 0.3, to: 0.3, width: 1440 },
 	{ name: 'low in a tall table cell, scrolled while writing', word: 'cellword', at: 0.5, to: 0.1, width: 393 },
 	...([1440, 393] as const).flatMap((width) => [
@@ -29,7 +32,8 @@ const CASES = [
 	]),
 	{ name: 'the reader scrolled past', word: 'proseword', at: 0.4, to: -0.2, width: 393 },
 	{ name: 'the reader scrolled back above', word: 'proseword', at: 0.4, to: 1.2, width: 393 },
-] as const;
+	{ name: 'after a long comment', word: 'proseword', at: 0.3, to: 0.3, width: 393, note: LONG_NOTE },
+];
 
 const canvasScroller = async (page: Page) => (await page.locator('.cm-scroller').evaluateHandle((node) => {
 	for (let element: HTMLElement | null = node as HTMLElement; element; element = element.parentElement) {
@@ -63,7 +67,7 @@ async function scrollWordTo(page: Page, word: string, down: number) {
 	}).toPass({ timeout: 20_000, intervals: [0] });
 }
 
-for (const { name, word, at, to, width } of CASES) {
+for (const { name, word, at, to, width, note = 'A note.' } of CASES) {
 	const phone = width === 393;
 	test(`sending a comment leaves the page where it is: ${name}, at ${width}`, async ({ page, request }, info) => {
 		test.skip(info.project.name !== (phone ? 'chromium-mobile' : 'chromium-desktop'));
@@ -83,7 +87,7 @@ for (const { name, word, at, to, width } of CASES) {
 		} else await page.mouse.dblclick(spot.x, spot.y);
 		await page.locator('.sel-comment').click();
 		const field = page.getByPlaceholder('Comment, or @ to tag an agent');
-		await field.fill('A note.');
+		await field.fill(note);
 		if (to !== at) await scrollWordTo(page, word, to);
 
 		const pane = await canvasScroller(page);
