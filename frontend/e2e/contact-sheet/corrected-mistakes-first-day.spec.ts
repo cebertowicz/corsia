@@ -847,6 +847,35 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
 			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
 		});
+		for (const [part, reduced] of [['h', false], ['i', true]] as const) await step(`11${part}. The waiting line leaves as a deleted chat’s row does, and the rows being read do not move${reduced ? ', with reduced motion' : ''}`, 'many', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const twelve = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=12')).items;
+			let served = twelve, waiting = countsBody('many').waiting;
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), waiting, sorted_points: served.length } });
+				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit'));
+				return route.fulfill({ json: { items: served.slice(from, to), next_offset: to < served.length ? to : null } });
+			});
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(12);
+			await expect(countButton(page, 'waiting'), 'nothing is waiting to begin with').toHaveCount(1);
+			await settle(page);
+			await listItems(page, 'sorted').nth(1).evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 10; });
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			served = twelve.filter((_, index) => index !== 2); waiting = 0;
+			const places = await follow(page, (await link(page, 1).getAttribute('data-opener'))!);
+			await link(page, 2).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			await expect(listItems(page, 'sorted')).toHaveCount(11);
+			await expect(countButton(page, 'waiting'), 'the waiting line is still there').toHaveCount(0);
+			await holdsFocus(page, countButton(page, 'sorted'), 'after the row left');
+			const tops = await places();
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
+		}, reduced);
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
 			await settle(page);

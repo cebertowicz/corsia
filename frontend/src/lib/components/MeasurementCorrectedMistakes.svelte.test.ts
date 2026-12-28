@@ -669,6 +669,28 @@ describe('MeasurementCorrectedMistakes, a row whose chat is gone', () => {
 	const told = () => get(toasts).map((toast) => toast.message);
 	beforeEach(() => { for (const toast of get(toasts)) toasts.dismiss(toast.id); });
 
+	it('keeps the rows being read in place when the waiting list above leaves with the same press', async () => {
+		const sorted = [inChat('a', 't1'), inChat('b', 'gone'), inChat('c', 't1')], left = [sorted[0], sorted[2]];
+		await shown({ waiting: 1, sorted_points: 3, sorted_corrections: 3 }, { waiting: [point({ subject_key: 'w', point: null })], sorted }, true);
+		await opened('waiting');
+		count('sorted').click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
+		layOut();
+		// What closes up is still closing when the section measures.
+		vi.spyOn(Element.prototype, 'animate').mockImplementation(() => ({ cancel() {}, currentTime: 0 }) as unknown as Animation);
+		host.scrollTop = 150;
+		vi.stubGlobal('fetch', vi.fn(async (address: string) => {
+			const url = new URL(address, 'http://x');
+			if (url.pathname.includes('/status')) return { ok: false, status: 404, json: async () => ({}) };
+			if (url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ items: left, next_offset: null }) };
+			return { ok: true, status: 200, json: async () => ({ ...COUNTS, waiting: 0, sorted_points: 2, sorted_corrections: 2 }) };
+		}));
+		rows()[2].querySelector('button')!.click();
+		await vi.waitFor(() => { flushSync(); expect(told()).toHaveLength(1); });
+		expect(count('waiting')).toBeNull();
+		expect(host.scrollTop).toBe(50);
+	});
+
 	it('takes the row out with its count, says why, and puts the focus on the count', async () => {
 		await pressed([inChat('a', 'gone'), inChat('b', 't1')], [inChat('b', 't1')]);
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(1); expect(words(count('sorted'))).toBe('1 point'); });
