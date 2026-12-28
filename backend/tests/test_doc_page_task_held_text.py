@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from doc_feedback_helpers import add_comment, batches, feedback_nodes
+from doc_feedback_helpers import add_comment, batches, deliver_person_comment, feedback_nodes
 from doceditor import feedback_batches, review_requests as reviews
 from plans import admission, mutations, public, review_request_framing as framings, service
 from plans.feedback_nodes import COMMENT_ACCEPTANCE
@@ -62,7 +62,7 @@ def _root(db, aid) -> str:
 def _person_reply(db, aid, root: str, body: str = "Please check this point.") -> None:
     """The person replies to the reviewer's comment, which reaches the reviewer's page task."""
     _row, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root, body=body)
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], aid)
+    deliver_person_comment(db, feedback["batch_ids"], aid)
 
 
 def _page(db) -> str:

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from doc_feedback_helpers import add_comment, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, deliver_person_comment, seed_document, seed_thread
 from doceditor import feedback_answered, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
@@ -248,7 +248,7 @@ def test_bad_comment_time_does_not_stop_delivery(db):
     db.execute("UPDATE doc_comments SET created_at='bad' WHERE id=?", (comment["id"],))
     db.commit()
     before = datetime.now(timezone.utc)
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact)
+    deliver_person_comment(db, feedback["batch_ids"], artifact)
     after = datetime.now(timezone.utc)
     rows = [(ts, attrs) for ts, attrs in events(db, "document.comment.received")
             if attrs["comment_id"] == comment["id"]]

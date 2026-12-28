@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from doc_feedback_helpers import add_comment, add_person_comment, batches, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, batches, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_batch_edits, feedback_batches
 from infra.database import get_db, write_transaction
 from plans import holds, mutations, service
@@ -295,7 +295,7 @@ def test_a_persons_comment_joining_their_own_edit_only_task_brings_the_framing(i
                 author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
                 path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
             )
-        feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+        deliver_person_comment(db, [batch_id], artifact_id)
         _, queued = feedback_nodes(db, "owner")
         assert USER_FRAMING not in queued["description"]
 
@@ -438,7 +438,7 @@ def _person_edit(db, artifact_id: str) -> None:
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
 
 
 def _queued_edit_task(db, edit) -> tuple[str, dict]:
