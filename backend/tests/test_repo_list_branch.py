@@ -106,3 +106,18 @@ def test_a_head_that_is_not_text_shows_no_branch_and_keeps_the_list(source: Path
         "odd": {"is_repo": True, "branch": None},
         "plain": {"is_repo": True, "branch": "main"},
     }
+
+
+def test_a_reftable_repository_and_its_worktree_show_no_branch(source: Path, repo: Path) -> None:
+    worktree = repo.parent / "worktree"
+    _git(repo, "worktree", "add", "-b", "feature/one", str(worktree))
+    # What Git writes in both files with reftable storage. Written here because Git before 2.45 has no reftable.
+    for head in (repo / ".git" / "HEAD", repo / ".git" / "worktrees" / "worktree" / "HEAD"):
+        head.write_text("ref: refs/heads/.invalid\n", encoding="utf-8")
+    (source / "plain").symlink_to(repo)
+    (source / "worktree").symlink_to(worktree)
+
+    assert _listed(source) == {
+        "plain": {"is_repo": True, "branch": None},
+        "worktree": {"is_repo": True, "branch": None},
+    }

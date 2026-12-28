@@ -131,8 +131,8 @@ def _repo_row(name: str, path: Path, kind: str, missing: bool) -> dict:
     branch = None
     git_dir = git_directory(path) if is_repo else None
     head = read_pointer(git_dir / "HEAD") if git_dir else None
-    if head is not None:
-        head = head.strip()
+    # With reftable storage the real HEAD is in Git's tables, and this file holds a fixed placeholder.
+    if head is not None and (head := head.strip()) != "ref: refs/heads/.invalid":
         branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref:") else head[:8]
     return {
         "name": name,
