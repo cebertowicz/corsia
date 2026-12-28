@@ -36,6 +36,13 @@ class TestRequireExplicitThreadModel:
         with pytest.raises(DelegationModelRequired):
             require_explicit_thread_model("   ")  # blank is "no model"
 
+class TestIsDelistedModel:
+    def test_only_a_listed_id_is_retired(self):
+        from infra.delegation import is_delisted_model
+        assert is_delisted_model(" anthropic/claude-fable-5 ") is True
+        assert is_delisted_model("anthropic/some-model") is False
+        assert is_delisted_model(None) is False
+
 class TestGetSetting:
     def test_get_setting_returns_none_for_non_object_json(self, deleg_db):
         import json

@@ -1,5 +1,5 @@
 {
-  "_comment": "Delegation seed data only. Delegated-thread creation requires an explicit nonblank model and never reads defaults. `delisted_models` lists the retired model ids that delegation refuses. `effort_defaults` sets per-runtime reasoning-effort defaults; operators may override via the `delegation` settings row.",
+  "_comment": "Delegation seed data only. Delegated-thread creation requires an explicit nonblank model and never reads defaults. `delisted_models` lists retired model ids; delegation refuses any of them that does not run on Claude Code. `effort_defaults` sets per-runtime reasoning-effort defaults; operators may override via the `delegation` settings row.",
   "effort_defaults": {
     "cc": "high",
     "codex": "high"
