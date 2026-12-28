@@ -11,13 +11,14 @@ import { commentRanges } from '$lib/cm/comment-marks';
  */
 export function holdReadingLine(inputs: { margin: () => boolean; bounds: () => HTMLElement | null; subject: () => string | null }) {
 	const { margin, bounds, subject } = inputs;
-	let was: string | null = null, wasMargin = false, late: string | null = null;
+	let was: string | null = null, wasMargin = false, moved = false, late: string | null = null;
 	$effect.pre(() => {
 		const now = subject(), column = margin();
 		if (now === was && column === wasMargin) return;
+		moved = column !== wasMargin;
 		was = now;
 		wasMargin = column;
-		late = now !== null && !holdSubject(bounds(), now) ? now : null;
+		late = now !== null && !holdSubject(bounds(), now, moved) ? now : null;
 	});
 	// A new draft's quoted text is marked by the editor's own effect, which runs after this surface's pre-effect: hold it
 	// once the mark is drawn.
@@ -26,12 +27,12 @@ export function holdReadingLine(inputs: { margin: () => boolean; bounds: () => H
 		margin();
 		if (late === null || now !== late) return;
 		late = null;
-		holdSubject(bounds(), now);
+		holdSubject(bounds(), now, moved);
 	});
 }
 
-/** Makes the subject's row the editor's held place; false when its row is not drawn in the view. */
-function holdSubject(area: HTMLElement | null, now: string): boolean {
+/** Makes the subject's row the editor's held place, `moved` when the column just opened or closed; false when its row is not drawn in the view. */
+function holdSubject(area: HTMLElement | null, now: string, moved: boolean): boolean {
 	const dom = area?.querySelector<HTMLElement>('.cm-editor');
 	const view = dom ? EditorView.findFromDOM(dom) : null;
 	if (!view) return false;
@@ -46,10 +47,12 @@ function holdSubject(area: HTMLElement | null, now: string): boolean {
 	// A table is one block to the editor: hold the drawn row clicked, not the table's top.
 	const table = drawnTableAt(view, pos);
 	if (table) pos = tableRowAtHeight(view, table, seen.top + 2)?.pos ?? pos;
-	// Held inside the view: a row the open has already carried above the view's top edge is held at that edge. Places
-	// are measured from the keeper's frame edge (the document pane's top).
+	// The row stays where the reader has it, also when the view cuts it or it starts above the view. Only a row the column
+	// carried over an edge as it opened or closed is held at that edge. Places are measured from the keeper's frame edge
+	// (the document pane's top).
 	const edge = (view.dom.closest<HTMLElement>('.doc') ?? view.scrollDOM).getBoundingClientRect().top;
-	const top = Math.min(Math.max(placeTop(view, pos), box.top - edge), box.bottom - edge - view.defaultLineHeight);
+	const stands = placeTop(view, pos);
+	const top = moved ? Math.min(Math.max(stands, box.top - edge), box.bottom - edge - view.defaultLineHeight) : stands;
 	// A picked row is held even at the very top of the document, where the keeper would otherwise hold the start.
 	holdPlace(view, { from: pos, top, scrollTop: Math.max(1, view.scrollDOM.scrollTop) }, true);
 	return true;
