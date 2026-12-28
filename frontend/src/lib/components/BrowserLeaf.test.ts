@@ -865,6 +865,21 @@ describe('BrowserLeaf reconnect', () => {
 		setVisible(true);
 		expect(FakeSocket.instances).toHaveLength(1);
 	});
+
+	it('shows the server\'s reference beside a failure of its own, until the status says something else', async () => {
+		const { socket } = render();
+		socket.drop();
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{"detail": "Something went wrong in CORSIA. Try again.", "reference": "K7Q2ZD"}', { status: 500 }));
+		submit('https://example.test/next');
+		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL: Something went wrong in CORSIA. Try again.'));
+		expect(host.querySelector('.page-status .reference')?.textContent).toBe('Reference: K7Q2ZD');
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{"detail": "Browser URL must be http or https"}', { status: 422 }));
+		submit('ftp://example.test');
+		flushSync();
+		expect(status()).toBe('Opening');
+		await vi.waitFor(() => expect(status()).toContain('Browser URL must be http or https'));
+		expect(host.querySelector('.page-status .reference')).toBeNull();
+	});
 });
 
 describe('BrowserLeaf letterbox input', () => {
