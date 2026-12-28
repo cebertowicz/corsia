@@ -124,7 +124,7 @@ def owners(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failed_messages_owners_are_told_whatever_else_fails(owners, monkeypatch):
+async def test_failed_messages_owners_are_told_whatever_else_fails(owners, monkeypatch, caplog):
     import infra.thread_execution as execution
     from core.turn_core import drive_turn_settlement
 
@@ -137,6 +137,7 @@ async def test_failed_messages_owners_are_told_whatever_else_fails(owners, monke
         await drive_turn_settlement(_settlement(successor="next", failed_message_ids=("lost",)))
 
     assert owners == ["owner-1", "owner-2"]
+    assert "RuntimeError: could not start" in caplog.text  # the log is this failure's only record
 
 
 @pytest.mark.asyncio
@@ -157,6 +158,37 @@ async def test_a_failed_model_switch_still_tells_the_owners(owners, monkeypatch)
         await turn_admission_driver.drive_turn_admission(FailedInputBatch("child-1", ("lost",), "refused"))
 
     assert owners == ["owner-1", "owner-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_an_owner_starts_still_tells_the_failed_childs_parent(owners, monkeypatch):
+    import infra.thread_execution as execution
+    from infra import turn_admission_driver
+    from infra.thread_input_types import FailedInputBatch
+
+    starting = asyncio.Event()
+
+    async def nothing(*_args):
+        return None
+
+    async def drive(thread_id):
+        owners.append(thread_id)
+        if thread_id == "owner-1":
+            starting.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(execution, "drive_thread", drive)
+    monkeypatch.setattr(turn_admission_driver, "broadcast_message_rows", nothing)
+    monkeypatch.setattr("thread.model_pending.drive_pending_model_switch", nothing)
+    batch = FailedInputBatch("child-1", ("lost",), "refused", (("parent",), False))
+
+    task = asyncio.create_task(turn_admission_driver.drive_turn_admission(batch))
+    await asyncio.wait_for(starting.wait(), HANG_GUARD)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, HANG_GUARD)
+
+    assert owners == ["owner-1", "parent"]
 
 
 @pytest.mark.asyncio
