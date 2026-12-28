@@ -106,14 +106,34 @@ class CodexForkContext:
                 self.pending_inputs.pop(input_id, None)
             self.consumed_inputs.clear()
 
+    def release_tool_result(self, reply: dict[str, Any], shorten) -> bool:
+        """Count the reply that is sent and say if it fits.
+
+        The session writes this same ``reply`` next, so ``shorten``'s text replaces its contents.
+        """
+        from subagents.codex_dynamic_tools import dynamic_tool_response
+
+        text = "".join(item.get("text", "") for item in reply.get("contentItems", ()))
+        tokens = self._result_tokens(reply)
+        short = shorten(text, self.tokens, tokens)
+        if short is not None:
+            reply.update(dynamic_tool_response(short))
+            tokens = self._result_tokens(reply)
+        self.results += tokens
+        return self.fits
+
     def accept_tool_result(self, reply: dict[str, Any]) -> bool:
-        """Count the actual wire reply, including media, before the pipe write."""
+        """Count the actual wire reply before the pipe write."""
+        self.results += self._result_tokens(reply)
+        return self.fits
+
+    def _result_tokens(self, reply: dict[str, Any]) -> int:
+        """One wire reply's size, including media."""
         parts = [
             {"type": "image_url"} if item.get("type") == "inputImage"
             else {"type": "text", "text": item.get("text", "")}
             for item in reply.get("contentItems", ())
         ]
-        self.results += measure_request({
+        return measure_request({
             "messages": [{"role": "tool", "content": parts}],
         }, target=self.target).tokens
-        return self.fits

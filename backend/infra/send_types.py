@@ -91,3 +91,13 @@ class SendRejected(Exception):
         self.metadata = metadata or {}
         self.side = side
         self.input_undeliverable = input_undeliverable
+
+
+class StoppedBeforeWrite(SendRejected):
+    """The chat's Turn was stopped before this input was written. Its sender's own task was not cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            409, "The message was not delivered: the chat was stopped before the message reached it.",
+            metadata={"cause": "stopped_before_write"}, input_undeliverable=True,
+        )

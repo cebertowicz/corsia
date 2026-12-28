@@ -66,4 +66,5 @@ def verify_hmac_sha256(body: bytes, header_value: str, prefix: str, secret: str)
     if not header_value.startswith(prefix):
         return False
     mac = hmac.new(secret.encode(), body, hashlib.sha256)
-    return hmac.compare_digest(mac.hexdigest(), header_value[len(prefix):])
+    # Compared as bytes, so any header text gets an answer.
+    return hmac.compare_digest(mac.hexdigest().encode(), header_value[len(prefix):].encode("latin-1", "replace"))

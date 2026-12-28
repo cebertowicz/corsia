@@ -44,6 +44,18 @@ def shutdown_before_write(error: BaseException, evidence: ProviderWriteEvidence)
     )
 
 
+def stopped_before_write(error: BaseException, evidence: ProviderWriteEvidence) -> bool:
+    """Whether the Turn's own Stop ended an unwritten dispatch that runs in its sender's task.
+
+    Such a Stop also arrives as ``CancelledError``; only ``Task.cancelling()`` tells it from a
+    cancel of the sender, which stays a cancellation.
+    """
+    if not isinstance(error, asyncio.CancelledError) or shutting_down():
+        return False
+    task = asyncio.current_task()
+    return not (evidence.accepted or evidence.ambiguous) and task is not None and not task.cancelling()
+
+
 def closing_refusal(message: str) -> BaseException:
     """The exception for a provider write a session refuses because it is closing.
 
