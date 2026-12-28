@@ -50,6 +50,7 @@ async def test_launch_drops_the_serving_sign_in_and_keeps_every_other_origin_and
     monkeypatch.setattr(browser_ports, "reserve_pair", ephemeral_pair)
     async with servers() as fixture:
         monkeypatch.setattr(own, "_backend_ports", lambda: {fixture.serving})
+        monkeypatch.setattr(own, "_page_port", lambda: fixture.serving)
         monkeypatch.setattr(own, "_frontend_ports", lambda ports: frozenset())
         read = "[localStorage.getItem('corsia_token'),document.cookie]"
         with monkeypatch.context() as unrestricted:  # the sign-in has to be made before the rules exist
