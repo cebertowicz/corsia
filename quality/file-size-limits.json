@@ -30,7 +30,7 @@
     "backend/infra/project_repo_policy.py": 1014,
     "backend/infra/schema.py": 452,
     "backend/infra/send_dispatch.py": 642,
-    "backend/llm/isolated_structured.py": 2156,
+    "backend/llm/isolated_structured.py": 2151,
     "backend/registry/durable_writes.py": 692,
     "backend/registry/service.py": 503,
     "backend/subagents/child_thread.py": 560,
@@ -44,7 +44,7 @@
     "frontend/src/lib/components/DocumentsView.svelte": 519,
     "frontend/src/lib/components/HostAccessLeaseControl.svelte": 436,
     "frontend/src/lib/ws/handlersTurns.ts": 452,
-    "frontend/src/routes/+page.svelte": 473,
+    "frontend/src/routes/+page.svelte": 472,
     "frontend/src/routes/_design/+page.svelte": 595
   },
   "function_limits": {

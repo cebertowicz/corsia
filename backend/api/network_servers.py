@@ -310,14 +310,6 @@ async def unload_model(server_id: str, body: ModelBody):
     return result
 
 
-@router.delete("/{server_id}")
-async def remove_server(server_id: str):
-    removed = await run_in_db(nd.remove_server, server_id)
-    if not removed:
-        raise HTTPException(404, detail="Server not found")
-    return {"ok": True, "server_id": server_id}
-
-
 class EnabledBody(BaseModel):
     enabled: bool
 

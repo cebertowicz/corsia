@@ -335,7 +335,9 @@
 	strong.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.sub { display: block; padding: var(--space-px-3) 0 0; color: var(--text-tertiary); font-size: var(--text-caption); }
 	/* One line: only the source name shortens (the sidebar's rule: nowrap + ellipsis, SidebarThreadRow.svelte:303-307); kind, due or age and replies stay whole. */
-	.sub.indent { padding-left: var(--title-indent); display: flex; min-width: 0; white-space: nowrap; }
+	.sub.indent { display: flex; min-width: 0; white-space: nowrap; }
+	/* The indent is counted in digits (ch) of the rank's own size: measured in this line's smaller text it came out short of the title. */
+	.sub.indent::before { content: ''; flex: none; width: var(--title-indent); font-size: var(--text-footnote); }
 	.sub .src { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.sub .tail { flex: none; white-space: pre; }
 	.why { display: block; padding: var(--space-2) 0 var(--space-px-2) var(--title-indent); color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.4; }
@@ -361,7 +363,7 @@
 	.today-empty { list-style: none; }
 	.row-failed { margin-top: 0; padding-left: 0; }
 	.ghost { cursor: default; }
-	.ghost .bar { display: block; height: var(--space-2); width: 45%; margin: var(--space-2) 0 var(--space-2) var(--title-indent); border-radius: var(--radius-xs); background: var(--bg-hover); }
+	.ghost .bar { display: block; height: var(--space-2); width: 45%; margin: var(--space-2) 0 var(--space-2) var(--title-indent); font-size: var(--text-footnote); border-radius: var(--radius-xs); background: var(--bg-hover); }
 	.ghost .bar.wide { width: 80%; height: var(--space-3); }
 	.empty { padding: calc(var(--space-7) + var(--space-2)) var(--edge) var(--space-2); }
 	.empty b { font-size: var(--text-subhead); font-weight: var(--fw-semibold); }

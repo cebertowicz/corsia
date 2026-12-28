@@ -35,6 +35,7 @@
 	import { PAUSED_AT_USAGE_LIMIT } from '$lib/stores/overageSetting';
 	import type { RunLoad, RunStub } from '$lib/focusRuns';
 	import type { WorkBlockLive } from './workBlockLive';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	let {
 		entries,
@@ -60,7 +61,7 @@
 		onToggleToolBlock: (id: string) => void;
 		onToggleReasoning: (id: string) => void;
 		onLoadToolResult?: (messageId: string, toolCallId: string) => void;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		threadId: string | null | undefined;
 		renderedStreaming: boolean;
 		turnSummaries?: TurnSummaries;
