@@ -73,6 +73,7 @@ describe('email send bar', () => {
 		resolve(response('sent')); await settle(); expect(host.textContent?.trim()).toBe('Sent');
 	});
 	it('names addresses the mail host did not deliver to after sending', async () => {
+		emailDraftHeaders.set({ 'a/1': { id: 'd', state: 'open', header: { text: '', recipients: [] } } });
 		apiFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ state: 'sent', not_delivered_to: ['lee@example.com', 'sam@example.com'] }) });
 		render(); press('Send now'); await settle(); expect(host.textContent?.trim()).toBe('Sent. lee@example.com, sam@example.com didn’t get it.'); expect(host.querySelectorAll('button')).toHaveLength(0);
 	});

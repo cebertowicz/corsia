@@ -35,11 +35,17 @@ _DELIVERY_GATED_PROVIDER_EVENTS = frozenset(
 _TERMINAL_PROVIDER_EVENTS = frozenset({"result", "turn_failed"})
 
 
-def arm_delivery_event_barrier(live: _LiveCodex) -> None:
-    """Hold one input's provider output until delivery becomes durable."""
-    live.input_delivery_unproven = False
-    live.delivery_event_epoch += 1
+def arm_delivery_event_barrier(live: _LiveCodex) -> asyncio.Task | None:
+    """Hold one input's provider output until delivery becomes durable.
+
+    Returns the output still being delivered from before this input. It stays
+    valid: only output of a failed or discarded delivery is invalidated.
+    """
+    if live.input_delivery_unproven:
+        live.input_delivery_unproven = False
+        live.delivery_event_epoch += 1
     live.delivery_event_gate = asyncio.Event()
+    return live.delivery_event_tail
 
 
 def discard_delivery_event_barrier(live: _LiveCodex) -> None:

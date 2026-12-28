@@ -282,8 +282,11 @@ open_browser() {
     fi
 }
 
+# Release one exact operation. The server does so only while that operation is
+# active, so it is asked directly: a status read first would leave the hold on,
+# unmentioned, whenever that read failed.
 cancel_failed_drain() {
-    local drain_url="$1" operation_id="${2:-${CORSIA_RESTART_OPERATION_ID:-}}"
+    local drain_url="$1" operation_id="${2:-${CORSIA_RESTART_OPERATION_ID:-}}" answer status
     # A caller that terminates the service next sets DRAIN_FAILURE_ACTION=hold.
     # Releasing the hold for it would readmit work into the gap before teardown
     # and then kill that work without a recovery registration. The surviving
@@ -296,40 +299,37 @@ cancel_failed_drain() {
         warn "Could not cancel drain mode without its exact operation id"
         return 1
     fi
-    if loopback_curl -sf --max-time 5 -X DELETE \
-        "${drain_url}&operation_id=${operation_id}" > /dev/null 2>&1
-    then
+    answer="$(loopback_curl -sf --max-time 5 -o /dev/null --write-out '%{http_code}' \
+        -X DELETE "${drain_url}&operation_id=${operation_id}" 2>/dev/null)" && return 0
+    status=$?
+    # 409: this operation holds nothing. 7: no server is listening to hold it.
+    if [ "$answer" = 409 ] || [ "$status" -eq 7 ]; then
         return 0
     fi
     warn "Could not cancel drain mode after failed drain"
     return 1
 }
 
-drain_operation_is_confirmed() {
-    local drain_url="$1" operation_id="$2" status
-    status="$(loopback_curl -sf --max-time 5 \
-        "${drain_url}&operation_id=${operation_id}" 2>/dev/null)" || return 1
-    printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,sys
-expected = sys.argv[1]
-payload = json.load(sys.stdin)
-if payload.get("operation_id") != expected or payload.get("status") != "in_flight":
-    raise ValueError("restart operation is not the exact active operation")' \
-        "$operation_id" 2>/dev/null
-}
-
-cancel_drain_if_confirmed() {
-    local drain_url="$1" operation_id="$2"
-    drain_operation_is_confirmed "$drain_url" "$operation_id" || return 0
-    cancel_failed_drain "$drain_url" "$operation_id"
-}
-
 # Release a direct CLI operation using the exact id available when its owner
 # exits. The lifecycle command can acquire that id after this wrapper begins.
 _corsia_manual_restart_cleanup() {
     local status="$1" operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
+    trap '' HUP INT TERM
     trap - EXIT
-    if [ "$status" -ne 0 ] && [ -n "$operation_id" ]; then
-        cancel_drain_if_confirmed \
+    if [ -z "$operation_id" ]; then
+        :
+    elif [ -z "${_corsia_update_stopping:-}" ]; then
+        # Teardown has not begun, so the running backend survives and nothing
+        # else will settle its hold. A signal that ends this shell inside the
+        # drain wait reaches here with the wait's DRAIN_FAILURE_ACTION=hold still
+        # set, and with status 0 for TERM, so neither may decide this.
+        DRAIN_FAILURE_ACTION=release cancel_failed_drain \
+            "$(current_drain_url)" "$operation_id" || :
+    elif [ "$status" -ne 0 ] && [ "$status" -lt 128 ] \
+        && [ "${_corsia_unconfirmed_bootout:-false}" != true ]; then
+        # A teardown that a signal cut short, or that was never confirmed, keeps
+        # the hold: the old backend may be dying, and startup settles it.
+        cancel_failed_drain \
             "$(current_drain_url)" "$operation_id" || :
     fi
     return "$status"
@@ -345,10 +345,18 @@ run_owned_restart_lifecycle() {
     fi
     local status
     trap '_corsia_manual_restart_cleanup "$?"' EXIT
+    # A closed terminal signals twice: a command substitution that gets HUP sends
+    # it to the whole process group again. Bash 5 dies on the second one without
+    # finishing the EXIT clean-up, so HUP needs a handler. INT and TERM are not
+    # sent again, and a handler would make TERM wait for the running command.
+    # The `)` line: Bash 5.2 can run a handler while it reads a $(...), and then
+    # refuses text without the closing `)`. At any other time `exit` comes first.
+    trap $'trap "" HUP INT TERM; exit 129\n)' HUP
     "$@"
     status=$?
-    trap - EXIT
-    _corsia_manual_restart_cleanup "$status"
+    _corsia_manual_restart_cleanup "$status" || :
+    trap - HUP INT TERM
+    return "$status"
 }
 
 parse_started_drain_operation() {
@@ -357,8 +365,7 @@ parse_started_drain_operation() {
 requested_id = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != requested_id:
-    raise ValueError("drain start did not establish the requested operation")
-print(requested_id)' "$requested_id" 2>/dev/null
+    raise ValueError("drain start did not establish the requested operation")' "$requested_id" 2>/dev/null
 }
 
 parse_drain_refusal_detail() {
@@ -377,9 +384,10 @@ if (
 print(detail)' 2>/dev/null
 }
 
+# Sets CORSIA_RESTART_OPERATION_ID in the calling shell, so its exit can release the hold.
 begin_legacy_settings_drain() {
     local drain_url="$1" status operation_id response
-    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
+    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?)" || return 1
     operation_id="$(printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,re,sys
 payload = json.load(sys.stdin)
 if payload.get("active") is not True:
@@ -394,24 +402,22 @@ if (
     raise ValueError("active operation is not the legacy Settings Update handoff")
 print(operation_id)' 2>/dev/null)" || return 1
     [ "$operation_id" != none ] || return 2
+    export CORSIA_RESTART_OPERATION_ID="$operation_id"
     response="$(loopback_curl -sf --max-time 5 -X POST "$drain_url" \
         -H "Content-Type: application/json" \
         -d "{\"reason\":\"update\",\"operation_id\":\"$operation_id\"}" \
-        2>/dev/null)" || {
+        2>/dev/null || exit $?)" || {
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
         }
-    local confirmed
-    if ! confirmed="$(printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
+    if ! printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != expected:
-    raise ValueError("legacy Settings drain changed operation")
-print(expected)' "$operation_id" 2>/dev/null)"; then
-        cancel_drain_if_confirmed "$drain_url" "$operation_id" || :
+    raise ValueError("legacy Settings drain changed operation")' "$operation_id" 2>/dev/null; then
+        cancel_failed_drain "$drain_url" "$operation_id" || :
         return 1
     fi
-    printf '%s' "$confirmed"
 }
 
 current_drain_url() {
@@ -420,7 +426,27 @@ current_drain_url() {
         "$port" "to""ken" "$CORSIA_TOKEN"
 }
 
+# Bash drops a Ctrl-C when the command it is waiting for finishes normally
+# instead of dying of it, and the wait goes on. Two things stop that during the
+# wait: this handler, and `|| exit $?` inside each $(...) around a function whose
+# only command Bash 5 would otherwise run in place of the $(...) shell. A Ctrl-C
+# that lands just as such a shell exits can still be dropped. Neither may outlast
+# the wait: once teardown begins, ending the command would leave no server
+# running. The detached restart shell keeps the INT handler it already has.
 drain_and_wait() {
+    if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
+        _wait_for_drain "$@"
+        return $?
+    fi
+    local wait_status=0
+    # `exit` and `)` are there for the reason given at the HUP handler.
+    trap $'trap - INT; kill -INT $$; exit 130\n)' INT
+    _wait_for_drain "$@" || wait_status=$?
+    trap - INT
+    return "$wait_status"
+}
+
+_wait_for_drain() {
     local reason="${1:-restart}"
     local port="${2:-$BACKEND_PORT}"
     local drain_url
@@ -444,22 +470,22 @@ drain_and_wait() {
     local operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
     local compatibility_handoff="${3:-}" handoff_status
     if [ -z "$operation_id" ] && [ "$compatibility_handoff" = legacy-settings-update ]; then
-        if operation_id="$(begin_legacy_settings_drain "$drain_url")"; then
-            :
+        if begin_legacy_settings_drain "$drain_url"; then
+            operation_id="$CORSIA_RESTART_OPERATION_ID"
         else
             handoff_status=$?
             if [ "$handoff_status" -ne 2 ]; then
                 warn "Could not establish the exact prepared Update drain operation"
                 return 1
             fi
-            operation_id=""
         fi
     fi
     if [ -z "$operation_id" ]; then
         local requested_id start_output start_response start_http_status start_refusal
-        local returned_operation_id
         operation_id="$("$PYTHON" -I -B -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null)" \
             || { warn "Could not create an exact drain operation id"; return 1; }
+        # Known before the server can take the hold, so any exit from here on can release it.
+        export CORSIA_RESTART_OPERATION_ID="$operation_id"
         requested_id="$operation_id"
         reason="$reason [corsia-operation:$requested_id]"
         # The running server makes the claim. It knows its own data; these files may be newer than it.
@@ -468,14 +494,14 @@ drain_and_wait() {
             --write-out $'\n%{http_code}' \
             -X POST "$drain_url" \
             -H "Content-Type: application/json" \
-            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}"); then
+            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" || exit $?); then
             warn "Could not set drain mode"
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         fi
         if [[ "$start_output" != *$'\n'* ]]; then
             warn "Could not set drain mode"
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         fi
         start_http_status="${start_output##*$'\n'}"
@@ -484,7 +510,7 @@ drain_and_wait() {
             [0-9][0-9][0-9]) ;;
             *)
                 warn "Could not set drain mode"
-                cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+                cancel_failed_drain "$drain_url" "$requested_id" || :
                 return 1
                 ;;
         esac
@@ -494,28 +520,24 @@ drain_and_wait() {
             else
                 warn "Could not set drain mode"
             fi
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         fi
-        returned_operation_id="$(
-            parse_started_drain_operation "$start_response" "$requested_id"
-        )" || {
+        parse_started_drain_operation "$start_response" "$requested_id" || {
             warn "Drain start response did not establish this restart operation"
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         }
-        operation_id="$returned_operation_id"
     fi
 
-    export CORSIA_RESTART_OPERATION_ID="$operation_id"
     lifecycle_say "  Drain started..."
     local started_at waited
-    started_at="$(runtime_epoch_seconds)"
+    started_at="$(runtime_epoch_seconds || exit $?)"
     while :; do
-        waited=$(( $(runtime_epoch_seconds) - started_at ))
+        waited=$(( $(runtime_epoch_seconds || exit $?) - started_at ))
         [ "$waited" -lt "$max_wait" ] || break
         local status
-        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null); then
+        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?); then
             warn "Could not read drain status"
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
@@ -607,7 +629,7 @@ print(blocker)' "$operation_id" 2>/dev/null
                 --write-out $'\n%{http_code}' \
                 -X POST "$ready_url" \
                 -H "Content-Type: application/json" \
-                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null); then
+                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null || exit $?); then
                 warn "Could not mark drain ready"
                 cancel_failed_drain "$drain_url" "$operation_id" || :
                 return 1
@@ -656,6 +678,8 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         sleep 2
     done
 
+    # The cap stops tasks that resume only after the next start.
+    [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ] || trap - INT
     warn "Drain timed out; enforcing hard cap"
     local hard_cap_response hard_cap_forced
     if ! hard_cap_response=$(loopback_curl -sf --max-time 30 \
@@ -881,6 +905,7 @@ stop_direct_backend() {
         DRAIN_FAILURE_ACTION=hold drain_and_wait "stop" \
             || warn "Drain did not complete; stopping anyway"
     fi
+    _corsia_update_stopping=1
     # A failed stop leaves the old backend serving with no restart coming to
     # settle the operation, so the hold has to come off here.
     if ! stop_backend; then
@@ -1443,7 +1468,9 @@ restart_prepared() {
             # No teardown happened, so the old build keeps serving and no
             # bounce is coming to settle the operation at startup. Release the
             # hold here or ingress stays frozen on the instance that survived.
-            [ "$drain_attempted" = false ] || cancel_failed_drain "$(current_drain_url)" || :
+            # An unconfirmed teardown keeps it: that instance may be dying.
+            [ "$drain_attempted" = false ] || [ "${_corsia_unconfirmed_bootout:-false}" = true ] \
+                || cancel_failed_drain "$(current_drain_url)" || :
             fail "Restart failed before confirmed teardown; the prior frontend remains active and the prepared build remains at $stage"
             ;;
     esac

@@ -74,6 +74,17 @@ def test_wrapped_encoded_blob_and_short_integrity():
     assert "floor.ci_file" in hits
 
 
+def test_encoded_blob_in_a_file_with_windows_line_endings():
+    wrapped = "\r\n".join("+" + "A" * size for size in (76, 76, 76, 72)) + "\r"
+    assert "floor.encoded_blob" in floor_hits(diff("blob.txt", wrapped))
+
+
+def test_the_newline_that_ends_a_diff_adds_no_hit():
+    patch = diff("notes.txt")
+    assert patch.endswith("\n")
+    assert floor_hits(patch) == floor_hits(patch.removesuffix("\n")) == set()
+
+
 def spaced(path, removed="-old", added="+new"):
     """An edit in git's own form, with a tab after the --- and +++ names."""
     return (f"diff --git a/{path} b/{path}\nindex 3367afd..3e75765 100644\n--- a/{path}\t\n+++ b/{path}\t\n"
@@ -86,6 +97,9 @@ def spaced(path, removed="-old", added="+new"):
     pytest.param("diff --git a/old dir/a b.txt b/new dir/c d e.txt\nsimilarity index 100%\n"
                  "rename from old dir/a b.txt\nrename to new dir/c d e.txt\n",
                  {"old dir/a b.txt", "new dir/c d e.txt"}, id="rename"),
+    pytest.param("diff --git a/my dir/a.txt b/new dir/a.txt\nsimilarity index 100%\n"
+                 "copy from my dir/a.txt\ncopy to new dir/a.txt\n",
+                 {"my dir/a.txt", "new dir/a.txt"}, id="copy"),
     pytest.param("diff --git a/my dir/run me.sh b/my dir/run me.sh\nold mode 100644\nnew mode 100755\n",
                  {"my dir/run me.sh"}, id="mode only"),
     pytest.param("diff --git a/my dir/a.png b/my dir/a.png\nindex 3367afd..3e75765 100644\n"

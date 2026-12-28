@@ -7,7 +7,7 @@ handed over again is still one wake.
 
 from __future__ import annotations
 
-from doc_feedback_helpers import add_person_comment, batches, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_person_comment, batches, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import comments, feedback_batch_edits, feedback_batches
 from infra.database import get_db, write_transaction
 from plans.feedback_nodes import create_feedback_node
@@ -37,7 +37,7 @@ def _reopen(db, artifact_id: str, comment_id: str) -> str:
             delivery_policy=feedback_batches.DOCUMENT_HELD,
         )
     batch_id = next(str(row["id"]) for row in batches(db, state="open") if row["author_kind"] == "user")
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 

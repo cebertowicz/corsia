@@ -6,15 +6,10 @@ from pathlib import Path
 
 
 def initialize_workspace(workspace: Path, logger) -> None:
-    """Refresh workspace projections, sweep, repair knowledge headers, assign owners, then backfill."""
+    """Refresh workspace projections, sweep, repair knowledge headers, assign owners, then cap plans."""
     from core.system_projection import ensure_system_projection
     from infra.guidance_git import startup_sweep
     from memory import knowledge_header_repair
-    from registry import (
-        finished_task_row_backfill,
-        ownership_row_backfill,
-        taskless_row_backfill,
-    )
     from registry.shared_ownership_assignment import run_startup_assignment
 
     ensure_system_projection(workspace)
@@ -29,16 +24,6 @@ def initialize_workspace(workspace: Path, logger) -> None:
         logger.exception(
             "shared ownership assignment startup pass failed; retrying next start"
         )
-    # In rule order: each pass reads what the one before it left.
-    for label, backfill in (
-        ("ownership assignment", ownership_row_backfill),
-        ("finished-task", finished_task_row_backfill),
-        ("taskless", taskless_row_backfill),
-    ):
-        try:
-            backfill.run_startup_backfill()
-        except Exception:
-            logger.exception("%s pane-row backfill failed; retrying next start", label)
     from plans.public import run_plan_cap_startup_spill
 
     try:

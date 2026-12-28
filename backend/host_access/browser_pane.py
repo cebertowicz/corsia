@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Awaitable, Callable
 
-from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_file_chooser, browser_login_capture, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
+from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_file_chooser, browser_login_capture, browser_page_metadata, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
 from host_access.browser_cdp_targets import is_settings_page
 from host_access.processes import PROCESS_OWNER
 
@@ -88,7 +88,7 @@ async def watch_page_metadata(thread_id: str, connection_token: str, report: Cal
         await browser_grant_records.observe_session(PROCESS_OWNER.browser_sessions().site_profile(thread_id), message.get("url"))
         await report(message)
 
-    await browser_cdp.watch_page_metadata(await _page_endpoint(thread_id, connection_token, "This page couldn't be checked"), report_metadata)
+    await browser_page_metadata.watch_page_metadata(await _page_endpoint(thread_id, connection_token, "This page couldn't be checked"), report_metadata)
 
 
 async def watch_file_chooser(thread_id: str, connection_token: str, report: Callable[[dict], None]) -> None:

@@ -63,8 +63,8 @@
 	}
 
 	function remove(file: WorkspaceContextFile) {
-		const kept = files.map((row) => row.path).filter((path) => path !== file.path);
-		void request('/api/context/bootloader', 'PATCH', { scope: 'workspace', files: kept }, 'Couldn’t save these settings. Try again.');
+		// `name` is the saved entry. `path` is the file it leads to, which another row can share.
+		void request('/api/context/bootloader', 'PATCH', { scope: 'workspace', remove: file.name }, 'Couldn’t save these settings. Try again.');
 	}
 
 	function create(path: string): Promise<boolean> {

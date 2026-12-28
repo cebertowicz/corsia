@@ -22,9 +22,9 @@ import subprocess
 
 from host_access.credential_sanitizer import sanitize_credential_text
 from infra.backend_git import git_argv
+from infra.git_pointer import git_directory, pointer_target, read_pointer
 
 _CONFIG_TIMEOUT_SECONDS = 5
-_GITDIR_PREFIX = "gitdir: "
 
 # The whole allowlist. Anything not listed here is refused, so a key Git learns to
 # read tomorrow is refused until it is deliberately admitted.
@@ -78,14 +78,6 @@ def _key_is_allowed(name: str) -> bool:
     return f"{section}.{variable}" in _CORE_KEYS
 
 
-def _read_pointer(pointer: Path) -> str | None:
-    """Return a Git pointer file's content, or None when it cannot be read."""
-    try:
-        return pointer.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
 def _local_config_files(repo: Path) -> list[Path] | None:
     """Return the repository's own config files to check; None when unresolvable.
 
@@ -95,27 +87,19 @@ def _local_config_files(repo: Path) -> list[Path] | None:
     person's files. A checkout with no ``.git`` has nothing of its own to run, and
     returns no files.
     """
-    marker = repo / ".git"
-    if not marker.exists():
+    if not (repo / ".git").exists():
         return []
-    git_dir: Path | None = None
-    if marker.is_dir():
-        git_dir = marker.resolve(strict=False)
-    elif marker.is_file():
-        raw = _read_pointer(marker)
-        if raw is None or not raw.startswith(_GITDIR_PREFIX):
-            return None
-        git_dir = _pointer_target(marker, raw[len(_GITDIR_PREFIX):])
+    git_dir = git_directory(repo)
     if git_dir is None:
         return None
 
     common_dir = git_dir
     commondir = git_dir / "commondir"
     if commondir.is_file():
-        raw = _read_pointer(commondir)
+        raw = read_pointer(commondir)
         if raw is None:
             return None
-        resolved = _pointer_target(commondir, raw)
+        resolved = pointer_target(commondir, raw)
         if resolved is None:
             return None
         common_dir = resolved
@@ -130,22 +114,6 @@ def _local_config_files(repo: Path) -> list[Path] | None:
             if path not in files:
                 files.append(path)
     return files
-
-
-def _pointer_target(pointer: Path, raw: str) -> Path | None:
-    """Resolve one Git pointer path, relative to the folder holding the pointer file.
-
-    The ``.git`` file of a linked checkout writes ``gitdir: <path>`` (the caller takes
-    off that exact prefix, as Git requires it); ``commondir`` writes the path alone.
-    Git drops only trailing line endings and reads the rest literally — spaces kept,
-    no ``~`` expansion — so this does too, or the check could read a different config
-    from the one Git then uses.
-    """
-    target = raw.rstrip("\r\n")
-    if not target or "\n" in target or "\0" in target:
-        return None
-    path = Path(target)
-    return (path if path.is_absolute() else pointer.parent / path).resolve(strict=False)
 
 
 def _config_key_names(config_file: Path) -> list[str] | None:

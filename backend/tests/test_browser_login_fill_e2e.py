@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import os
 import shlex
@@ -26,7 +27,7 @@ from uuid import uuid4
 import pytest
 
 from host_access import (
-    browser_cdp, browser_control, browser_fill_marks, browser_login_fill as fill, browser_login_page as page,
+    browser_cdp, browser_cdp_targets, browser_control, browser_fill_marks, browser_login_fill as fill, browser_login_page as page,
     browser_saved_fills, browser_session_commands, browser_step_lifecycle as lifecycle,
 )
 from host_access.browser_sessions import BrowserSessionOwner
@@ -236,6 +237,40 @@ async def test_a_service_worker_an_agent_registered_on_another_page_of_the_site_
             assert text.startswith(fill.NOT_CLEAN.format(site=site_origin)), text
             assert browser.declared == [f"Sign in to {urlsplit(site_origin).netloc} yourself."]
             assert posts == []
+            await _after_fill_reads(browser)
+        finally:
+            await browser.owner.shutdown()
+
+
+async def _open_page(endpoint: str, address: str) -> None:
+    """Open a page the opener keeps no handle on, as a click on an ordinary new-tab link does, and wait until it has loaded."""
+    async with browser_cdp.CdpClient(endpoint) as cdp:
+        await cdp.call("Runtime.evaluate", expression=f"window.open({json.dumps(address)}, '_blank', 'noopener'); 0", userGesture=True)
+    async with asyncio.timeout(10):
+        while not (new := [target for target in browser_cdp_targets.page_targets(endpoint) if target["url"] == address]):
+            await asyncio.sleep(0.02)
+        async with browser_cdp.CdpClient(new[0]["webSocketDebuggerUrl"]) as cdp:
+            while (await cdp.call("Runtime.evaluate", expression="document.readyState"))["result"]["value"] != "complete":
+                await asyncio.sleep(0.02)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_tab_that_was_open_before_the_script_elsewhere_still_gets_its_saved_login(browser, monkeypatch):
+    with site(browser.sentinel) as (origin, posts):
+        site_origin = _admit_fixture(monkeypatch, origin)
+        login_id = _save(browser, site_origin)
+        try:
+            await _agent(browser, "open", f"{origin.replace('127.0.0.1', 'localhost')}/home.html")
+            await _open_page(await browser.owner.page_endpoint(browser.thread), f"{origin}/later.html")
+            await _agent(browser, "tab", "t1")
+            assert "localhost" in await _agent(browser, "eval", "location.hostname")
+            await _agent(browser, "tab", "t2")
+            await _agent(browser, "click", "button")
+            text = await fill.fill_saved_login(browser.thread, login_id)
+            browser.outputs.append(text)
+            assert text == f"Signed in to {site_origin} as {USER} with the saved login.", text
+            assert posts == [{"user": USER, "matched": True}]
             await _after_fill_reads(browser)
         finally:
             await browser.owner.shutdown()

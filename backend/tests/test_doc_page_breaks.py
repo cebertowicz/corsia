@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_feedback_helpers import add_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import comments, feedback_batch_edits, feedback_batches, page_breaks, page_claims, page_news
 from infra.database import get_db, write_transaction
 from page_claim_helpers import busy_elsewhere
@@ -32,7 +32,7 @@ def add_person_comment(db, artifact_id: str) -> tuple[dict, dict]:
     """A comment from the person (Sam), delivered now as the due sweep does at its deadline."""
     row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam")
     if feedback["batch_ids"]:
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return row, feedback
 
 
@@ -76,7 +76,7 @@ def _person_edit(db, artifact_id: str) -> str:
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 
