@@ -12,6 +12,8 @@ const kept = new Map<string, ReviewBarRead>();
 const reading = new Map<string, Promise<void>>();
 /** Kept documents that changed since they were last read. */
 const changed = new Set<string>();
+/** How many bars each document has on screen. */
+const shown = new Map<string, number>();
 
 function forgetAll(): void {
 	kept.clear();
@@ -50,8 +52,8 @@ export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
 /**
  * An ask can end while its document is closed (withdrawn, or answered on another device). Its kept read is read again
  * when the asking agent's plan or the document changes, so the document never opens under a bar that then goes away.
- * Counted from the last change that touched this document, and longer than the 150 ms a bar on screen counts
- * (`ReviewBar`), so that bar normally reads first. Each document has its own wait: a change to another never puts it off.
+ * Counted from the last change that touched this document. Each document has its own wait: a change to another never puts
+ * it off. While its bar is on screen only the bar reads it.
  */
 const REREAD_AFTER_MS = 400;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -64,6 +66,8 @@ async function reread(artifactId: string): Promise<void> {
 	rereading.add(artifactId);
 	for (;;) {
 		while (reading.has(artifactId)) await reading.get(artifactId);
+		// Its bar hears every change and reads for itself; what it hasn't read when it goes is read then (`reviewBarShown`).
+		if (shown.has(artifactId)) break;
 		const was = kept.get(artifactId);
 		// Nothing changed since the last read, its own bar's included, or the ask has ended.
 		if (!changed.delete(artifactId) || !was) break;
@@ -75,6 +79,18 @@ async function reread(artifactId: string): Promise<void> {
 		else forgetReviewRead(artifactId);
 	}
 	rereading.delete(artifactId);
+}
+
+/** A document's bar is on screen until the returned function is called. */
+export function reviewBarShown(artifactId: string): () => void {
+	shown.set(artifactId, (shown.get(artifactId) ?? 0) + 1);
+	return () => {
+		const left = shown.get(artifactId)! - 1;
+		if (left > 0) { shown.set(artifactId, left); return; }
+		shown.delete(artifactId);
+		// A wait still running reads it when it ends.
+		if (changed.has(artifactId) && !timers.has(artifactId)) void reread(artifactId);
+	};
 }
 
 function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
