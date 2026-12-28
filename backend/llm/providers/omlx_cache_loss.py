@@ -28,9 +28,11 @@ reason a server that could not see the folder when it started is not detected he
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -62,26 +64,40 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     return prompt > 0 and cached * 2 < prompt
 
 
-def _loss_evidence(server_id: str, folder: str) -> str:
-    """What a restart erases: which process lost the folder, and where the folder's drive is mounted now.
+# A restart erases which process lost the folder and where the folder's drive was mounted, so the loss
+# is logged with both. A lookup that fails says why in its place; it never holds up the restart.
+
+
+def _mount_of(folder: str) -> str:
+    """Where the folder's drive is mounted, from the system's own list of mounts.
 
     When the drive is mounted under another name and the folder was made again at the old path, that
-    path is on the startup drive. The system's own list of mounts answers this even when macOS
-    refuses access to the drive, and nothing on the drive is listed.
+    path is on the startup drive. The list answers this even when macOS refuses access to the drive,
+    and nothing on the drive is listed.
     """
-    from infra.config import RUNTIME_DIR
-    from llm.providers.omlx_process import spawn_record
+    def same(path: str) -> str:  # macOS opens one folder under any capitals and either form of an accent
+        return unicodedata.normalize("NFC", path).casefold()
 
-    path = Path(os.path.realpath(folder))
     try:
         mounts = [mount.mountpoint for mount in psutil.disk_partitions(all=True)]
-    except OSError:  # a log line never stands in the way of the restart
-        mounts = []
-    drive = max((mount for mount in mounts if path.is_relative_to(mount)), key=len, default="unknown")
-    record = spawn_record(RUNTIME_DIR, server_id)
-    began = record.get("create_time")
-    since = datetime.fromtimestamp(began, UTC).isoformat(timespec="seconds") if isinstance(began, float) else "unknown"
-    return f"; folder {folder} is on the drive mounted at {drive}; process {record.get('pid', 'unknown')} started {since}"
+    except (OSError, psutil.Error) as exc:
+        return f"unknown ({exc!r})"
+    path = Path(same(os.path.realpath(folder)))
+    return max((mount for mount in mounts if path.is_relative_to(same(mount))), key=len,
+               default="unknown (not in the list of mounts)")
+
+
+def _spawned(server_id: str) -> str:
+    """The process CORSIA last started for this server, from its spawn record."""
+    from infra.config import RUNTIME_DIR
+    from llm.providers.omlx_process import pid_path
+
+    try:
+        record = json.loads(pid_path(RUNTIME_DIR, server_id).read_text())
+        started = datetime.fromtimestamp(record["create_time"], UTC)
+        return f"{record['pid']} started {started.isoformat(timespec='seconds')}"
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        return f"unknown ({exc!r})"
 
 
 async def cache_out_of_reach(server_id: str) -> bool:
@@ -90,6 +106,7 @@ async def cache_out_of_reach(server_id: str) -> bool:
     from llm.providers.omlx_settings import get_settings
 
     cfg = {"server_id": server_id}
+    process = await asyncio.to_thread(_spawned, server_id)  # before oMLX answers: the one that answers may be replaced
     stats = await get_cache_stats(cfg)
     if not stats.get("ok"):
         log.warning("oMLX %s reuses little of its cache and its cache list could not be read: %s",
@@ -120,7 +137,11 @@ async def cache_out_of_reach(server_id: str) -> bool:
     least = max(0, half * 2 - max(free_before, free_after))
     most = max(0, half * 2 - min(free_before, free_after))
     lost = least == 0 and most * 2 < listed
-    evidence = await asyncio.to_thread(_loss_evidence, server_id, folder) if lost else ""
+    evidence = ""
+    if lost:
+        mount, now = await asyncio.to_thread(_mount_of, folder), await asyncio.to_thread(_spawned, server_id)
+        later = "" if now == process else f", now {now}"
+        evidence = f"; folder {folder} is on the drive mounted at {mount}; process {process}{later}"
     log.log(logging.WARNING if lost else logging.INFO,
             "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d%s",
             server_id, listed, least, most, evidence)

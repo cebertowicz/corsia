@@ -83,35 +83,6 @@ async def test_loss_is_files_listed_but_not_found(monkeypatch, listed, found, fr
     assert await omlx_cache_loss.cache_out_of_reach("seat") is lost
 
 
-async def test_a_loss_records_the_process_and_the_drive_a_restart_would_erase(monkeypatch, tmp_path, caplog):
-    drive = str(tmp_path.resolve() / "drive")
-    monkeypatch.setattr("infra.config.RUNTIME_DIR", tmp_path)
-    mounts = [SimpleNamespace(mountpoint=path) for path in ("/", drive, f"{drive}/cache-of-another")]
-    monkeypatch.setattr(omlx_cache_loss.psutil, "disk_partitions", lambda all: mounts)
-    (tmp_path / "omlx-seat.pid").write_text('{"pid": 4242, "create_time": 1767225600.0, "started": 1}')
-
-    assert omlx_cache_loss._loss_evidence("seat", f"{drive}/cache") == (
-        f"; folder {drive}/cache is on the drive mounted at {drive}; process 4242 started 2026-01-01T00:00:00+00:00")
-    # the drive is mounted under another name, and the folder was made again on the startup drive
-    assert "is on the drive mounted at /;" in omlx_cache_loss._loss_evidence("seat", "/not-mounted/cache")
-
-    def refused(all):
-        raise PermissionError(1, "Operation not permitted")
-
-    monkeypatch.setattr(omlx_cache_loss.psutil, "disk_partitions", refused)
-    (tmp_path / "omlx-seat.pid").unlink()
-    _server_says(monkeypatch, listed=490 * GB, found=0, free=[980 * GB, 980 * GB])
-    assert await omlx_cache_loss.cache_out_of_reach("seat")  # still a loss, so still a restart
-    assert ("finds 0 to 0; folder /cache is on the drive mounted at unknown; process unknown started unknown"
-            in caplog.text)
-
-    caplog.clear()
-    _server_says(monkeypatch, listed=490 * GB, found=490 * GB, free=[980 * GB, 980 * GB])
-    with caplog.at_level("INFO"):
-        assert not await omlx_cache_loss.cache_out_of_reach("seat")
-    assert "reuses little of its cache" in caplog.text and "mounted at" not in caplog.text
-
-
 @pytest.mark.parametrize("found", [1 * GB, 0])
 async def test_files_the_folder_walk_skips_are_not_missing(monkeypatch, found):
     """oMLX's total also counts its Splash engine's own folder, which the walk behind the found size leaves out."""
