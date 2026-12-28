@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 import { openSuggestionDocument, type SeededReviewItem } from './docSuggestions';
 import { editorText, inEditorView, watchLiveFrames } from './liveDocument';
 import { isolatedDb } from './heldComments';
+import { raiseAsk } from './reviewAsk';
 import { openComments } from './commentDrawer';
 
 /** The document, the forced failure and the page sampling that `doc-failed-accept.spec.ts` uses. */
@@ -51,16 +53,31 @@ export function refuseAcceptance(on: boolean): void {
 	isolatedDb(['for statement in sys.argv[2:]: connection.execute(statement)'], ...statements);
 }
 
-export async function setup(page: Page, request: APIRequestContext, info: TestInfo, path_: 'live' | 'plain') {
+/**
+ * Gives a document an editing history that cannot be read, so it opens on the plain-file path. A review ask only
+ * names a registered document, which a guidance file is not, so the review bar's plain-file cases use this.
+ */
+function damageHistory(artifactId: string): void {
+	const state = process.env.CORSIA_E2E_STATE_DIR;
+	if (process.env.CORSIA_E2E_MOCK !== '1' || !state) throw new Error('Requires isolated E2E mock state');
+	fs.mkdirSync(path.join(state, 'documents'), { recursive: true });
+	fs.writeFileSync(path.join(state, 'documents', `${createHash('sha256').update(artifactId).digest('hex')}.sqlite`), 'not a database\n'.repeat(64), { flag: 'wx' });
+}
+
+export async function setup(page: Page, request: APIRequestContext, info: TestInfo, path_: 'live' | 'plain', { ask = false } = {}) {
 	await page.setViewportSize(info.project.name.includes('mobile') ? { width: 393, height: 852 } : { width: 1440, height: 960 });
 	const frames = watchLiveFrames(page);
 	const doc = await openSuggestionDocument(page, request, BODY, ITEMS, {
 		splitWidth: 900,
-		...(path_ === 'plain' ? { placeAt: (owner: string, workspace: string) => {
+		...(path_ === 'plain' && !ask ? { placeAt: (owner: string, workspace: string) => {
 			execFileSync('git', ['init', '-q', workspace]);
 			const directory = `failed-accept-${owner}`;
 			fs.mkdirSync(path.join(workspace, 'skills', directory), { recursive: true });
 			return `skills/${directory}/SKILL.md`;
+		} } : {}),
+		...(ask ? { beforeOpen: async ({ ownerId, artifactId }) => {
+			if (path_ === 'plain') damageHistory(artifactId);
+			raiseAsk(ownerId, artifactId, 'Please review the two suggestions.');
 		} } : {}),
 	});
 	const width = page.viewportSize()!.width;
