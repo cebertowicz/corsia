@@ -90,6 +90,7 @@ async def test_failed_executor_registration_closes_the_spawned_checkpoint():
             process,
             _request(_target("claude-code"), None, binary="unused"),
             asyncio.Event(),
+            kind=CHECKPOINT_KIND,
             on_tool_executor=rejected,
             spawned_at=0.0,
         )
@@ -110,7 +111,8 @@ async def test_cc_cutoff_drains_partial_stdout_and_never_releases_oversized_resu
             "id": "response", "stop_reason": "tool_use",
             "content": [{"type": "text", "text": "Partial checkpoint."},
                         {"type": "tool_use", "id": "edit", "name": "edit", "input": {}}],
-            "usage": {"input_tokens": 900, "output_tokens": 50, **_CACHE_MEASURED_ZERO},
+            # 10 tokens are left: too few even for the short reply sent in place of a result.
+            "usage": {"input_tokens": 940, "output_tokens": 50, **_CACHE_MEASURED_ZERO},
         }},
     ]
     script = (
@@ -157,7 +159,8 @@ async def test_cc_cutoff_drains_partial_stdout_and_never_releases_oversized_resu
 
         request = admit_fork(request)  # a paid write names its account: invoke_fork does this itself
         operation = asyncio.create_task(communicate_fork(
-            process, request, asyncio.Event(), on_tool_executor=register, spawned_at=0.0,
+            process, request, asyncio.Event(), kind=CHECKPOINT_KIND, on_tool_executor=register,
+            spawned_at=0.0,
         ))
     try:
         await asyncio.wait_for(registered.wait(), 2)
@@ -169,9 +172,9 @@ async def test_cc_cutoff_drains_partial_stdout_and_never_releases_oversized_resu
             assert result.diagnostic == "checkpoint_context_truncated"
             assert "Partial checkpoint." in result.raw_body
             assert result.usage == {
-                "prompt_tokens": 900, "completion_tokens": 50,
+                "prompt_tokens": 940, "completion_tokens": 50,
                 "cache_read_tokens": 0, "cache_creation_tokens": 0,
-                "effective_input_tokens": 900, "total_tokens": 950,
+                "effective_input_tokens": 940, "total_tokens": 990,
             }
         else:
             assert result.truncated

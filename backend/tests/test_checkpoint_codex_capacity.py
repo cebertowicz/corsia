@@ -202,7 +202,8 @@ async def test_codex_invocation_returns_partial_checkpoint_when_reply_does_not_f
                                         "effective_input_tokens": 80, "total_tokens": 90}})
             assert await self.boundary(None, receipt)
             assert await self.boundary(None, receipt)  # Repeated query is not another call.
-            assert not await self.boundary({"contentItems": [{"type": "inputText", "text": " x" * 20}]})
+            # Longer than the short reply sent in its place, which does not fit either.
+            assert not await self.boundary({"contentItems": [{"type": "inputText", "text": " x" * 400}]})
             return True
 
         async def terminate(self):
