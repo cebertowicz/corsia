@@ -155,12 +155,19 @@ async def evaluate(browser, target, expression):
     return result["result"].get("value")
 
 
+# Seconds before a wait gives up, so a state that never comes fails its test instead of hanging the job. It says nothing of
+# how fast Chrome should be: a passing test goes on as soon as the state is there. The one known to have run out at 5 s, in
+# the macOS job, waits for Chrome's session file: 2.0 to 2.2 s in ten runs on another Mac; how long the job needed isn't
+# known. 30 is what test_browser_stored_sites_real gives Chrome in that job.
+HANG_GUARD = 30
+
+
 async def until(read, expected):
-    for _ in range(50):
-        if (value := await read()) == expected:
-            return
+    gives_up = time.monotonic() + HANG_GUARD
+    while (value := await read()) != expected:
+        if time.monotonic() > gives_up:
+            raise AssertionError(f"still {value!r}, not {expected!r}, after {HANG_GUARD} s")
         await asyncio.sleep(0.1)
-    raise AssertionError(value)
 
 
 async def frames_in(browser, page):
