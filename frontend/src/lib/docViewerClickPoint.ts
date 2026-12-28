@@ -1,10 +1,17 @@
 import { get } from 'svelte/store';
 import { isMobile } from '$lib/stores/viewport';
 import { keptWhole } from '$lib/sheetClearance';
+import { ADDED } from '$lib/cm/widget-blocks';
 import type { createCommentSurfaceState } from '$lib/docCommentSurfaceState.svelte';
 import type { createCommentScrollTarget } from '$lib/docViewerScrollTarget.svelte';
 
-/** The line box under the click: the text rect at the click's height, widened by the line's half-leading. A margin marker's own box stands in for its line. */
+const INSERT = '.cm-suggestion-insert';
+
+/**
+ * The line box under the click: the text rect at the click's height, widened by the line's half-leading. A margin marker's own box stands in
+ * for its line. Suggested words are drawn from an attribute, so they have no text to measure: their own boxes are their lines. A suggested
+ * row is pressed anywhere on it, so where it has no words its line is one line's height at the pointer.
+ */
 function clickedLine(target: Node, y: number): { top: number; bottom: number } | null {
 	const el = target instanceof Element ? target : target.parentElement;
 	const marker = el?.closest('.cm-comment-marker');
@@ -12,9 +19,10 @@ function clickedLine(target: Node, y: number): { top: number; bottom: number } |
 	if (!el) return null;
 	const range = document.createRange();
 	range.selectNodeContents(el);
-	const text = [...range.getClientRects()].filter((rect) => rect.height > 0 && rect.top <= y + 1 && rect.bottom >= y - 1).sort((a, b) => a.height - b.height)[0];
-	if (!text) return null;
-	const leading = Math.max(0, (parseFloat(getComputedStyle(el).lineHeight) - text.height) / 2) || 0;
+	const text = [...(el.matches(INSERT) ? el : range).getClientRects()].filter((rect) => rect.height > 0 && rect.top <= y + 1 && rect.bottom >= y - 1).sort((a, b) => a.height - b.height)[0];
+	const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 0;
+	if (!text) return el.closest(`.${ADDED}`) ? { top: y - lineHeight / 2, bottom: y + lineHeight / 2 } : null;
+	const leading = Math.max(0, (lineHeight - text.height) / 2);
 	return { top: text.top - leading, bottom: text.bottom + leading };
 }
 
@@ -50,7 +58,11 @@ export function clickAnchor(click: MouseEvent | undefined, live: () => DOMRect |
 	const line = clickedLine(click.target, click.clientY);
 	const from = live();
 	// A highlight of up to three lines is one thing to keep clear: the card sits against all of it, not only the pressed line (as the phone sheet keeps up to three lines above itself).
-	const whole = line && from && !(click.target instanceof Element && click.target.closest('.cm-comment-marker')) && from.top <= line.bottom && from.bottom >= line.top && keptWhole(from.height, line.bottom - line.top) ? from : null;
+	// In a table the comment's own box is the table, so pressed suggested words count as the row they make, or as themselves inside a cell.
+	const el = click.target instanceof Element ? click.target : click.target.parentElement;
+	const suggested = (el?.closest(`.${ADDED}`) ?? el?.closest(INSERT))?.getBoundingClientRect();
+	const whole = line && !el?.closest('.cm-comment-marker')
+		? [from, suggested].find((box) => box && box.top <= line.bottom && box.bottom >= line.top && keptWhole(box.height, line.bottom - line.top)) : null;
 	const top = whole ? Math.min(line!.top, whole.top) : line?.top ?? click.clientY;
 	const bottom = whole ? Math.max(line!.bottom, whole.bottom) : line?.bottom ?? click.clientY;
 	const rect = new DOMRect(click.clientX, top, 0, bottom - top);

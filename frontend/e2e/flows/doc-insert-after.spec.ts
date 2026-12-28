@@ -80,13 +80,18 @@ for (const [width, height, project] of layouts) {
 			await expect(drawn(ids[0]).first()).toBeInViewport({ ratio: 1 });
 			// Measured against the card's own panel: on a phone the sheet's scrim lies over the whole page, the row included.
 			const uncovered = async () => {
-				const panel = await page.locator('[data-popover], .drawer-panel').filter({ has: card }).boundingBox(), box = await drawn(ids[0]).first().boundingBox();
+				const panel = await page.locator('[data-popover], .drawer-panel').filter({ has: card }).boundingBox(), box = await rows.filter({ has: page.locator('.cm-suggestion-focus') }).boundingBox();
 				if (!panel || !box) return false;
-				const x = box.x + box.width / 2, y = box.y + box.height / 2;
-				return x < panel.x || x > panel.x + panel.width || y < panel.y || y > panel.y + panel.height;
+				return box.y + box.height <= panel.y || box.y >= panel.y + panel.height || box.x + box.width <= panel.x || box.x >= panel.x + panel.width;
 			};
 			await expect.poll(uncovered, 'the row is not under its card').toBe(true);
 			await frame('focused');
+			await page.keyboard.press('Escape');
+			await expect(card).toHaveCount(0);
+			// The row's padding opens it too, with no words under the pointer.
+			await drawn(ids[0]).first().locator('xpath=ancestor::td').click({ position: { x: 2, y: 2 } });
+			await expect(card).toBeVisible();
+			await expect.poll(uncovered, 'the row pressed at its edge is not under its card').toBe(true);
 			await page.keyboard.press('Escape');
 			await expect(card).toHaveCount(0);
 
