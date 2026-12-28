@@ -57,14 +57,29 @@ def _left_by(record) -> str | None:
     return parse_metadata(record["metadata"]).get(relocate.LEFT_BY_PROJECT)
 
 
+def _project_row(project_id: str, *, db) -> tuple[str | None, str | None] | None:
+    row = db.execute("SELECT name, path FROM projects WHERE id=?", (project_id,)).fetchone()
+    return (row["name"], row["path"]) if row else None
+
+
+def _row_holding(target: Path, project_id: str, *, db) -> tuple[str | None, str | None] | None:
+    """The project's row as it is now, if the folder it names holds ``target``."""
+    from infra.config import WORKSPACE
+
+    row = _project_row(project_id, db=db)
+    if row is None:
+        return None
+    folder = project_row_place(Path(WORKSPACE).expanduser().resolve(strict=False), {"name": row[0], "path": row[1]})
+    return row if folder is not None and target.is_relative_to(folder) else None
+
+
 def _still_in_scope(plan: MovedFileRecovery, current, *, db) -> bool:
-    """Whether both files are still in the scope ``plan`` found them in.
+    """Whether both files are still in the scope ``plan`` found them in; database only.
 
     A project that leaves the record's folder notes the record, and one that leaves
     the new file's folder names another folder in its own row. No project can take a
     file of the workspace's: a project's folder is directly inside ``projects/``.
     """
-    from infra.config import WORKSPACE
     from registry.shared_principals import WORKSPACE_SCOPE
 
     if plan.scope is None:
@@ -73,9 +88,7 @@ def _still_in_scope(plan: MovedFileRecovery, current, *, db) -> bool:
         return False
     if plan.scope == WORKSPACE_SCOPE:
         return True
-    project = db.execute("SELECT name, path FROM projects WHERE id=?", (plan.scope,)).fetchone()
-    folder = project_row_place(Path(WORKSPACE), project) if project else None
-    return folder is not None and Path(str(plan.move["target_path"])).is_relative_to(folder)
+    return plan.scope_row is not None and _project_row(plan.scope, db=db) == plan.scope_row
 
 
 def note_folder_left(db, *, project_id: str, folder: Path) -> None:
@@ -176,7 +189,8 @@ def plan_moved_file_recovery(
         zone=zone,
         actor_thread_id=actor_thread_id,
     )
-    return MovedFileRecovery(identity, move, scope=scope)
+    scope_row = _row_holding(target, scope, db=db) if scope else None
+    return MovedFileRecovery(identity, move, scope=scope, scope_row=scope_row)
 
 
 def apply_moved_file_recovery(

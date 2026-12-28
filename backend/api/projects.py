@@ -295,6 +295,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
         raise HTTPException(400, "No fields to update")
 
     def _update():
+        workspace_root = config.WORKSPACE.resolve(strict=False)
         with write_transaction(None, scope="project_update") as db:
             project = _get_project(project_id, db=db)
             if not project:
@@ -308,7 +309,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
                 if clash:
                     return "duplicate"
 
-            left = project_row_place(config.WORKSPACE, project) if new_project_path else None
+            left = project_row_place(workspace_root, project) if new_project_path else None
             if left and left != new_project_path:
                 note_folder_left(db, project_id=project_id, folder=left)
 

@@ -238,19 +238,21 @@ def project_row_folder(workspace: Path, row) -> Path | None:
         return None
 
 
-def project_row_place(workspace: Path, row) -> Path | None:
+def project_row_place(workspace_root: Path, row) -> Path | None:
     """The folder a prefetched project row names, whatever stands there now.
 
     For saying whose a stored path is: a folder that has since become a link, or is
     gone, no longer resolves (``project_row_folder``), and the row still names it.
+    ``workspace_root`` is already resolved, so a logical row is read without the disk
+    and may be placed under a writer. Only a legacy row looks at its folder.
     """
     if not looks_like_workspace_reference(row["path"]):
-        return project_row_folder(workspace, row)
+        return project_row_folder(workspace_root, row)
     try:
         reference = WorkspaceReference.parse(str(row["path"]))
     except ValueError:
         return None
-    return workspace.expanduser().resolve(strict=False).joinpath(*reference.parts)
+    return workspace_root.joinpath(*reference.parts)
 
 
 def _resolve_logical_project_root(

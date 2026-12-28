@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -262,3 +264,59 @@ def test_a_folder_change_between_planning_and_writing_stops_the_recovery(two_pro
 
     assert apply_moved_file_recovery(plan, actor_thread_id=scope["owner"], db=db) is None
     assert _record(db, scope["first"]) == before
+
+
+@pytest.fixture
+def no_disk_in_the_write(monkeypatch):
+    """Fail any path lookup made while ``module``'s write transaction is open; returns the writes seen."""
+    writing, writes = [], []
+
+    def guard(module):
+        opened = module.write_transaction
+
+        @contextmanager
+        def watched(*args, **kwargs):
+            with opened(*args, **kwargs) as connection:
+                writing.append(True)
+                writes.append(kwargs["scope"])
+                try:
+                    yield connection
+                finally:
+                    writing.pop()
+
+        def outside(original, name):
+            def call(*args, **kwargs):
+                assert not writing, f"filesystem {name} under SQLite writer"
+                return original(*args, **kwargs)
+            return call
+
+        monkeypatch.setattr(module, "write_transaction", watched)
+        for name in ("resolve", "exists", "is_file", "is_dir", "is_symlink"):
+            monkeypatch.setattr(Path, name, outside(getattr(Path, name), name))
+        return writes
+
+    return guard
+
+
+def test_a_recovery_reads_no_disk_in_its_write(two_projects, no_disk_in_the_write):
+    from registry import moved_files
+
+    scope, db = two_projects, two_projects["db"]
+    moved = scope["category"] / "plan-renamed.md"
+    scope["plan"].rename(moved)
+    writes = no_disk_in_the_write(moved_files)
+
+    assert moved_files.recover_moved_file_identity(moved, actor_thread_id=scope["owner"], db=db)["id"] == scope["first"]
+    assert writes == ["recover_moved_file_identity"]
+
+
+def test_a_folder_change_reads_no_disk_in_its_write(two_projects, point_at, no_disk_in_the_write):
+    from api import projects
+
+    renamed = two_projects["root"].with_name("alpha-renamed")
+    two_projects["root"].rename(renamed)
+    writes = no_disk_in_the_write(projects)
+
+    point_at("project-alpha", renamed)
+
+    assert writes == ["project_update"]
