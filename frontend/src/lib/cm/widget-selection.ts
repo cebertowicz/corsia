@@ -1,5 +1,5 @@
 import { EditorView } from '@codemirror/view';
-import { blockRange, cellElement, DIAGRAM } from './widget-blocks';
+import { blockRange, cellLookup, DIAGRAM } from './widget-blocks';
 import { occurrences, snappedTableRows, tableCells, widgetCommentLabel, type CellSpan } from './widget-cells';
 import { type WidgetSelection } from './widget-selection-types';
 import { CELL_IMAGE, cellImageRange } from './widget-open';
@@ -52,7 +52,8 @@ export function selectionIn(view: EditorView, el: HTMLElement, range: Range): Wi
 	const src = view.state.sliceDoc(block.from, block.to);
 	const origin = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
 	const collapsedCell = range.collapsed ? origin?.closest<HTMLTableCellElement>('td, th') ?? null : null;
-	const covered = tableCells(src).map((span) => ({ span, cell: cellElement(el, span) }))
+	const cellAt = cellLookup(el);
+	const covered = tableCells(src).map((span) => ({ span, cell: cellAt(span) }))
 		.filter((hit): hit is { span: CellSpan; cell: HTMLTableCellElement } => !!hit.cell && (range.intersectsNode(hit.cell) || hit.cell === collapsedCell))
 		.map(({ span, cell }) => {
 			// The selection's share of this cell: it starts and ends inside the cell, or at the cell's own edges. A collapsed
@@ -76,7 +77,7 @@ export function selectionIn(view: EditorView, el: HTMLElement, range: Range): Wi
 	};
 	const snapped = snappedTableRows(src, covered.map(({ span }) => span));
 	if (snapped && snapped.rows > 1) {
-		const all = snapped.cells.map((span) => ({ span, cell: cellElement(el, span) }))
+		const all = snapped.cells.map((span) => ({ span, cell: cellAt(span) }))
 			.filter((hit): hit is { span: CellSpan; cell: HTMLTableCellElement } => !!hit.cell);
 		return whole(all[0] ?? first, all[all.length - 1] ?? last, all);
 	}

@@ -1,12 +1,12 @@
 import type { EditorView } from '@codemirror/view';
-import { TABLE } from './widget-blocks';
+import { ADDED, TABLE } from './widget-blocks';
 import { CELL_IMAGE } from './widget-open';
 import { CELL_EDITOR } from './widget-cell-state';
 
 /** The cell of `widget` whose box is nearest `at`, or null for a table with no cells. */
 function nearestCell(widget: HTMLElement, at: { x: number; y: number }) {
 	let best: HTMLTableCellElement | null = null, near = Infinity;
-	for (const cell of widget.querySelectorAll<HTMLTableCellElement>('td, th')) {
+	for (const cell of widget.querySelectorAll<HTMLTableCellElement>(`tr:not(.${ADDED}) > :is(td, th)`)) {
 		const box = cell.getBoundingClientRect();
 		const away = Math.hypot(Math.max(box.left - at.x, 0, at.x - box.right), Math.max(box.top - at.y, 0, at.y - box.bottom));
 		if (away < near) { near = away; best = cell; }
@@ -41,7 +41,8 @@ function tableBeside(host: EditorView, target: Element, at: { x: number; y: numb
 export function cellClicked(host: EditorView, target: Element | null, at?: { x: number; y: number }) {
 	// A click on something inside the cell that has its own job — a link or an image — belongs to that flow, not to editing.
 	// The cell's own editor is excluded so a click in it stays a caret move.
-	if (!target || target.closest(CELL_EDITOR) || target.closest(`a, img, ${CELL_IMAGE}`)) return null;
+	// A suggested row, or a line suggested below the table, has no source to edit: a click on it opens its card.
+	if (!target || target.closest(`.${ADDED}`) || target.closest(CELL_EDITOR) || target.closest(`a, img, ${CELL_IMAGE}`)) return null;
 	const inside = target.closest<HTMLElement>(TABLE), widget = inside ?? (at ? tableBeside(host, target, at) : null);
 	// A press on the table's padding or a border, or beside it, is on no cell: with a point to go by, it is the nearest cell's.
 	// Beside the table the cell wins only for a plain press: a press that ends a drag has selected prose.

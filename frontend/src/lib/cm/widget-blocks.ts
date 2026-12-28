@@ -105,7 +105,22 @@ export function blockRange(view: EditorView, el: HTMLElement): { from: number; t
 	return null;
 }
 
-export const cellElement = (table: HTMLElement, cell: { row: number; col: number }) => table.querySelector('table')?.rows[cell.row]?.cells[cell.col] ?? null;
+/** The class of a row, or a line below the table, that an open suggestion adds (`widget-added-rows.ts`): drawn in the widget, with no source of its own. */
+export const ADDED = 'cm-suggestion-added';
+
+/** A drawn table's rows that come from its source, in order. Read them here, never by `rows` or `rowIndex`, which count a suggested row too. */
+export const drawnRows = (table: HTMLTableElement): HTMLTableRowElement[] => [...table.rows].filter((row) => !row.classList.contains(ADDED));
+
+/** Which of its table's source rows a drawn row is; -1 for a suggested one. */
+export const drawnRowIndex = (row: HTMLTableRowElement): number => drawnRows(row.closest('table')!).indexOf(row);
+
+/** Finds the drawn cells of a table's widget. It reads the rows once, so a caller that looks up many cells makes one and keeps it. */
+export const cellLookup = (el: HTMLElement) => {
+	const table = el.querySelector('table'), rows = table ? drawnRows(table) : [];
+	return (cell: { row: number; col: number }): HTMLTableCellElement | null => rows[cell.row]?.cells[cell.col] ?? null;
+};
+
+export const cellElement = (el: HTMLElement, cell: { row: number; col: number }) => cellLookup(el)(cell);
 
 /** The rendered table row a source position sits on, for the margin rail: its box and its place in the table. */
 export function tableRowAt(view: EditorView, el: Element, pos: number): { rect: DOMRect; index: number } | null {
@@ -116,9 +131,9 @@ export function tableRowAt(view: EditorView, el: Element, pos: number): { rect: 
 	const lines = view.state.sliceDoc(block.from, block.to).split('\n');
 	let line = 0, start = 0;
 	while (line < lines.length - 1 && start + lines[line].length + 1 <= offset) start += lines[line++].length + 1;
-	const table = el.querySelector('table');
-	const index = Math.max(0, Math.min(line === 0 ? 0 : line - 1, (table?.rows.length ?? 1) - 1));
-	const tr = table?.rows[index];
+	const table = el.querySelector('table'), rows = table ? drawnRows(table) : [];
+	const index = Math.max(0, Math.min(line === 0 ? 0 : line - 1, rows.length - 1));
+	const tr = rows[index];
 	return tr ? { rect: tr.getBoundingClientRect(), index } : null;
 }
 
@@ -128,8 +143,8 @@ export function tableRowAt(view: EditorView, el: Element, pos: number): { rect: 
  */
 export function tableRowAtHeight(view: EditorView, el: Element, y: number): { pos: number; rect: DOMRect } | null {
 	if (!(el instanceof HTMLElement) || !el.matches(TABLE)) return null;
-	const block = blockRange(view, el), rows = el.querySelector('table')?.rows;
-	if (!block || !rows?.length) return null;
+	const block = blockRange(view, el), table = el.querySelector('table'), rows = table ? drawnRows(table) : [];
+	if (!block || !rows.length) return null;
 	let index = 0;
 	while (index < rows.length - 1 && rows[index].getBoundingClientRect().bottom <= y) index++;
 	const lines = view.state.sliceDoc(block.from, block.to).split('\n');

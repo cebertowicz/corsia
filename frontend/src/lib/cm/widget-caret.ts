@@ -1,6 +1,6 @@
 import { Transaction, type EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import { blockRange, cellElement, TABLE, widgetOf } from './widget-blocks';
+import { blockRange, cellLookup, TABLE, widgetOf } from './widget-blocks';
 import { tableCells } from './widget-cells';
 import { openCellState } from './widget-cell-state';
 
@@ -42,7 +42,8 @@ export function caretToWidget(view: EditorView, event: MouseEvent) {
 	let anchor: number | null;
 	if (widget.matches(TABLE)) {
 		const cell = pressedCell(widget, event);
-		const span = cell && tableCells(state.sliceDoc(block.from, block.to)).find((s) => cellElement(widget, s) === cell);
+		const cellAt = cellLookup(widget);
+		const span = cell && tableCells(state.sliceDoc(block.from, block.to)).find((s) => cellAt(s) === cell);
 		anchor = span ? Math.min(block.from + span.from, state.doc.length) : null;
 	} else anchor = blankLineAfter(state, block.to);
 	if (anchor === null || (main.empty && main.head === anchor)) return;

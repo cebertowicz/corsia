@@ -1,4 +1,5 @@
-import { cellElement } from './widget-blocks';
+import { addedLines, drawAddedLines } from './widget-added-rows';
+import { ADDED, cellLookup } from './widget-blocks';
 import { clean, intersectsCell, occurrences, tableCells, type CellSpan } from './widget-cells';
 import { CELL_EDITOR } from './widget-cell-state';
 import { colourStyle } from './suggestion-marks';
@@ -31,6 +32,7 @@ export function commentIdsAt(widget: HTMLElement, target: Element): string[] {
 const inCellEditor = (el: Element) => !!el.closest(CELL_EDITOR);
 
 export function unpaint(el: HTMLElement) {
+	for (const added of el.querySelectorAll(`.${ADDED}`)) added.remove();
 	for (const insert of el.querySelectorAll<HTMLElement>('span.cm-suggestion-insert')) if (!inCellEditor(insert)) insert.remove();
 	const unwrapped = new Set<Node>();
 	for (const wrap of el.querySelectorAll<HTMLElement>('span.cm-comment-wrap')) {
@@ -175,10 +177,32 @@ export function cellTextRange(cell: HTMLElement, src: string, span: CellSpan, fr
 	return null;
 }
 
+/** Draws text a suggestion adds at `at`, with nothing struck: whole lines after a row as rows, and words inside a cell after the words they follow. */
+function paintInsertion(el: HTMLElement, src: string, cells: CellSpan[], cellAt: ReturnType<typeof cellLookup>, mark: Mark, suggestion: CellSuggestion, at: number) {
+	const drawn = (insert: string) => suggestionInsert(mark, { ...suggestion, insert });
+	const lines = addedLines(src, at, suggestion.insert);
+	if (lines) {
+		drawAddedLines(el, lines, (text) => {
+			const insert = drawn(text);
+			insert.classList.remove('cm-suggestion-insert-after');
+			return insert;
+		}, (added) => addCommentId(added, mark));
+		return;
+	}
+	const span = cells.find((cell) => cell.from < at && at <= cell.to), cell = span && cellAt(span);
+	// The open cell's text is its editor's, which draws this itself (`paintOpenCell`).
+	if (!span || !cell || cell.querySelector(CELL_EDITOR)) return;
+	const before = cellTextRange(cell, src, span, span.from, at);
+	if (!before) { cell.append(drawn(suggestion.insert)); return; }
+	before.collapse(false);
+	before.insertNode(drawn(suggestion.insert));
+}
+
 export function paintTable(el: HTMLElement, base: number, src: string, marks: Mark[]) {
-	const cells = tableCells(src);
+	const cells = tableCells(src), cellAt = cellLookup(el);
 	for (const mark of marks) {
 		const from = mark.from - base, to = mark.to - base;
+		if (mark.suggestion && from === to) { paintInsertion(el, src, cells, cellAt, mark, mark.suggestion, from); continue; }
 		if (from <= 0 && to >= src.length) {
 			el.classList.add(mark.kind === 'pending' ? 'cm-comment-block-pending' : 'cm-comment-block', ...(mark.kind === 'focused' ? ['cm-comment-block-focused'] : []));
 			addCommentId(el, mark);
@@ -186,7 +210,7 @@ export function paintTable(el: HTMLElement, base: number, src: string, marks: Ma
 		}
 		const hit = cells.filter((span) => intersectsCell(span, from, to));
 		for (const span of hit) {
-			const cell = cellElement(el, span);
+			const cell = cellAt(span);
 			if (!cell) continue;
 			// A mark inside one cell wraps the characters it covers; a mark across cells, or covering a whole cell, marks each cell's text.
 			const inside = hit.length === 1 && (from > span.from || to < span.to || !!mark.suggestion);

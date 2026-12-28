@@ -362,7 +362,7 @@
 		onRelease={commentUI.release}
 		quiet={commentUI.quiet}
 		comments={listedComments}
-		widgetLabel={{ read: (from, to, quote) => editorSurface?.widgetLabel(from, to, quote), stamp: () => editorSurface?.widgetLabelStamp() }}
+		widgetLabel={{ read: (from, to, quote, insert) => editorSurface?.widgetLabel(from, to, quote, insert), stamp: () => editorSurface?.widgetLabelStamp() }}
 		focusedId={focusedComment}
 		ringId={commentUI.hovered}
 		draft={draftController.draft}

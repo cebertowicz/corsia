@@ -1,6 +1,6 @@
 import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
-import { blockRange, cellElement, drawnTableAt, widgetOf } from './widget-blocks';
+import { blockRange, cellElement, cellLookup, drawnTableAt, widgetOf } from './widget-blocks';
 import { CELL_EDITOR, cellAtSpan, cellSource, openCellState, type OpenCell } from './widget-cell-state';
 import { tableCells, widgetCommentLabel } from './widget-cells';
 import { imageOnlyCell } from './widget-cell-images';
@@ -55,12 +55,12 @@ export function paintOpenCell(view: EditorView, marks: Mark[]) {
 	for (const mark of marks) {
 		if (mark.from < cell.from || mark.to > cell.to || (mark.from <= start && mark.to >= end && !mark.suggestion)) continue;
 		const from = at(mark.from), to = at(mark.to);
-		if (from >= to) continue;
+		if (from > to || (from === to && (!mark.suggestion || mark.suggestion.insert.startsWith('\n')))) continue;
 		const suggestion = mark.suggestion;
 		const attributes: Record<string, string> = suggestion
 			? { class: ['cm-suggestion-del', ...(mark.kind === 'focused' ? ['cm-suggestion-focus'] : [])].join(' '), style: colourStyle(suggestion.color), 'data-suggestion-id': mark.id }
 			: { class: markClasses(mark.kind).join(' '), ...(mark.kind === 'pending' ? {} : { 'data-comment-ids': mark.id }) };
-		ranges.push(Decoration.mark({ attributes }).range(from, to));
+		if (from < to) ranges.push(Decoration.mark({ attributes }).range(from, to));
 		if (suggestion) ranges.push(Decoration.widget({ widget: new SuggestionInsert(mark, suggestion), side: 1 }).range(to));
 	}
 	const next = Decoration.set(ranges, true);
@@ -111,7 +111,8 @@ export function textlessCellSelection(view: EditorView, drawn?: HTMLTableCellEle
 		widget = widgetOf(view, drawn);
 		const block = widget && blockRange(view, widget);
 		// The drawn cell's source span, not its rendered text: an empty cell has none to read, and an image-only one is textless.
-		const span = widget && block && tableCells(state.sliceDoc(block.from, block.to)).find((candidate) => cellElement(widget!, candidate) === drawn);
+		const cellAt = widget && cellLookup(widget);
+		const span = cellAt && block && tableCells(state.sliceDoc(block.from, block.to)).find((candidate) => cellAt(candidate) === drawn);
 		cell = block && span ? cellAtSpan(block.from, span) : null;
 		if (cell && cellSource(state, cell).trim() !== '' && !openCellImages(state, cell)) cell = null;
 		td = drawn;

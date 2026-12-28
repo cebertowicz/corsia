@@ -1,6 +1,6 @@
 import { EditorView } from '@codemirror/view';
 import { imageContext, imageOpener, type OpenImageRequest } from './markdown-image';
-import { blockRange, DIAGRAM, TABLE } from './widget-blocks';
+import { blockRange, DIAGRAM, drawnRowIndex, TABLE } from './widget-blocks';
 import { tableCells } from './widget-cells';
 import { diagramElements } from '$lib/diagramSubject';
 import { createDiagramSnapshot } from '$lib/diagramSnapshot';
@@ -74,8 +74,8 @@ export function cellImageRange(view: EditorView, wrap: HTMLElement): { from: num
 	const block = table && blockRange(view, table);
 	const context = view.state.facet(imageContext)();
 	if (!block || !cell || !row || !context) return null;
-	const src = view.state.sliceDoc(block.from, block.to);
-	const span = tableCells(src).find((item) => item.row === row.rowIndex && item.col === cell.cellIndex);
+	const src = view.state.sliceDoc(block.from, block.to), rowIndex = drawnRowIndex(row);
+	const span = tableCells(src).find((item) => item.row === rowIndex && item.col === cell.cellIndex);
 	if (!span) return null;
 	const slots = cellImageSlots(src.slice(span.from, span.to), context.docPath);
 	const at = slots[[...cell.querySelectorAll(CELL_IMAGE)].indexOf(wrap)];
