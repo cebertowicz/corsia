@@ -116,6 +116,14 @@ def test_an_unreadable_compiler_names_no_copy(tmp_path: Path) -> None:
     assert _name_copy(tmp_path, "exit 1") == {}
 
 
+def test_every_pip_in_the_build_uses_pythons_own_certificate_check() -> None:
+    script = BUILD_SCRIPT.read_text()
+    setting = "\nexport PIP_USE_DEPRECATED=legacy-certs\n"
+    assert script.count("PIP_USE_DEPRECATED") == script.count(setting) == 1
+    before, after = script.split(setting)
+    assert "-m pip" not in before and "-m pip" in after
+
+
 def _install_source_packages(tmp_path: Path, wheelhouse: str | None, copies_install: bool) -> tuple[list[str], str]:
     """Run the build script's own lines with a stand-in Python that records each pip call."""
     script = BUILD_SCRIPT.read_text()
