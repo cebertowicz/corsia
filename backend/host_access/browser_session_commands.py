@@ -392,6 +392,7 @@ def _validate(thread_id: str, args: Sequence[str], timeout: float, show_window: 
         raise BrowserSessionError("browser command is invalid")
     if args[0] in {"close", "quit", "exit"}:
         raise BrowserSessionError("browser close requires owned session teardown")
+    if args[0] == "batch": raise BrowserSessionError("run browser commands one at a time, not as a batch")
     if (args[0] in _COOKIE_COMMANDS or tuple(args[:2]) in _COOKIE_COMMANDS or
             any(arg.split("=", 1)[0] in {"--state", "--profile", "--restore", "--restore-save"} for arg in args)):
         raise BrowserSessionError(_SECRET_REFUSAL)

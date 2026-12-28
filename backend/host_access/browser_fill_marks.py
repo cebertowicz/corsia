@@ -4,8 +4,6 @@ A saved login is filled only on a clean document (browser_login_fill). Before ea
 
 - A command that can change the session past its document (a network route, an init script, a header: any
   command outside _DOCUMENT_SCRIPT_COMMANDS) marks the whole session; an undo isn't trusted to have removed it.
-- A batch with any step that can run script marks the whole session: an earlier step can navigate or switch
-  tabs, so the document a later script runs in can't be known before the batch runs.
 - Any other command that can run script (an eval, `wait --fn`, or a no-script command given an option outside
   _PLAIN_OPTIONS) marks the page's current document (its main frame's loader id) and that document's site (its
   registrable domain) in this session. A reload or navigation commits a new, clean document, but a script can
@@ -29,7 +27,6 @@ here, never page content.
 """
 from __future__ import annotations
 
-import shlex
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Protocol, Sequence
 
@@ -65,20 +62,10 @@ _session_marks: set[tuple[str, str | None]] = set()
 _site_marks: set[tuple[str, str | None, str]] = set()
 
 
-def _nested(args: Sequence[str]) -> list[list[str]] | None:
-    try:
-        return [shlex.split(arg) for arg in args[1:] if arg != "--bail"]
-    except ValueError:
-        return None
-
-
 def runs_script(args: Sequence[str]) -> bool:
-    """Whether an agent command can run a script of its own in the page; a batch counts if any command in it can."""
+    """Whether an agent command can run a script of its own in the page."""
     if not args:
         return False
-    if args[0] == "batch":
-        nested = _nested(args)
-        return nested is None or any(runs_script(command) for command in nested)
     return args[0] not in _NO_SCRIPT_COMMANDS or any(
         arg.startswith("-") and arg not in _PLAIN_OPTIONS for arg in args[1:])
 
@@ -87,9 +74,6 @@ def outlives_document(args: Sequence[str]) -> bool:
     """Whether an agent command can change the session past its document (a route, an init script, a header)."""
     if not args:
         return False
-    if args[0] == "batch":
-        nested = _nested(args)
-        return nested is None or any(outlives_document(command) for command in nested)
     return args[0] not in _DOCUMENT_SCRIPT_COMMANDS
 
 
@@ -173,7 +157,7 @@ async def before_agent_command(thread_id: str, session: str | None, endpoint: st
     """
     if navigation:
         return "", ""
-    if outlives_document(args) or (bool(args) and args[0] == "batch" and runs_script(args)):
+    if outlives_document(args):
         _session_marks.add((thread_id, session))
     elif runs_script(args):
         if not matched:
