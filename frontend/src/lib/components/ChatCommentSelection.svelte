@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
 	import { messages } from '$lib/stores/threads';
-	import { chatPickKey, pickedComments } from '$lib/stores/docComments';
+	import { pickChatCard } from '$lib/stores/docComments';
 	import { needsAttention, replySending } from '$lib/chatCommentDelivery';
 	import { chatCommentDrafts, chatPress } from '$lib/chatCommentDrafts.svelte';
 	import { unsentComments } from '$lib/stores/unsentComments.svelte';
@@ -284,7 +284,7 @@
 				if (!comment) continue;
 				// With the column up the thread is already on screen beside its text: the highlight picks it, as a highlight picks a card
 				// in a document, and every press reads it, so an answer that arrived while its card stayed picked is read by the next press.
-				if (marginComments) { selectedCommentId = comment.id; pickedComments.set(new Set([chatPickKey(comment.id)])); return; }
+				if (marginComments) { pickChatCard(comment.id, id => { selectedCommentId = id; }); return; }
 				sheetReveal.notePress(source, row); returnFocus = source; viewing = { messageId: message.id, commentId: comment.id }; return;
 			}
 		};

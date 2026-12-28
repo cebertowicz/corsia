@@ -13,6 +13,7 @@
 	import { refreshVisibleThread, subscribeChatPanelEvents } from './chatPanelEvents';
 	import { watchChatCommentThreads } from '$lib/chatCommentRefresh';
 	import { quoteLabel } from './chatUnreadTargets';
+	import { pickChatCard } from '$lib/stores/docComments';
 	import { beginChatReplyAttentionRead, setChatReplyAttention } from '$lib/stores/chatReplyAttention';
 	import { useChatReplyJumper } from './chatReplyJumper.svelte';
 	import { hydrateFetchedMessages } from '$lib/messageHistory';
@@ -202,6 +203,7 @@
 		pager: () => pager, firstPageMissing: () => firstLoadPending || firstLoadFailed, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
 		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
+		pickCard: id => pickChatCard(id, picked => { commentMargin.selectedId = picked; }),
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {

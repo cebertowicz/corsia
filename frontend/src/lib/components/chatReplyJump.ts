@@ -5,7 +5,7 @@ import { chatReplyJump } from '$lib/stores/chatReplyJump';
 import type { AttentionDestination } from '$lib/api/attentionQueue';
 import type { PagerState } from '$lib/messagePager';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
-import { commentLanding } from './chatUnreadTargets';
+import { marginCards, replyPlace } from './chatUnreadTargets';
 import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
@@ -20,6 +20,8 @@ export type JumpPort = {
 	generation: () => number;
 	/** The reader chose where to be: stops this visit's own landings (last read, live edge) and any re-pin already on its way. */
 	holdLandings?: () => void;
+	/** Picks a comment's card in the margin column, as a press on its highlight does. */
+	pickCard?: (commentId: string) => void;
 	/** The message asked for is not in the chat, so nothing was gone to. */
 	missed?: () => void;
 };
@@ -118,22 +120,31 @@ export function createChatReplyJumper(port: JumpPort) {
 			port.holdLandings?.();
 			return false;
 		}
+		chatReplyJump.set(null);
 		const comment = get(messages).find(message => message.id === target.messageId && message.thread_id === threadId)
 			?.chat_comments?.find(comment => comment.cid === target.cid && (!destination.user_message_id || comment.user_message_id === destination.user_message_id));
-		// The highlight when the comment's text is still in the message; otherwise the detached thread rendered under it.
-		const landing = element && comment ? commentLanding(element, target.messageId, comment) : null;
-		const mark = landing?.hasAttribute('data-comment-ids') ? landing : null;
-		chatReplyJump.set(null);
+		// The highlight when the comment's text is still in the message; otherwise its card in the margin column, or the detached thread rendered under the message.
+		if (!element || !comment) return false;
+		const cards = marginCards(element), landing = replyPlace(element, target.messageId, comment, cards);
 		if (!landing) return false;
+		const mark = landing.hasAttribute('data-comment-ids') ? landing : null;
+		if (landing === cards.get(comment.id)) {
+			// A pick can move the card within its stack, and the column never scrolls up to one: pick it, then go to where it now sits.
+			port.pickCard?.(comment.id);
+			await tick();
+			if (!current(item)) return false;
+		}
 		landing.scrollIntoView({ block: 'center' });
-		if (element) readerPlaced(element);
+		readerPlaced(element);
+		// A picked card is marked by its pick, and a message body draws no mark: neither takes one, or the focus.
+		if (!mark && !landing.closest('[data-message-id] .chat-comment-thread')) return false;
 		landing.focus({ preventScroll: true });
 		const landedClass = mark ? 'chat-reply-mark-landed' : 'chat-reply-landed';
 		landing.classList.add(landedClass);
 		mark?.click();
 		const clear = () => landing.classList.remove(landedClass);
 		if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-			element?.addEventListener('scroll', clear, { once: true });
+			element.addEventListener('scroll', clear, { once: true });
 			landing.addEventListener('pointerdown', clear, { once: true });
 		} else window.setTimeout(clear, 2000);
 		return false;
