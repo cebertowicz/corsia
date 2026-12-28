@@ -251,7 +251,8 @@ class DelegateCreateThreadTool(Tool):
             model = require_explicit_thread_model(requested)
         except DelegationModelRequired as e:
             return f"Error: {e}"
-        scope = dispatch_scope(kwargs, current.get("project_id"))
+        parent_thread_id = _clean(kwargs.get("parent_thread_id"))
+        scope = dispatch_scope(kwargs, current.get("project_id"), started_by=(current_id, parent_thread_id))
         receipt: dict[str, str] = {}
         if effort is None:
             model, refusal = await run_in_db(lambda: eligible_delegation_model(model, **scope))
@@ -260,7 +261,6 @@ class DelegateCreateThreadTool(Tool):
             model, receipt, refusal = await admit_effort(model, effort, scope)
         if refusal:
             return refusal
-        parent_thread_id = _clean(kwargs.get("parent_thread_id"))
         spawned_by = parent_thread_id or current_id if thread_kind == "subagent" else None
         parent_thread_id = parent_thread_id if thread_kind == "chat" else None
         project_id = kwargs.get("project_id")

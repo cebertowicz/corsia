@@ -99,3 +99,11 @@ jobs:
       # regenerating the manifest stops projecting the published models.
       - name: Run System manifest freshness check
         run: python scripts/generate_system_manifest.py --check
+
+      # A pull request that changes only CHANGELOG.md skips the unit tests
+      # (.github/actions/relevance), so the one that rejects the old name runs here too.
+      - name: Run old app identifier check
+        working-directory: backend
+        run: |
+          python -m pip install --quiet -r requirements-test.txt
+          python -m pytest -q --noconftest tests/test_legacy_identifier_guard.py

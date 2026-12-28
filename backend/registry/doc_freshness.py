@@ -210,14 +210,13 @@ def artifact_freshness(
     *,
     db,
     now: datetime | None = None,
-    multi_person: bool | None = None,
+    for_person: bool = False,
     user_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Return a display-ready freshness payload for one shared artifact.
 
-    A person's screen passes ``multi_person`` (``document_supervisor.is_multi_person``,
-    read once per request) and gets the owner as ``person_owner_label`` words it;
-    an agent's read leaves it out and keeps ``owner_label``'s wording.
+    A person's screen passes ``for_person`` and gets the owner as ``person_owner_label``
+    words it; an agent's read leaves it out and keeps ``owner_label``'s wording.
     """
     if artifact is None or not is_shared_document_path(path, workspace=_workspace(), db=db):
         return None
@@ -226,7 +225,7 @@ def artifact_freshness(
         return None
     value = freshness(path, artifact.get("metadata"), now or datetime.now(timezone.utc))
     value["owner_name"] = (
-        owner_label(owner, db=db) if multi_person is None
+        owner_label(owner, db=db) if not for_person
         else person_owner_label(owner, db=db, user_id=user_id,
                                 owner_user_id=parse_metadata(artifact.get("metadata")).get("owner_user_id"))
     )

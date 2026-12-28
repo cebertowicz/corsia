@@ -5,6 +5,8 @@
 backend/tests/test_browser_profile_sandbox_macos.py
 backend/tests/test_browser_ports_sandbox_macos.py
 backend/tests/test_browser_restricted_ports_macos.py
+backend/tests/test_certificate_list_decides_macos.py
+backend/tests/test_controlled_fetch_sandbox_macos.py
 backend/tests/test_corsia_app_mode.py
 backend/tests/test_devices_listener_macos_integration.py
 backend/tests/test_desktop_service_launcher.py
@@ -16,7 +18,9 @@ backend/tests/test_log_sandbox_access.py
 backend/tests/test_matrix_environment.py
 backend/tests/test_mcp_safehouse.py
 backend/tests/test_omlx_restart_exit_event.py
+backend/tests/test_omlx_stop_during_start.py
 backend/tests/test_process_stop_exited_leader.py
+backend/tests/test_proc_rusage_macos.py
 backend/tests/test_repo_branch_pinning.py
 backend/tests/test_script_sandbox_real.py
 backend/tests/test_service_scripts.py

@@ -4,6 +4,7 @@ import DocViewer from './DocViewer.svelte';
 import DocumentBarTestHost from './DocumentBarTestHost.test.svelte';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import type { ReviewBarRead } from '$lib/api/reviewBar';
+import { resetReviewBarForTests } from '$lib/reviewBarState.svelte';
 import { connectionState } from '$lib/stores/connection';
 import { clearDraft } from '$lib/stores/docSaveQueue';
 
@@ -71,11 +72,29 @@ afterEach(async () => {
 	component = undefined;
 	host?.remove();
 	clearDraft(target);
+	resetReviewBarForTests();
 	phone.isMobile.set(false);
 	phone.isShortTouch.set(false);
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	for (const mock of [...Object.values(api), ...Object.values(review)]) mock.mockReset();
+});
+
+it('says on the document, opened again, that an approval failed after its viewer was closed', async () => {
+	const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+	let refuse!: (error: Error) => void;
+	review.answerReview.mockImplementation(() => new Promise((_, reject) => { refuse = reject; }));
+	await open(1440);
+	[...ask().querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+	await vi.waitFor(() => expect(review.answerReview).toHaveBeenCalled());
+	await unmount(bar!);
+	await unmount(component!);
+	host.remove();
+	refuse(new Error('network'));
+	await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.stringContaining('[review bar]'), expect.any(Error)));
+	await open(1440);
+	await vi.waitFor(() => expect(host.querySelector('.rb-status')?.textContent).toContain('Couldn’t send. Try again.'));
+	expect(answers()).toEqual(['Send back', 'Approve']);
 });
 
 describe('where an open document shows the review ask', () => {

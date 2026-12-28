@@ -79,10 +79,9 @@ def waits_on_resume(db, plan, projected) -> bool:
 
     Paused together, a worker left with only work it set aside has stopped, and
     its parent reads that in its next digest (#5025). One that still has work it
-    can do has not stopped: the resume restarts it, unless it was idle when the
-    pause arrived (#5104). Nor has one whose step waits on
-    a helper this pause stopped too, as it would with nothing paused. A pause on
-    the worker alone is not lifted by its parent, and the news would start a
+    can do has not stopped: the resume restarts it. Nor has one whose step waits
+    on a helper this pause stopped too, as it would with nothing paused. A pause
+    on the worker alone is not lifted by its parent, and the news would start a
     Turn of a parent still running, so that parent is not told, then or at the
     resume (#5105).
     """
@@ -103,22 +102,27 @@ def _with_a_helper(db, plan, projected) -> bool:
     """Whether a step is with a helper that a pause above it stopped, not one of its own.
 
     That helper counts when the step would wait on it with nothing paused, or
-    when it has finished: its return is taken after the resume, which wakes the
-    worker. One left with only the user's work does neither, so the worker has
-    stopped.
+    when it has a return the harvest will take after the resume, which wakes the
+    worker. One left with only the user's work has neither, nor has one whose
+    return was already taken, or that finished only work from before this
+    hand-over or its latest requirements (#5323), so the worker has stopped.
     """
-    from plans import projections, wait_causes
-    from plans.lifecycle import cascade_paused
+    from plans import delegation_harvest, service, wait_causes
+    from plans.lifecycle import carried_pauses
 
     steps = [
         ({"id": node_id}, plan) for node_id, projection in projected.items()
         if any(cause["reason_key"] == wait_causes.DELEGATED_CHILD_PAUSED for cause in projection["causes"])
     ]
     helpers = {str(fact["child_plan_id"]): fact for fact in wait_causes.delegation_facts(steps, db=db).values()}
+
+    def returned(plan_id: str) -> bool:
+        step = service._node_row(db, helpers[plan_id]["node_id"])
+        return delegation_harvest._ready_return(step, db) is not None
+
     return any(
-        wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db)
-        or projections.delegated_work_returned(db, plan_id)
-        for plan_id in cascade_paused(db, sorted(helpers))
+        wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db) or returned(plan_id)
+        for plan_id in carried_pauses(db, sorted(helpers))
     )
 
 
@@ -171,6 +175,34 @@ def held_since(db, paused_at: dict[str, str]) -> set[str]:
             list(paused_at),
         ).fetchall()
         if str(row["last"]) >= paused_at[str(row["object_id"])][:19]
+    }
+
+
+def turned_since(db, paused_at: dict[str, str]) -> set[str]:
+    """The plans among ``paused_at``, each idle when paused, whose agent has had a Turn since.
+
+    A message that starts a paused agent's Turn is never held, so ``held_since``
+    does not see it (#5104). An agent idle at the pause had no Turn to end, so
+    one still running or ended later began after it. The Turn's start does not
+    tell: it is the time its message was sent, which a pause can overtake. A
+    Turn the person stopped does not count: Stop leaves an agent quiet. Both
+    times are UTC in one ISO form, so they compare as text whether or not they
+    carry the offset.
+    """
+    if not paused_at:
+        return set()
+    marks = ",".join("?" for _ in paused_at)
+    return {
+        str(row["id"])
+        for row in db.execute(
+            f"""SELECT p.id, t.ended_at FROM plans p
+                JOIN active_turns t ON t.turn_order=(
+                  SELECT MAX(turn_order) FROM active_turns WHERE thread_id=p.owner_id
+                )
+                WHERE p.id IN ({marks}) AND t.status!='cancelled'""",
+            list(paused_at),
+        ).fetchall()
+        if row["ended_at"] is None or str(row["ended_at"]) > paused_at[str(row["id"])]
     }
 
 

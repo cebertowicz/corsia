@@ -6,7 +6,9 @@ downloads the real model.
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -396,6 +398,79 @@ def test_a_full_disk_resumes_by_itself_once_there_is_room(tmp_path, server, pinn
     free["bytes"] = 10**12
     _wait_for(lambda: flight.status() == {"state": "ready"})
     assert woken == [None]
+
+
+@pytest.fixture
+def filling_disk(monkeypatch):
+    """A disk that takes ``room`` more bytes of the largest file, then refuses the rest; ``None`` is room for everything."""
+    disk: dict[str, int | None] = {"room": 50_000}
+    real_open = Path.open
+
+    class Filling(io.FileIO):
+        def write(self, data):
+            room = disk["room"]
+            if room is None:
+                return super().write(data)
+            disk["room"] = max(room - len(data), 0)
+            written = super().write(data[:room])
+            if len(data) > room:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return written
+
+    def opening(path, mode="r", *args, **kwargs):
+        if path.name == "model.onnx.data" and mode in ("wb", "ab"):
+            return Filling(path, mode)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opening)
+    return disk
+
+
+def test_a_disk_that_fills_during_the_download_says_what_is_missing_and_finishes_once_there_is_room(
+    tmp_path, server, assets, pinned, filling_disk,
+):
+    flight, _ = _flight(
+        tmp_path, server, free_bytes=lambda _path: 1000 if filling_disk["room"] == 0 else 10**12, space_recheck_seconds=0.02,
+    )
+    failures: list[dict] = []
+
+    state = flight.start(wait=True, on_failure=failures.append)
+
+    left = len(assets["model.onnx.data"]) - 50_000
+    assert state["code"] == "disk_full"
+    assert state["bytes_needed"] >= left + download.DISK_MARGIN_BYTES
+    assert state["reason"] == download.short_of_space(state["bytes_needed"] - 1000)
+    assert failures == [state]
+    time.sleep(0.1)
+    assert flight.status() == state and server.requested("model.onnx.data") == [None]
+
+    filling_disk["room"] = None
+    _wait_for(lambda: flight.status() == {"state": "ready"})
+    assert server.requested("model.onnx.data") == [None, "bytes=50000-"]
+    assert (tmp_path / "asset" / "model.onnx.data").read_bytes() == assets["model.onnx.data"]
+
+
+def test_a_failed_write_with_room_to_spare_is_not_called_a_full_disk(tmp_path, server, pinned, filling_disk):
+    flight, _ = _flight(tmp_path, server, space_recheck_seconds=0.02)
+
+    assert flight.start(wait=True)["code"] == "unexpected"
+
+    filling_disk["room"] = None
+    time.sleep(0.1)
+    assert flight.status()["code"] == "unexpected" and flight._space_watch is None
+    assert server.requested("model.onnx.data") == [None]
+
+
+def test_a_failed_write_stays_unexpected_when_the_free_space_cannot_be_read(tmp_path, server, pinned, filling_disk):
+    def free(_path: Path) -> int:
+        if filling_disk["room"] == 0:
+            raise OSError(errno.EIO, "Input/output error")
+        return 10**12
+
+    flight, _ = _flight(tmp_path, server, free_bytes=free)
+
+    assert flight.start(wait=True)["code"] == "unexpected"
+    assert flight._space_watch is None
 
 
 def test_the_setup_window_regaining_focus_resumes_a_full_disk_only_when_there_is_room(tmp_path, server, pinned):

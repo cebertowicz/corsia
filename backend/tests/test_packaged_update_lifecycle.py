@@ -144,7 +144,7 @@ def test_interrupted_confirmation_settles_without_holding(
     monkeypatch.setattr("infra.platform_paths.app_bundle_root", lambda: bundle)
     monkeypatch.setattr("infra.build_info.app_version", lambda: running)
     restart_startup.close_out_prior_self_restart()
-    assert restart_startup._complete_restart_operation() == operation_id
+    assert restart_startup._complete_restart_operation() == ((), operation_id)
     row = self_restart.operation_by_id(operation_id)
     assert row["status"] == "failed" and row["failure_code"] == code
     assert not self_restart.restart_holds_new_work()

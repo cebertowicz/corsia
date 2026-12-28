@@ -14,11 +14,12 @@ from infra.send_post_admission import (
     fail_unrun_claim,
     publish_accepted_admission,
     publish_projection,
+    raise_if_undelivered,
     request_boundary_for_admission,
     resolve_claimed_target,
     target_for as _target_for,
 )
-from infra.send_types import InboxQueuedInput, SendRejected, SendResult
+from infra.send_types import InboxQueuedInput, SendRejected, SendResult, StoppedBeforeWrite
 from infra.input_preparation import admit_prepared_input
 from infra.thread_driver import InputAdmission
 from infra.thread_input_types import ClaimedBatch
@@ -168,15 +169,11 @@ async def _raise_if_committed_failure(admission: InputAdmission) -> str | None:
                 },
                 input_undeliverable=True,
             )
-        from infra.input_admission import input_delivery
-
-        state, error = await run_in_db(
-            input_delivery, admission.accepted.message_id,
-        )
-        if state in {"failed", "cancelled"}:
+        state = await raise_if_undelivered(admission)
+        if state == "cancelled":
             raise SendRejected(
                 409,
-                error or "The accepted input did not reach a Turn.",
+                "The accepted input did not reach a Turn.",
                 metadata={
                     "cause": "input_delivery_failed",
                     "message_ids": (admission.accepted.message_id,),
@@ -267,14 +264,17 @@ async def _deliver_admission(
     )
     if isinstance(resolved, InboxQueuedInput):
         return resolved
-    return await execute_claimed_batch(
-        admission.batch,
-        thread_row=dict(thread_row),
-        target=resolved,
-        user=user,
-        ws=ws,
-        after_persist_before_dispatch=after_persist_before_dispatch,
-    )
+    try:
+        return await execute_claimed_batch(
+            admission.batch,
+            thread_row=dict(thread_row),
+            target=resolved,
+            user=user,
+            ws=ws,
+            after_persist_before_dispatch=after_persist_before_dispatch,
+        )
+    except StoppedBeforeWrite:
+        return queued  # perhaps only earlier inputs' Turn: send_thread_input asks this input's own row
 
 
 @_drain_admitted
@@ -346,16 +346,18 @@ async def send_thread_input(
         raise SendRejected(400, str(exc), metadata=cause) from exc
     from jobs.corrections_recording import notify_if_owner  # best effort; never fails the send
     notify_if_owner(admission.accepted, role=role, content=text, metadata=metadata)
-    return await _deliver_admission(
+    result = await _deliver_admission(
         admission, thread_row,
         delivery_intent=delivery_intent,
         target=target, user=user, ws=ws,
         after_persist_before_dispatch=after_persist_before_dispatch,
         text=text, metadata=metadata, role=role,
-        broadcast_input=broadcast_input,
-        broadcast_exclude_ws=broadcast_exclude_ws,
+        broadcast_input=broadcast_input, broadcast_exclude_ws=broadcast_exclude_ws,
         on_admitted=on_admitted, human_origin=human_origin,
     )
+    if isinstance(result, InboxQueuedInput):  # a switch or a limit may have run this input's Turn instead
+        await raise_if_undelivered(admission)
+    return result
 
 
 def _accepted_text(

@@ -211,7 +211,7 @@ def test_codex_refusal_holds_until_new_sign_in(accounts, monkeypatch):  # noqa: 
     current = get_account(account['id'], db=db)
     change_state(account['id'], 'signed_in', expected_revision=current['revision'], db=db)
     fresh = capture_receipt('codex', account_id=account['id'], db=db)
-    assert cleanup_stale(fresh, quiesced=True, db=db)
+    assert cleanup_stale(fresh, db=db)
     _ready(db, account)
     from infra.unavailable_model_recovery import held_head_kind_sql
     from connections.account_holds import model_account_hold
@@ -252,11 +252,9 @@ async def test_real_refusals_claim_and_drive_successors(
     require_write = admission.require_session_write
 
     def refuse(_session, _provider):
-        try:
-            task = asyncio.current_task()
-        except RuntimeError:  # launch admission runs in the DB worker
+        if _session._proc is None:  # launch admission: only the check before the message is refused
             return require_write(_session, _provider)
-        calls.append(task)
+        calls.append(_session)
         raise AccountAdmissionError('account_login_unverified')
 
     monkeypatch.setattr(admission, 'require_session_write', refuse)

@@ -18,6 +18,7 @@ HUMAN_FOOTER = (
     "If no reply is needed, do not send one."
 )
 from core.continuity_accounting import ContinuityAccounting
+from infra.send_types import StoppedBeforeWrite
 
 # These waits cross real SQLite commits. The bound only stops a hung test from
 # eating the job; it is not a latency assertion, so a stalled shared runner
@@ -1001,7 +1002,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
             "persistence": "input settlement persistence failed",
         }[settlement_failure]
         if expected_dispatch_error is None:
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(StoppedBeforeWrite):  # not a cancel of the task that sent it
                 await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=HANG_GUARD_SECONDS)
         else:
             with pytest.raises(RuntimeError, match=expected_dispatch_error):

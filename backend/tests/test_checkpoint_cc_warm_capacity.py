@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from core.checkpoint_fork_kind import CHECKPOINT_KIND
 
 from native_checkpoint_fixtures import seed_vendor_checkpoint_thread
 from test_checkpoint_external_adapters import FakeProcess, _request, _target
@@ -37,9 +38,11 @@ async def test_warm_instruction_waits_for_loaded_capacity(loaded, truncated, iso
     request = admit_fork(_request(target, object(), binary="unused"))
     if truncated:
         with pytest.raises(ProviderForkRejected, match="initial.*input"):
-            await asyncio.wait_for(communicate_fork(process, request, asyncio.Event(), spawned_at=0.0), 2)
+            await asyncio.wait_for(communicate_fork(
+                process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=0.0), 2)
     else:
-        output = await asyncio.wait_for(communicate_fork(process, request, asyncio.Event(), spawned_at=0.0), 2)
+        output = await asyncio.wait_for(communicate_fork(
+                process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=0.0), 2)
         assert not output.truncated
     assert json.loads(writes[0])["request"] == {"subtype": "get_context_usage"}
     assert process.returncode is not None

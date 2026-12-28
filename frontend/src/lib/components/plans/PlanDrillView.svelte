@@ -3,7 +3,7 @@
 	import type { FoldedWork } from './planFoldLevels';
 	import PlanTree from './PlanTree.svelte';
 	import { createChildExpansion } from './childExpansion.svelte';
-	import type { PlanKey } from '$lib/stores/planKeys';
+	import type { OperatorKey } from '$lib/stores/planKeys';
 
 	let {
 		nodes, folded = null, rootId, currentNodeIds = [], nextNodeIds = [], hostKey = null, onBack,
@@ -19,7 +19,7 @@
 		nextNodeIds?: string[];
 		/** The observed key (usually a thread) whose payload embeds these nodes'
 		 * child progress — forwarded so a child-owner nudge also refreshes it. */
-		hostKey?: PlanKey | null;
+		hostKey?: OperatorKey | null;
 		onBack: () => void;
 		onOpenChild?: (nodeId: string, threadId: string, title: string, stepId?: string) => void;
 		onOpenArtifact?: (artifact: OperatorArtifactLink, nodeTitle: string) => void;
