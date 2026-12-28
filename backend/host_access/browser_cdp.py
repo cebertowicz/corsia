@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_passkey_dialog, browser_shown
 from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
@@ -131,7 +131,10 @@ class CdpClient:
         return self
 
     async def __aexit__(self, *_: object) -> None:
-        await self.socket.close()
+        try:
+            await self.socket.close()
+        finally:
+            browser_passkey_dialog.connection_closed(self.endpoint)
 
 
 async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]) -> PasswordProbe:

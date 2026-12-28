@@ -7,7 +7,7 @@ import logging
 
 import pytest
 
-from host_access import browser_chrome, browser_ua_hints
+from host_access import browser_chrome, browser_passkey_dialog, browser_ua_hints
 from host_access.browser_cdp_targets import SETTINGS_PAGE
 from host_access.browser_ua_hints import PageKeeper
 
@@ -250,6 +250,105 @@ async def _drained(socket: _Chrome, done=lambda: True) -> None:
         if socket.inbox.empty() and done():
             return
     raise AssertionError("the keeper did not get there")
+
+
+PASSKEYS = "WebAuthn.enable"
+
+
+async def test_a_hidden_browser_shows_no_passkey_dialog_on_any_page(chrome):
+    """Set on each page before it runs. It holds for the page's frames too, so they aren't asked."""
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", None, hidden=True)
+    assert keeper is not None
+    socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "popup", "waitingForDebugger": True}})
+    socket.push({"method": "Target.attachedToTarget", "sessionId": "popup",
+                 "params": {"sessionId": "frame", "waitingForDebugger": True, "targetInfo": {"type": "iframe"}}})
+    await _drained(socket, lambda: "Runtime.runIfWaitingForDebugger" in socket.to("frame"))
+    await keeper.stop()
+    assert socket.to("open-tab").count(PASSKEYS) == 1 and PASSKEYS not in socket.to("frame")
+    assert socket.to("popup") == [PASSKEYS, "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]
+    assert all(m["params"] == {"enableUI": False} for m in socket.sent if m["method"] == PASSKEYS)
+
+
+async def test_a_shown_window_keeps_chromes_passkey_dialog(chrome):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", None, _Frames())  # type: ignore[arg-type]
+    assert keeper is not None
+    async with browser_ua_hints.CdpClient("ws://browser"):
+        pass
+    await _drained(socket)
+    await keeper.stop()
+    assert PASSKEYS not in [m["method"] for m in socket.sent]
+
+
+async def test_the_passkey_setting_is_sent_again_once_another_connection_has_closed(chrome):
+    """Chrome drops it from a page when any connection to that page ends, and each tap in the pane is a connection."""
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", None, hidden=True)
+    assert keeper is not None
+    socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "gone", "waitingForDebugger": False}})
+    await _drained(socket, lambda: PASSKEYS in socket.to("gone"))
+    socket.push({"method": "Target.detachedFromTarget", "params": {"sessionId": "gone"}})
+    await _drained(socket)
+    for sent in (2, 3):
+        async with browser_ua_hints.CdpClient("ws://browser"):
+            await _drained(socket)
+            assert socket.to("open-tab").count(PASSKEYS) == sent - 1  # not before it has closed
+        await _drained(socket, lambda sent=sent: socket.to("open-tab").count(PASSKEYS) == sent)
+    async with browser_ua_hints.CdpClient("ws://127.0.0.1:9/another-browser"):
+        pass
+    await _drained(socket)
+    assert socket.to("open-tab").count(PASSKEYS) == 3 and socket.to("gone").count(PASSKEYS) == 1
+    await keeper.stop()
+    before = len(socket.sent)
+    async with browser_ua_hints.CdpClient("ws://browser"):
+        pass
+    await asyncio.sleep(0.02)
+    assert len(socket.sent) == before
+
+
+async def test_the_passkey_setting_is_sent_again_also_when_a_close_was_cut_off(chrome):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", None, hidden=True)
+    assert keeper is not None
+
+    class _Stuck:
+        async def close(self) -> None:
+            raise asyncio.CancelledError
+    client = await browser_ua_hints.CdpClient("ws://browser").__aenter__()
+    client.socket = _Stuck()  # type: ignore[assignment]
+    with pytest.raises(asyncio.CancelledError):
+        await client.__aexit__()
+    await _drained(socket, lambda: socket.to("open-tab").count(PASSKEYS) == 2)
+    await keeper.stop()
+
+
+async def test_a_keeper_that_could_not_start_or_was_followed_by_another_is_not_told_of_closes(chrome):
+    chrome["socket"] = _Chrome(fail_on="Target.setAutoAttach")
+    assert await PageKeeper.start("ws://browser", None, hidden=True) is None
+    assert browser_passkey_dialog._hidden == {}
+    chrome["socket"] = _Chrome()
+    first = await PageKeeper.start("ws://browser", None, hidden=True)
+    second = await PageKeeper.start("ws://browser", None, hidden=True)
+    assert first is not None and second is not None
+    told = dict(browser_passkey_dialog._hidden)
+    await first.stop()  # the browser before it on this port, stopped late
+    assert browser_passkey_dialog._hidden == told
+    await second.stop()
+    assert browser_passkey_dialog._hidden == {}
+
+
+@pytest.mark.parametrize("headless", [True, False])
+async def test_every_hidden_browser_has_a_keeper_also_with_no_version_details_to_fill(monkeypatch, headless):
+    started = []
+
+    async def start(*args, **kwargs):
+        started.append((args, kwargs))
+    monkeypatch.setattr(PageKeeper, "start", start)
+    owned = browser_chrome.ChromeProcess(None, 0, 0, None, None)  # type: ignore[arg-type]
+    owned.endpoint = "ws://browser"
+    await owned._watch(None, None, hidden=headless)
+    assert started == ([(("ws://browser", None, None), {"hidden": True})] if headless else [])
 
 
 async def test_a_held_page_is_released_when_setting_the_details_fails(chrome):
