@@ -24,7 +24,7 @@ from tools.host_path_resolution import (
     linux_denied_paths_in,
     resolution_touches,
 )
-from tools.host_sandbox_floor import NUMBERED_PLACES, hard_floor_rules, stored_credential_roots
+from tools.host_sandbox_floor import NUMBERED_PLACES, credential_ancestor_pins, hard_floor_rules, stored_credential_roots
 from tools.launch_agent_plists import corsia_plist_deny_rule, is_corsia_plist
 from tools.project_fence import Fence, fence_for_thread
 from tools.protected_path_rules import ancestor_pins
@@ -40,9 +40,10 @@ _CONTROL_FILES = (
 )
 _RAW_DEVICE_RE = re.compile(r"^/dev/(?:r?disk)[^/]*$")
 GENERATED_WORKSPACE_PROJECTIONS = (Path(".corsia/context"), Path(".corsia/skills"))
-# Hard-floor denials cannot be opened by a host-access lease.
+# Only for a place no host-access lease can open. Elsewhere it would turn an agent away from a review it may ask for.
 _NO_LEASE = " No host-access lease can open it."
-_PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode." + _NO_LEASE
+_PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode."
+_PINNED_FOLDER = " A host-access lease can read this folder but not change the folder itself."
 _CREDENTIAL_DENIAL = "Stored secrets are closed to every agent route." + _NO_LEASE
 _BROWSER_DENIAL = "This folder belongs to CORSIA's shared browser. Use the browser tools instead." + _NO_LEASE
 _NUMBERED_DENIAL = "This path is a number, not a file's name. Give the file's own path." + _NO_LEASE
@@ -173,7 +174,8 @@ class ProtectedHostPathPolicy:
             return message
         candidate = canonical(path)
         if any(contains(root, candidate) for root in self.private_roots):
-            return _PRIVATE_STATE_DENIAL
+            pinned = candidate in credential_ancestor_pins(self.credential_roots, self.home)
+            return _PRIVATE_STATE_DENIAL + (_PINNED_FOLDER if pinned else "")
 
         if contains(self.ssh_root, candidate):
             read_literals = {
@@ -193,10 +195,10 @@ class ProtectedHostPathPolicy:
                 or contains(self.ssh_root / "config.d", candidate)
             ):
                 return None
-            return "SSH private material is blocked in protected mode." + _NO_LEASE
+            return "SSH private material is blocked in protected mode."
 
         if _RAW_DEVICE_RE.fullmatch(str(candidate)):
-            return "Raw device access is blocked in protected mode." + _NO_LEASE
+            return "Raw device access is blocked in protected mode."
 
         if not for_write:
             return None
@@ -207,13 +209,10 @@ class ProtectedHostPathPolicy:
             return "CORSIA manages the context and skills files under .corsia, so they cannot be changed in protected mode."
 
         if any(contains(path, candidate) for path in self.control_files):
-            return "CORSIA control-file writes are blocked in protected mode." + _NO_LEASE
+            return "CORSIA control-file writes are blocked in protected mode."
         launch_agents = self.home / "Library" / "LaunchAgents"
         if containment_key(candidate.parent) == containment_key(launch_agents) and is_corsia_plist(candidate.name):
-            return (
-                "CORSIA launch-agent files are blocked in protected mode."
-                + _NO_LEASE
-            )
+            return "CORSIA launch-agent files are blocked in protected mode."
         if containment_key(candidate) in {"/", containment_key(self.home)}:
             return (
                 "Root and home-directory writes are blocked in protected mode."
