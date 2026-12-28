@@ -17,8 +17,9 @@ from infra.db_hold_callers import hold_callers
 from infra.db_wal_checkpoint import WalCheckpoint, checkpoint_after_write
 from infra.config import DB_PATH
 from infra.db_connection import (
-    _NoOpClose, PooledConnection, ThreadConnectionLifetime, apply_thread_lane, checkpoint_and_close,
-    has_unfinished_statements, refuse_lane_write, register_message_sql_functions, report_unfinished_statements,
+    _NoOpClose, PooledConnection, ThreadConnectionLifetime, apply_thread_lane, checkpoint_wal,
+    is_lock_refusal, refuse_lane_write, register_message_sql_functions, report_unfinished_statements,
+    retire_connections,
 )
 
 log = logging.getLogger(__name__)
@@ -62,23 +63,6 @@ def _finish_write_hold(scope: str, started_at: float | None, admission: write_ad
                     db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_hold(started_usage, spans))
 
 
-def is_lock_refusal(error: BaseException) -> bool:
-    """Whether SQLite refused this write because another writer holds the lock.
-
-    Classify on the type as well as the message: this codebase re-raises strings
-    like "bridge error: OperationalError: database is locked" as ordinary errors,
-    so text alone would report a downstream report of a lock as fresh contention.
-    By code, only the BUSY family names another writer, and not all of it: a commit
-    refused while one of the writer's own statements still runs carries BUSY too
-    (#3725). LOCKED, a table lock within one connection or shared cache, is not one.
-    """
-    code = getattr(error, "sqlite_errorcode", None)
-    return isinstance(error, sqlite3.OperationalError) and not has_unfinished_statements(error) and (
-        "database is locked" in str(error).lower()
-        or (isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY)
-    )
-
-
 def _log_database_lock(scope: str, error: BaseException) -> None:
     """Distinguish unfinished statements from lock contention in diagnostics."""
     if not report_unfinished_statements(scope, error) and is_lock_refusal(error):
@@ -108,11 +92,18 @@ def _make_connection(path: str) -> sqlite3.Connection:
     return conn
 
 
-def get_db() -> sqlite3.Connection:
-    """Return this thread's pooled connection, reopened if ``DB_PATH`` (read once) changed outside a transaction."""
-    path = str(DB_PATH)
+def _open_thread_connection() -> sqlite3.Connection | None:
+    """This thread's pooled connection, or None when it has none or a pool close already closed it."""
     conn = getattr(_thread_local, "conn", None)
-    if conn is not None and getattr(_thread_local, "path", path) != path and not conn.in_transaction:
+    return None if getattr(conn, "closed", False) else conn
+
+
+def get_db() -> sqlite3.Connection:
+    """This thread's pooled connection, reopened once the pool has closed or ``DB_PATH`` changed outside a transaction."""
+    path = str(DB_PATH)
+    conn = _open_thread_connection()
+    stale = getattr(conn, "retired", False) or getattr(_thread_local, "path", path) != path
+    if conn is not None and stale and not conn.in_transaction:
         close_thread_db()
         conn = None
     if conn is None:
@@ -133,7 +124,7 @@ class SchemaVersionError(RuntimeError):
 
 def _rollback_thread_transaction() -> bool:
     """Rollback this thread's pooled transaction, if one is open."""
-    connection = getattr(_thread_local, "conn", None)
+    connection = _open_thread_connection()
     if connection is None or not connection.in_transaction:
         return False
     try:
@@ -293,15 +284,20 @@ def shutdown_pool(reconfigure: Callable[[], None] | None = None) -> None:
     from infra.db_async import close_pool
 
     def close() -> None:
-        global _thread_local
         with _pool_lock:
-            conns = list(_all_connections)
-            _all_connections.clear()
-        checkpoint_and_close(conns)
-        _thread_local = threading.local()
+            listed = len(_all_connections)
+        close_thread_db()
+        with _pool_lock:
+            idle = retire_connections(_all_connections)
+        for conn in idle:
+            _release_connection(conn)
+        if not listed:
+            wal = "no checkpoint run"
+        else:
+            wal = "WAL checkpointed" if checkpoint_wal(str(DB_PATH)) else "WAL not fully checkpointed"
         if reconfigure is not None:
             reconfigure()
-        log.info("SQLite pool shut down (%d connections closed, WAL checkpointed)", len(conns))
+        log.info("SQLite pool shut down (%d connections, %s)", listed, wal)
 
     close_pool(close)
 

@@ -608,7 +608,7 @@ async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_u
         async def stop(self):
             started.append("watch stopped")
 
-    async def start(endpoint, user_agent, frames):
+    async def start(endpoint, user_agent, frames, *, hidden):
         started.append((endpoint, user_agent, frames and frames.profile))
         return SimpleNamespace(stop=AsyncMock(side_effect=lambda: started.append("keeper stopped")))
     monkeypatch.setattr("host_access.browser_frame_watch.FrameWatch", Watch)
@@ -616,7 +616,7 @@ async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_u
     chrome = ChromeProcess(SimpleNamespace(returncode=0, wait=AsyncMock()), 1, 2, None, None, endpoint="ws://browser")
     monkeypatch.setattr(chrome, "_signal_group", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(chrome, "_group_present", lambda: False)
-    await chrome._watch(ua, "saved" if site_profile else None)
+    await chrome._watch(ua, "saved" if site_profile else None, hidden=bool(ua))
     await chrome.close()
     watched, kept = ["watch"] if site_profile else [], bool(ua or site_profile)
     assert started == [*watched, *([("ws://browser", ua, "saved" if site_profile else None), "keeper stopped"] if kept else []),

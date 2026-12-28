@@ -334,13 +334,13 @@ async def drive_thread(
 async def drive_idle_thread(
     thread_id: str, *, connection_limit_subject=None,
 ) -> SendResult | InboxQueuedInput | None:
-    """Start one idle FIFO head, unless this process is stopping, without changing a running Turn's boundary."""
+    """Start one idle FIFO head, unless new Turns wait for a restart, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
-    from infra.thread_inputs import start_idle_turn
+    from infra.shutdown_claims import claim_idle_turn
     from infra.turn_claim import run_claiming
 
     admission = None if shutting_down() else await run_claiming(
-        start_idle_turn, thread_id, claim_of=lambda claim: claim,
+        claim_idle_turn, thread_id, claim_of=lambda claim: claim,
         turn_id=str(uuid.uuid4()),
         boot_epoch=BOOT_EPOCH,
         started_at=utc_now_iso(),

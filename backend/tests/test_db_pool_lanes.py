@@ -211,7 +211,7 @@ async def test_pool_close_waits_for_jobs_in_every_lane(isolated_db, caplog):
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    # The bulk connection's authorizer was lifted, so its checkpoint ran too.
+    # The checkpoint has its own connection, so the bulk lane's authorizer cannot refuse it.
     assert not [r for r in caplog.records if "on shutdown failed" in r.getMessage()]
     # Lanes reopen read-only connections after the pool was replaced.
     with pytest.raises(sqlite3.OperationalError, match="readonly"):

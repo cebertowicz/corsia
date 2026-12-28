@@ -5,6 +5,7 @@ import { tableCells } from './widget-cells';
 import { diagramElements } from '$lib/diagramSubject';
 import { createDiagramSnapshot } from '$lib/diagramSnapshot';
 import { cellImageSlots } from './widget-cell-images';
+import { spanToShown, toStored } from './stored-text';
 
 /**
  * An image inside a table cell and a rendered diagram open the image viewer as an image in the text does (TDC-FR6, FR7).
@@ -81,10 +82,13 @@ export function cellImageRange(view: EditorView, wrap: HTMLElement): { from: num
 	return at ? { from: block.from + span.from + at.from, to: block.from + span.from + at.to } : null;
 }
 
+/** A range the editor draws as the same range in the document's own text, which keeps each line's stored line break. */
+const held = (view: EditorView, range: { from: number; to: number }) => ({ from: toStored(view.state, range.from), to: toStored(view.state, range.to) });
+
 /** What opening a cell image needs: the same request an image in the text gives. */
 export function cellImageRequest(view: EditorView, wrap: HTMLElement): OpenImageRequest | null {
 	const range = cellImageRange(view, wrap);
-	return range ? { src: wrap.dataset.src ?? '', alt: wrap.dataset.alt ?? '', ...range, ...geometry(view, wrap) } : null;
+	return range ? { src: wrap.dataset.src ?? '', alt: wrap.dataset.alt ?? '', ...held(view, range), ...geometry(view, wrap) } : null;
 }
 
 /** The first line of a diagram's fence: where a pin on it is anchored, and what stays put when its source is edited. */
@@ -95,11 +99,14 @@ export function diagramAnchor(view: EditorView, el: HTMLElement): { from: number
 	return { from: line.from, to: line.to };
 }
 
-/** Puts keyboard focus back on the cell image or diagram at `range`, where Back leaves the reader; false when none is there. */
-export function focusWidgetAt(root: HTMLElement, { from, to }: { from: number; to: number }): boolean {
+/** Puts keyboard focus back on the cell image or diagram whose markdown the document holds at `range`; false when none is there. */
+export function focusWidgetAt(root: HTMLElement, range: { from: number; to: number }): boolean {
 	const editor = root.querySelector<HTMLElement>('.cm-editor');
 	const view = editor ? EditorView.findFromDOM(editor) : null;
-	if (!view || from > view.state.doc.length) return false;
+	if (!view) return false;
+	// The range is where the document holds the markdown; the widgets are laid out on the text the editor draws.
+	const { from, to } = spanToShown(view.state, range);
+	if (from > view.state.doc.length) return false;
 	const overlaps = (range: { from: number; to: number } | null) => !!range && range.from < to && range.to > from;
 	const found = [...view.contentDOM.querySelectorAll<HTMLElement>(CELL_IMAGE)].find((wrap) => overlaps(cellImageRange(view, wrap)))
 		?? [...view.contentDOM.querySelectorAll<HTMLElement>(DIAGRAM)].find((el) => overlaps(diagramAnchor(view, el)));
@@ -148,7 +155,7 @@ export function diagramRequest(view: EditorView, el: HTMLElement): OpenImageRequ
 	const range = diagramAnchor(view, el), svg = el.querySelector('svg');
 	if (!range || !svg) return null;
 	const src = snapshotOf(svg);
-	return src ? { src, alt: 'Diagram', ...range, ...geometry(view, el), readableScale: readableScaleOf(svg), diagramElements: diagramElements(svg), diagramSource: el.dataset.diagramSource } : null;
+	return src ? { src, alt: 'Diagram', ...held(view, range), ...geometry(view, el), readableScale: readableScaleOf(svg), diagramElements: diagramElements(svg), diagramSource: el.dataset.diagramSource } : null;
 }
 
 /** Opens the cell image or diagram a click landed on; false when it is not one that can open. */
@@ -169,10 +176,13 @@ const DRAW_WAIT_MS = 4000;
  * What opening the cell image or diagram at `from`..`to` needs, as a click on it would give: for a comment on it, opened from the
  * margin or the comments drawer. One off screen is scrolled to first and waited for; null when none draws there.
  */
-export async function widgetImageRequestAt(root: HTMLElement, { from, to }: { from: number; to: number }): Promise<OpenImageRequest | null> {
+export async function widgetImageRequestAt(root: HTMLElement, range: { from: number; to: number }): Promise<OpenImageRequest | null> {
 	const editor = root.querySelector<HTMLElement>('.cm-editor');
 	const view = editor ? EditorView.findFromDOM(editor) : null;
-	if (!view || from > view.state.doc.length) return null;
+	if (!view) return null;
+	// The range is where the document holds the image's markdown; the widgets are laid out on the text the editor draws.
+	const { from, to } = spanToShown(view.state, range);
+	if (from > view.state.doc.length) return null;
 	// 'waiting' while the image or diagram there has not drawn yet; null when nothing is there.
 	const found = (): OpenImageRequest | 'waiting' | null => {
 		for (const wrap of view.contentDOM.querySelectorAll<HTMLElement>(CELL_IMAGE)) {

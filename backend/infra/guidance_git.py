@@ -308,7 +308,7 @@ def _save(
     expected: dict[Path, str | None] | None, atomic: bool, binary_safe_history: bool,
     write: Callable[[Path, bytes], object], timing: dict[str, float],
 ) -> SaveResult:
-    from infra.history_record import Version, put_back, record, write_checked
+    from infra.history_record import Version, put_back, record, write_checked, write_whole
 
     not_recorded = SAVE_NOT_KEPT if atomic else SAVE_FAILED
 
@@ -341,7 +341,10 @@ def _save(
     except (GitFault, ValueError) as exc:
         return unrecorded("failed", str(exc), not_recorded.format(error=exc))
     with _locked(handle):
-        if isinstance(prior := write_checked(writes, expected, write), SaveResult):
+        # A caller's own write says itself what a failure left, so only the default one is undone here.
+        whole = atomic and write is _write_bytes
+        prior = write_whole(writes, expected) if whole else write_checked(writes, expected, write)
+        if isinstance(prior, SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
         started = time.monotonic()
         version = Version({rels[path]: (prior[path], data) for path, data in writes.items()}, author, message, target.kind)

@@ -16,7 +16,7 @@ from functools import partial
 from loguru import logger
 
 from infra import cpu_sampler
-from infra.db_connection import mark_thread_lane, job_cursors
+from infra.db_connection import job_cursors, mark_pool_worker
 
 def _lane_workers(default: int) -> int:
     """Worker threads for one lane: ``default``, or the measurement override when it is set.
@@ -29,14 +29,14 @@ def _lane_workers(default: int) -> int:
     return int(override) if override else default
 
 
-_pool = ThreadPoolExecutor(max_workers=_lane_workers(8), thread_name_prefix="db")
+_pool = ThreadPoolExecutor(max_workers=_lane_workers(8), thread_name_prefix="db", initializer=mark_pool_worker)
 # Read-only lanes, so a page read never queues behind writes or report scans on
 # the default pool, and a report scan holds at most its own lane's threads.
 _read_pool = ThreadPoolExecutor(
-    max_workers=_lane_workers(6), thread_name_prefix="db-read", initializer=mark_thread_lane, initargs=("read",),
+    max_workers=_lane_workers(6), thread_name_prefix="db-read", initializer=mark_pool_worker, initargs=("read",),
 )
 _bulk_pool = ThreadPoolExecutor(
-    max_workers=_lane_workers(2), thread_name_prefix="db-bulk", initializer=mark_thread_lane, initargs=("bulk",),
+    max_workers=_lane_workers(2), thread_name_prefix="db-bulk", initializer=mark_pool_worker, initargs=("bulk",),
 )
 _admission = threading.Condition()
 _active_jobs = 0

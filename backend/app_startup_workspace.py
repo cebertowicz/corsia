@@ -6,9 +6,10 @@ from pathlib import Path
 
 
 def initialize_workspace(workspace: Path, logger) -> None:
-    """Refresh workspace projections, sweep, assign owners, then backfill."""
+    """Refresh workspace projections, sweep, repair knowledge headers, assign owners, then backfill."""
     from core.system_projection import ensure_system_projection
     from infra.guidance_git import startup_sweep
+    from memory import knowledge_header_repair
     from registry import (
         finished_task_row_backfill,
         ownership_row_backfill,
@@ -18,6 +19,10 @@ def initialize_workspace(workspace: Path, logger) -> None:
 
     ensure_system_projection(workspace)
     startup_sweep(workspace)
+    try:
+        knowledge_header_repair.run_startup_repair()
+    except Exception:
+        logger.exception("knowledge header repair failed; retrying next start")
     try:
         run_startup_assignment(workspace)
     except Exception:

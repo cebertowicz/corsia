@@ -72,10 +72,12 @@ def native_error_kind(error: BaseException) -> str | None:
     Decided by HTTP status and exception type, plus the shared usage-limit
     classifier; no other provider wording is read.
     """
-    from llm.providers.omlx_lifecycle import OmlxLoadedStateError
+    from llm.providers.omlx_lifecycle import OmlxLoadedStateError, OmlxNoAnswerError
     from llm.server_observation import endpoint_failure_of, http_status_of
     from subagents.provider_usage_limits import is_provider_usage_or_quota_limit
 
+    if isinstance(error, OmlxNoAnswerError):
+        return SERVER_UNREACHABLE
     if isinstance(error, OmlxLoadedStateError):
         return MODEL_NOT_LOADED
     if endpoint_failure_of(error) == "auth":

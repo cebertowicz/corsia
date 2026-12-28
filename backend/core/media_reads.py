@@ -40,6 +40,20 @@ _MP4_VIDEO_BRANDS = {
     b"mp42",
 }
 _QUICKTIME_BRANDS = {b"qt  "}
+# Further major brands of MP4-family video files, from the MP4 Registration Authority's list (mp4ra.org) and, for
+# avc3, hvc1, hev1, 3g2b, 3g2c, M4VH, M4VP, F4V, f4v, NDSC and mmp4, from labels in use that it doesn't hold. M4A
+# sound and pictures (HEIC, AVIF, camera raw) share the container, so an unlisted brand is not taken for a video. A 3GP
+# or 3G2 brand doesn't say whether there is a picture: a sound recording under one opens in the video player too.
+_BROWSER_VIDEO_BRANDS = frozenset(
+    brand.ljust(4).encode()
+    for brand in (
+        "iso7 iso8 iso9 isoa isob isoc isod avc3 hvc1 hev1 av01 dby1 mmp4 mp71 "  # ISO versions and codecs
+        "cmf2 cmfc "  # streaming tools
+        "3gp4 3gp5 3gp6 3gp7 3gp8 3gp9 3g2a 3g2b 3g2c "  # phones
+        "M4V M4VH M4VP F4V f4v "  # Apple and Adobe
+        "CAEP caqv LCAG MFSM MSNV NDSC XAVC XFVC niko pana senv"  # cameras and players
+    ).split()
+)
 
 _MEDIA_LIMITS = {
     IMAGE_KIND: MAX_IMAGE_UPLOAD_BYTES,
@@ -147,6 +161,14 @@ def _video_mime_from_prefix(data: bytes, path: Path) -> str | None:
             else "video/webm"
         )
     return None
+
+
+def browser_video_mime(header: bytes) -> str | None:
+    """The type of an MP4-family video a browser may play although ``detect_media`` leaves it out.
+
+    Kept apart because ``detect_media`` also sets how big an upload may be and what an agent reads as video.
+    """
+    return "video/mp4" if header[4:8] == b"ftyp" and header[8:12] in _BROWSER_VIDEO_BRANDS else None
 
 
 def detect_media(
@@ -260,6 +282,7 @@ __all__ = [
     "VIDEO_KIND",
     "MediaReadReference",
     "MediaToolResult",
+    "browser_video_mime",
     "detect_media",
     "media_read_reference",
     "media_reference_from_metadata",
