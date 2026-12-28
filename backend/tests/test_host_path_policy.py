@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -317,6 +318,9 @@ def test_only_places_no_lease_opens_say_so(tmp_path) -> None:
     )
 
     launch_agent = home / "Library" / "LaunchAgents" / "com.corsia.dev.plist"
+    leased_rules = policy.hard_floor_sandbox_rules(include_state=True)
+    closed_files = set(re.findall(r'\(literal "([^"]+)"', leased_rules))
+    closed_folders = [Path(folder) for folder in re.findall(r'\(subpath "([^"]+)"', leased_rules)]
     for path, for_write, closed_to_leases in (
         (home / ".corsia" / "credentials" / "file", False, True),
         (tmp_path / "state" / "corsia.db", False, True),
@@ -335,8 +339,15 @@ def test_only_places_no_lease_opens_say_so(tmp_path) -> None:
         assert ("No host-access lease can open it." in message) is closed_to_leases, path
         if not closed_to_leases:
             assert policy.hard_floor_denial(path, for_write=for_write) is None, path
+            assert str(path) not in closed_files, path
+            assert not any(path.is_relative_to(folder) for folder in closed_folders), path
     # A leased shell can't rename or replace the home folder either, so its denial keeps the ending.
-    assert f'(deny file-write* (literal "{policy.home}"))' in policy.hard_floor_sandbox_rules(include_state=True)
+    assert f'(deny file-write* (literal "{policy.home}"))' in leased_rules
+    # It can read the folder above the stored secrets, but not rename or replace it.
+    for for_write in (False, True):
+        folder = policy.denial(home / ".corsia", for_write=for_write)
+        assert folder is not None and folder.endswith("A host-access lease can read this folder but not change the folder itself.")
+    assert f'(deny file-write* (literal "{home / ".corsia"}"))' in leased_rules
 
 
 def test_state_root_denial_names_the_resolved_path(tmp_path) -> None:

@@ -24,7 +24,7 @@ from tools.host_path_resolution import (
     linux_denied_paths_in,
     resolution_touches,
 )
-from tools.host_sandbox_floor import NUMBERED_PLACES, hard_floor_rules, stored_credential_roots
+from tools.host_sandbox_floor import NUMBERED_PLACES, credential_ancestor_pins, hard_floor_rules, stored_credential_roots
 from tools.launch_agent_plists import corsia_plist_deny_rule, is_corsia_plist
 from tools.project_fence import Fence, fence_for_thread
 from tools.protected_path_rules import ancestor_pins
@@ -43,6 +43,7 @@ GENERATED_WORKSPACE_PROJECTIONS = (Path(".corsia/context"), Path(".corsia/skills
 # Only for a place no host-access lease can open. Elsewhere it would turn an agent away from a review it may ask for.
 _NO_LEASE = " No host-access lease can open it."
 _PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode."
+_PINNED_FOLDER = " A host-access lease can read this folder but not change the folder itself."
 _CREDENTIAL_DENIAL = "Stored secrets are closed to every agent route." + _NO_LEASE
 _BROWSER_DENIAL = "This folder belongs to CORSIA's shared browser. Use the browser tools instead." + _NO_LEASE
 _NUMBERED_DENIAL = "This path is a number, not a file's name. Give the file's own path." + _NO_LEASE
@@ -173,7 +174,8 @@ class ProtectedHostPathPolicy:
             return message
         candidate = canonical(path)
         if any(contains(root, candidate) for root in self.private_roots):
-            return _PRIVATE_STATE_DENIAL
+            pinned = candidate in credential_ancestor_pins(self.credential_roots, self.home)
+            return _PRIVATE_STATE_DENIAL + (_PINNED_FOLDER if pinned else "")
 
         if contains(self.ssh_root, candidate):
             read_literals = {
