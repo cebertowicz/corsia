@@ -82,8 +82,6 @@ def _still_in_scope(plan: MovedFileRecovery, current, *, db) -> bool:
     """
     from registry.shared_principals import WORKSPACE_SCOPE
 
-    if plan.scope is None:
-        return True
     if _left_by(current) != _left_by(plan.identity):
         return False
     if plan.scope == WORKSPACE_SCOPE:
@@ -172,7 +170,7 @@ def plan_moved_file_recovery(
     scope, candidates = _in_target_scope(
         _missing_hash_candidates(db, zone=zone, digest=sha256_file(target)), target, db=db,
     )
-    if len(candidates) != 1:
+    if scope is None or len(candidates) != 1:
         if len(candidates) > 1:
             log.warning(
                 "moved-file identity recovery is ambiguous for %s; candidates=%s",
@@ -189,8 +187,7 @@ def plan_moved_file_recovery(
         zone=zone,
         actor_thread_id=actor_thread_id,
     )
-    scope_row = _row_holding(target, scope, db=db) if scope else None
-    return MovedFileRecovery(identity, move, scope=scope, scope_row=scope_row)
+    return MovedFileRecovery(identity, move, scope=scope, scope_row=_row_holding(target, scope, db=db))
 
 
 def apply_moved_file_recovery(
