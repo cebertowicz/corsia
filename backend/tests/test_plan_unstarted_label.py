@@ -1,7 +1,8 @@
-"""A waiting row reads "Set aside" only once its agent has picked the task up (#3867).
+"""A waiting row reads "Set aside" only once its agent has begun the task (#3867).
 
 A comment task is created already ``active``, so its state alone can't tell a
-task nobody has reached from one an agent started and left.
+task nobody has reached from one an agent started and left. An attempt says so,
+or a comment answered by a run that records none.
 """
 
 from __future__ import annotations
@@ -9,14 +10,13 @@ from __future__ import annotations
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import page_claims
+from doceditor import feedback_answered, page_claims
 from infra.database import get_db
 from page_claim_helpers import side_run_page
 from plans import admission, operator_projection, service, status
 from plans.boundary import PlanActor
 
 PERSON = PlanActor(None, "owner-token", None, kind="user")
-AGENT = PlanActor("agent", "owner-token", None)
 
 
 @pytest.fixture
@@ -47,15 +47,15 @@ def _row(db, node_id: str, thread_id: str = "agent") -> dict:
     return next(node for node in plan["nodes"] if node["id"] == node_id)
 
 
-def _pane_reason(db, node_id: str) -> str | None:
+def _pane_reason(db, node_id: str, thread_id: str = "agent") -> str | None:
     """What the person reads on the plan row."""
-    return _row(db, node_id)["status_reason"]
+    return _row(db, node_id, thread_id)["status_reason"]
 
 
-def _agent_reason(db, node_id: str) -> str | None:
+def _agent_reason(db, node_id: str, thread_id: str = "agent") -> str | None:
     """What the agent reads in its own plan status."""
-    plan = service.ensure_plan("thread", "agent", db=db)
-    read = status.read(db, service._plan_row(db, plan.id), actor=AGENT)
+    plan = service.ensure_plan("thread", thread_id, db=db)
+    read = status.read(db, service._plan_row(db, plan.id), actor=PlanActor(thread_id, "owner-token", None))
     return next(row["reason"] for row in read["current"]["rows"] if row["id"] == node_id)
 
 
@@ -78,15 +78,58 @@ def test_a_task_its_agent_picked_up_and_left_reads_set_aside(db) -> None:
     assert _pane_reason(db, waits) == "Not started"
 
 
-def test_a_side_run_that_stops_with_a_comment_open_leaves_not_started(db, monkeypatch) -> None:
-    """A side run records no attempt, so what it left reads like a task nobody has reached (#5544)."""
+def _stopped_side_run(db, monkeypatch, *, answers_one: bool) -> str:
+    """A side run takes a page with two comment threads and stops at a usage limit; return the page's task."""
     monkeypatch.setattr(page_claims, "start_side_run", lambda _fork_id: None)
-    _artifact, _root, page, fork_id = side_run_page(db)
+    artifact_id, root, page, fork_id = side_run_page(db)
+    add_person_comment(db, artifact_id)
     working = _row(db, page, "owner")
     assert (working["display"]["label_key"], working["status_reason"]) == ("working", None)
-
+    if answers_one:
+        feedback_answered.mark_thread(db, root["id"], "owner")
     with service._write(db):
         assert page_claims.fail_side_run(db, fork_id, at_limit=True)
-
+    assert feedback_answered.unanswered(db, page)
     assert _attempts(db, page) == 0
-    assert _row(db, page, "owner")["status_reason"] == "Not started"
+    return page
+
+
+def test_a_task_a_side_run_answered_in_part_and_left_never_reads_not_started(db, monkeypatch) -> None:
+    """A side run records no attempt; the comment it answered says the task was begun."""
+    page = _stopped_side_run(db, monkeypatch, answers_one=True)
+
+    assert _pane_reason(db, page, "owner") == "Set aside"
+    assert _agent_reason(db, page, "owner") == "Set aside"
+
+    # The claim row goes at the agent's next break; the answer stays, and so does the line.
+    db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
+    assert _pane_reason(db, page, "owner") == "Set aside"
+
+
+def test_a_task_whose_side_run_stopped_before_answering_anything_reads_not_started(db, monkeypatch) -> None:
+    page = _stopped_side_run(db, monkeypatch, answers_one=False)
+
+    assert _pane_reason(db, page, "owner") == "Not started"
+    assert _agent_reason(db, page, "owner") == "Not started"
+
+
+def _answer_reads(db) -> list[str]:
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        operator_projection.read_thread("agent", actor=PERSON, db=db)
+    finally:
+        db.set_trace_callback(None)
+    return [sql for sql in statements if "i.answered_at IS NOT NULL" in sql]
+
+
+def test_answers_are_read_once_through_the_index_for_any_number_of_tasks(db) -> None:
+    seed_thread(db, "agent")
+    add_person_comment(db, seed_document(db, "agent", name="first.md"))
+    assert len(_answer_reads(db)) == 1  # the only task has an attempt, so it asks about none
+
+    for index in range(20):
+        add_person_comment(db, seed_document(db, "agent", name=f"more-{index}.md"))
+    (only,) = _answer_reads(db)
+    plan = " ".join(str(row[3]) for row in db.execute(f"EXPLAIN QUERY PLAN {only}"))
+    assert "idx_doc_feedback_batches_delivered_node" in plan and "SCAN b" not in plan and "SCAN i" not in plan

@@ -379,10 +379,12 @@ def test_operator_projection_1000_nodes_has_bounded_query_count():
         # Each of the three usage readers (node dollars, node tokens, commitment
         # tokens) reads once whether the stored per-node groups cover every node
         # (``core.node_usage_groups.ready``): three more fixed reads (44 fixed).
+        # The comments answered on tasks with no attempt (`comment_task_facts`)
+        # are one read for any number of tasks (45 fixed).
         from plans import node_cost
 
         chunks = -(-1000 // node_cost._ID_CHUNK)
-        assert len(statements) <= 44 + 20 * chunks + 1
+        assert len(statements) <= 45 + 20 * chunks + 1
     finally:
         db.set_trace_callback(None)
         db.close()
