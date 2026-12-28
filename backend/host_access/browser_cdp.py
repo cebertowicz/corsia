@@ -61,6 +61,7 @@ class CdpClient:
         self._next_id = 0
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
         self._session_parents: dict[str, dict[int, int]] = {}
         # Every Target.attachedToTarget seen, with the session it attached under (parentSessionId).
         self.attached: list[dict] = []
@@ -185,7 +186,8 @@ async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:
     for node_id in found.get("nodeIds", []):
         node = (await cdp.call("DOM.describeNode", nodeId=protocol_int(node_id), depth=0)).get("node", {})
         if _is_password_input(node) and not await _display_secret(cdp, node):
-            inputs.add(protocol_int(node.get("backendNodeId")))
+            inputs.add(field := protocol_int(node.get("backendNodeId")))
+            cdp.found[field] = node_id
     return inputs
 
 
@@ -325,20 +327,20 @@ async def page_endpoint(run: RunCommand) -> str:
     URL and title remain indistinguishable because the native CLI exposes no target ID.
     """
     endpoint = await browser_endpoint(run, "This page couldn't be checked")
-    current_url = _data_field(await run(("get", "url"), 10), "url")
-    current_title = _data_field(await run(("get", "title"), 10), "title")
+    current_url = data_field(await run(("get", "url"), 10), "url")
+    current_title = data_field(await run(("get", "title"), 10), "title")
     return await asyncio.to_thread(_page_endpoint, endpoint, current_url, current_title)
 
 
 async def browser_endpoint(run: RunCommand, refusal: str) -> str:
     """The session's browser-level CDP endpoint, refused with the caller's own wording."""
-    endpoint = _data_field(await run(("get", "cdp-url"), 10), "cdpUrl")
+    endpoint = data_field(await run(("get", "cdp-url"), 10), "cdpUrl")
     if endpoint is None or not endpoint.startswith("ws"):
         raise BrowserSessionError(refusal)
     return endpoint
 
 
-def _data_field(result: browser_cli.CommandResult, key: str) -> str | None:
+def data_field(result: browser_cli.CommandResult, key: str) -> str | None:
     data = browser_cli.json_object(result.stdout).get("data")
     value = data.get(key) if isinstance(data, dict) else None
     return value if not result.returncode and isinstance(value, str) else None
@@ -357,7 +359,18 @@ def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expec
 
 
 async def _visible(cdp: browser_cdp_frames.Session, node: int) -> bool:
-    rect = await border_rect(cdp, backendNodeId=node)
+    """Whether a node has a box with room in it. One this check found itself must still be in the page, or the check fails.
+
+    Chrome says "no box" both of a hidden node and of one that has left. One known only from an earlier check may have left.
+    A node that had left before Chrome handed it back still answers by its nodeId, but Chrome then names a parent 0. That isn't
+    always above the node itself (a shadow root's host), so any parent 0 fails the check, an unrelated element's included.
+    """
+    rect = await border_rect(cdp, strict=node in cdp.found, backendNodeId=node)
+    if rect is None and node in cdp.found:
+        if 0 in cdp.parents.values():
+            raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
+        # Fails for a node that has left, and for one whose frame shows another document (DOM.describeNode answers for that one).
+        await cdp.call("DOM.resolveNode", nodeId=protocol_int(cdp.found[node]))
     return rect is not None and rect["width"] > 0 and rect["height"] > 0
 
 

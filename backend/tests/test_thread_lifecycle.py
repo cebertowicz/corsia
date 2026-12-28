@@ -40,6 +40,7 @@ from infra.keep_schema import KEEP_SCHEMA_SQL
 from infra.outcome_events_schema import OUTCOME_EVENTS_SCHEMA_SQL
 from infra.presence_schema import PRESENCE_SCHEMA_SQL
 from infra.project_policy_schema import PROJECT_REPO_POLICY_TABLE_SQL
+from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 
@@ -201,6 +202,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     # the reader reads the registered repositories and scripts: with either table
     # missing it cannot answer and nothing is removed.
     conn.executescript(KEEP_SCHEMA_SQL)
+    # The trim also reads there whether the nightly file cleanup has started.
+    conn.executescript(SETTINGS_SCHEMA_SQL)
     conn.executescript(PROJECT_REPO_POLICY_TABLE_SQL)
     conn.executescript(AUTOMATION_SCHEDULES_SQL)
     # Archive drops the thread's page news; the trims erase what was recorded about corrections.
