@@ -52,7 +52,6 @@ jobs:
       CORSIA_ALLOW_HOME_WORKSPACE_IN_CI: '1'
       CORSIA_E2E_MOCK: '1'
       CORSIA_E2E_MODEL: 'mock/test-model'
-      CORSIA_E2E_TRIM_FIX: ${{ vars.CORSIA_E2E_TRIM_FIX || '0' }}
       CORSIA_ANALYTICS_DISABLE: '1'
 
     steps:
