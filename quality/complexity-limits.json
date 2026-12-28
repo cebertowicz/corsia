@@ -624,7 +624,6 @@
     "backend/tools/artifact_update.py::apply_artifact_update": 15,
     "backend/tools/base.py::Tool._validate": 57,
     "backend/tools/browser_input.py::_command": 15,
-    "backend/tools/browser_run_steps.py::BrowserRunStepsTool._execute": 26,
     "backend/tools/browser_run_steps.py::_load": 16,
     "backend/tools/browser_run_steps.py::_validate": 40,
     "backend/tools/browser_upload.py::BrowserUploadTool.execute": 15,

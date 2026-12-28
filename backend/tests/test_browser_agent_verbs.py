@@ -446,8 +446,37 @@ async def test_a_failed_check_after_history_fails_closed(saved, monkeypatch):
         return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset(), shown_nodes=frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
-    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+    with pytest.raises(BrowserSessionError, match="couldn't be checked") as failed:
         await saved.owner.run("a", ["back"])
+    assert failed.value.may_have_run  # the page has already moved
+    await saved.owner.shutdown()
+
+
+async def test_a_command_refused_before_it_acts_says_it_cant_have_run(saved, monkeypatch):
+    async def probe(_endpoint, _known):
+        raise RuntimeError("target gone")
+
+    monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
+    with pytest.raises(BrowserSessionError, match="couldn't be checked") as unchecked:
+        await saved.owner.run("a", ["click", "@e1"])
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", ["eval", "1"])
+    with pytest.raises(BrowserSessionError, match="no longer open") as closed:
+        await saved.owner.run("never-opened", ["click", "@e1"], session="existing")
+    assert not (unchecked.value.may_have_run or refused.value.may_have_run or closed.value.may_have_run)
+    assert not [call for call in saved.calls if "click" in call or "eval" in call]
+    await saved.owner.shutdown()
+
+
+async def test_a_click_that_fails_on_its_way_may_have_run(saved, monkeypatch):
+    async def fails(*_args, **_kwargs):
+        raise BrowserSessionError("the browser went away")
+
+    monkeypatch.setattr(browser_control, "check_page_access", _allow)
+    monkeypatch.setattr(commands.browser_wrapped_click, "click_or_run", fails)
+    with pytest.raises(BrowserSessionError, match="went away") as failed:
+        await saved.owner.run("a", ["click", "@e1"])
+    assert failed.value.may_have_run
     await saved.owner.shutdown()
 
 

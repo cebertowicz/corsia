@@ -278,6 +278,7 @@ async def test_a_crash_during_a_write_doesnt_say_that_nothing_was_done(chrome, c
         with pytest.raises(BrowserSessionError, match="may or may not have gone through") as unknown:
             await _ends(browser_dom_write.write_to(Located(5, cdp), ("click", "#go")))
     assert not isinstance(unknown.value, browser_dom_write.DomWriteRefused) and page.crashed == {crashed}
+    assert unknown.value.may_have_run
 
 
 @pytest.mark.asyncio
@@ -300,6 +301,14 @@ async def test_a_crash_after_a_fill_is_in_doesnt_report_the_fill_as_failed(chrom
         await browser_cdp_frames.child_frames(cdp, cdp)
         assert await _ends(browser_dom_write.write_to(Located(5, cdp), ("fill", "#name", "Ada"), lambda *places: marked.append(places))) == "ok"
     assert page.crashed == {crashed} and not marked
+
+
+@pytest.mark.asyncio
+async def test_a_click_in_a_page_that_had_crashed_cant_have_run(chrome):
+    page = chrome((None, None))
+    with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
+        await _ends(CHECKS["a click"]())
+    assert not refused.value.may_have_run and (None, "Runtime.callFunctionOn") not in page.asked
 
 
 @pytest.mark.asyncio
