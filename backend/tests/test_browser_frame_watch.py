@@ -395,6 +395,72 @@ async def test_a_frame_whose_key_is_known_is_not_missed_when_it_goes(world, ends
     assert await world.recorded() == ((KEY,), True)
 
 
+async def _moves(world, url, *, attached_first=False, shown_first=False, early=False):
+    """Chrome moves the frame to another process while its key is asked for: its session ends, and a new one shows `url`."""
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", f"{SITE}/x", parent="P")
+    if early:
+        await world.answer(key=LAST)
+    if attached_first:
+        await world.frame("again", url, held=False)
+        if shown_first:
+            await world.shows("again", "F", url, parent="P")
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    await world.tells("Target.targetInfoChanged", targetInfo={"targetId": "F"})
+    assert not await world.watch.written("example.com")  # not read yet
+    if not attached_first:
+        await world.frame("again", url, held=False)
+    if not shown_first:
+        await world.shows("again", "F", url, parent="P")
+    for ident, (target, method, _) in list(enumerate(world.cdp.sent, 1))[world.answered:]:
+        world.answered = ident
+        if target == "again":  # Chrome never answers what the ended session was asked
+            tree = {"frame": {"id": "F", "parentId": "P", "url": url}}
+            result = {"Page.getFrameTree": {"frameTree": tree}, "Storage.getStorageKeyForFrame": {"storageKey": KEY}}.get(method, {})
+            await world.watch.message({"id": ident, "sessionId": target, "result": result})
+    await world.answer()
+
+
+ORDERS = [{}, {"attached_first": True}, {"attached_first": True, "shown_first": True}, {"early": True}]
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=["ended first", "attached first", "shown first", "answered too early"])
+async def test_a_frame_that_moves_to_another_process_before_its_key_is_read_is_read_there(world, order):
+    await _moves(world, f"{SITE}/x", **order)
+    assert await world.recorded() == ((KEY,), True)
+    assert ("frame", "Storage.getStorageKeyForFrame") not in [row[:2] for row in world.cdp.sent[4:]]  # its session has ended
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=["ended first", "attached first", "shown first", "answered too early"])
+async def test_a_frame_that_moves_on_to_another_address_before_its_key_is_read_counts_as_missed(world, order):
+    await _moves(world, "https://ads.net/", **order)
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
+@pytest.mark.parametrize("ends", ["removed", "with its page", "into its page", "elsewhere in its page", "attached, with its page"])
+async def test_a_frame_that_moves_and_does_not_come_back_before_its_key_is_read(world, ends):
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", SITE, parent="P")
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    world.answered = len(world.cdp.sent)  # the ended session's request is never answered
+    if ends == "removed":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    elif ends in ("into its page", "elsewhere in its page"):
+        await world.shows("page", "F", SITE if ends == "into its page" else "https://outer.org/x", parent="P")
+        await world.answer()
+    else:
+        if ends.startswith("attached"):
+            await world.frame("again", SITE, held=False)
+        await world.tells("Target.detachedFromTarget", sessionId="page")
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == (((KEY,), True) if ends == "into its page" else ((), False))
+
+
 async def test_a_page_that_never_stops_navigating_does_not_hold_up_the_wait(world):
     """What is seen while the wait writes is written too; what comes after that is for the next one."""
     await world.page()
