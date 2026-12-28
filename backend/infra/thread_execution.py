@@ -17,8 +17,8 @@ from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, lif
 from infra.plan_dispatch_events import report_terminal_unknown
 from infra.queries import message_transcript_seq
 from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batch, broadcast_newest_error
-from infra.send_types import InboxQueuedInput, InputReceipt, SendResult
-from infra.shutdown_claims import shutdown_cancelled
+from infra.send_types import InboxQueuedInput, InputReceipt, SendResult, StoppedBeforeWrite
+from infra.shutdown_claims import shutdown_cancelled, stopped_before_write
 from infra.thread_input_types import ClaimedBatch, batch_option
 from infra.time import utc_now_iso
 from infra.turn_effort import turn_effort as _turn_effort
@@ -195,21 +195,17 @@ async def execute_claimed_batch(
         if announce_claim:
             await announce_successor_turn(batch)
         return await _execute_claimed_batch(
-            batch,
-            evidence=evidence,
-            thread_row=dict(thread_row),
-            target=target,
-            user=user,
-            ws=ws,
+            batch, evidence=evidence, thread_row=dict(thread_row), target=target, user=user, ws=ws,
             after_persist_before_dispatch=after_persist_before_dispatch,
             after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
     except BaseException as error:
-        if evidence.turn_owned or isinstance(error, GeneratorExit):  # discarded: startup recovery ends it
-            raise
-        from infra.failed_child_admission import settle_failed_batch
+        if not (evidence.turn_owned or isinstance(error, GeneratorExit)):  # discarded: startup recovery ends it
+            from infra.failed_child_admission import settle_failed_batch
 
-        await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
+            await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
+        if stopped_before_write(error, evidence):
+            raise StoppedBeforeWrite from error
         raise
     finally:
         if not (evidence.turn_owned or sys.exc_info()[0] is GeneratorExit):
@@ -286,8 +282,8 @@ def _load_thread(thread_id: str) -> dict:
         connection.close()
 
 
-async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput:
-    """Execute runnable work returned by the transition transaction."""
+async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput | None:
+    """Execute runnable work returned by the transition transaction; None if a Stop ended it unwritten."""
     from infra.unavailable_model_recovery import resolve_or_hold
 
     try:
@@ -302,10 +298,13 @@ async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedIn
         raise
     if isinstance(resolved, InboxQueuedInput):
         return resolved
-    return await execute_claimed_batch(
-        batch, thread_row=thread_row, target=resolved,
-        user={"id": str(thread_row.get("user_id") or "")}, announce_claim=True,
-    )
+    try:
+        return await execute_claimed_batch(
+            batch, thread_row=thread_row, target=resolved,
+            user={"id": str(thread_row.get("user_id") or "")}, announce_claim=True,
+        )
+    except StoppedBeforeWrite:  # settled, and whoever drives it here did not send it
+        return None
 
 
 async def drive_thread(
@@ -335,13 +334,13 @@ async def drive_thread(
 async def drive_idle_thread(
     thread_id: str, *, connection_limit_subject=None,
 ) -> SendResult | InboxQueuedInput | None:
-    """Start one idle FIFO head, unless this process is stopping, without changing a running Turn's boundary."""
+    """Start one idle FIFO head, unless new Turns wait for a restart, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
-    from infra.thread_inputs import start_idle_turn
+    from infra.shutdown_claims import claim_idle_turn
     from infra.turn_claim import run_claiming
 
     admission = None if shutting_down() else await run_claiming(
-        start_idle_turn, thread_id, claim_of=lambda claim: claim,
+        claim_idle_turn, thread_id, claim_of=lambda claim: claim,
         turn_id=str(uuid.uuid4()),
         boot_epoch=BOOT_EPOCH,
         started_at=utc_now_iso(),

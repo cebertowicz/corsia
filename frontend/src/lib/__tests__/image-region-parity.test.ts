@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveImagePath } from '$lib/cm/markdown-image';
+import { resolveImagePath } from '$lib/cm/markdown-image-source';
 import { AGENT_COLORS, agentColor } from '$lib/docPresence';
 import { badgeFill, placeTag, placeTags } from '$lib/imageRegions';
 import { projectColor } from '$lib/utils/projectColors';
