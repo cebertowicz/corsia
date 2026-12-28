@@ -449,6 +449,28 @@ async def test_an_accepted_suggestion_never_records_its_words_as_gone(
 
 
 @pytest.mark.asyncio
+async def test_an_open_suggestion_edited_inside_its_words_never_records_them_as_gone(
+        ownership_scope, tmp_path, monkeypatch):
+    """A suggestion keeps the quote it was made on, so typing inside it stops the quote matching, not its place."""
+    from tests.test_document_live_file_tools import opened
+    from tests.test_document_live_suggestions import typing
+
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    page.anchor("a b", 0, 3, replacement="better")
+    beside = page.anchor("second", 4, 10)
+    page.snapshot("a b\nsecond\n")
+    try:
+        typing(entry, 1, insert="X")
+        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (5, 11))
+        rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
+        assert [row["result"] for row in rows if row["comment_id"] == beside] == ["kept"]
+        assert [row for row in rows if row["result"] == "text_gone"] == []
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
 async def test_a_live_publication_of_fifty_moved_comments_writes_fifty_rows(
         ownership_scope, tmp_path, monkeypatch):
     """The volume the measure is read at, counted through a publication rather than through the
