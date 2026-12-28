@@ -49,7 +49,7 @@ sudo /usr/bin/install -m 644 ~/Downloads/company-ca.pem /etc/ssl/certs/
 sudo /usr/bin/openssl certhash /etc/ssl/certs
 ```
 
-Some connections use neither that folder nor a Linux distribution's list. Those to Google and Microsoft accounts, and CORSIA's check of an API provider you add, trust only the list that ships with CORSIA, unless you [name another](../reference/configuration.md) in `SSL_CERT_FILE` or `SSL_CERT_DIR`. When the desktop app downloads an update of itself, macOS checks the certificate instead. If your network uses its own authority, that authority must also be trusted in your Mac's keychain, or the update can't download.
+Some connections use neither that folder nor a Linux distribution's list. Those to Google and Microsoft accounts, and CORSIA's check of an API provider you add, trust only the list that ships with CORSIA, unless you [name another](../reference/configuration.md) in `SSL_CERT_FILE` or `SSL_CERT_DIR`. Commands agents run on Google Docs, Sheets, Drive and Calendar use the shipped list even then (`backend/tools/gws_run.py`). When the desktop app downloads an update of itself, macOS checks the certificate instead. If your network uses its own authority, that authority must also be trusted in your Mac's keychain, or the update can't download.
 
 CORSIA itself can hold one connection open to a measurement relay, only if one was set up through its API. Measurements for one agent come in over that connection, and it opens no port (`backend/infra/relay_client.py`). See [Data and privacy](data-and-privacy.md) for what it sends.
 
