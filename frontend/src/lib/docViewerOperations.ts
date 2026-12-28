@@ -69,10 +69,11 @@ export async function postDocumentComment<T>(ensureArtifactId: () => Promise<str
 /** Prepares a clean reload of a document another participant edited; it applies only while this tab holds no edit of its own. */
 export async function prepareDocumentReload(
 	target: DocViewerTarget,
-	isCurrent: () => boolean,
+	loadSeq: () => number,
 	apply: (content: ViewerContent) => void,
 ): Promise<(() => void) | null> {
-	const current = () => isCurrent() && shouldReloadPresenceEdit(existingDraft(target));
+	const seq = loadSeq();
+	const current = () => seq === loadSeq() && shouldReloadPresenceEdit(existingDraft(target));
 	if (!current()) return null;
 	const fallbackArtifactId = withDraftArtifactId(target).artifactId;
 	// Claim a load only at reveal: a prepared reload that is never revealed
@@ -81,6 +82,22 @@ export async function prepareDocumentReload(
 	return () => {
 		if (current()) apply(viewerContent(response, fallbackArtifactId));
 	};
+}
+
+/**
+ * Read the shown document again after a decision the server refused or could not record, leaving its comments open with what
+ * they say. The full reload closes them, so it is only for a document the in-place read cannot serve: a live one (whose reload
+ * reads its comments alone), one with unsaved text, or one that could not be read.
+ */
+export async function rereadInPlace(
+	prepare: () => Promise<(() => void) | null>,
+	loadSeq: () => number,
+	reload: () => void,
+): Promise<void> {
+	const seq = loadSeq();
+	const show = await prepare().catch((error) => { console.error('[document] could not be read again in place', error); return null; });
+	if (show) show();
+	else if (seq === loadSeq()) reload();
 }
 
 export async function markFreshnessVerified(
