@@ -14,7 +14,7 @@ const rememberThread = (id: string) => seededThreads.push({ id, file: test.info(
 
 /** `title` fixes the thread's and document's name for a run that must render the same text twice (a frame pair
  * diffed pixel for pixel); without it every seeded thread gets a name no other run reuses. */
-export async function seed(request: APIRequestContext, baseTitle: string, options: { sharedAsOf?: string; title?: string } = {}) {
+export async function seed(request: APIRequestContext, baseTitle: string, options: { sharedAsOf?: string; title?: string; folder?: (threadId: string, workspace: string) => string } = {}) {
 	const title = options.title ?? uniqueTitle(baseTitle);
 	const threadId = await createThread(request, title);
 	rememberThread(threadId);
@@ -23,7 +23,7 @@ export async function seed(request: APIRequestContext, baseTitle: string, option
 	// A fixed title also fixes the file's name, so a frame pair renders the same text twice; a stamped one keeps
 	// every seeded document's path distinct inside a run.
 	const name = `${options.sharedAsOf ? `${options.sharedAsOf}-` : ''}${title}${options.title ? '' : ` ${Date.now()}`}.md`;
-	const docPath = options.sharedAsOf ? path.join(workspace, 'shared', 'documents', name) : path.join(workspace, name);
+	const docPath = options.sharedAsOf ? path.join(workspace, 'shared', 'documents', name) : path.join(options.folder?.(threadId, workspace) ?? workspace, name);
 	const text = '# Rollout plan\n\n' + Array.from({ length: 12 }, (_, index) => `Step ${index + 1}: the rollout proceeds to the next ring.\n\n`).join('');
 	if (options.sharedAsOf) {
 		fs.mkdirSync(path.dirname(docPath), { recursive: true });

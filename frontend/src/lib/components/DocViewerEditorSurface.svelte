@@ -105,7 +105,7 @@
 		pendingSel: PendingSelection | null;
 		/** The comment list is over the text (the sheet, whose closing scrim stays modal until its outro ends, or the list popover). */
 		listOverText?: boolean;
-		/** What stands at the canvas's foot over the text (the docked ask card): the touch Comment button is held above it. */
+		/** What stands at the canvas's foot over the text (the docked ask card): the save error and the touch Comment button are held above it. */
 		bottomClear?: number;
 		/** How a card opened from the text shows now (DocCommentSurface): over the text, as a popover or the sheet, only a click opens one. */
 		cardMode?: CardMode;
@@ -202,7 +202,13 @@
 	const refusedStale = $derived(!!tabInstanceId && !!$docSaveDrafts[tabInstanceId]?.stale);
 	// A live document's bar says only that the save failed; its status above the text says why, and is read there.
 	const saysGone = $derived(!!tabInstanceId && $docSaveDrafts[tabInstanceId]?.failure?.generic === false);
-	const EDGE = 8;
+	const saveRefused = $derived(!!saveError || refusedStale);
+	const EDGE = 8, SAVE_ERROR_GAP = 12;
+	let saveErrorHeight = $state(0);
+	// An email draft's text scrolls with the page and its save error ends that text, away from the canvas's foot.
+	const saveErrorBottom = $derived(SAVE_ERROR_GAP + (email ? 0 : bottomClear));
+	/** Everything over the text at the canvas's foot: the ask card, then the save error above it. */
+	const footClear = $derived(saveRefused && !email ? saveErrorBottom + saveErrorHeight : bottomClear);
 	let column: HTMLDivElement | undefined = $state();
 	let buttonWidth = $state(0);
 	const buttonLeft = $derived.by(() => {
@@ -218,8 +224,8 @@
 	<div class="ed-wrap" use:showsSaveBar={tabInstanceId ?? ''}>
 		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path, imageBase.threadId) : undefined} />
 		<!-- A refusal stays on screen while a choice's write runs (the draft is 'saving' then, with no error), so Details is not closed and rebuilt. -->
-		{#if saveError || refusedStale}
-			<div class="save-error" role="alert" use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
+		{#if saveRefused}
+			<div class="save-error" role="alert" style:bottom="{saveErrorBottom}px" bind:offsetHeight={saveErrorHeight} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
 		{/if}
 	</div>
 {/snippet}
@@ -249,7 +255,7 @@
 {/snippet}
 
 {#if touchReading}
-	<DocTouchCommentBar {column} above={bottomClear} offered={!!pendingSel && !listOverText}>
+	<DocTouchCommentBar {column} above={footClear} offered={!!pendingSel && !listOverText}>
 		<button class="sel-comment" onpointerdown={(event) => event.preventDefault()} onmousedown={(event) => event.preventDefault()} onclick={() => { if (!listOverText) onStartComment(); }}>{@render commentFace()}</button>
 	</DocTouchCommentBar>
 {:else if pendingSel && !listOverText}
