@@ -115,6 +115,9 @@ def undo(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None], copi
                 drop_copies({path: copy})
             elif copy is not None:
                 logger.warning("{} changed during a failed guidance save; copy of its old content: {}", path, copy)
+        except _OtherLinksDiffer as exc:  # its copy took its place, so there is none to name
+            first = first or exc
+            logger.error("a failed guidance save: {}", exc)
         except Exception as exc:
             first = first or exc
             # Asks the disk nothing: a second fault here would leave the files after this one as they are.
@@ -144,17 +147,23 @@ def _put_back_one(path: Path, old: bytes | None, new: bytes | None, copy: Path |
     return True
 
 
+class _OtherLinksDiffer(OSError):
+    """A file has its old bytes back, but in a new file its other hard links don't point to."""
+
+
 def _write_back(path: Path, old: bytes, copy: Path | None) -> None:
-    """Write a file's old bytes into it or, when that fails too, put its copy in its place."""
+    """Write a file's old bytes into it or, when that fails too, put the copy beside it in its place.
+
+    A copy kept elsewhere is never moved: it has other permissions, and stays where it is."""
     try:
         path.write_bytes(old)
     except Exception as exc:
-        if copy is None or read_regular(copy) != old:
+        if copy is None or copy.parent != path.parent or read_regular(copy) != old:
             raise
         linked = path.stat().st_nlink > 1
         os.replace(copy, path)
         if linked:
-            raise OSError(f"{path} has its old content back, but its other hard links do not") from exc
+            raise _OtherLinksDiffer(f"{path} has its old content back, but its other hard links do not") from exc
 
 
 def put_back(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None]) -> None:

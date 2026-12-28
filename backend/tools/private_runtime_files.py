@@ -34,6 +34,8 @@ SEED_DIR = "cc-seeds"
 CLI_INSTALLER_DIR = "cli-installers"
 BROWSER_STAGING_DIR = "browser-staging"
 REVIEWER_OUTPUT_DIR = "reviewer-output"
+# Never swept: a copy a failed save left here can be the only place its bytes are.
+GUIDANCE_COPIES_DIR = "guidance-copies"
 # The directories a startup sweep may empty; MCP envelopes are owned by their launcher.
 _SWEPT_DIRS = (SHELL_ENVELOPE_DIR, HARNESS_MCP_DIR, SEED_DIR, CLI_INSTALLER_DIR, REVIEWER_OUTPUT_DIR)
 
