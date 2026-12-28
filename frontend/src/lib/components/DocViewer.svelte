@@ -10,6 +10,7 @@
 	import { ensureEditorArtifactId, releaseDocEditor } from '$lib/stores/activeDocEditor';
 	import { docComments, commentLoads, remapComments, markThreadViewed, hasUnread, pickedComments } from '$lib/stores/docComments';
 	import { suggestionRefusals } from '$lib/stores/suggestionRefusals';
+	import { suggestionLeftovers } from '$lib/stores/suggestionLeftovers';
 	import { focusedDocComment } from '$lib/stores/docCommentFocus';
 	import { commentDraft, commentDraftScope } from '$lib/stores/commentDraft';
 	import { createViewerCommentDraft } from '$lib/docViewerCommentDraft.svelte';
@@ -103,8 +104,7 @@
 		liveGeneration = state.textGeneration;
 	});
 
-	let presenceRanges = $state<PresenceRange[]>([]);
-	let presenceView = $state<PresenceView | null>(null);
+	let presenceRanges = $state<PresenceRange[]>([]), presenceView = $state<PresenceView | null>(null);
 	let activity = $state<DocCanvasActivity>();
 	const imageKey = createDocImageCacheKey(() => target?.threadId, () => loadedArtifactId);
 	// The comments pane derives orphaning from the text currently on screen (and a refused accept)
@@ -153,7 +153,7 @@
 	const listOverText = $derived(commentUI.sheetUp || (commentUI.state?.kind === 'list' && commentSurface?.cardMode() === 'popover'));
 	openColumnOnLoad({ artifactId: () => loadedArtifactId, ready: () => docState === 'ready' && !!loadedArtifactId && $commentLoads[loadedArtifactId]?.state === 'ready', paneDrawer: isPaneDrawer, fits: columnFits, hasComments: () => listedComments.length > 0, shown: () => !!commentUI.state, open: commentUI.openOnLoad, quietList: () => commentUI.state?.kind === 'list' && commentUI.quiet, close: commentUI.closeAll });
 	const heldUnread = createHeldUnread(() => openCommentIds(commentUI.state, focusedComment), () => listedComments);
-	const highlights = $derived(canvasCommentHighlights(listedComments, editText, shownFocus, focusMarker, suggestionBusyId, (comment) => images.groups.colorOf(comment)).map(heldUnread.paint));
+	const highlights = $derived(canvasCommentHighlights(listedComments, editText, shownFocus, focusMarker, suggestionBusyId, (comment) => images.groups.colorOf(comment), loadedArtifactId ? $suggestionLeftovers[loadedArtifactId] : undefined).map(heldUnread.paint));
 	const openCards = createCommentOpeners(commentUI, scroll);
 	const { notePress, revealCard, revealDraft } = createPressReveal({ highlights: () => highlights, view: () => editorSurface?.editorView(), coveredBySheet: (from, opening) => editorSurface?.coveredBySheet(from, opening), scrollTo: (to) => { scroll.value = to; }, draft: () => draftController.draft, sheetUp: () => commentUI.sheetUp });
 	// A marker over comments on parts of one image opens the image, at the comment when it is the only one (DCOL-FR13.5).

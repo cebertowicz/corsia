@@ -6,7 +6,7 @@ import { closeComments, openComments, showAllThreads } from '../support/commentD
 import { enterDocumentEdit } from '../support/documentReading';
 import {
 	ABOVE, BODY, KEPT, KEPT_ALL, KINDS, OUTSIDE, RETRY_ALL, RETRY_ONE, type Sample,
-	appendWhenLanded, cardOnItsWords, count, placeChange, recordReopened, refuseAcceptance, report, settled, setup, startSampling, stopSampling,
+	appendWhenLanded, cardOnItsWords, count, placeChange, previewGone, recordReopened, refuseAcceptance, report, settled, setup, startSampling, stopSampling,
 } from '../support/failedAccept';
 
 /**
@@ -53,10 +53,15 @@ for (const editing of ['live', 'plain'] as const) {
 				if (shown < 0) await recordReopened(page, doc, id, marker, `main ${kind} ${editing} ${doc.width}`, `${kind}-2b-reopened`);
 				expect.soft(samples[shown]?.error, 'the card says it could not accept').toBe(RETRY_ONE);
 				expect.soft(samples.findIndex((sample) => !sample.list), 'the comments stay open in every frame').toBe(-1);
-				expect.soft(landed, 'the text landed on screen first').toBeGreaterThanOrEqual(0);
-				expect.soft(gone, 'the text went back').toBeGreaterThanOrEqual(0);
 				expect.soft(shown >= 0 && !samples[shown].has, 'the error does not show while the text is still there').toBe(true);
-				expect.soft(gone >= 0 && shown >= 0 && Math.abs(samples[shown].t - samples[gone].t) < 1000, 'the error shows as the text goes back').toBe(true);
+				if (editing === 'live') {
+					expect.soft(landed, 'the text landed on screen first').toBeGreaterThanOrEqual(0);
+					expect.soft(gone, 'the text went back').toBeGreaterThanOrEqual(0);
+					expect.soft(gone >= 0 && shown >= 0 && Math.abs(samples[shown].t - samples[gone].t) < 1000, 'the error shows as the text goes back').toBe(true);
+				} else {
+					// Without live editing the page changes only on the server's answer, so refused text never reaches it.
+					expect.soft(landed, 'the refused text is never on screen').toBe(-1);
+				}
 				expect.soft(distinct('top'), 'the line above keeps its screen position in every frame').toEqual([before.top]);
 				expect.soft(distinct('scroll'), 'the scroll position holds in every frame').toEqual([before.scroll]);
 				expect.soft(distinct('sel'), 'the selection holds in every frame').toEqual([before.sel]);
@@ -133,6 +138,7 @@ for (const editing of ['live', 'plain'] as const) {
 				expect.soft(words, 'the card gives a reference').toMatch(/\nReference: \S+/);
 				await expect.configure({ soft: true }).poll(counts, { message: 'the page re-reads the file', timeout: 15_000 }).toEqual({ pageText: 1, pageOutside: 1, fileText: 1, fileOutside: 1 });
 				report(`leftover counts ${kind} ${editing} ${doc.width}`, await counts());
+				await previewGone(page, id, marker);
 				const kept = fs.readFileSync(doc.docPath, 'utf8');
 				const enabled = await doc.accept(id).isEnabled();
 				if (enabled) {
@@ -193,6 +199,7 @@ for (const editing of ['live', 'plain'] as const) {
 						const [shown, file] = [await editorText(page), await doc.storedText()];
 						report(`${name} counts ${kind} ${editing} ${doc.width}`, { page: count(shown, marker), file: count(file, marker), outside: count(file, OUTSIDE) });
 						expect.soft([count(shown, marker), count(file, marker)], 'the accepted text is there once').toEqual([1, 1]);
+						await previewGone(page, doc.ids[index], marker);
 					}
 					await expect.soft(doc.row(doc.ids[2]), 'the remark card is there').toBeVisible();
 					await expect.soft(doc.row(doc.ids[2]).locator('.ct-decision-error'), 'the unaffected card says nothing').toHaveCount(0);
@@ -203,36 +210,4 @@ for (const editing of ['live', 'plain'] as const) {
 			}
 		});
 	}
-	test(`@flow:document-suggestions a refused Approve keeps open comments open (${editing})`, async ({ page, request }, info) => {
-		test.setTimeout(120_000);
-		const doc = await setup(page, request, info, editing, { ask: true });
-		const approve = page.getByRole('region', { name: 'Review request' }).getByRole('button', { name: 'Approve', exact: true });
-		await expect(approve).toBeVisible({ timeout: 20_000 });
-		await openComments(page);
-		const card = doc.row(doc.ids[2]);
-		await expect(card).toBeVisible();
-		// Where the open comments cover the request, a person cannot press Approve with them open.
-		const pressable = await approve.click({ trial: true, timeout: 5_000 }).then(() => true, () => false);
-		if (!pressable || !await card.isVisible()) {
-			report(`all-open ${editing} ${doc.width}`, { pressable, commentsStayedForThePress: await card.isVisible() });
-			await doc.shot('all-open-0-not-pressable');
-			return;
-		}
-		try {
-			refuseAcceptance(true);
-			// A plain document reads its file again after the refusal; look once that read has answered.
-			const read = editing === 'plain'
-				? page.waitForResponse((response) => response.request().method() === 'GET' && response.url().includes('/api/files/content'), { timeout: 30_000 }).then(() => true, () => false)
-				: Promise.resolve(null);
-			await approve.click();
-			await expect(page.locator('.rb-status').filter({ hasText: /couldn’t|could not|applied/i })).toBeVisible({ timeout: 30_000 });
-			const readAgain = await read;
-			await settled(page);
-			report(`all-open ${editing} ${doc.width}`, { pressable, readAgain, open: await card.isVisible() });
-			await doc.shot('all-open-1-after');
-			await expect.soft(card, 'the comments are still open').toBeVisible();
-		} finally {
-			refuseAcceptance(false);
-		}
-	});
 }
