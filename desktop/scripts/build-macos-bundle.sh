@@ -5,13 +5,13 @@ set -euo pipefail
 readonly ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly BUILD_ROOT="$ROOT/desktop/.build-macos"
 readonly BUNDLE_ROOT="$ROOT/desktop/bundle"
-readonly PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.14.8%2B20261013-aarch64-apple-darwin-freethreaded-install_only.tar.gz"
-readonly PYTHON_SHA256="997a88ab949e3bb01a7c07c85401c4d2ebf732802327510a83ee5ff15462d599"
+readonly PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-freethreaded-install_only.tar.gz"
+readonly PYTHON_SHA256="0b00f9ec68a6da4605af497373d177a2b868ab37f9a2710524ef704b210348b9"
 readonly PYTHON_ARCHIVE="python-3.14t.tar.gz"
-readonly HELPER_PYTHON_VERSION="3.11.17+20261013"
+readonly HELPER_PYTHON_VERSION="3.11.18+20261215"
 readonly HELPER_PYTHON_ARCHIVE="cpython-${HELPER_PYTHON_VERSION}-aarch64-apple-darwin-install_only.tar.gz"
-readonly HELPER_PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.11.17%2B20261013-aarch64-apple-darwin-install_only.tar.gz"
-readonly HELPER_PYTHON_SHA256="d81d757a9785850393cd695a9a686c765a6370fbdc83738589ef2ecd3e5c44b3"
+readonly HELPER_PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only.tar.gz"
+readonly HELPER_PYTHON_SHA256="d9fcb9ccd4e3bc66bc775bdf595789bc5bd1a12716d2742a0f071e7f8502446f"
 # Shared with source setup; this file is valid both as shell and Python.
 source "$ROOT/backend/llm/omlx_release.py"
 readonly OMLX_VERSION OMLX_SHA256

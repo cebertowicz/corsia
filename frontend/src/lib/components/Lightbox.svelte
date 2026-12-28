@@ -1,14 +1,11 @@
 <script lang="ts">
 	import { pushBackLayer } from '$lib/historyBackLayer';
+	import type { LightboxFile } from '$lib/lightbox';
 
-	let { url = $bindable(), open = $bindable() }: {
-		url: string;
-		open: boolean;
-	} = $props();
+	let { file = $bindable() }: { file: LightboxFile | null } = $props();
+	const open = $derived(file !== null);
 
-	const isPdf = $derived(url.toLowerCase().includes('.pdf') || url.toLowerCase().includes('application/pdf'));
-
-	function close() { open = false; url = ''; }
+	function close() { file = null; }
 
 	function closeFromBackdrop(e: MouseEvent) {
 		if (e.target === e.currentTarget) close();
@@ -23,28 +20,28 @@
 	});
 </script>
 
-{#if open}
+{#if file}
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="lightbox-overlay" onclick={closeFromBackdrop}>
 		<button class="lightbox-close" onclick={close} aria-label="Close">
 			<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
 		</button>
-		{#if isPdf}
+		{#if file.kind === 'pdf'}
 			<div class="lightbox-pdf-container">
 				<iframe
-					src={url}
+					src={file.url}
 					class="lightbox-pdf"
 					title="PDF viewer"
 					sandbox="allow-scripts allow-same-origin"
 				></iframe>
-				<a class="pdf-download-btn" href={url} download target="_blank">
+				<a class="pdf-download-btn" href={file.url} download target="_blank">
 					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
 					Download PDF
 				</a>
 			</div>
 		{:else}
-			<img src={url} alt="Full size" class="lightbox-img" />
+			<img src={file.url} alt="Full size" class="lightbox-img" />
 		{/if}
 	</div>
 {/if}

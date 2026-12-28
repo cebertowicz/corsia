@@ -43,6 +43,7 @@ async def redeliver_rejected_resume(
     return await accept_reconstructed_input(
         transition.thread_id, replacement, frame, turn_id=identity.turn_id,
         bcast=transition.bcast, preadmitted_turn=identity,
+        media_projection=acceptance.media_projection,
         input_message_id=acceptance.input_message_id,
         mark_accepted=acceptance.mark_accepted if first_write_unproven else None,
         mark_ambiguous=acceptance.mark_ambiguous if first_write_unproven else None,

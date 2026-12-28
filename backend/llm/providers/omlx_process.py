@@ -9,6 +9,7 @@ import logging
 import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 from collections.abc import Callable
@@ -40,6 +41,24 @@ def process_exited(pid: int, alive: Callable[[int], bool]) -> bool:
     except ChildProcessError:
         return not alive(pid)
     return waited_pid == pid or not alive(pid)
+
+
+_ending: set[int] = set()  # the processes ``ask_to_end`` signalled, less any found still running
+
+
+def ask_to_end(pid: int) -> None:
+    """Send SIGTERM and note the process: its exit is no crash, and a start still waiting on it has failed."""
+    os.kill(pid, signal.SIGTERM)
+    _ending.add(pid)
+
+
+def asked_to_end(pid: int) -> bool:
+    return pid in _ending
+
+
+def did_not_end(pid: int) -> None:
+    """The stop failed, or the number was recorded for a new process: a later exit is a crash again."""
+    _ending.discard(pid)
 
 
 def pid_path(runtime_dir: Path, server_id: str) -> Path:
@@ -100,6 +119,7 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
 
 def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
     """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
+    did_not_end(pid)
     try:
         proc = psutil.Process(pid)
         created, started = proc.create_time(), start_time(proc)
@@ -345,6 +365,13 @@ def logged_since(runtime_dir: Path, server_id: str, offset: int | None, text: st
             return text.encode() in file.read()
     except OSError:
         return None
+
+
+def duration_words(seconds: float) -> str:
+    whole = int(seconds)
+    if whole >= 120 and whole % 60 == 0:
+        return f"{whole // 60} minutes"
+    return f"{whole} seconds"
 
 
 def tail_log(runtime_dir: Path, server_id: str, lines: int = 20) -> str:
