@@ -136,6 +136,20 @@ describe('a live session whose reconnect is refused', () => {
 		expect(device.destroy).not.toHaveBeenCalled();
 	});
 
+	it('a reconnect the server answers with an error of no typed reason says so, and Retry asks again', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { view } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'cleanup_running', message: 'private fixture reason' });
+		expect(rows()[0].querySelector('p')?.textContent).toBe(NOT_LIVE);
+		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
+		expect(host.textContent).not.toContain('private fixture');
+		expect(host.textContent).not.toContain('Disconnected');
+		rows()[0].querySelectorAll('button')[1].click();
+		await vi.waitFor(() => expect(opens()).toHaveLength(3));
+		answerLive(opens()[2]);
+		await vi.waitFor(() => expect(view.state.readOnly).toBe(false));
+		expect(rows()).toHaveLength(0);
+	});
+
 	it('renders only curated setup copy on typed reconnect refusal and keeps full text Copy and Retry', async () => {
 		const { copy, view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'setup_failed',
 			title: TITLE, message: 'Document setup failed; open it again to retry (private fixture reason)' });

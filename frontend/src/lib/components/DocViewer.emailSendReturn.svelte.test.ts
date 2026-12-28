@@ -217,6 +217,19 @@ describe('a draft opened again while its send is under way', () => {
 		expect(host.querySelector('.cm-content')?.textContent).toContain('Eight so far.');
 		expect(line()).toBe(FAILED);
 		expect(host.querySelector('.live-block')?.textContent).toContain('Live editing is unavailable for this document.');
+		// The server's error may clear: the document's own Retry opens it again, however often it is refused.
+		const again = () => [...host.querySelectorAll<HTMLButtonElement>('.live-block button')].find(button => button.textContent?.trim() === 'Retry');
+		again()!.click();
+		await settle();
+		for (; answered < opens().length; answered += 1) emit('doc_error', { type: 'doc_error', kind: 'cleanup_running', request_id: opens()[answered].request_id, message: 'no' });
+		await settle();
+		again()!.click();
+		await settle();
+		await answerOpens();
+		expect(host.querySelector('.live-block')).toBeNull();
+		expect(editor().state.readOnly).toBe(false);
+		await press('Retry');
+		expect(sends).toHaveLength(2);
 	});
 
 	it('is not opened again by a send that ends after its tab was closed', async () => {

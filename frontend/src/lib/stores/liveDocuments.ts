@@ -235,13 +235,13 @@ export function reopenLiveSession(session: LiveDocumentSession): void {
 	if (binding) { session.reconnecting(); void reopen(binding, session); }
 }
 
-/** Never takes the non-live path: a non-live answer or a refusal refuses the session in place. Settles once answered. */
+/** Never takes the non-live path: a non-live answer or a refusal refuses the session in place, with Retry when the server's error gave no reason. Settles once answered. */
 function reopen(binding: Binding, session: LiveDocumentSession): Promise<void> {
 	return new Promise(done => requestOpen({ binding, controller: new AbortController(), expectedArtifactId: session.artifactId,
 		resolve: outcome => { if (!outcome || typeof outcome === 'string') session.refuse(sessionRefusal(outcome)); done(); },
 		reject: error => {
-			const untyped = error instanceof LiveOperationError && session.connection === 'connected';
-			const refusal = docOpenRefusal(error) ?? (untyped ? sessionRefusal(null) : null);
+			const untyped = error instanceof LiveOperationError;
+			const refusal = docOpenRefusal(error) ?? (untyped ? { ...sessionRefusal(null), retryable: true } : null);
 			if (refusal) session.refuse(refusal);
 			else if (session.connection === 'reconnecting') session.disconnected();
 			if (!refusal || untyped) console.error('document reopen failed', error);

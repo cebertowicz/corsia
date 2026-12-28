@@ -127,6 +127,8 @@ it.each([
 	expect(await settled(again)).toEqual({ value: held });
 	expect(get(liveDocumentBindings)).toEqual({ opening: held });
 	expect([held.writable, held.connection, held.refusal?.code]).toEqual([false, 'refused', code]);
+	// Only a server error with no typed reason may clear by itself; an answer that isn't live stays without a Retry.
+	if (code === 'not_live') expect(held.refusal?.retryable).toBe(frame.type === 'doc_error');
 });
 
 it('says a tab closed while its held session was opening again, and tells the server', async () => {
