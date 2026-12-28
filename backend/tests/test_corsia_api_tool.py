@@ -59,7 +59,7 @@ async def test_real_handlers_without_a_credential(isolated_db):
 
 BLOCKLIST_ROWS = {
     "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 3, "B6": 1, "B8": 4,
-    "B9": 1, "B10": 1, "B11": 11, "B12": 1, "B15": 1, "B16": 1,
+    "B9": 1, "B10": 1, "B11": 12, "B12": 1, "B15": 1, "B16": 1,
 }
 
 
@@ -170,7 +170,7 @@ async def test_previously_refused_settings_read_succeeds(isolated_db):
     ("POST", "/api/cc/_tool-bridge/new"), ("POST", "/api/corsia_api"), ("POST", "/api/tools/x"),
     ("POST", "/api/webhooks/github"),
     ("POST", "/api/plans/p/mutations"), ("DELETE", "/api/threads/t"),
-    ("POST", "/api/artifacts/a/comments/root/viewed"),
+    ("POST", "/api/artifacts/a/comments/root/viewed"), ("PATCH", "/api/comments/c"),
     ("DELETE", "/api/security/alert"),
     ("PUT", "/api/corsia-agent"),
     ("POST", "/api/threads/t/messages/m/retry"), ("POST", "/api/threads/t/messages/m/cancel"),
@@ -199,7 +199,7 @@ def test_every_blocklist_row_has_a_refused_representative():
         ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
         ("POST", "/api/tools/x"), ("POST", "/api/webhooks/x"),
         ("POST", "/api/plans/p/mutations"), ("PATCH", "/api/threads/t"),
-        ("POST", "/api/artifacts/a/comments"), ("POST", "/api/doc-feedback"),
+        ("POST", "/api/artifacts/a/comments"), ("PATCH", "/api/comments/c"), ("POST", "/api/doc-feedback"),
         ("PATCH", "/api/artifacts/a/display"), ("POST", "/api/attention/a/clear"),
         ("POST", "/api/threads/t/seen"), ("POST", "/api/plans/operator/threads/t/seen"),
         ("POST", "/api/artifacts/a/comments/c/viewed"), ("POST", "/api/doc-reviews"),

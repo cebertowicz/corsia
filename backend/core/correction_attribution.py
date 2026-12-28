@@ -64,6 +64,9 @@ def _ts(column: str) -> str:
 _chat_source = f"substr(f.subject_key,length('{CHAT_COMMENT_SUBJECT_PREFIX}') + 1)"
 _chat_message, _chat_cid = chat_comment_source_parts_sql(_chat_source)
 
+# Both message joins name their index: SQLite otherwise takes the primary key and reads each message's
+# whole text to reach the columns after it. The index holds user messages only, so each join says so.
+# That drops nothing: only a user message is ever classified (``is_owner_authored_message``).
 _SOURCES_SQL = f"""
     WITH facts AS (
       SELECT f.subject_key,f.agent_thread_id,f.attributes
@@ -74,8 +77,8 @@ _SOURCES_SQL = f"""
       SELECT '{SOURCE_KIND_MESSAGE}' AS source_kind,
         substr(f.subject_key,length('{MESSAGE_SUBJECT_PREFIX}') + 1) AS source_id,
         m.created_at AS source_at,m.thread_id,m.active_turn_id,f.attributes,m.thread_id AS target_thread,f.subject_key
-      FROM facts f LEFT JOIN messages m
-        ON m.id=substr(f.subject_key,length('{MESSAGE_SUBJECT_PREFIX}') + 1)
+      FROM facts f LEFT JOIN messages m INDEXED BY idx_measurement_user_messages
+        ON m.role='user' AND m.id=substr(f.subject_key,length('{MESSAGE_SUBJECT_PREFIX}') + 1)
       WHERE f.subject_key LIKE '{MESSAGE_SUBJECT_PREFIX}%'
       UNION ALL
       SELECT '{SOURCE_KIND_DOC_COMMENT}',substr(f.subject_key,length('{COMMENT_SUBJECT_PREFIX}') + 1),
@@ -88,7 +91,8 @@ _SOURCES_SQL = f"""
         c.created_at,m.thread_id,m.active_turn_id,f.attributes,m.thread_id,f.subject_key
       FROM facts f LEFT JOIN chat_comments c
         ON c.cid={_chat_cid} AND c.user_message_id={_chat_message}
-      LEFT JOIN messages m ON m.id=c.user_message_id AND m.thread_id=c.thread_id
+      LEFT JOIN messages m INDEXED BY idx_measurement_user_messages
+        ON m.role='user' AND m.id=c.user_message_id AND m.thread_id=c.thread_id
       WHERE f.subject_key LIKE '{CHAT_COMMENT_SUBJECT_PREFIX}%'
       UNION ALL
       SELECT '{SOURCE_KIND_DECISION_ANSWER}',substr(f.subject_key,length('{DECISION_SUBJECT_PREFIX}') + 1),

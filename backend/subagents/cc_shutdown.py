@@ -147,6 +147,11 @@ async def shutdown_one_live(child_id: str, live: _Live) -> None:
     if not terminated or not quiesced:
         log.error("cc_runtime: shutdown retained %s without quiescence proof", child_id)
         return
+    if live.corsia_turn != identity:
+        # A feed bound this Turn after the session began closing, so its frame is refused unwritten.
+        # Only that feed can say so: the Turn is its to end, and just the handle is retired here.
+        finalize(child_id, _default_broadcast, expected_live=live, emit_closed=False)
+        return
     was_active = live.turn_active
     replaying_natural_exit = live.pending_process_exit is not None
     finalized = await settle_and_finalize_retired_live_for_identity(
