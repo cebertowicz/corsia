@@ -87,18 +87,22 @@ def asker_dates(db, user_id: str, asks: Mapping[str, SourceAsk]) -> dict[str, st
     return {key: str(row["asker_due"]) for key in asks if (row := _current_row(key, dated.get(key), asks))}
 
 
-def lead_line(db, user_id: str, key: str, row: Mapping[str, Any], ask: SourceAsk, *, cleared: bool) -> str:
-    """What a lead's ``place`` answers: where the ask now is, by the rules every list read uses."""
-    today, zone, _ = ask_place.person_today(db, user_id)
-    kind, ident = split_key(key)
-    detail = {"node_id": ask.node_id} if ask.node_id else {"artifact_id": ident}
-    if kind == "draft":  # its key is the draft's own id; its agent's request is on the draft's document
-        from infra.activity_draft_rows import draft_rows
+def lead_line(db, user_id: str, listed: dict, row: Mapping[str, Any], ask: SourceAsk, *, cleared: bool) -> str:
+    """What a lead's ``place`` answers: where the ask now is, by the rules every list read uses.
 
-        detail = next((row["detail"] for row in draft_rows(db, user_id, subjects=False) if row["key"] == key), {})
-    agent = agent_later(db, [{"key": key, "kind": kind, "detail": detail}]).get(key)
+    ``listed`` is the ask's row on the Activity list, ``row`` its stored sides.
+    """
+    key = listed["key"]
+    today, zone, _ = ask_place.person_today(db, user_id)
     lead = Leads(db, user_id).of_ask(row, ask)
-    return rules.lead_line(key, row, today, zone, lead=lead, agent=agent, cleared=cleared)
+    return rules.lead_line(key, row, today, zone, lead=lead, agent=agent_later(db, [listed]).get(key), cleared=cleared)
+
+
+def waits_for_its_agent(db, user_id: str, listed: dict, row: Mapping[str, Any], ask: SourceAsk) -> bool:
+    """Whether the ask is in Later because its own agent set the work aside, whatever its lead says."""
+    today, zone, _ = ask_place.person_today(db, user_id)
+    agent = agent_later(db, [listed]).get(listed["key"])
+    return rules.place_ask(row, today, zone, lead=Leads(db, user_id).of_ask(row, ask), agent=agent).by == "agent"
 
 
 def count_orphans(stored: Collection[str], every_key: Collection[str]) -> dict[str, int]:

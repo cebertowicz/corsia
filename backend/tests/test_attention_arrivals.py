@@ -128,6 +128,21 @@ def test_a_draft_that_cannot_be_read_is_named_nowhere(db, sweep, rank):  # noqa:
     assert _asks(pages) == [key] and draft not in "\n".join(pages)
 
 
+def test_a_draft_that_could_not_be_read_is_shown_once_it_can(db, sweep, rank):  # noqa: F811
+    """Its note is behind the read by then, so the read itself still owes it."""
+    from infra import config
+
+    [key], draft = _tasks(db, 1), _draft(db, b"\xff\xfe\x00")
+    sweep()
+    assert _asks(_read_all(rank)) == [key]
+    assert _arrivals(rank) == _arrivals(rank) == text.NO_ARRIVALS
+    note = Path(config.WORKSPACE) / "drafts" / "note.eml"
+    note.write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello")
+    pages = _read_all(rank)
+    assert _asks(pages) == [draft] and 'text: "Hello"' in "\n".join(pages)
+    assert _arrivals(rank) == text.NO_ARRIVALS
+
+
 def test_a_lead_without_a_priorities_file_is_not_asked_to_judge(db, sweep, rank):  # noqa: F811
     _tasks(db, 1)
     sweep.priorities.unlink()

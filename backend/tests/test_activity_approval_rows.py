@@ -188,7 +188,7 @@ def test_the_agent_rank_read_lists_the_row_by_key_and_title_and_carries_no_capab
     db = get_db()
     try:
         rows, _, _ = activity_queue(db, PERSON, project_id=None, view="activity")
-        text = _read(db, PERSON, "all", rows)
+        text = _read(db, THREAD, PERSON, "all", rows)
     finally:
         db.close()
     [item] = [i for i in json.loads(text)["items"] if i["kind"] == "approval"]

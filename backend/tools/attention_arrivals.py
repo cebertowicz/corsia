@@ -28,23 +28,26 @@ def read_arrivals(db, thread_id: str, user_id: str, project_id: str | None, scop
         return text.ARRIVALS_FAILED.format(page=number, cause='a priorities file could not be opened')
     if not files:
         return text.NO_PRIORITIES
-    upto, keys = ask_arrivals.noted(db, thread_id, scope, after=read.arrivals_upto or 0,
-                                    through=state['upto'] if state else None)
+    upto, named = ask_arrivals.noted(db, thread_id, scope, after=read.arrivals_upto or 0,
+                                     through=state['upto'] if state else None)
+    keys = list(dict.fromkeys([*read.owed, *named]))
     if not keys:
         return text.NO_ARRIVALS
     if refusal := page_ahead(number, marks):
         return refusal
     found = read_list(db, thread_id, user_id, project_id, only=set(keys))
     mine = {block.order[-1] for block in found.asks}
-    served = ask_pages.cut([*(files if mine else []), *found.asks,
-                            *_unjudged([key for key in keys if key not in found.unreadable], found.waiting, mine)],
-                           marks, number)
+    unjudged = _unjudged([key for key in keys if key not in found.unreadable], found.waiting, mine)
+    if not marks and not mine and not unjudged:
+        return text.NO_ARRIVALS  # only asks whose words can't be opened: the next read tries them again
+    served = ask_pages.cut([*(files if mine else []), *found.asks, *unjudged], marks, number)
     if number <= len(marks):
         return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_ARRIVALS)
     with write_transaction(db, scope='activity_arrivals_page') as tx:
         recorded = ask_arrivals.turn_page(
             tx, user_id, scope, read=read, lead_id=thread_id, upto=upto,
-            marks=None if served.after is None else [*marks, served.after])
+            marks=None if served.after is None else [*marks, served.after],
+            unread=[key for key in keys if key in found.unreadable])
     if not recorded:  # only a new lead's own read moves this one's
         return text.ARRIVALS_FAILED.format(page=number, cause='other reads of it were under way')
     logger.info('activity arrivals page scope={} page={} of={} asks={}', scope, number, served.of, len(mine))

@@ -6,12 +6,16 @@ the ask and taking its write transaction, and the answer the lead reads must mat
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from plans import ask_place, service
 from plans.boundary import mutate
 from tests.test_agent_later_asks import PERSON, _node_op, _task_ask
 from tests.test_ask_pile_journeys import _ask, _document
+from tests.test_conductor_api_words import scene  # noqa: F401
+from tests.test_instruction_owners import workspace  # noqa: F401
 from tests.test_later_pile_instances import _two_threads
 from tests.test_later_pile_lead import WHY, _day, _draft, _due, _id, _shown, _views, rank  # noqa: F401
 from tests.test_later_pile_places import _DbProxy, db, person  # noqa: F401
@@ -98,6 +102,33 @@ def test_a_lead_who_stops_leading_meanwhile_places_nothing(db, rank, meanwhile, 
     assert db.execute("SELECT lead_place FROM ask_places").fetchone()["lead_place"] is None
 
 
+def test_an_ask_made_local_only_meanwhile_is_not_placed(scene, monkeypatch):  # noqa: F811
+    """The lead could read it when it was checked, and not when it is written."""
+    from infra import config
+    from registry.priorities_ownership import agent_priorities_files
+    from tests.test_conductor_api_words import USER
+    from tools import attention_place, attention_review
+
+    db = scene["db"]
+    db.execute("UPDATE projects SET conductor_thread_id=NULL")  # so the workspace agent places every ask
+    db.commit()
+    file = agent_priorities_files("agent", workspace=Path(config.WORKSPACE), db=db)[0]
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("1. Ship the release\n")
+    [errand] = [one for one in attention_review.read_list(db, "agent", USER, None).asks if "SEALED errand" in one.head]
+    key, write = errand.order[-1], attention_place.write_transaction
+    stored = [tuple(row) for row in db.execute("SELECT * FROM ask_places")]
+
+    def seal_first(*args, **kwargs):
+        db.execute("UPDATE threads SET local_only=1 WHERE id='sealed'")
+        db.commit()
+        return write(*args, **kwargs)
+    monkeypatch.setattr(attention_place, "write_transaction", seal_first)
+    answer = attention_place.place(db, "agent", USER, key=f"{key}@{errand.version}", to="later", until=None, reason=WHY)
+    assert answer.startswith("Error: Unknown key ") and "SEALED" not in answer
+    assert [tuple(row) for row in db.execute("SELECT * FROM ask_places")] == stored
+
+
 def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  # noqa: F811
     ask = _task_ask(db)
     shown = _shown(rank, ask["key"])
@@ -131,20 +162,23 @@ def test_a_new_comment_brings_a_set_aside_comment_task_back_and_reading_one_does
     from doceditor import comment_thread_views, comments, feedback_batches
     from infra.database import write_transaction
     from plans import person_comment_task
+    from tools import attention_review
 
     monkeypatch.setattr(comment_thread_views, "get_db", lambda: _DbProxy(db))
     artifact = seed_document(db, "owner")
 
-    def comment() -> tuple[dict, str]:
+    def comment(body: str = "Please check this") -> tuple[dict, str]:
         with write_transaction(db, scope="test_comment") as tx:
             row, created = comments.create_with_status(
-                artifact, body="Please check this", author="Owner", author_kind="agent", author_thread_id="owner",
+                artifact, body=body, author="Owner", author_kind="agent", author_thread_id="owner",
                 tagged_user_id="user", db=tx)
             feedback_batches.record_comment(tx, row, created=created, delivery_policy=feedback_batches.IMMEDIATE)
             return row, person_comment_task.reconcile(tx, artifact)
 
-    (first, node), _ = comment(), comment()
+    (first, node), _ = comment(), comment("And this")
     key = f"task:{node}"
+    [block] = attention_review.read_list(db, "lead", "user", "project", only={key}).asks
+    assert block.body.endswith("And this / Please check this")
     rank("place", key=_shown(rank, key), place="later", reason=WHY)
     comment_thread_views.mark_viewed("user", artifact, first["id"], first["id"])
     assert [place for place, _ in _views(rank, key)] == ["later", "later"]

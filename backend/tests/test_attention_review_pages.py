@@ -195,6 +195,19 @@ def test_a_draft_that_cannot_be_read_is_left_off_and_never_counted_as_read(db, s
     assert draft not in _state(db).review_basis and key in _state(db).review_basis
 
 
+def test_a_priorities_file_that_links_out_of_its_place_is_never_read(db, sweep, rank, tmp_path):  # noqa: F811
+    """A page would hand its lead whatever the link points at."""
+    _tasks(db, 1)
+    sweep()
+    secret = tmp_path / "secret.md"
+    secret.write_text("SECRET words\n")
+    file = rank.priorities("lead")
+    file.unlink()
+    file.symlink_to(secret)
+    for answer in (_review(rank), rank("read", arrivals=True)):
+        assert answer == text.NO_PRIORITIES and "SECRET" not in answer
+
+
 def test_a_page_never_gives_old_words_a_new_version(scene, monkeypatch):  # noqa: F811
     """An edit that lands between the two reads is seen by both or by neither."""
     import sqlite3

@@ -22,12 +22,17 @@ class Arrivals:
     """One scope's stored arrivals read; every field None before the first."""
 
     arrivals_upto: int | None = None  # the newest note a finished read covered
-    arrivals_pages: str | None = None  # set while a read is under way
+    arrivals_pages: str | None = None  # the read under way, and the asks earlier ones couldn't show
 
     def under_way(self, lead_id: str) -> dict[str, Any] | None:
         """This lead's own unfinished read; a list's new lead starts its own from the first page."""
         state = json.loads(self.arrivals_pages) if self.arrivals_pages else None
-        return state if state and state["lead"] == lead_id else None
+        return state if state and state["marks"] is not None and state["lead"] == lead_id else None
+
+    @property
+    def owed(self) -> list[str]:
+        """Keys a finished read passed over because their words couldn't be opened; each read tries them again."""
+        return json.loads(self.arrivals_pages).get("owed", []) if self.arrivals_pages else []
 
 
 def stored(db, user_id: str, scope: str) -> Arrivals:
@@ -57,17 +62,20 @@ def noted(db, lead_id: str, scope: str, *, after: int, through: int | None) -> t
 
 
 def turn_page(tx, user_id: str, scope: str, *, read: Arrivals, lead_id: str, upto: int,
-              marks: list[list[Any]] | None) -> bool:
+              marks: list[list[Any]] | None, unread: list[str]) -> bool:
     """Record the pages served; None for ``marks`` when that was the last one, which ends the read.
 
+    ``unread`` is what this read couldn't show: the next one still owes it.
     False, with nothing written, when the read moved since the caller looked at it.
     """
     if stored(tx, user_id, scope) != read:
         return False
     ended = marks is None
+    owed = unread if ended else read.owed
+    state = {"lead": lead_id, "upto": upto, "marks": marks, "owed": owed}
     tx.execute(
         "UPDATE activity_rank_nudges SET arrivals_upto=?, arrivals_pages=? WHERE user_id=? AND scope=?",
         (upto if ended else read.arrivals_upto,
-         None if ended else json.dumps({"lead": lead_id, "upto": upto, "marks": marks}), user_id, scope),
+         json.dumps(state) if owed or not ended else None, user_id, scope),
     )
     return True

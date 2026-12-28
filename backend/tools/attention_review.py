@@ -25,6 +25,7 @@ from plans.public import (
 )
 from prompts import ask_review as text
 from registry.priorities_ownership import agent_priorities_files
+from tools.attention_live_words import LiveWords, live_words, shown_version
 from tools.withheld_documents import document_words
 
 
@@ -43,23 +44,23 @@ def read_review(db, thread_id: str, user_id: str, project_id: str | None, scope:
     except (OSError, UnicodeError) as error:
         logger.warning('activity review page {} unread scope={} cause={}', number, scope, type(error).__name__)
         return text.PAGE_FAILED.format(page=number, cause='a priorities file could not be opened')
-    blocks = read_list(db, thread_id, user_id, project_id).asks
+    found = read_list(db, thread_id, user_id, project_id)
     served = None
     if files:
-        served = ask_pages.cut([*files, *blocks], marks, number)
+        served = ask_pages.cut([*files, *found.asks], marks, number)
         if number <= len(marks):
             return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_REVIEW)
     state = None
     if served is not None and served.after is not None:
         state = json.dumps({'marks': [*marks, served.after], 'of': served.of})
-    covers = sorted(f'{block.order[-1]}@{block.version}' for block in blocks)
+    covers = sorted(f'{key}@{ask.version}' for key, ask in found.sources.items())
     if not _record(db, user_id, scope, review, thread_id, covers, state, now):
         return text.NO_REVIEW  # sent to a new lead since it was read above
     if served is None:
         return text.NO_PRIORITIES
     shown = page_text(db, user_id, served, number, number + 1, text.PAGE_NEXT_REVIEW)
     logger.info('activity review page scope={} page={} of={} asks={} tokens={}',
-                scope, number, served.of, len(blocks), _estimate_tokens(shown))
+                scope, number, served.of, len(found.asks), _estimate_tokens(shown))
     return shown
 
 
@@ -104,49 +105,57 @@ class Listed:
     """One reading of the list: this lead's asks as their pages show them, and the keys behind them."""
 
     asks: list[ask_pages.Block]  # oldest first: when an ask was raised never changes with a move
+    rows: dict[str, dict[str, Any]]  # the list's own row behind each
+    sources: dict[str, Any]  # and what its source said (``plans.ask_place_sources.SourceAsk``)
     waiting: frozenset[str]  # every key on the list, another lead's too
     unreadable: frozenset[str]  # this lead's, but its text couldn't be opened, so it isn't shown for judging
 
 
 def read_list(db, thread_id: str, user_id: str, project_id: str | None, *, only: set[str] | None = None) -> Listed:
-    """The asks this lead places, or those of ``only``, read in one snapshot: a page never gives old words a new version."""
+    """The asks this lead places, read in one snapshot: a page never gives old words a new version.
+
+    ``only`` keeps those keys, replies to the person's comments included, which no page lists.
+    """
     with account_read_snapshot(db):
-        rows = listed(db, user_id, project_id)
+        rows = listed(db, user_id, project_id, notices=only is not None)
         mine = [row for row in placed(db, thread_id, user_id, rows) if only is None or row['key'] in only]
-        drafts = {row['key']: draft_body(row) for row in mine if row['kind'] == 'draft'}
-        unreadable = frozenset(key for key, body in drafts.items() if body is None)
+        asks = read_asks(db, user_id, [row['key'] for row in mine])
+        live = live_words(db, thread_id, mine, asks)
+        unreadable = frozenset(key for key, words in live.items() if words.text is None)
         if unreadable:
             logger.warning('activity asks left off the page: draft unreadable keys={}', sorted(unreadable))
         shown = [row for row in mine if row['key'] not in unreadable]
-        asks = read_asks(db, user_id, [row['key'] for row in shown])
-        blocks = _blocks(db, thread_id, user_id, shown, asks, drafts)
-    return Listed(blocks, frozenset(row['key'] for row in rows), unreadable)
+        blocks = _blocks(db, thread_id, user_id, shown, asks, live)
+    return Listed(blocks, {row['key']: row for row in shown}, {row['key']: asks[row['key']] for row in shown},
+                  frozenset(row['key'] for row in rows), unreadable)
 
 
 def _blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], asks: dict,
-            drafts: dict[str, str | None]) -> list[ask_pages.Block]:
+            live: dict[str, LiveWords]) -> list[ask_pages.Block]:
     now = datetime.now(timezone.utc)
     dates = asker_dates(db, user_id, asks)
     reasons = _review_reasons(db, thread_id, rows)
     reader = db.execute('SELECT title FROM threads WHERE id=?', (thread_id,)).fetchone()['title']
     blocks = []
     for row in rows:
-        key, version = row['key'], asks[row['key']].version
+        key = row['key']
+        version = shown_version(asks[key], live.get(key))
         raised = _instant(row['raised_at'])
         head = text.PAGE_ASK.format(
             key=f'{key}@{version}', kind=row['kind'], title=flat(row['title']), age=_age(raised, now),
             place=_place(row['place'], row['place_reason'], reader),
         ) + _days(row['place_reason'], dates.get(key))
         order = (ask_pages.ASKS, raised.isoformat(timespec='microseconds') if raised else '', key)
-        blocks.append(ask_pages.Block(order, str(version), head, _text(row, reasons, drafts)))
+        blocks.append(ask_pages.Block(order, str(version), head, _text(row, reasons, live.get(key))))
     return sorted(blocks, key=lambda block: block.order)
 
 
-def listed(db, user_id: str, project_id: str | None) -> list[dict[str, Any]]:
+def listed(db, user_id: str, project_id: str | None, *, notices: bool = False) -> list[dict[str, Any]]:
     """Every ask on the list, one its agent set aside included, each with its place."""
     from api.attention import activity_lists
 
-    rows = activity_lists(db, user_id, project_id=project_id, view='activity')[0]
+    tasks, notifications, *_ = activity_lists(db, user_id, project_id=project_id, view='activity')
+    rows = [*tasks, *notifications] if notices else tasks
     annotate_places(db, user_id, rows)
     return rows
 
@@ -207,15 +216,16 @@ def _days(reason: dict[str, Any] | None, due: str | None) -> str:
     return (f', until {until}' if until else '') + (f', due {due}' if due else '')
 
 
-def _text(row: dict[str, Any], reasons: dict[str, str], drafts: dict[str, str | None]) -> str:
+def _text(row: dict[str, Any], reasons: dict[str, str], live: LiveWords | None) -> str:
     """The ask's own words on one line, so nothing in them can read as a line of the page."""
     kind, detail = row['kind'], row['detail']
     if kind == 'decision':
         return flat(_decision_text(detail))
     if kind == 'review':
         return flat(reasons.get(detail['artifact_id']))
-    if kind == 'draft':
-        return flat(drafts[row['key']])
+    if live is not None:  # a comment task's own words, which only say to open the document, come first
+        own = detail.get('description') if kind == 'task' else None
+        return flat(' / '.join(filter(None, (own, live.text))))
     return flat(detail.get('text') if kind == 'message' else detail.get('description'))
 
 
@@ -250,19 +260,6 @@ def _review_reasons(db, thread_id: str, rows: list[dict[str, Any]]) -> dict[str,
             if reason and reason not in asked:
                 asked.append(reason)
     return {document: ' / '.join(asked) for document, asked in said.items()}
-
-
-def draft_body(row: dict[str, Any]) -> str | None:
-    """The draft's own words; None when its file is gone or can't be parsed."""
-    from connections.mail.email_document import parse_document
-    from tools.action_gate import _read_bytes
-
-    raw = _read_bytes(row['open']['path']) if row['open'] else None
-    try:
-        parsed = parse_document(raw.decode('utf-8')) if raw is not None else None
-    except (UnicodeError, ValueError):
-        parsed = None
-    return parsed['body'] if parsed else None
 
 
 def _instant(value: str | None) -> datetime | None:

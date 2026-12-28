@@ -4,6 +4,9 @@ The lead of the ask's own project places it, whichever list it was read from. Th
 choice and the asker's arrived date always stand, so each is a refusal here, never a write. What
 the lead read is named by the version on the key: one that has changed since is refused, and the
 refusal carries its page line as it is now, since a review that has ended has no page to go back to.
+The ask is read as its page reads it (``read_list``): one reading gives its words, its version and
+whether this lead may read it at all. The write then checks again, on that one ask, all of it that the
+database holds.
 The order (``activity_ranks``) is never touched.
 """
 from __future__ import annotations
@@ -19,10 +22,10 @@ from infra.activity_ranking import reason_problem
 from infra.conductor import WORKSPACE_SCOPE
 from infra.database import write_transaction
 from plans.public import (
-    PlanInputError, ask_pages, ask_place, ask_review, lead_place_line, thread_paused_since,
+    PlanInputError, ask_pages, ask_place, ask_review, lead_place_line, thread_paused_since, waits_for_its_agent,
 )
 from prompts.ask_review import NO_PRIORITIES, PAGE_NOW
-from tools.attention_review import draft_body, placed, read_list
+from tools.attention_review import Listed, placed, read_list
 
 PLACES = ('later', 'today', 'clear')
 _VERSIONED = re.compile(r'^(.+)@([0-9a-f]{8})$')
@@ -55,33 +58,40 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
     if version is None:
         return (f'Error: {bare} needs its version. Copy the key exactly as the page shows it, '
                 'for example task:4f2a@7c1e0b22.')
-    if version != ask.version:
-        return _changed(db, thread_id, user_id, standing.list_project, bare)
-    if not _readable(db, thread_id, user_id, standing.list_project, bare):
+    found = read_list(db, thread_id, user_id, standing.list_project, only={bare})
+    if not found.asks:
         return f'Error: {_UNKNOWN.format(key=bare)}'  # as for any key no page showed it
+    if version != found.asks[0].version:
+        return _changed(bare, found)
     with write_transaction(db, scope='attention_place') as tx:
         # Read again inside the hold: the ask may have closed or changed since. A document's stored
         # row is found by its oldest open item, so an old one would miss the person's own choice.
-        # Who leads the ask may have changed too: a new lead, another project, or a pause.
+        # Who leads the ask may have changed too: a new lead, another project, or a pause. So may
+        # whether this lead may read it: a chat or a project made Local only.
         ask = ask_place.probe(tx, user_id, bare)
         standing = _standing(tx, thread_id, user_id, bare, ask)
         if standing.refused:
             return f'Error: {standing.refused}'
-        same = ask.version == version
+        if not placed(tx, thread_id, user_id, [found.rows[bare]]):
+            return f'Error: {_UNKNOWN.format(key=bare)}'
+        same = ask.version == found.sources[bare].version
         if same:
             row = ask_place.sides(tx, user_id, bare, ask.instance)
             if refused := _stands(bare, row, to, today):
                 return f'Error: {refused}'
-            if to != 'clear' or row['lead_place'] is not None:
+            # A pull-up has nothing to bring forward while the ask waits in its own agent's Later. Stored,
+            # it would act on the day that agent brings it back, on a judgment made before.
+            if (row['lead_place'] is not None if to == 'clear'
+                    else to == 'later' or not waits_for_its_agent(tx, user_id, found.rows[bare], row, ask)):
                 row = ask_place.lead_move(
                     tx, row, ask, None if to == 'clear' else to, lead_id=thread_id, until=until,
                     reason=None if to == 'clear' else reason.strip(),
                     source=ask_place.Source(agent_thread_id=thread_id, project_id=standing.project_id))
     if not same:
-        return _changed(db, thread_id, user_id, standing.list_project, bare)
+        return _changed(bare, read_list(db, thread_id, user_id, standing.list_project, only={bare}))
     ask_place.notify(user_id, standing.scope)
     logger.info('activity place scope={} key={} place={} lead={}', standing.scope, bare, to, thread_id)
-    return lead_place_line(db, user_id, bare, row, ask, cleared=to == 'clear')
+    return lead_place_line(db, user_id, found.rows[bare], row, ask, cleared=to == 'clear')
 
 
 @dataclass(frozen=True)
@@ -113,20 +123,10 @@ def _standing(db, thread_id: str, user_id: str, key: str, ask: ask_place.SourceA
     return _Standing(scope, source['project_id'], refused)
 
 
-def _readable(db, thread_id: str, user_id: str, project_id: str | None, key: str) -> bool:
-    """Whether a page would show this lead the ask, by the pages' own checks, so ``place`` reaches no further."""
-    from api.attention import activity_lists
-
-    tasks, notices, *_ = activity_lists(db, user_id, project_id=project_id, view='activity', draft_subjects=False)
-    mine = placed(db, thread_id, user_id, [row for row in (*tasks, *notices) if row['key'] == key])
-    return bool(mine) and (mine[0]['kind'] != 'draft' or draft_body(mine[0]) is not None)
-
-
-def _changed(db, thread_id: str, user_id: str, project_id: str | None, key: str) -> str:
+def _changed(key: str, now: Listed) -> str:
     """The refusal for an ask that moved on, with the line its page would show now, if this lead may read it."""
     refusal = f'Error: {_CHANGED.format(key=key)}'
-    now = read_list(db, thread_id, user_id, project_id, only={key}).asks
-    return f'{refusal} {PAGE_NOW}\n{ask_pages.cut(now, [], 1).lines}' if now else refusal
+    return f'{refusal} {PAGE_NOW}\n{ask_pages.cut(now.asks, [], 1).lines}' if now.asks else refusal
 
 
 def _malformed(key: Any, to: Any, until: Any, reason: Any, today: date) -> str | None:

@@ -126,7 +126,7 @@ from plans.wait_causes import account_read_snapshot
 from plans import ask_arrivals, ask_due, ask_pages, ask_place, ask_place_settle, ask_review
 from plans.ask_place_node import for_node as ask_for_node
 from plans.ask_place_read import annotate as annotate_places, asker_dates, without_set_aside
-from plans.ask_place_read import lead_line as lead_place_line
+from plans.ask_place_read import lead_line as lead_place_line, waits_for_its_agent
 from plans.ask_place_retention import remove_orphans as remove_orphan_ask_places
 from plans.ask_place_sources import read_asks
 from plans.decision_projection import DECISION_TYPE, identity_row as decision_identity_row

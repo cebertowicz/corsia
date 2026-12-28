@@ -205,6 +205,8 @@ def test_an_ask_its_own_agent_set_aside_stays_there(db, rank, ask):  # noqa: F81
     version = ask_place.probe(db, "user", ask["key"]).version
     answer = rank("place", key=f"{key.split('@')[0]}@{version}", place="today", reason=WHY)
     assert answer == f"Placed: {ask['key']} stays in Later: its agent set this work aside."
+    # Nothing is stored to act on the day its agent brings it back, on a judgment made before.
+    assert db.execute("SELECT COUNT(*) FROM ask_places WHERE lead_place IS NOT NULL").fetchone()[0] == 0
 
 
 # --- when a set-aside stops counting -----------------------------------------------------------
@@ -266,6 +268,28 @@ def test_a_draft_that_cannot_be_read_is_not_moved_from_the_plain_read(db, rank):
     key = _draft(db, b"\xff\xfe\x00")
     assert rank("place", key=_shown(rank, key), place="later", reason=WHY).startswith("Error: Unknown key ")
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_a_draft_the_person_edited_is_read_again_before_it_is_placed(db, rank):  # noqa: F811
+    """His edit is on the page but not in the draft's marker, so it changes the key and never brings a draft back."""
+    from infra import config
+
+    key = _draft(db)
+    note, old = Path(config.WORKSPACE) / "drafts" / "note.eml", _shown(rank, key)
+    note.write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello, and please hurry")
+    answer = rank("place", key=old, place="later", reason=WHY)
+    now = _shown(rank, key)
+    assert now != old and answer.startswith(f"Error: {key} changed since you read it. ")
+    assert f"key {now}, " in answer and answer.endswith('text: "Hello, and please hurry"')
+    assert rank("place", key=now, place="later", reason=WHY).startswith("Placed: ")
+    note.write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello again")
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+
+
+def test_a_draft_that_is_not_an_email_leaves_the_rest_of_the_list_readable(db, rank):  # noqa: F811
+    key, draft = _task_ask(db)["key"], _draft(db, b"Subject: no address\n\nHello")
+    assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
+    assert rank("place", key=_shown(rank, draft), place="later", reason=WHY).startswith("Error: Unknown key ")
 
 
 def test_a_set_aside_ask_says_the_day_it_really_comes_back(db, rank):  # noqa: F811

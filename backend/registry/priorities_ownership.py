@@ -33,7 +33,8 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
 
     The agent's own file and, for an agent in a project, the project's file: the
     same two locations ``is_priorities_path`` recognizes. A thread whose scope
-    root cannot be resolved, or whose own destination is unsafe, has none there.
+    root cannot be resolved, or whose own destination is unsafe, has none there,
+    and a file that is a link out of those locations is not one of them.
     """
     from core.workspace_layout import resolve_project_root, resolve_thread_root, resolve_workspace_root
 
@@ -48,7 +49,8 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
         files.append(resolve_thread_root(root, str(thread_id)) / "context" / "PRIORITIES.md")
     except (ValueError, OSError):
         pass
-    return files
+    root = root.resolve()
+    return [path for path in files if _at_priorities_location(path, root, project=bool(project_id))]
 
 
 def priorities_written_after(thread_id: str, moment: datetime, *, workspace: Path, db) -> list[Path]:

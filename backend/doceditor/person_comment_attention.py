@@ -47,6 +47,15 @@ def newest_directed(db, artifact_ids, user_id: str) -> dict[str, str]:
     )}
 
 
+def waiting(db, artifact_ids, user_id: str) -> list:
+    """The documents' items to the person still unread, with their words, newest first."""
+    return db.execute(
+        f"""SELECT item.artifact_id, item.author_thread_id, item.body, item.replacement, item.insert_after
+              {_DIRECTED} {_UNREAD} ORDER BY item.created_at DESC, item.id DESC""",
+        _params(artifact_ids, user_id),
+    ).fetchall()
+
+
 def dismiss(db, artifact_id: str, user_id: str) -> None:
     """Mark directed items read without deciding suggestions: one read, then one stamp per thread."""
     latest = {}

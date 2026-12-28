@@ -16,6 +16,7 @@ from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_ord
 from plans.public import account_read_snapshot, ask_arrivals, ask_place, read_asks, withhold_for_activity
 from prompts.ask_review import CONTINUE_ARRIVALS, CONTINUE_REVIEW
 from tools.attention_arrivals import read_arrivals
+from tools.attention_live_words import live_words, shown_version
 from tools.attention_place import PLACES, place, split_version
 from tools.attention_review import read_review, set_refusal, unread
 from tools.base import Tool
@@ -43,19 +44,21 @@ def _refusal(ranker: dict | None) -> str:
     return f"Error: {ranker['label']} ranks this scope, not you."
 
 
-def _read(db, user_id: str, scope: str, rows: list[dict]) -> str:
+def _read(db, thread_id: str, user_id: str, scope: str, rows: list[dict]) -> str:
     """The first QUEUE_ITEMS_CAP items in the person's order, as the Activity list sends them.
 
-    Each key ends in the ask's version, which ``place`` checks against the ask as it is then.
+    Each key ends in the version its page would show, which ``place`` checks against the ask as it is then.
     """
     from api.attention import QUEUE_ITEMS_CAP
 
     now = datetime.now(timezone.utc)
     page = rows[:QUEUE_ITEMS_CAP]
     asks = read_asks(db, user_id, [row['key'] for row in page])
+    live = live_words(db, thread_id, page, asks)
+    versions = {key: shown_version(ask, live.get(key)) for key, ask in asks.items()}
     readable = [{key: row[key] for key in ('key', 'kind', 'title', 'source', 'rank')}
                 | {'age_seconds': _age_seconds(row.get('raised_at'), now)}
-                | ({'key': f"{row['key']}@{asks[row['key']].version}"} if asks[row['key']].version else {})
+                | ({'key': f"{row['key']}@{versions[row['key']]}"} if versions[row['key']] else {})
                 for row in page]
     return json.dumps({'scope': scope, 'count': len(rows), 'items': readable})
 
@@ -121,7 +124,7 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None, option
         if operation == 'read':
             with account_read_snapshot(db):  # each version is of the words beside it
                 rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
-                return _read(db, user_id, scope, withhold_for_activity(
+                return _read(db, thread_id, user_id, scope, withhold_for_activity(
                     rows, recipient=thread_id, db=db, documents=document_words(thread_id, db=db)))
         rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         return _set(db, thread_id, user_id, project_id, scope, rows, items)
