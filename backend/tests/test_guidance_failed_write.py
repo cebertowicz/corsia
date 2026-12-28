@@ -284,7 +284,8 @@ def _commit_fails(monkeypatch, then=lambda: None, *, after: int = 0) -> None:
     """Every commit past the first ``after`` fails, once ``then`` has run."""
     from infra import guidance_git
 
-    real, made = guidance_git._commit, []
+    real = guidance_git._commit
+    made: list = []
 
     def failing(*args, **kwargs):
         if len(made) < after:
