@@ -70,7 +70,7 @@
  /** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
  let still = false;
  const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
- /** Set while rows or counts leave because of a press: they close up, and otherwise just go. All that leave one list in one
+ /** Set while rows or counts leave because of a press: they close up while any rows taking their place open, and otherwise just go. All that leave one list in one
   * change must do the same: Svelte never removes any of them when some go at once and others take time. */
  let leaving = false;
  const goes = (node: HTMLElement) => leaving ? clipFade(node) : { duration: 0 };
@@ -246,7 +246,7 @@
   apply();
   rowOf(opener)?.focus({ preventScroll: true });
   // What is above can still change height as it is read again: the row, or the section once the row is gone, keeps its place until the person moves.
-  stopHolding = holdPlace(page, apply, () => { stopHolding = null; });
+  stopHolding = holdPlace(page, box, apply, () => { stopHolding = null; });
  }
  // Drawn from the last read, a return takes its place before the first paint.
  onMount(() => { if (shown) restore(); });
@@ -386,7 +386,7 @@
  p.note{color:var(--text-secondary);font-size:var(--text-footnote)} .group + .note{margin-top:var(--space-3)}
  .sr-only{position:absolute;width:var(--space-px-2);height:var(--space-px-2);overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  /* The first line's middle sits half a touch target down, so the count's tap area stays in its own row however the line wraps. */
- .line{min-height:var(--touch-target);padding-top:calc((var(--touch-target) - 1lh) / 2)}
+ .line{min-height:var(--touch-target);padding-block:calc((var(--touch-target) - 1lh) / 2)}
  .mistakes :global(:where(button.link)){position:relative;font:inherit;color:var(--accent-text);text-decoration:underline;background:none;border:0;padding:0;text-align:start;cursor:pointer;overflow-wrap:anywhere} button.count{font-weight:var(--fw-semibold)}
  .mistakes :global(:where(button.link)::after){content:'';position:absolute;top:50%;left:50%;width:max(100%, var(--touch-target));height:var(--touch-target);transform:translate(-50%,-50%)}
  .mistakes :global(:where(button.link):focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}

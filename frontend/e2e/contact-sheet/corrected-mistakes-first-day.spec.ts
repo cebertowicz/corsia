@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -61,6 +61,23 @@ async function readBelow(page: Page, last?: Locator) {
 	const before = await drawn(page);
 	expect(before.selected, 'nothing was selected under the section').not.toBe('');
 	return before;
+}
+/** Reads a height on every frame while `press` runs and for a while after, and gives the different ones in order. */
+async function heightsOver(page: Page, selector: string, press: () => Promise<void>) {
+	await page.evaluate((target) => {
+		const el = document.querySelector<HTMLElement>(target)!;
+		const seen = window as unknown as { heights: number[]; looking: boolean };
+		seen.heights = []; seen.looking = true;
+		const look = () => { seen.heights.push(Math.round(el.getBoundingClientRect().height)); if (seen.looking) requestAnimationFrame(look); };
+		requestAnimationFrame(look);
+	}, selector);
+	await press();
+	await page.waitForTimeout(700);
+	return await page.evaluate(() => {
+		const seen = window as unknown as { heights: number[]; looking: boolean };
+		seen.looking = false;
+		return seen.heights.filter((value, index, all) => value !== all[index - 1]);
+	});
 }
 /** How far up and down from its middle a button takes a tap, and how tall it is drawn. */
 const tapArea = (button: Locator) => button.evaluate((el) => {
@@ -693,34 +710,87 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('the row left with its line, the other list stayed open, and the heading took the focus');
 		});
 		await step('7. Nothing pops: heights over time as a list opens and closes, a row says why it failed, and the mark leaves', 'ideal', async (page, seen) => {
-			// Reads a height on every frame, and gives the different ones. A busy computer can draw no frame for as long as a move
-			// takes (180 ms), so one jump proves nothing: a move is done up to five times, and one that really pops never shows a height between.
-			const over = async (selector: string, press: () => Promise<void>) => {
-				await page.evaluate((target) => {
-					const el = document.querySelector<HTMLElement>(target)!;
-					const heights: number[] = [];
-					(window as unknown as { heights: number[] }).heights = heights;
-					const look = () => { heights.push(Math.round(el.getBoundingClientRect().height)); if (heights.length < 240) requestAnimationFrame(look); };
-					requestAnimationFrame(look);
-				}, selector);
-				await press();
-				await page.waitForTimeout(700);
-				return await page.evaluate(() => (window as unknown as { heights: number[] }).heights.filter((value, index, all) => value !== all[index - 1]));
-			};
-			const group = '[data-list="sorted"]';
-			const press = () => over(group, () => countButton(page, 'sorted').click());
+			// A busy computer can draw no frame for as long as a move takes (180 ms), so one jump proves nothing: a move is done up
+			// to five times, and one that really pops never shows a height between.
+			const over = (press: () => Promise<void>) => heightsOver(page, '[data-list="sorted"]', press);
+			const press = () => over(() => countButton(page, 'sorted').click());
 			const moves: Record<string, number[][]> = { 'list opening': [], 'list closing': [], 'error line arriving': [] };
 			const shown = (what: string) => moves[what].some((heights) => heights.length > 2);
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
 			for (let turn = 0; turn < 5 && !Object.keys(moves).every(shown); turn++) {
 				moves['list opening'].push(await press());
-				moves['error line arriving'].push(await over(group, () => link(page, 1).click()));
+				moves['error line arriving'].push(await over(() => link(page, 1).click()));
 				await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toBeVisible();
 				moves['list closing'].push(await press());
 			}
 			await page.unroute('**/api/delegation/threads/*/status*');
 			for (const [what, turns] of Object.entries(moves)) seen.push(`${what}, heights drawn: ${turns.map((heights) => heights.join(', ')).join(' / again: ')}`);
 			for (const what of Object.keys(moves)) expect(shown(what), `${what} was drawn in one jump every time`).toBe(true);
+		});
+		await step('11a. After coming back, a scroll with no press or wheel stays where it was put', 'ideal', async (page, seen) => {
+			await openList(page, 'waiting');
+			await openList(page, 'sorted');
+			await settle(page);
+			await openAndReturn(page, 'sorted', 2);
+			await holdsFocus(page, link(page, 2), 'back');
+			await settle(page);
+			const change = () => page.evaluate(async () => {
+				document.querySelector('.measurement-page')!.append(document.createComment('a change on the page'));
+				await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+			});
+			const back = await top(link(page, 2));
+			await change();
+			expect(await top(link(page, 2)), 'a change on the page moved the pressed row').toBe(back);
+			// A scroll that comes with no wheel, touch, press or key, as from find in page or a screen reader.
+			await scroller(page).evaluate((box) => { box.scrollTop -= 120; });
+			await settle(page);
+			const put = await top(link(page, 2));
+			expect(put - back, 'the page did not scroll').toBe(120);
+			await change();
+			const after = await top(link(page, 2));
+			seen.push(`the pressed row was at ${back}, the scroll put it at ${put}, and the next change on the page left it at ${after}`);
+			expect(after, 'the scroll was undone').toBe(put);
+		});
+		await step('11b. The count lines are the same distance apart, whichever of them wrap', 'ideal', async (page, seen) => {
+			await settle(page);
+			const lines = await section(page).locator('.line').evaluateAll((all) => all.map((line) => {
+				// The letters only: the link's own box is taller than they are, and a line that wraps doesn't end in it.
+				const drawn: DOMRect[] = [];
+				const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+				while (texts.nextNode()) {
+					const range = document.createRange();
+					range.selectNodeContents(texts.currentNode);
+					drawn.push(...[...range.getClientRects()].filter((rect) => rect.width > 0));
+				}
+				return { top: Math.min(...drawn.map((rect) => rect.top)), bottom: Math.max(...drawn.map((rect) => rect.bottom)), rows: new Set(drawn.map((rect) => Math.round(rect.bottom))).size };
+			}));
+			const gaps = lines.slice(1).map((line, index) => Math.round((line.top - lines[index].bottom) * 10) / 10);
+			seen.push(`rows of text in each: ${lines.map((line) => line.rows).join(', ')}; gaps between them: ${gaps.join(', ')}`);
+			expect(lines.length, 'the count lines').toBe(3);
+			expect(Math.max(...gaps) - Math.min(...gaps), 'the gaps differ').toBeLessThanOrEqual(1);
+		});
+		await step('11c. A deleted chat’s row closes as the next one opens, so the list never grows and shrinks back', 'many', async (page, seen) => {
+			await settle(page);
+			const first = listBody('many', seeded, new URL('http://x/corrected-mistakes/list?list=sorted&offset=0&limit=6')).items[0];
+			const before = await listItems(page, 'sorted').allInnerTexts();
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: 999 } });
+				const limit = Number(url.searchParams.get('limit'));
+				url.searchParams.set('limit', String(limit + 1));
+				const body = listBody('many', seeded, url);
+				return route.fulfill({ json: { ...body, items: body.items.filter((item) => item.subject_key !== first.subject_key || item.point !== first.point).slice(0, limit) } });
+			});
+			const heights = await heightsOver(page, '[data-list="sorted"]', async () => {
+				await link(page, 0).click();
+				await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			});
+			await expect(listItems(page, 'sorted')).toHaveCount(before.length);
+			expect((await listItems(page, 'sorted').allInnerTexts()).slice(0, -1), 'the rows left are not the ones after the deleted one').toEqual(before.slice(1));
+			const ends = [heights[0], heights[heights.length - 1]];
+			seen.push(`${before.length} rows before and after; heights drawn: ${heights.join(', ')}`);
+			expect(Math.max(...heights) - Math.max(...ends), 'the list grew taller than it started and ended').toBeLessThanOrEqual(2);
 		});
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
