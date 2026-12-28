@@ -178,10 +178,12 @@ async def create_skill(token: str, body: CreateSkillBody):
             )
             if any(row.name == name and row.status != "error" for row in local):
                 raise HTTPException(409, f"Skill already exists in this scope: {name}")
-            if path.exists():
-                raise HTTPException(409, f"Skill already exists in this scope: {name}")
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            try:
+                with path.open("x", encoding="utf-8") as created:  # "x": never replace a file, however recent
+                    created.write(content)
+            except FileExistsError as exc:
+                raise HTTPException(409, f"Skill already exists in this scope: {name}") from exc
             rows = local_skill_inventory(
                 scope=body.scope,
                 workspace=config.WORKSPACE,
