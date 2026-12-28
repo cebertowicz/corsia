@@ -126,7 +126,8 @@ for (const [kind, folderOf] of Object.entries(FOLDERS)) {
 			await open(page, doc, 'phone', 'light');
 			await page.setViewportSize({ width, height: 851 }); await settled(page);
 			await expect(page.locator('[data-ask-card]')).toHaveCount(1);
-			fs.chmodSync(folder, 0o555);
+			// An instruction file is saved into the file itself, a live one through a new file beside it.
+			fs.chmodSync(doc.docPath, 0o444); fs.chmodSync(folder, 0o555);
 			try {
 				await enterDocumentEdit(page);
 				await page.locator('.cm-content').first().click();
@@ -144,7 +145,7 @@ for (const [kind, folderOf] of Object.entries(FOLDERS)) {
 				expect((await coveredPoints(page, '.save-error, [data-ask-card] button')).covered).toEqual([]);
 				expect((await coveredPoints(page, '.touch-comment-bar .sel-comment', '.save-error')).covered).toEqual([]);
 			} finally {
-				fs.chmodSync(folder, 0o755);
+				fs.chmodSync(folder, 0o755); fs.chmodSync(doc.docPath, 0o644);
 			}
 		});
 	}
