@@ -2,8 +2,9 @@
 
 import pytest
 
+from infra.database import get_db
 from tests.test_run_end_settles_waiters import (
-    _blocked_events, _causes, _done, _outcomes, _start, _waited_on_from_another_plan, accept_workers_returned_step,
+    _args, _blocked_events, _causes, _done, _outcomes, _start, _waited_on_from_another_plan, accept_workers_returned_step,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -35,6 +36,20 @@ async def _bulk(run, operation, nodes, **extra):
     assert reply["refused"] == [], reply
 
 
+def _bulk_archive_as_person(run, nodes):
+    from plans.boundary import PlanActor
+    from tests.plan_close_next_helpers import plan_update
+
+    user = run.rows("SELECT user_id FROM threads WHERE id=?", run.thread_id)[0]["user_id"]
+    db = get_db()
+    try:
+        reply = plan_update(db, run.plan_id, "archive_node", {"node_ids": nodes}, actor=PlanActor(None, user, None, kind="user"))
+        assert reply["refused"] == [], reply
+        db.commit()
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize("start", [False, True])
 @pytest.mark.parametrize(("draft_ends", "told"), [("failed", "closed"), ("done", "done")])
 async def test_one_bulk_close_of_a_runs_last_step_and_the_run_tells_one_outcome(
@@ -52,20 +67,39 @@ async def test_one_bulk_close_of_a_runs_last_step_and_the_run_tells_one_outcome(
 
 
 @pytest.mark.parametrize("start", [False, True])
-@pytest.mark.parametrize(("draft_ends", "told"), [("failed", "archived"), ("done", "done")])
-async def test_one_bulk_archive_of_a_whole_run_tells_one_outcome(
-    isolated_db, tmp_path, monkeypatch, start, draft_ends, told,
+async def test_one_bulk_archive_of_a_completed_run_still_tells_that_it_was_done(
+    isolated_db, tmp_path, monkeypatch, start,
 ):
-    """Archiving a completed run is no news of its own, so its completion has to be told before that."""
     run, phase, draft, polish, other, task = await _one_step_from_its_end(
-        tmp_path, monkeypatch, start=start, draft_ends=draft_ends,
+        tmp_path, monkeypatch, start=start, draft_ends="done",
     )
 
     await _bulk(run, "archive_node", [polish, draft, phase])
 
-    assert _outcomes(run, other) == [told]
+    assert _outcomes(run, other) == ["done"]
     assert _causes(task) == ([], {})
     assert _blocked_events(run, task)[-1] == "blocked_cleared"
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_a_persons_bulk_archive_of_a_failed_run_still_tells_the_runs_own_plan_that_it_failed(
+    isolated_db, tmp_path, monkeypatch, start,
+):
+    """An archive tells nobody in the run's own plan, so there the failure is the only news."""
+    run, phase, draft, polish, _other, _task = await _one_step_from_its_end(
+        tmp_path, monkeypatch, start=start, draft_ends="failed",
+    )
+    added = await run.update("add", {
+        "title": "Send the notes", "acceptance_criteria": "Sent", "size": "XS", "intent": "Send",
+    })
+    waiting = added["node"]["id"]
+    edge = await run.update("add_dependency", _args(run, waiting, depends_on_node_id=phase))
+    assert not isinstance(edge, str), edge
+
+    _bulk_archive_as_person(run, [polish, draft, phase])
+
+    assert _outcomes(run, run.thread_id) == ["failed"]
+    assert _causes(waiting) == ([], {})
 
 
 @pytest.mark.parametrize("operation", ["close_node", "archive_node"])
