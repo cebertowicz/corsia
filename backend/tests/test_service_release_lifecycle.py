@@ -50,6 +50,7 @@ prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
 @pytest.mark.parametrize(
     ("failure", "expected_status"),
     [
+        ("redeploy_git_settings", 1),
         ("git pull", 41),
         ("redeploy_sync_python_dependencies", 42),
         ("redeploy_build", 42),
@@ -82,6 +83,7 @@ git() {
     esac
     return 0
 }
+redeploy_git_settings() { [ "$FAILURE" = "redeploy_git_settings" ] && return 1; return 0; }
 redeploy_sync_python_dependencies() { [ "$FAILURE" = "redeploy_sync_python_dependencies" ] && return 1; return 0; }
 redeploy_build() { [ "$FAILURE" = "redeploy_build" ] && return 1; return 0; }
 prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
@@ -90,6 +92,38 @@ prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
     )
 
     assert result.returncode == expected_status
+
+
+def test_an_update_restores_the_packages_a_cut_short_install_left_out(tmp_path: Path) -> None:
+    """The settings for the pull come from an installed package, so its absence can't stop every later Update."""
+    checkout, git_dir, trace = tmp_path / "serving-checkout", tmp_path / "git-dir", tmp_path / "trace"
+    checkout.mkdir()
+    git_dir.mkdir()
+    result = _run_bash(
+        """
+warn() { :; }
+ok() { :; }
+fail() { printf 'FAIL:%s\\n' "$*" >> "$TRACE"; }
+PYTHON=.venv/bin/python
+source scripts/corsia.d/runtime.sh
+recover_stale_git_index_lock() { return 0; }
+git() {
+    case "$*" in
+        *"symbolic-ref"*) echo dev ;;
+        *"pull --ff-only"*) printf 'pull with %s\\n' "$GIT_SSL_CAINFO" >> "$TRACE" ;;
+    esac
+    return 0
+}
+redeploy_git_settings() { [ -e "$CHECKOUT/installed" ] && echo GIT_SSL_CAINFO=/list.pem; }
+redeploy_sync_python_dependencies() { echo install >> "$TRACE"; touch "$CHECKOUT/installed"; }
+redeploy_build() { echo build >> "$TRACE"; }
+prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
+""",
+        env={"CHECKOUT": str(checkout), "GIT_DIR": str(git_dir), "TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert trace.read_text().splitlines() == ["install", "pull with /list.pem", "install", "build"]
 
 
 def _write_frontend_build(frontend_dir: Path, sha: str, body: str) -> None:
