@@ -19,7 +19,7 @@ cffi==2.0.0
 chardet==7.4.3
 charset-normalizer==3.4.7
 click==8.2.1
-cryptography==48.0.1
+cryptography==51.0.1
 cssselect==1.4.0
 ddgs==9.16.1
 debugpy==1.8.20
