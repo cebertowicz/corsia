@@ -63,6 +63,13 @@ function overlayTop(view: EditorView): number | null {
 /** Whether a registered sheet overlays this editor now, so the reader's band is shorter than the pane. */
 export const sheetOverlays = (view: EditorView): boolean => overlayTop(view) !== null;
 
+/** Whether the sheet over this editor hides `box`: it starts inside the pane, and not one line of it shows above the sheet. */
+export function hiddenBySheet(view: EditorView, box: Box | null): boolean {
+	const sheet = overlayTop(view);
+	if (sheet === null || !box) return false;
+	return box.top < clippedWindow(view.scrollDOM).rect.bottom && box.top + Math.min(box.bottom - box.top, view.defaultLineHeight) > sheet;
+}
+
 /**
  * The one answer to which part of the editor the reader can see and which element scrolls it, for every vertical comment scroll.
  * `band` is the editor intersected with every clipping ancestor and the viewport, less the sheet that overlays it. `scroller` is the

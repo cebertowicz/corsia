@@ -6,7 +6,7 @@ import { releasePlace } from '$lib/documentReadingPlace';
 import { capSheetAboveText, giveBackRoom, placeAboveSheet, sheetRaised } from '$lib/sheetClearance';
 
 type Span = { from: number; to: number };
-type Scroll = { from: number; to: number; origin: 'comment-save' };
+type Scroll = { from: number; to: number; origin: 'draft' };
 
 /**
  * Keeps the text a comment card was opened from in the band above a phone's sheet. `notePress` records the pressed spot when it lies on
@@ -52,7 +52,7 @@ export function createPressReveal(deps: {
 		/** The phone draft sheet covers the editor's lower part: keep the draft's text where the band above the sheet shows it, on open and once a movement covers it. */
 		revealDraft(opening: boolean) {
 			const draft = deps.draft();
-			if (draft && (deps.coveredBySheet(draft.from, opening) ?? opening)) deps.scrollTo({ from: draft.from, to: draft.to, origin: 'comment-save' });
+			if (draft && (deps.coveredBySheet(draft.from, opening) ?? opening)) deps.scrollTo({ from: draft.from, to: draft.to, origin: 'draft' });
 		},
 	};
 }
