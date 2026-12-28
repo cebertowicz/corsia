@@ -143,11 +143,13 @@ describe('a live session whose reconnect is refused', () => {
 		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
 		expect(host.textContent).not.toContain('private fixture');
 		expect(host.textContent).not.toContain('Disconnected');
+		// It may clear by itself, so typing goes on, as it does while disconnected.
+		expect(view.state.readOnly).toBe(false);
 		rows()[0].querySelectorAll('button')[1].click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		answerLive(opens()[2]);
-		await vi.waitFor(() => expect(view.state.readOnly).toBe(false));
-		expect(rows()).toHaveLength(0);
+		await vi.waitFor(() => expect(rows()).toHaveLength(0));
+		expect(view.state.readOnly).toBe(false);
 	});
 
 	it('renders only curated setup copy on typed reconnect refusal and keeps full text Copy and Retry', async () => {

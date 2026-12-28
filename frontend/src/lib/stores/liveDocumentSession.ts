@@ -145,13 +145,13 @@ export class LiveDocumentSession {
 		this.changed();
 	}
 
-	/** Reopening ends any refusal, so its Retry cannot ask twice; the session stays read-only until a live answer. */
+	/** Reopening ends any refusal, so its Retry cannot ask twice; a session it made read-only stays so until a live answer. */
 	reconnecting(): void { this.connection = 'reconnecting'; this.refusal = null; this.changed(); }
 
-	/** A reopen answered non-live or by a typed refusal: keep the text and device copy, read-only, and send nothing. */
-	refuse(refusal: DocOpenRefusal): void {
+	/** A reopen that got no live answer: keep the text and device copy, and send nothing. Read-only, unless it may clear: then unsent edits still hold the tab open. */
+	refuse(refusal: DocOpenRefusal, mayClear = false): void {
 		this.refusal = refusal;
-		this.writable = false;
+		this.writable &&= mayClear;
 		this.connection = 'refused';
 		for (const request of this.requests.values()) request.reject(new Error(refusal.message));
 		this.requests.clear();

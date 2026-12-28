@@ -242,7 +242,7 @@ function reopen(binding: Binding, session: LiveDocumentSession): Promise<void> {
 		reject: error => {
 			const untyped = error instanceof LiveOperationError;
 			const refusal = docOpenRefusal(error) ?? (untyped ? { ...sessionRefusal(null), retryable: true } : null);
-			if (refusal) session.refuse(refusal);
+			if (refusal) session.refuse(refusal, untyped);
 			else if (session.connection === 'reconnecting') session.disconnected();
 			if (!refusal || untyped) console.error('document reopen failed', error);
 			done();

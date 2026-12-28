@@ -4,7 +4,7 @@ import { get } from 'svelte/store';
 import { connectionState } from './connection';
 import { emit } from '$lib/ws/events';
 import { encodeUpdate, textDigest } from './documentWire';
-import { liveDocumentBindings, openLiveDocument, startLiveDocuments } from './liveDocuments';
+import { liveDocumentBindings, openLiveDocument, reopenLiveSession, startLiveDocuments } from './liveDocuments';
 import type { LiveDocumentSession } from './liveDocumentSession';
 import { closeTabWithSaveGate, seedDraft, setDraftText } from './docSaveQueue';
 import { closeArtifactTab, openArtifactTab, resolveArtifactTab, setActiveTab, threadWorkspaces } from './artifactWorkspace';
@@ -25,6 +25,15 @@ vi.mock('$lib/ws/state', () => ({ ws: { readyState: 1, send: (text: string) => w
 const THREAD = 'close-thread', OTHER = 'other-thread';
 let stop: (() => void) | null = null;
 
+/** Answers the latest open with the server's live document. */
+function answerOpen() {
+	const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
+	const server = new Y.Doc(); server.getText('text').insert(0, 'server text');
+	emit('doc_opened', { type: 'doc_opened', live: true, writable: true, artifact_id: 'artifact', store_id: 'store',
+		request_id: request.request_id, update: encodeUpdate(Y.encodeStateAsUpdate(server)), vector: encodeUpdate(Y.encodeStateVector(server)) });
+	server.destroy();
+}
+
 /** Opens a document tab and its live binding under that tab's instance; a
  * `path` opens a tab that has not resolved its artifact id yet. */
 async function openTab(thread = THREAD, path?: string) {
@@ -32,11 +41,7 @@ async function openTab(thread = THREAD, path?: string) {
 	const tab = get(threadWorkspaces)[thread].tabs.at(-1)!;
 	const target = { instanceId: tab.instanceId, path: tab.path, name: 'doc.md', projectId: null, threadId: thread, artifactId: 'artifact' };
 	const opening = openLiveDocument(target);
-	const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-	const server = new Y.Doc(); server.getText('text').insert(0, 'server text');
-	emit('doc_opened', { type: 'doc_opened', live: true, writable: true, artifact_id: 'artifact', store_id: 'store',
-		request_id: request.request_id, update: encodeUpdate(Y.encodeStateAsUpdate(server)), vector: encodeUpdate(Y.encodeStateVector(server)) });
-	server.destroy();
+	answerOpen();
 	// A live answer resolves a session.
 	const session = (await opening) as LiveDocumentSession;
 	seedDraft(target, session.text.toString());
@@ -97,6 +102,31 @@ describe('closing a document tab closes its live binding', () => {
 		expect(wire.frames.filter(frame => frame.type === 'doc_flush')).toEqual([]);
 		expect(wire.frames.slice(-2).map(frame => frame.type)).toEqual(['doc_sync', 'doc_close']);
 		expect(get(liveDocumentBindings)[tab.instanceId]).toBeUndefined();
+	});
+
+	it('holds the close while a reconnect fails for no stated reason, and saves the edits once it is live again', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		connectionState.set('connected'); stop = startLiveDocuments();
+		const opened = await openTab();
+		const { tab, target, session } = opened;
+		connectionState.set('disconnected');
+		edit(opened);
+		connectionState.set('connected');
+		const reopening = wire.frames.findLast(frame => frame.type === 'doc_open')!;
+		emit('doc_error', { type: 'doc_error', kind: 'cleanup_running', request_id: reopening.request_id, message: 'no' });
+		await vi.waitFor(() => expect(session.connection).toBe('refused'));
+		const onClose = vi.fn(), onBringIntoView = vi.fn();
+		expect(await closeTabWithSaveGate(target, { onClose, onBringIntoView })).toEqual({ closed: false });
+		expect([onClose.mock.calls.length, onBringIntoView.mock.calls.length]).toEqual([0, 1]);
+		expect(get(liveDocumentBindings)[tab.instanceId]).toBe(session);
+		// The refusal's Retry: the live answer sends what was typed meanwhile, and the tab can close.
+		reopenLiveSession(session);
+		answerOpen();
+		await vi.waitFor(() => expect(session.connection).toBe('connected'));
+		await answerFlush();
+		await vi.waitFor(() => expect(session.durability.saved).toBe(true));
+		expect(await closeTabWithSaveGate(target, { onClose, onBringIntoView })).toEqual({ closed: true });
+		logged.mockRestore();
 	});
 
 	it('keeps a second tab bound when the first closes, keeps bindings across tab switches, and the last close reaches the server', async () => {
