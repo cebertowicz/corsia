@@ -225,6 +225,8 @@ class _ScriptedCdp:
     async def call(self, method, **params):
         if method == "Page.getNavigationHistory":
             return {"currentIndex": 0, "entries": [{"url": self.url}]}
+        if method == "Inspector.enable":
+            return {}
         self.sent.append(params["url"])
         if (navigation := self.navigations.pop(0)) is None:
             await asyncio.Event().wait()

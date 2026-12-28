@@ -39,6 +39,8 @@ async def test_a_lead_is_refused_another_projects_instructions(two_projects):  #
     for method, route, body, named in (
         ("PATCH", "/api/context/bootloader", {"scope": "thread", "thread_id": "beta-agent", "files": []}, "beta-agent"),
         ("PATCH", "/api/context/bootloader", {"scope": "thread", "target_id": "beta-agent", "files": []}, "beta-agent"),
+        ("PATCH", "/api/context/bootloader", {"scope": "thread", "thread_id": "beta-agent", "remove": "a.md"}, "beta-agent"),
+        ("PATCH", "/api/context/bootloader", {"scope": "thread", "target_id": "beta-agent", "remove": "a.md"}, "beta-agent"),
         ("POST", "/api/context/bootloader/attach",
          {"scope": "thread", "thread_id": "beta-agent", "path": "a.md"}, "beta-agent"),
         ("POST", "/api/context/bootloader/file", {"scope": "project", "project_id": "beta", "path": "a.md"}, "beta"),
@@ -69,6 +71,7 @@ async def test_an_id_that_is_not_text_is_refused_before_the_route_reads_it(two_p
 
     for method, route, fields in (
         ("PATCH", "/api/context/bootloader", {"files": []}),
+        ("PATCH", "/api/context/bootloader", {"remove": doc}),
         ("POST", "/api/context/bootloader/attach", {"path": doc}),
         ("POST", "/api/context/bootloader/file", {"path": "a.md", "content": "A."}),
         ("POST", "/api/skills", {"name": "a", "description": "A."}),

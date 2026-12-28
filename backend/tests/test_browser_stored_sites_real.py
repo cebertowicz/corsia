@@ -309,7 +309,7 @@ async def test_the_agents_tabs_and_the_pane_stay_as_they_were(monkeypatch, pane,
                 known: list[set[str] | None] = [None]
                 watches = [asyncio.create_task(one) for one in (
                     browser_pane.watch_targets("thread", lambda: notices.append("tab"), known),
-                    browser_cdp.watch_page_metadata(shown, report), browser_screencast.PaneScreencast(shown, frames.append).run())]
+                    browser_pane.browser_page_metadata.watch_page_metadata(shown, report), browser_screencast.PaneScreencast(shown, frames.append).run())]
 
                 async def showing():
                     return bool(known[0] and told and frames)
