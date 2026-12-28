@@ -9,6 +9,7 @@ from infra.conductor import (
 
 import asyncio
 import json
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -58,7 +59,7 @@ async def test_real_handlers_without_a_credential(isolated_db):
 
 
 BLOCKLIST_ROWS = {
-    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 3, "B6": 1, "B8": 4,
+    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 3, "B6": 1, "B8": 5,
     "B9": 1, "B10": 1, "B11": 12, "B12": 1, "B15": 1, "B16": 1,
 }
 
@@ -167,6 +168,7 @@ async def test_previously_refused_settings_read_succeeds(isolated_db):
     ("DELETE", "/api/settings/providers/openai"), ("DELETE", "/api/settings/network-servers/s"),
     ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
     ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
+    ("PUT", "/api/vendor-accounts/a/usage"),
     ("POST", "/api/cc/_tool-bridge/new"), ("POST", "/api/corsia_api"), ("POST", "/api/tools/x"),
     ("POST", "/api/webhooks/github"),
     ("POST", "/api/plans/p/mutations"), ("DELETE", "/api/threads/t"),
@@ -197,6 +199,7 @@ def test_every_blocklist_row_has_a_refused_representative():
         ("PUT", "/api/conductor"),
         ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
         ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
+        ("PUT", "/api/vendor-accounts/a/usage"),
         ("POST", "/api/tools/x"), ("POST", "/api/webhooks/x"),
         ("POST", "/api/plans/p/mutations"), ("PATCH", "/api/threads/t"),
         ("POST", "/api/artifacts/a/comments"), ("PATCH", "/api/comments/c"), ("POST", "/api/doc-feedback"),
@@ -370,6 +373,44 @@ async def test_billing_routes_reach_their_handlers_for_a_conductor(isolated_db):
         body={"mode": None, "expected_billing_revision": 0})
     assert "off-limits" not in endpoint, endpoint
     assert json.loads(endpoint)["status"] == 404, endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("project_conductor", [False, True])
+@pytest.mark.parametrize("stored,asked", [(False, True), (True, False)])
+async def test_the_usage_switch_is_the_persons_both_ways(isolated_db, monkeypatch, stored, asked, project_conductor):
+    """No conductor turns 'Spend past usage limit' on or off; the switch, the limit and held work stay as they were."""
+    from connections import harness_usage
+    from connections.account_receipts import capture_receipt
+    from infra.db_async import run_in_db
+
+    released = Mock()
+    monkeypatch.setattr("infra.connection_limit_drive.schedule_scope_release", released)
+    corsia_agent, _, conductor = _actors()
+    tool = CorsiaApiTool()
+    made = json.loads(await tool.execute("POST", "/api/vendor-accounts",
+                                         body={"provider": "codex", "name": "Switched"}, _thread_id=corsia_agent))
+    account_id = made["data"]["id"]
+
+    def at_its_limit():
+        db = get_db()
+        try:
+            harness_usage.set_allow_overage("codex", account_id, stored, db=db)
+            harness_usage.record_limited(provider="codex", reason="weekly", resets_at=None, scope_model=None, source="test",
+                                         receipt=capture_receipt("codex", account_id=account_id, db=db), db=db)
+            return harness_usage.stored_usage(provider="codex", account_id=account_id, db=db)
+        finally:
+            db.close()
+
+    before = await run_in_db(at_its_limit)
+    released.reset_mock()
+    refused = await tool.execute("PUT", f"/api/vendor-accounts/{account_id}/usage", body={"allow_overage": asked},
+                                 _thread_id=conductor if project_conductor else corsia_agent)
+    assert "off-limits" in refused, refused
+    assert "only the person decides whether an account spends past its plan limit" in refused, refused
+    after = await run_in_db(harness_usage.stored_usage, provider="codex", account_id=account_id)
+    assert after == before and after["allow_overage"] is stored
+    released.assert_not_called()
 
 
 @pytest.mark.asyncio

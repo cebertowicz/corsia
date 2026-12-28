@@ -14,8 +14,9 @@
 	import { closesPhoneNav, phoneNavOver } from '$lib/stores/phoneNav.svelte';
 	import { get } from 'svelte/store';
 	import {
-		threadWorkspaces, emptyWorkspace,
+		threadWorkspaces, shownWorkspace,
 	} from '$lib/stores/artifactWorkspace';
+	import { endActivityVisit } from '$lib/activityVisit';
 	import { docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { toasts } from '$lib/stores/toast';
 	import { toastAnchorSurface } from '$lib/stores/toastAnchor';
@@ -123,7 +124,9 @@
 		return () => phoneNavOver.set(false);
 	});
 	$effect(() => closesPhoneNav(() => { sidebarOpen = false; }));
-	const workspace = $derived($activeThreadId ? ($threadWorkspaces[$activeThreadId] ?? emptyWorkspace()) : emptyWorkspace());
+	// Before the next view draws, so a chat never shows a tab that Activity opened and is about to close.
+	$effect.pre(() => { if (activeView !== 'activity') endActivityVisit(); });
+	const workspace = $derived(shownWorkspace($threadWorkspaces, $activeThreadId));
 	// Only a composed chat surface with a visible leaf may protect split minima.
 	const protectArtifactSplit = $derived(activeView === 'chat' && workspace.tabs.length > 0 && workspace.visible);
 	// The configured pane stays visible while document comments open in-canvas.
@@ -260,7 +263,7 @@
 				onBrowseSkills={openSkillDocumentsFromThreadSettings}
 			/>
 		{:else if activeView === 'activity'}
-			<ActivityView projectId={$uiScope?.id ?? null} {onSelectThread} onHeaderInset={(width) => (artifactHeaderInset = width)} />
+			<ActivityView projectId={$uiScope?.id ?? null} {onSelectThread} {onOpenLightbox} onHeaderInset={(width) => (artifactHeaderInset = width)} />
 		{:else if activeView === 'chat'}
 			<ChatArtifactSplit
 				bind:chatPanelRef
