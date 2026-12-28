@@ -388,6 +388,7 @@ async def test_accept_reports_an_applied_but_unrecorded_edit(integration_client,
 
     async def write(path, text, project, reason, expected_sha256=None, _suggestion_author=None, _accepted=()):
         writes.append(text)
+        comment_actions.landed_accepts.update(_accepted)  # as the real writers do when the bytes land
 
     def fail(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")

@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 
 from doceditor import document_file_write
+from doceditor.comment_actions import landed_accepts
 from doceditor.document_save import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import UI_THREAD
 from infra import config
@@ -30,17 +31,22 @@ def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) ->
 
         check_expected_content(path, prior_sha256)
         return False
+    accepted = operation.accepted if operation else ()
+
+    def land(_path: Path, data: bytes) -> None:
+        document_file_write.write_atomic_plain(path, data.decode("utf-8"), prior_sha256)
+        landed_accepts.update(accepted)
+
     target = history_target(path, Path(config.WORKSPACE))
     if target is None or not target.document:
-        document_file_write.write_atomic_plain(path, text, prior_sha256)
+        land(path, text.encode("utf-8"))
         return False
     required = bool(operation and operation.history_required)
     saved = save_with_history(
         {path: text.encode("utf-8")}, workspace=Path(config.WORKSPACE), target=target,
         author=_live_author(operation.actor if operation else None), reason=operation.reason if operation else None,
         expected={path: prior_sha256}, atomic=required,
-        accepted_suggestions=operation.accepted if operation else (),
-        write=lambda _path, data: document_file_write.write_atomic_plain(path, data.decode("utf-8"), prior_sha256),
+        accepted_suggestions=accepted, write=land,
     )
     if saved.outcome == "stale":
         from registry.durable_write_preconditions import check_expected_content

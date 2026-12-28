@@ -11,7 +11,7 @@ from pathlib import Path
 from core.skill_validation import is_skill_file
 from core.system_projection import is_system_projection_path
 from core.workspace_context_sources import is_workspace_context_file
-from doceditor.comment_actions import DocumentWriter
+from doceditor.comment_actions import DocumentWriter, landed_accepts
 from doceditor.document_file_write import write_plain
 from doceditor.document_save_errors import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import (
@@ -224,10 +224,11 @@ def validate_live_write(path: Path, text: str, actor) -> Path:
 
 def _write_document(
     body: DocumentSave, resolved: Path, direct_user: bool, expected_sha256: str | None = None,
-    reports: list[Callable[[], None]] | None = None, suppress_feedback: bool = False,
+    reports: list[Callable[[], None]] | None = None, suppress_feedback: bool = False, accepted: tuple[str, ...] = (),
 ) -> dict:
     """Blocking. Write a validated document and resolve its artifact identity; with ``reports``, the
-    owner report is left there for the caller to run once it holds no lock."""
+    owner report is left there for the caller to run once it holds no lock. ``accepted`` suggestions
+    count as landed from the moment the bytes are written, whatever fails after."""
     if expected_sha256 is not None:
         from registry.durable_write_preconditions import check_expected_content
 
@@ -252,6 +253,7 @@ def _write_document(
         raise DocumentSaveError("durable_write_policy", str(exc)) from exc
     actor = body.thread_id or UI_THREAD
     if isinstance(decision, dict):
+        landed_accepts.update(accepted)
         return _saved_payload(resolved, actor, {**decision, "_notification": decision["artifact"]})
     reaches_owner = decision is not None and decision.reaches_owner
     before = resolved.read_bytes() if reaches_owner or (not body.thread_id and resolved.is_file()) else None
@@ -261,6 +263,7 @@ def _write_document(
     # save compares against its registration's last_written_sha256.
     prior_sha256 = hashlib.sha256(before).hexdigest() if before is not None and not body.thread_id else None
     write_plain(resolved, body.text, create=body.create)
+    landed_accepts.update(accepted)
     new_sha256 = hashlib.sha256(body.text.encode("utf-8")).hexdigest()
     db = get_db()
     try:
@@ -352,7 +355,7 @@ async def _save_legacy_document(
         reason,
         lambda path, expected, reports=None: _write_document(
             body, path, direct_user=not by_agent, expected_sha256=expected, reports=reports,
-            suppress_feedback=suppress_feedback,
+            suppress_feedback=suppress_feedback, accepted=accepted,
         ),
         expected_sha256=expected_sha256, history_required=history_required, accepted=accepted,
     )

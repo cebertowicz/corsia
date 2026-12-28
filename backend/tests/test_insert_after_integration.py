@@ -1,5 +1,6 @@
 """End-to-end agent creation and decision on file-backed suggestions."""
 import json
+import sqlite3
 
 import pytest
 
@@ -160,6 +161,19 @@ async def test_accept_all_keeps_both_insertions(integration_client, doc, _regist
     assert moved.read_text(encoding="utf-8") == "Heading one two\n"
 
 
+async def _one_suggestion(client, doc, replacement=" one", insert_after=True):
+    """A document reading "Heading" with one open suggestion on it."""
+    owner = _mk_thread(client, _OWNER, title="Owner")
+    moved = doc.parent / ".threads" / owner / doc.name
+    moved.parent.mkdir(parents=True)
+    doc.rename(moved)
+    moved.write_text("Heading\n", encoding="utf-8")
+    artifact = json.loads(await ArtifactRegisterTool().execute(path=str(moved), _thread_id=owner))["artifact"]["id"]
+    created = json.loads(await DocCommentCreateTool().execute(
+        doc_path=str(moved), quote="Heading", replacement=replacement, insert_after=insert_after, _thread_id=owner))["comment"]
+    return owner, moved, artifact, created
+
+
 def _decision_writes(allowed: bool) -> None:
     """Make every write of a suggestion's decision fail, as a database fault would, or work again."""
     from infra.database import get_db
@@ -187,14 +201,7 @@ async def test_an_accept_whose_decision_was_not_saved_never_edits_twice(
         integration_client, doc, _registrable_roots, caplog, first_bulk, again_bulk, replacement, insert_after, applied):
     from doceditor import comments as store
 
-    owner = _mk_thread(integration_client, _OWNER, title="Owner")
-    moved = doc.parent / ".threads" / owner / doc.name
-    moved.parent.mkdir(parents=True)
-    doc.rename(moved)
-    moved.write_text("Heading\n", encoding="utf-8")
-    await ArtifactRegisterTool().execute(path=str(moved), _thread_id=owner)
-    created = json.loads(await DocCommentCreateTool().execute(
-        doc_path=str(moved), quote="Heading", replacement=replacement, insert_after=insert_after, _thread_id=owner))["comment"]
+    owner, moved, _artifact, created = await _one_suggestion(integration_client, doc, replacement, insert_after)
 
     async def decide(decision, bulk=False):
         return await DocCommentUpdateTool().execute(
@@ -222,3 +229,112 @@ async def test_an_accept_whose_decision_was_not_saved_never_edits_twice(
     assert not (await DocCommentUpdateTool().execute(
         comment_id=created["id"], resolved=False, _thread_id=owner)).startswith("Error")
     await accept_again()
+
+
+def _locked(*_args, **_kwargs):
+    raise sqlite3.OperationalError("database is locked")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bulk", [False, True])
+async def test_an_agent_accept_that_fails_right_after_the_file_is_written_never_edits_twice(
+        integration_client, doc, _registrable_roots, monkeypatch, bulk):
+    from registry import service
+
+    owner, moved, _artifact, created = await _one_suggestion(integration_client, doc)
+
+    async def accept():
+        return await DocCommentUpdateTool().execute(
+            comment_id=created["id"], decision="accept", **({"all_from_author": True} if bulk else {}), _thread_id=owner)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(service, "register_write_strict", _locked)
+        assert "The edit was applied to the document, but the decision could not be recorded (database is locked)" in await accept()
+    assert moved.read_text(encoding="utf-8") == "Heading one\n"
+    assert "The edit was applied to the document" in await accept()
+    assert moved.read_text(encoding="utf-8") == "Heading one\n"
+
+
+@pytest.mark.asyncio
+async def test_the_review_bars_accept_all_that_fails_before_its_decisions_never_edits_twice(
+        integration_client, doc, _registrable_roots, monkeypatch):
+    from doceditor import comment_batch_actions
+
+    _owner, moved, artifact, created = await _one_suggestion(integration_client, doc)
+
+    def accept_all():
+        return integration_client.post(f"/api/artifacts/{artifact}/suggestions/accept-all", params={"token": _OWNER})
+
+    with monkeypatch.context() as broken:
+        broken.setattr(comment_batch_actions, "discard_new_edit_item", _locked)
+        failed = accept_all()
+    assert (failed.status_code, failed.json()["kind"]) == (409, "unrecorded")
+    assert moved.read_text(encoding="utf-8") == "Heading one\n"
+    again = accept_all()
+    assert again.status_code == 200, again.text
+    assert again.json()["accepted"] == []
+    assert [item["id"] for item in again.json()["skipped"]] == [created["id"]]
+    assert moved.read_text(encoding="utf-8") == "Heading one\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["file", "decision"])
+async def test_an_accept_cancelled_between_its_two_writes_never_edits_twice(
+        integration_client, doc, _registrable_roots, monkeypatch, stage):
+    import asyncio
+    import threading
+
+    from doceditor import comment_actions
+    from registry import service
+
+    owner, moved, _artifact, created = await _one_suggestion(integration_client, doc)
+    written, let_go = threading.Event(), threading.Event()
+    register = service.register_write_strict
+
+    def slow_register(*args, **kwargs):
+        written.set()
+        assert let_go.wait(10)
+        return register(*args, **kwargs)
+
+    def slow_failure(*_args, **_kwargs):
+        written.set()
+        assert let_go.wait(10)
+        _locked()
+
+    def accept():
+        return DocCommentUpdateTool().execute(comment_id=created["id"], decision="accept", _thread_id=owner)
+
+    with monkeypatch.context() as slow:
+        if stage == "file":
+            slow.setattr(service, "register_write_strict", slow_register)
+        else:
+            slow.setattr(comment_actions, "record_decision", slow_failure)
+        first = asyncio.create_task(accept())
+        assert await asyncio.to_thread(written.wait, 10)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        let_go.set()
+    assert "The edit was applied to the document" in await accept()
+    assert moved.read_text(encoding="utf-8") == "Heading one\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bulk", [False, True])
+async def test_an_accept_refused_before_the_file_is_written_can_be_accepted_again(
+        integration_client, doc, _registrable_roots, monkeypatch, bulk):
+    from doceditor import document_save
+
+    owner, moved, _artifact, created = await _one_suggestion(integration_client, doc)
+
+    async def accept():
+        return await DocCommentUpdateTool().execute(
+            comment_id=created["id"], decision="accept", **({"all_from_author": True} if bulk else {}), _thread_id=owner)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(document_save, "write_plain", _locked)
+        with pytest.raises(sqlite3.OperationalError):
+            await accept()
+    assert moved.read_text(encoding="utf-8") == "Heading\n"
+    assert not (await accept()).startswith("Error")
+    assert moved.read_text(encoding="utf-8") == "Heading one\n"

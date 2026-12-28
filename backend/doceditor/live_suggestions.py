@@ -12,7 +12,7 @@ from doceditor.live_tools import find_live
 
 def suggestion_text(live, operation: Operation):
     """Resolve immutable input at the lane start, refusing changed tracked quotes."""
-    from doceditor.comment_actions import CommentActionError, INSERT_STALE_MESSAGE, STALE_MESSAGE
+    from doceditor.comment_actions import CommentActionError, INSERT_STALE_MESSAGE, STALE_MESSAGE, suggestion_span
     from doceditor.comment_batch_actions import _batch_text
     rows = [json.loads(value) for value in operation.suggestions]
     valid, skipped = [], []
@@ -26,9 +26,9 @@ def suggestion_text(live, operation: Operation):
                 continue
             row["from_off"], row["to_off"] = live.ranges[row["id"]]
         valid.append(row)
+    if operation.single_suggestion:
+        suggestion_span(valid[0], live.text)  # raises its own refusal, where a batch would skip it
     text, accepted, batch_skipped = _batch_text(valid, live.text)
-    if operation.single_suggestion and not accepted:
-        raise CommentActionError("stale", INSERT_STALE_MESSAGE if rows[0].get("insert_after") else STALE_MESSAGE)
     return text, tuple(accepted), tuple(skipped + batch_skipped)
 
 

@@ -1,4 +1,5 @@
 """Insertions in the live document use the same suggestion decision path."""
+import asyncio
 import sqlite3
 
 import pytest
@@ -57,4 +58,45 @@ async def test_a_live_accept_whose_decision_was_not_saved_never_inserts_twice(ow
             await accept()
         await accept()
     finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_live_accept_waiting_behind_a_cancelled_one_does_not_insert_again(ownership_scope, tmp_path, monkeypatch):
+    scope = ownership_scope
+    manager, entry, _ = await opened(scope, tmp_path, monkeypatch)
+    artifact = scope["db"].execute("SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
+    row, _ = comments.create_with_status(artifact, body="", author="author", author_kind="agent",
+        author_thread_id=scope["owner"], anchor_text="b", from_off=2, to_off=3,
+        replacement=" one", insert_after=True, db=scope["db"])
+    entry.live.track_range(row["id"], 2, 3)
+    writing, let_go, save = asyncio.Event(), asyncio.Event(), entry.lane.write
+
+    async def slow_save(*args):
+        writing.set()
+        await let_go.wait()
+        return await save(*args)
+
+    def accept():
+        return asyncio.create_task(comment_actions.decide_suggestion(row["id"], "accept", user_id=user_id(scope),
+            decided_by="user", actor_thread_id=None, write=legacy_writer))
+
+    monkeypatch.setattr(entry.lane, "write", slow_save)
+    try:
+        first = accept()
+        await asyncio.wait_for(writing.wait(), 10)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = accept()  # passes every check made before it queues: the first edit is still being written
+        while not entry.lane._queue:
+            assert not second.done()
+            await asyncio.sleep(0.01)
+        let_go.set()
+        with pytest.raises(comment_actions.CommentActionError) as refused:
+            await second
+        assert refused.value.kind == "unrecorded"
+        assert entry.live.text == "a b one\nsecond\n"
+    finally:
+        let_go.set()
         await manager.close()
