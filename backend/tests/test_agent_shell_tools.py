@@ -71,7 +71,9 @@ def test_linux_runtime_root_path_and_readable_grant_match_installer(home, monkey
     root = home / '.cache/corsia/runtimes'
     root.mkdir(parents=True)
     assert managed_runtime.runtime_cache_root() == root
-    expected = [str(managed_runtime.runtime_bin_dir(kind, root=root)) for kind in ('node', 'uv', 'gh')]
+    # gh has no Linux pin, so it adds no folder.
+    expected = [str(managed_runtime.runtime_bin_dir(kind, root=root)) for kind in ('node', 'uv')]
+    assert all('/linux-' in directory for directory in expected)
     assert agent_shell_tools.shell_environment('/usr/bin:/bin')['PATH'].split(':') == [
         '/usr/bin', '/bin', *expected,
     ]

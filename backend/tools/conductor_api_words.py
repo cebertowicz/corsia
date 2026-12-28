@@ -3,16 +3,20 @@
 These routes also serve the signed-in person, so they don't ask which agent is calling. This runs on
 the agent's copy after the route answered: the rows, ids, states, counts and order stay, and each
 withheld text says why it is missing. A comment read leaves out what the agent's own comment list leaves
-out. It holds no rule of its own (``plans.withheld_projection``, ``doceditor.comment_visibility``).
+out. It holds no rule of its own (``plans.withheld_projection``, ``doceditor.comment_visibility``,
+``infra.project_fence``).
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
 from doceditor.comment_visibility import NOT_SHOWN, visible_comment_threads, withheld_authors
 from infra.database import get_db
+from infra.project_fence import HistoryFence, withhold
+from infra.thread_confinement import Reader
 from plans.public import (
     Withheld, asks_plan_owners, project_withheld, withhold_for_activity, withheld_envelope, withheld_plan_part,
     withheld_thread_states,
@@ -122,13 +126,35 @@ class _Reader:
             self.db, answer["comments"], self.actor, reader=self.run)}
 
     def review_requests(self, answer: dict) -> dict:
-        """A document's review requests; only the note is the requester's own words."""
+        """A document's review requests and the agents offered beside it, named as the chat list names them.
+
+        A request's note is its requester's own words, so the comment list's check decides it.
+        """
         withheld = withheld_authors(self.db, [
             {"author_kind": row["requester_kind"], "author_thread_id": row["requester_id"]}
             for row in answer["reviews"]], self.actor, reader=self.run)
-        return {**answer, "reviews": [
-            {**row, "note": NOT_SHOWN} if row["note"] and row["requester_id"] in withheld else row
-            for row in answer["reviews"]]}
+        offered = {key: answer[key] for key in ("reviewers", "taggable_agents") if key in answer}
+        lines = self._project_lines({
+            *(row[key] for row in answer["reviews"] for key in ("requester_id", "reviewer_thread_id")),
+            *(row["id"] for rows in offered.values() for row in rows)})
+        reviews = []
+        for row in answer["reviews"]:
+            if row["note"] and row["requester_id"] in withheld:
+                row = {**row, "note": NOT_SHOWN}
+            row = withhold(row, lines.get(row["requester_id"]), "requester_name")
+            reviews.append(withhold(row, lines.get(row["reviewer_thread_id"]), "reviewer_name"))
+        return {**answer, "reviews": reviews, **{
+            key: [withhold(row, lines.get(row["id"]), "name", "responsibility") for row in rows]
+            for key, rows in offered.items()}}
+
+    def _project_lines(self, threads: set[str]) -> dict[str, str]:
+        """For each of these chats whose project the agent is outside of, the chat list's line in place of its name."""
+        fence = HistoryFence.for_list(Reader.agent(self.actor), db=self.db)
+        if not fence.any_walled:
+            return {}
+        homes = self.db.execute("SELECT id, project_id FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+                                (json.dumps(sorted(threads)),)).fetchall()
+        return {row["id"]: line for row in homes if (line := fence.withheld_line(row["project_id"]))}
 
     def envelope(self, answer: dict) -> dict:
         return withheld_envelope(answer, recipient=self.actor, documents=self.documents, db=self.db)
