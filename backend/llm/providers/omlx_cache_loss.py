@@ -16,6 +16,11 @@ Two steps, so the costly read is rare:
 The walk happens inside oMLX's settings read and holds up its other answers while it runs, which is
 why step 1 comes first and nothing polls it.
 
+A server that something else is using is left running, and its ``Life`` remembers the loss until a new
+process starts. Two sweeps in a row that find it idle ask for the restart again, so a server that goes
+quiet needs no further requests. Asking on every idle reading instead would hold CORSIA's own calls
+over and over, because the restart holds them while it checks for itself that the server is idle.
+
 One restart per loss needs no counter: a new process builds its list from the folder, so one that
 still can't see the folder lists nothing and is never found to have lost it again. For the same
 reason a server that could not see the folder when it started is not detected here.
@@ -35,6 +40,7 @@ WINDOW_REQUESTS = 20
 
 _TOTALS = ("total_requests", "total_prompt_tokens", "total_cached_tokens")
 _window_start: dict[str, tuple[int, ...]] = {}
+_idle_at: dict[str, int | None] = {}  # requests answered when the last sweep read the server idle
 
 
 def reuse_looks_lost(server_id: str, payload: dict) -> bool:
@@ -51,6 +57,15 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
         return False
     _window_start[server_id] = totals
     return prompt > 0 and cached * 2 < prompt
+
+
+def stayed_idle(server_id: str, payload: dict) -> bool:
+    """Whether this sweep and the last one both read an idle server, with nothing answered in between."""
+    from llm.providers.omlx_public_probe import status_queue_counts
+
+    answered = payload.get("total_requests") if status_queue_counts(payload) == (0, 0) else None
+    before, _idle_at[server_id] = _idle_at.get(server_id), answered
+    return answered is not None and answered == before
 
 
 async def cache_out_of_reach(server_id: str) -> bool:
@@ -98,7 +113,11 @@ async def check_after_sweep(server_id: str, payload: dict | None) -> None:
     """Restart CORSIA's own server when this sweep's reading shows that it lost its cache."""
     from llm.providers.omlx_supervisor import is_restarting, schedule_cache_restart
 
-    if payload is None or is_restarting(server_id) or not reuse_looks_lost(server_id, payload):
+    if payload is None or is_restarting(server_id):
         return
-    if await cache_out_of_reach(server_id):
-        schedule_cache_restart(server_id)
+    idle = stayed_idle(server_id, payload)
+    if reuse_looks_lost(server_id, payload):
+        if await cache_out_of_reach(server_id):
+            schedule_cache_restart(server_id)
+    elif idle:
+        schedule_cache_restart(server_id, again=True)

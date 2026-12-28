@@ -19,6 +19,7 @@ GB = 10**9
 @pytest.fixture(autouse=True)
 def _no_earlier_window(monkeypatch):
     monkeypatch.setattr(omlx_cache_loss, "_window_start", {})
+    monkeypatch.setattr(omlx_cache_loss, "_idle_at", {})
 
 
 def _totals(requests: int, prompt: int, cached: int) -> dict:
@@ -171,6 +172,97 @@ async def test_a_model_that_is_loading_is_not_cut_off(isolated_db, monkeypatch, 
     assert await asyncio.wait_for(_held_call(), 2) == "answered"
     assert (await owner)["reason"] == reason
     assert [name for name, *_ in calls] == ["loaded"]
+
+
+def _idle(**totals) -> dict:
+    return {"active_requests": 0, "waiting_requests": 0, **totals}
+
+
+async def _turned_away(monkeypatch) -> list:
+    """A server whose loss was found while another client was using it: CORSIA left it running."""
+    calls, _ = _seat(monkeypatch, recorded="same-build", quiet=False)
+    _models(monkeypatch)
+    assert (await omlx_supervisor.schedule_cache_restart("seat"))["reason"] == "busy"
+    assert calls == []
+    return calls
+
+
+def _goes_quiet(monkeypatch) -> None:
+    async def idle(_server_id, *, reads):
+        return "idle"
+
+    monkeypatch.setattr("infra.carry_in_capacity.omlx_state", idle)
+
+
+async def _sweep(payload: dict) -> None:
+    await omlx_cache_loss.check_after_sweep("seat", payload)
+    if owner := omlx_supervisor._life["seat"].restart:
+        await asyncio.wait_for(owner, 2)
+
+
+async def test_a_lost_cache_is_restarted_for_once_the_server_goes_quiet(isolated_db, monkeypatch):
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    await _sweep(_idle(**_totals(20, 100_000, 0)))
+    assert calls == []  # one idle reading can fall between two requests
+    for _ in range(3):  # no request is answered in between
+        await _sweep(_idle(**_totals(20, 100_000, 0)))
+    assert [name for name, *_ in calls] == ["loaded", "stop", "start", "reload", "loaded"]
+
+
+@pytest.mark.parametrize("later", [
+    {**_idle(), "active_requests": 1, **_totals(20, 100_000, 0)},
+    {**_idle(), "waiting_requests": 1, **_totals(20, 100_000, 0)},
+    _idle(**_totals(21, 105_000, 0)),  # idle at both readings, but it answered in between
+    _totals(20, 100_000, 0),  # a server that doesn't say how busy it is
+])
+async def test_a_server_that_stays_in_use_is_left_running(isolated_db, monkeypatch, later):
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    await _sweep(_idle(**_totals(20, 100_000, 0)))
+    await _sweep(later)
+    assert calls == []
+
+
+async def test_a_quiet_server_that_lost_nothing_is_left_alone(isolated_db, monkeypatch):
+    calls, _ = _seat(monkeypatch, recorded="same-build")
+    for _ in range(3):
+        await _sweep(_idle(**_totals(20, 100_000, 0)))
+    assert calls == []
+
+
+async def test_a_new_process_has_no_loss_to_restart_for(isolated_db, monkeypatch):
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    monkeypatch.setattr(omlx_restart.process, "watch_exit", lambda _pid, _on_exit: lambda: None)
+    omlx_supervisor._life["seat"].watch(2, lambda _status: None)
+    for _ in range(3):
+        await _sweep(_idle(**_totals(0, 0, 0)))
+    assert calls == []
+
+
+async def test_a_server_that_cannot_say_what_is_loaded_is_not_asked_over_and_over(isolated_db, monkeypatch):
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    _models(monkeypatch, readable=False)
+    for _ in range(5):
+        await _sweep(_idle(**_totals(20, 100_000, 0)))
+    assert [name for name, *_ in calls] == ["loaded"]
+
+
+async def test_a_failed_stop_is_not_tried_again(isolated_db, monkeypatch):
+    await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    stops: list[dict] = []
+
+    async def stop(cfg):
+        stops.append(cfg)
+        return {"ok": False, "message": "oMLX failed to stop (pid 1)"}
+
+    monkeypatch.setattr(omlx_supervisor, "_stop_server", stop)
+    for _ in range(3):
+        await _sweep(_idle(**_totals(20, 100_000, 0)))
+    assert len(stops) == 1
 
 
 async def _refused_call() -> str:

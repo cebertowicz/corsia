@@ -48,12 +48,15 @@ def schedule_upgrade(
 def schedule_cache_restart(
     server_id: str, life: restart.Life | None,
     stop: Callable[[dict], Awaitable[dict[str, Any]]], start: Callable[[dict], Awaitable[dict[str, Any]]],
-    tail_log: Callable[[str], str], timeout: float,
+    tail_log: Callable[[str], str], timeout: float, *, again: bool = False,
 ) -> asyncio.Task | None:
-    """Restart a server that lost its disk cache; one CORSIA doesn't run, or is stopping or replacing, is left alone."""
+    """Restart a server that lost its disk cache; one CORSIA doesn't run, or is stopping or replacing, is left alone.
+
+    ``again`` asks only for a process whose loss was found earlier and that was left running then.
+    """
     from llm.network_discovery import get_loaded_model_ids
 
-    if life is None or life.stopping or life.restart is not None:
+    if life is None or life.stopping or life.restart is not None or (again and not life.cache_lost):
         return None
     restart.prune_restart_window(life)
     prepare = partial(_prepare_cache_restart, server_id, life, stop, timeout)
@@ -83,9 +86,12 @@ async def _prepare_cache_restart(
             return "busy"
         return None
 
+    life.cache_lost = False
     kept = await _drain_and_stop(server_id, life, "cache_lost", stop, timeout, context, loading)
     if kept is None:
         return None
+    # Only use by something else passes by itself. Any other reason could hold calls again on every try.
+    life.cache_lost = kept["reason"] in ("busy", "drain_timeout")
     return {**kept, "still_serving": kept["reason"] != "stop_failed"}  # a failed stop may have signalled it
 
 

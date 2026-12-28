@@ -70,10 +70,10 @@ def schedule_startup_upgrade(server_id: str, recorded: str | None = None) -> asy
                                     _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
 
 
-def schedule_cache_restart(server_id: str) -> asyncio.Task | None:
-    """Replace a running server that lost its disk cache, once its calls finish."""
+def schedule_cache_restart(server_id: str, *, again: bool = False) -> asyncio.Task | None:
+    """Replace a running server that lost its disk cache, once its calls finish; ``again`` if it was left running."""
     return upgrade.schedule_cache_restart(server_id, _life.get(server_id), _stop_server,
-                                          _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
+                                          _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S, again=again)
 
 
 def is_restarting(server_id: str) -> bool:
