@@ -111,6 +111,17 @@ export function holdPlace(view: EditorView, place: TextDocumentPlace, selectedSu
 	return held;
 }
 
+/**
+ * Holds the line at `from` where it stands now, when it is in view: a person typing in a table's cell is reading that row, not the
+ * line at the top edge, so what is drawn above the row next grows the text the other way. Call it before the drawing; the editor's
+ * resize observation lays the place after it, before paint. Not the start of the document even at offset 0: the row is the place.
+ */
+export function holdLineInView(view: EditorView, from: number): void {
+	const top = placeTop(view, from), box = view.scrollDOM.getBoundingClientRect(), at = top + frameTop(view);
+	if (at < box.top || at >= box.bottom) return;
+	take(view, keeperOf(view), { from, top, scrollTop: Math.max(1, view.scrollDOM.scrollTop) });
+}
+
 /** Makes `place` the keeper's, as it stands in the pane and the scroller now. */
 function take(view: EditorView, keeper: Keeper, place: TextDocumentPlace): TextDocumentPlace {
 	[keeper.target, keeper.width, keeper.contentWidth, keeper.edge] = [place, view.scrollDOM.clientWidth, view.contentDOM.clientWidth, frameLayoutTop(view)];

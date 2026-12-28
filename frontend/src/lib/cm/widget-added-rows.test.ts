@@ -59,6 +59,20 @@ describe('text suggested after a row of a rendered table', () => {
 		expect(inserts(below)).toEqual(['A new paragraph.']);
 	});
 
+	it('draws a break across the table where accepting it ends the table', async () => {
+		const split = async (insert: string, at = ALPHA_END) => {
+			const { table } = await draw([added('a', at, insert)]);
+			const all = [...table().querySelector('table')!.rows], gap = all.findIndex((row) => row.classList.contains('cm-suggestion-split'));
+			document.body.replaceChildren();
+			return gap < 0 ? null : { gap, columns: all[gap].cells.length, span: all[gap].cells[0].colSpan, says: inserts(all[gap]) };
+		};
+		expect(await split('\n\nA new paragraph.')).toEqual({ gap: 2, columns: 1, span: 2, says: ['A new paragraph.'] });
+		expect(await split('\n| First | 1 |\n\nA new paragraph.')).toEqual({ gap: 3, columns: 1, span: 2, says: ['A new paragraph.'] });
+		expect(await split('\n| First | 1 |\n')).toEqual({ gap: 3, columns: 1, span: 2, says: [] });
+		expect(await split('\n| First | 1 |')).toBeNull();
+		expect(await split('\n| First | 1 |\n\nA new paragraph.', END)).toBeNull();
+	});
+
 	it('draws a row between two rows, and two suggestions after one row in their order', async () => {
 		const { table } = await draw([added('a', ALPHA_END, '\n| First | 1 |'), added('b', ALPHA_END, '\n| Second | 2 |')]);
 		expect(rows(table())).toEqual(['Item | Owner', 'Alpha | Dana', '+First | +1', '+Second | +2', 'Bravo | Eli']);
@@ -111,6 +125,12 @@ describe("the card's label for text suggested after a table row", () => {
 		expect(label('| Bravo | Eli |', '\nA new line.')).toBe('After the last row');
 		expect(label('| Bravo | Eli |', '\n\nA new paragraph.')).toBe('After the table');
 		expect(label('| Alpha | Dana |', '\n| First | 1 |')).toBe('After “Alpha”');
+	});
+
+	it('says when accepting it splits the table', () => {
+		expect(label('| Alpha | Dana |', '\n\nA new paragraph.')).toBe('After “Alpha”, splitting the table');
+		expect(label('| Alpha | Dana |', '\n| First | 1 |\n')).toBe('After “Alpha”, splitting the table');
+		expect(label('| Bravo | Eli |', '\n| Charlie | Fay |\n\nA new paragraph.')).toBe('After the last row');
 	});
 
 	it('names a row by its place when its first cell is empty', () => {

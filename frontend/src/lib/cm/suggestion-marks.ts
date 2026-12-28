@@ -136,6 +136,8 @@ const theme = EditorView.baseTheme({
 	'.cm-suggestion-insert-below': { display: 'block', marginLeft: 0 },
 	// Text suggested below a table, inside the table's own block, keeps its line breaks.
 	'.cm-suggestion-added .cm-suggestion-insert': { whiteSpace: 'pre-wrap' },
+	// Where a suggestion splits its table the sides are open, so the break reads as a gap and not as one more row.
+	'.cm-md-table .cm-suggestion-split > td': { borderLeftColor: 'transparent', borderRightColor: 'transparent', height: '2.5em' },
 	'.cm-suggestion-focus': {
 		backgroundColor: 'color-mix(in srgb, var(--suggestion-color) 12%, transparent)',
 		borderRadius: '2px',

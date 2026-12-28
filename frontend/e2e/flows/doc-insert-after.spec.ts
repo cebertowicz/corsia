@@ -3,6 +3,8 @@ import { expect } from '@playwright/test';
 import { test } from '../support/test';
 import { openSuggestionDocument } from '../support/docSuggestions';
 import { inResolved, openComments, resolvedList, showAllThreads } from '../support/commentDrawer';
+import { enterDocumentEdit } from '../support/documentReading';
+import { inEditorView } from '../support/liveDocument';
 import { layouts } from '../support/liveConcurrency';
 
 const text = '# About you\n\n# Work\n\n# Preferences\n';
@@ -90,6 +92,73 @@ for (const [width, height, project] of layouts) {
 			await reject(ids[1]).click();
 			await expect.poll(shown).toEqual(['Item Owner Due', 'Alpha Ana Mon', '+Middle +Mia +Mon', 'Bravo Ben Tue', 'Charlie Cam Wed']);
 			await frame('decided');
+		});
+	}
+}
+
+const rowText = (n: number) => `| Row ${String(n).padStart(2, '0')} | Owner ${n} |`;
+const longTable = `# Plan\n\nIntro line.\n\n| Item | Owner |\n| --- | --- |\n${Array.from({ length: 60 }, (_, i) => rowText(i + 1)).join('\n')}\n\nClosing line.\n`;
+
+for (const [width, height, project] of layouts) {
+	for (const typing of [true, false]) {
+		test(`the row being ${typing ? 'typed in' : 'read'} stays put as rows are suggested and rejected around it at ${width}`, async ({ page, request }, info) => {
+			test.skip(info.project.name !== project);
+			test.setTimeout(120_000);
+			await page.setViewportSize({ width, height });
+			const { artifactId, params, reviewerId } = await openSuggestionDocument(page, request, longTable, []);
+			if (typing) await enterDocumentEdit(page);
+			await inEditorView(page, (view, pos) => {
+				const line = view.lineBlockAt(pos);
+				view.scrollDOM.scrollTop = line.top + line.height * 0.5 - view.scrollDOM.clientHeight / 2;
+			}, longTable.indexOf('| Row 30'));
+			await page.waitForTimeout(300);
+			const box = (await page.locator('.cm-scroller').first().boundingBox())!;
+			const tops = () => page.locator('.cm-md-table tr:not(.cm-suggestion-added)').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().top));
+			const inView = (await tops()).map((top, row) => ({ top, row })).filter(({ top }) => top >= box.y && top < box.y + box.height);
+			// The row a reader's place is held on is the first whole one in view; the row typed in is in the middle.
+			const held = inView[typing ? Math.floor(inView.length / 2) : 0].row, first = inView[0].row, last = inView.at(-1)!.row;
+			const cell = page.locator('.cm-md-table tr:not(.cm-suggestion-added)').nth(held).locator('td').nth(1);
+			if (typing) {
+				if (project === 'chromium-mobile') await cell.tap(); else await cell.click();
+				await expect(page.locator('.cm-md-cell-editor .cm-content')).toBeFocused();
+				await page.keyboard.press('End');
+				await page.keyboard.type('x');
+			}
+			await page.waitForTimeout(300);
+			// Every painted position from here on: a frame's message runs after that frame is painted.
+			await page.evaluate((row) => {
+				const seen: number[] = [], channel = new MessageChannel();
+				const at = () => document.querySelectorAll('.cm-md-table tr:not(.cm-suggestion-added)')[row].getBoundingClientRect().top;
+				channel.port1.onmessage = () => { seen.push(at()); requestAnimationFrame(() => channel.port2.postMessage(0)); };
+				requestAnimationFrame(() => channel.port2.postMessage(0));
+				Object.assign(window, { rowTops: seen });
+			}, held);
+			const moved = () => page.evaluate(() => {
+				const seen = (window as unknown as { rowTops: number[] }).rowTops;
+				return Math.max(...seen) - Math.min(...seen);
+			});
+			const places = { 'above the view': 2, 'just above it in view': held - 1, 'below it in view': Math.min(held + 1, last), 'below the view': 58 };
+			if (!typing) places['just above it in view'] = first - 1;
+			for (const [where, row] of Object.entries(places)) {
+				const created = await request.post('/api/delegation/docs/comments', { params, data: {
+					artifact_id: artifactId, quote: rowText(row), replacement: `\n| Added ${where} | Mia |`, body: `Add ${where}`, insert_after: true, as_session_id: reviewerId,
+				} });
+				expect(created.ok(), await created.text()).toBeTruthy();
+				const { id } = (await created.json()).comment, drawn = page.locator(`.cm-md-table .cm-suggestion-insert[data-suggestion-id="${id}"]`);
+				await expect(drawn).toHaveCount(2);
+				await page.waitForTimeout(200);
+				expect.soft(await moved(), `a row suggested ${where}`).toBeLessThanOrEqual(1);
+				if (process.env.CORSIA_INSERT_FRAMES && row === held - 1) await page.screenshot({ path: path.join(process.env.CORSIA_INSERT_FRAMES, `table-typing-${width}.png`) });
+				const rejected = await request.post(`/api/comments/${id}/decision`, { params, data: { decision: 'reject' } });
+				expect(rejected.ok(), await rejected.text()).toBeTruthy();
+				await expect(drawn).toHaveCount(0);
+				await page.waitForTimeout(200);
+				expect.soft(await moved(), `that row rejected ${where}`).toBeLessThanOrEqual(1);
+			}
+			if (typing) {
+				await page.keyboard.type('y');
+				await expect(cell).toContainText(/xy$/);
+			}
 		});
 	}
 }

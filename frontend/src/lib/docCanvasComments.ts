@@ -55,6 +55,20 @@ export const decidedOpen = (comment: SuggestionState) =>
 /** A suggestion is drawn inline only while it is pending and its text still holds. */
 const openSuggestion = (comment: DocComment) => pendingSuggestion(comment) && !comment.orphaned && !comment.textChanged;
 
+/**
+ * Where accepting an insertion puts it: right after its quote, past the older insertions after the same quote that are already in the
+ * text there. The server's rule (`comment_actions.insertion_position`), so the mark sits where the text will land.
+ */
+function insertionPoint(comment: DocComment, comments: DocComment[], text: string, quoteEnd: number): number {
+	const age = (item: DocComment) => `${item.createdAt ?? ''} ${item.id}`;
+	const older = comments.filter((item) => item.insertAfter && item.decision === 'accepted' && item.anchor === comment.anchor && age(item) < age(comment));
+	let point = quoteEnd;
+	for (const item of older.sort((a, b) => age(a) < age(b) ? -1 : 1)) {
+		if (item.from === point && text.startsWith(item.replacement!, point)) point += item.replacement!.length;
+	}
+	return point;
+}
+
 /** The agent's presence colour: the thread that wrote the suggestion, the same source as its caret. */
 const suggestionColor = (comment: DocComment) => agentColor(comment.authorThreadId || comment.author);
 
@@ -74,7 +88,8 @@ export function canvasCommentHighlights(comments: DocComment[], text: string, fo
 			return [{ from: at, to: at, id: comment.id, focused: comment.id === focusedId, onMarkerFocus, point: true, ...(unread ? { unread } : {}) }];
 		}
 		if (!anchorRange) return [];
-		const range = comment.insertAfter && openSuggestion(comment) ? { from: anchorRange.to, to: anchorRange.to } : anchorRange;
+		const added = comment.insertAfter && openSuggestion(comment) ? insertionPoint(comment, comments, text, anchorRange.to) : null;
+		const range = added == null ? anchorRange : { from: added, to: added };
 		let suggestion: InlineSuggestion | undefined;
 		if (openSuggestion(comment)) {
 			const inline = range.from >= inlineEnd;

@@ -422,4 +422,25 @@ describe('a decided suggestion that has replies stays an open conversation', () 
 			expect(row).toMatchObject({ orphaned: false, decision: 'accepted', from: 19, to: 25 });
 		});
 	});
+
+	describe('an open insertion is drawn where accepting it puts it', () => {
+		const table = '| A | B |\n|---|---|\n| one | 1 |\n| two | 2 |\n| end | 9 |', quote = '| one | 1 |', row = '\n| two | 2 |';
+		const at = table.indexOf(quote), quoteEnd = at + quote.length;
+		const older = (overrides: Partial<DocComment> = {}): DocComment => comment('older', quoteEnd, quote,
+			{ to: quoteEnd + row.length, replacement: row, insertAfter: true, decision: 'accepted', resolved: true, createdAt: '2026-01-01T00:00:00Z', ...overrides });
+		const newer = comment('newer', at, quote, { replacement: '\n| three | 3 |', insertAfter: true, createdAt: '2026-01-02T00:00:00Z' });
+		const drawnAt = (rows: DocComment[], text = table) => canvasCommentHighlights(rows, text, null, undefined).find((range) => range.id === 'newer')?.from;
+
+		it('after an older one after the same quote that was accepted', () => {
+			expect(drawnAt([newer, older()])).toBe(quoteEnd + row.length);
+		});
+
+		it('right after its quote when nothing older stands there', () => {
+			expect(drawnAt([newer])).toBe(quoteEnd);
+			expect(drawnAt([newer, older({ createdAt: '2026-01-03T00:00:00Z' })])).toBe(quoteEnd);
+			expect(drawnAt([newer, older({ decision: 'rejected' })])).toBe(quoteEnd);
+			const taken = table.replace(row, '');
+			expect(drawnAt([newer, older()], taken)).toBe(quoteEnd);
+		});
+	});
 });

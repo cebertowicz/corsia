@@ -6,7 +6,8 @@ import { pendingCommentMark } from './pending-comment-mark';
 import { drawnCellImage, markChangedOpenable, openWidgetImage, openWidgetOnKey } from './widget-open';
 import { ADDED, blockRange, DIAGRAM, TABLE, widgetOf } from './widget-blocks';
 import { selectionIn } from './widget-selection';
-import { CELL_EDITOR } from './widget-cell-state';
+import { CELL_EDITOR, openCellState } from './widget-cell-state';
+import { holdLineInView } from '$lib/documentReadingPlace';
 import { cellClicked } from './widget-cell-click';
 import { addCommentId, commentIdsAt, keepingSelection, paintTable, unpaint, type Mark } from './widget-paint';
 import { caretToWidget } from './widget-caret';
@@ -251,6 +252,8 @@ export function widgetComments(hooks: WidgetCommentHooks) {
 						const signature = JSON.stringify([block.from, src.length, mine]);
 						if (el.dataset.paintSignature !== signature) {
 							el.dataset.paintSignature = signature;
+							const open = this.view.state.field(openCellState, false);
+							if (open && el.querySelector(CELL_EDITOR)) holdLineInView(this.view, open.rowStart);
 							keepingSelection(el, () => {
 								unpaint(el);
 								if (el.matches(DIAGRAM)) {

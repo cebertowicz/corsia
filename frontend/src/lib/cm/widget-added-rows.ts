@@ -1,8 +1,14 @@
 import { renderMarkdown } from '$lib/markdown';
 import { ADDED, drawnRows } from './widget-blocks';
 
-/** Whole lines a suggestion adds after one of a table's rows: the drawn row they follow, the rows they make, and the text that ends up outside the table. */
-export interface AddedLines { after: number; last: boolean; rows: string[][]; rest: string }
+/** The class of the break drawn where a suggestion splits its table. */
+const SPLIT = 'cm-suggestion-split';
+
+/**
+ * Whole lines a suggestion adds after one of a table's rows: the drawn row they follow, the rows they make, and the text that ends up
+ * outside the table. `splits`: accepting them ends the table there, so the rows below stop being part of it.
+ */
+export interface AddedLines { after: number; last: boolean; rows: string[][]; rest: string; splits: boolean }
 
 /**
  * What inserting `insert` at `at` (an offset into the table's `src`) adds, when it adds whole lines after a row; null when it
@@ -20,15 +26,16 @@ export function addedLines(src: string, at: number, insert: string): AddedLines 
 	const rows = [...drawn.content.querySelector('table')?.rows ?? []].slice(1).map((row) => [...row.cells].map((cell) =>
 		cell.textContent?.trim() || [...cell.querySelectorAll('img')].map((img) => img.alt).join(' ')));
 	// The delimiter line is not drawn, so body row `i` is line `i + 1`.
-	return { after: Math.max(0, line - 1), last: line === source.length - 1, rows, rest: lines.slice(rows.length).join('\n').trim() };
+	const last = line === source.length - 1;
+	return { after: Math.max(0, line - 1), last, rows, rest: lines.slice(rows.length).join('\n').trim(), splits: !last && rows.length < lines.length };
 }
 
 /**
  * Draws added lines in the table's widget `el`: a row for each row they make, below the row they follow, and the rest below the
- * table, or in a row of its own when it lands between two rows. Several suggestions after one row keep the order they are drawn in.
+ * table, or as a break across the table when it splits it, with or without text of its own. Several suggestions after one row keep the order they are drawn in.
  * `inserted` draws suggested text and `own` marks an element as the suggestion's. Hidden from screen readers, as every drawn insert is: the card carries it.
  */
-export function drawAddedLines(el: HTMLElement, { after, rows, rest }: AddedLines, inserted: (text: string) => HTMLElement, own: (added: HTMLElement) => void) {
+export function drawAddedLines(el: HTMLElement, { after, rows, rest, splits }: AddedLines, inserted: (text: string) => HTMLElement, own: (added: HTMLElement) => void) {
 	const table = el.querySelector('table');
 	if (!table) return;
 	const next = drawnRows(table)[after + 1];
@@ -49,7 +56,9 @@ export function drawAddedLines(el: HTMLElement, { after, rows, rest }: AddedLine
 		return row;
 	};
 	rows.forEach(addRow);
-	if (!rest) return;
-	if (next) addRow([rest]).cells[0].colSpan = table.rows[0].cells.length;
-	else add(el.appendChild(document.createElement('div'))).append(inserted(rest));
+	if (splits) {
+		const gap = addRow([rest]);
+		gap.classList.add(SPLIT);
+		gap.cells[0].colSpan = table.rows[0].cells.length;
+	} else if (rest) add(el.appendChild(document.createElement('div'))).append(inserted(rest));
 }
