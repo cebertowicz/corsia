@@ -180,6 +180,31 @@ def unresolved_reason(unresolved: dict[str, str]) -> str:
     return "A project's folder can't be resolved, so this may be its file: " + "; ".join(dict.fromkeys(unresolved.values()))
 
 
+def _among_projects(resolved: Path, *, workspace: Path) -> bool:
+    """Whether ``resolved`` is under ``projects/``, or where a link there leads."""
+    projects = workspace.expanduser().resolve(strict=False) / "projects"
+    return resolved.is_relative_to(projects) or any(
+        resolved.is_relative_to(os.path.realpath(entry)) for entry in projects.glob("*") if entry.is_symlink()
+    )
+
+
+def known_scope(path: Path | str, roots: list[tuple[Path, str]], *, workspace: Path) -> str | None:
+    """The scope a recorded path is known to be in, or ``None`` when that can't be told.
+
+    ``document_project`` gives the workspace every path no project holds. Here one
+    that may be a project's is in no known scope, and neither is a path that now
+    resolves to another place than the one recorded.
+    """
+    resolved = Path(os.path.realpath(path))
+    if resolved != Path(path):
+        return None
+    holding = project_holding(resolved, roots)
+    if holding is not None:
+        return holding[1]
+    inside = resolved.is_relative_to(workspace.expanduser().resolve(strict=False))
+    return WORKSPACE_SCOPE if inside and not _among_projects(resolved, workspace=workspace) else None
+
+
 def require_placed(path: Path, *, workspace: Path, db) -> None:
     """Refuse a new record for a file that may be an unresolved project's.
 
@@ -188,10 +213,7 @@ def require_placed(path: Path, *, workspace: Path, db) -> None:
     or place after the folder is put right.
     """
     resolved = Path(os.path.realpath(path))
-    projects = workspace.expanduser().resolve(strict=False) / "projects"
-    if not resolved.is_relative_to(projects) and not any(
-        resolved.is_relative_to(os.path.realpath(entry)) for entry in projects.glob("*") if entry.is_symlink()
-    ):
+    if not _among_projects(resolved, workspace=workspace):
         return
     roots, unresolved = project_folders(workspace=workspace, db=db)
     if unresolved and project_holding(resolved, roots) is None:

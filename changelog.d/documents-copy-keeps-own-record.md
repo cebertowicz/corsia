@@ -1,0 +1,1 @@
+- A new document with the same text as one in another project gets its own record. The other document keeps its owner and comments, even while its file is missing.

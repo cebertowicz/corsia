@@ -31,6 +31,26 @@ def _missing_hash_candidates(db, *, zone: str, digest: str) -> list[dict]:
             if not Path(row["path"]).exists() and surely_gone(row["path"])]
 
 
+def _in_target_scope(candidates: list[dict], target: Path, *, db) -> list[dict]:
+    """The candidates whose recorded path is in the same known scope as ``target``.
+
+    A file with the same bytes in another project is that project's copy, not this
+    one moved, so its record keeps its owner and comments. ``target`` is a file in
+    its project's folder, so a candidate kept here has a folder that is there.
+    """
+    from infra.config import WORKSPACE
+    from registry.shared_principals import known_scope, project_roots
+
+    if not candidates:
+        return []
+    workspace = Path(WORKSPACE)
+    roots = project_roots(workspace=workspace, db=db)
+    scope = known_scope(target, roots, workspace=workspace)
+    if scope is None:
+        return []
+    return [row for row in candidates if known_scope(row["path"], roots, workspace=workspace) == scope]
+
+
 def _validated_move(
     db,
     identity: dict,
@@ -83,7 +103,7 @@ def plan_moved_file_recovery(
     actor_thread_id: str,
     db,
 ) -> MovedFileRecovery | None:
-    """Find the unique missing active identity matching ``path``'s hash."""
+    """Find the unique missing active identity in ``path``'s own scope matching its hash."""
     target = path.expanduser().resolve(strict=False)
     if not target.is_file() or target.is_symlink():
         return None
@@ -91,7 +111,9 @@ def plan_moved_file_recovery(
     if normalized is None:
         return None
     _canonical, zone, _default = normalized
-    candidates = _missing_hash_candidates(db, zone=zone, digest=sha256_file(target))
+    candidates = _in_target_scope(
+        _missing_hash_candidates(db, zone=zone, digest=sha256_file(target)), target, db=db,
+    )
     if len(candidates) != 1:
         if len(candidates) > 1:
             log.warning(
