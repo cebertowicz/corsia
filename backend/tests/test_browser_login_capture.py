@@ -103,6 +103,7 @@ class FakeCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     async def __aenter__(self) -> FakeCdp:
         return self
