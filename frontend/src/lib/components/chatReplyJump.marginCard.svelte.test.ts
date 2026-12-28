@@ -15,6 +15,7 @@ let scroller: HTMLElement;
 let component: Record<string, unknown> | null = null;
 let jumper: ReturnType<typeof createChatReplyJumper>;
 let scrolled: { id: string; picked: string }[];
+let scrollTop = 0;
 let fetcher: ReturnType<typeof vi.fn>;
 
 const picked = () => host.querySelector<HTMLElement>('[data-picked]')!.dataset.picked;
@@ -54,6 +55,9 @@ async function open(comments: ReturnType<typeof comment>[], column = true) {
 	host.innerHTML = '<div class="canvas"><div class="messages"><div class="message assistant" data-message-id="m1"><div class="long-message-body">text more</div></div></div></div><div id="mount"></div>';
 	document.body.append(host);
 	scroller = host.querySelector<HTMLElement>('.messages')!;
+	// A jump to a card moves the transcript itself, to a place inside the card.
+	scrollTop = 0;
+	Object.defineProperty(scroller, 'scrollTop', { get: () => scrollTop, set: (to: number) => { scrollTop = to; scrolled.push({ id: 'card', picked: picked()! }); } });
 	activeThreadId.set('thread');
 	messages.set([{ id: 'm1', seq: 5, thread_id: 'thread', role: 'assistant', chat_comments: comments }] as never);
 	const pager = createPager({ hasMore: false, oldestId: 'm1' });
@@ -78,7 +82,7 @@ it('picks the card of a comment whose text has left the message, goes to the car
 	button.focus();
 	await jump('gone');
 	// The card was picked before the scroll, so the scroll goes to the place the pick gave it.
-	expect(scrolled).toEqual([{ id: 'gone', picked: 'gone' }]);
+	expect(scrolled).toEqual([{ id: 'card', picked: 'gone' }]);
 	await vi.waitFor(() => expect(unread()).toEqual([]));
 	expect(read()).toEqual(['gone']);
 	expect(document.activeElement, 'the jump takes no focus into the card or its reply field').toBe(button);
@@ -88,10 +92,10 @@ it('picks the card of a comment whose text has left the message, goes to the car
 it('finds each comment\'s own card when two on one message have lost their text', async () => {
 	await open([comment('first', 'Gone one'), comment('second', 'Gone two')]);
 	await jump('second');
-	expect(scrolled).toEqual([{ id: 'second', picked: 'second' }]);
+	expect(scrolled).toEqual([{ id: 'card', picked: 'second' }]);
 	await vi.waitFor(() => expect(unread()).toEqual(['first']));
 	await jump('first');
-	expect(scrolled[1]).toEqual({ id: 'first', picked: 'first' });
+	expect(scrolled[1]).toEqual({ id: 'card', picked: 'first' });
 	await vi.waitFor(() => expect(unread()).toEqual([]));
 });
 
@@ -105,6 +109,17 @@ it('reads a reply that arrived while its card was already picked', async () => {
 	expect(unread(), 'a reply arriving on a picked card waits for the next press').toEqual(['gone']);
 	await jump('gone');
 	await vi.waitFor(() => expect(unread()).toEqual([]));
+});
+
+it.each([['whole, at the card\'s end', -300, -100 + 8 - 600], ['from its first line when it is longer than the view', -1200, -1200 - 8]])('shows the new reply of a card taller than the view %s', async (_how, replyTop, to) => {
+	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+		if (this.matches('.messages')) return { top: 0, bottom: 600 } as DOMRect;
+		if (this.matches('.margin-card')) return { top: -2000, bottom: -100 } as DOMRect;
+		return { top: this.matches('.ct-reply') && this.querySelector('.ct-new') ? replyTop : 0, bottom: 0 } as DOMRect;
+	});
+	await open([{ ...comment('gone', 'Gone text'), answers: [answer('gone', false), { ...answer('gone'), assistant_message_id: 'later', created_at: '2026-12-01T00:02:00Z' }] }]);
+	await jump('gone');
+	expect(scrollTop).toBe(to);
 });
 
 it('still goes to the highlight while the comment\'s text is in the message', async () => {

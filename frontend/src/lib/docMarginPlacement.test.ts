@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GAP, placeCards, revealShift } from './docMarginPlacement';
+import { GAP, landingShift, placeCards, revealShift } from './docMarginPlacement';
 import { MARGIN_MIN, hasRoomForMargin } from './docCommentSurfaceState.svelte';
 
 const card = (id: string, y: number, h = 100) => ({ id, y, h });
@@ -91,7 +91,7 @@ describe('hasRoomForMargin: the one width rule', () => {
 });
 
 describe('revealShift: the text scrolls so a grown card shows its lower end', () => {
-	const view = { bottom: 700 };
+	const view = { top: 100, bottom: 700 };
 	it('is nothing when the card already ends inside the view with its gap', () => {
 		expect(revealShift({ bottom: 500 }, view)).toBe(0);
 		expect(revealShift({ bottom: 700 - GAP }, view)).toBe(0);
@@ -101,5 +101,33 @@ describe('revealShift: the text scrolls so a grown card shows its lower end', ()
 	});
 	it('is that far even for a card taller than the view, whose top then goes above it', () => {
 		expect(revealShift({ bottom: 1900 }, view)).toBe(1900 + GAP - 700);
+	});
+	it('stops at the first line of a new reply too long to show whole, and never moves back up to one', () => {
+		expect(revealShift({ bottom: 1900 }, view, { top: 500 })).toBe(500 - GAP - 100);
+		expect(revealShift({ bottom: 1900 }, view, { top: 100 + GAP })).toBe(0);
+		expect(revealShift({ bottom: 1900 }, view, { top: -300 })).toBe(0);
+	});
+	it('shows the lower end as before when the new reply fits above it', () => {
+		expect(revealShift({ bottom: 900 }, view, { top: 800 })).toBe(900 + GAP - 700);
+	});
+});
+
+describe('landingShift: a jump goes to the new reply in the card it picked', () => {
+	const view = { top: 100, bottom: 700 };
+	it('puts a card that fits in the middle, from either side', () => {
+		expect(landingShift({ top: 1000, bottom: 1200 }, view, { top: 1100 })).toBe(700);
+		expect(landingShift({ top: -600, bottom: -400 }, view, null)).toBe(-900);
+	});
+	it('shows the end of a taller card when its new reply fits there', () => {
+		expect(landingShift({ top: -2000, bottom: -500 }, view, { top: -700 })).toBe(-500 + GAP - 700);
+	});
+	it('shows a new reply taller than the view from its first line', () => {
+		expect(landingShift({ top: -2000, bottom: 500 }, view, { top: -900 })).toBe(-900 - GAP - 100);
+	});
+	it('leaves the column\'s own reveal nothing to do', () => {
+		for (const [top, bottom, reply] of [[1000, 1200, 1100], [-2000, -500, -700], [-2000, 500, -900]]) {
+			const shift = landingShift({ top, bottom }, view, { top: reply });
+			expect(revealShift({ bottom: bottom - shift }, view, { top: reply - shift })).toBe(0);
+		}
 	});
 });

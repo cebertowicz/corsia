@@ -29,7 +29,13 @@
 		void $messages; void threadId;
 		if (!root) { target = null; loadedCount = 0; return; }
 		let frame = 0;
-		const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
+		// The margin column places, moves and hides its cards by class and style alone; only there are those watched. It comes and goes with the room for it.
+		const look = () => {
+			update();
+			const column = root.querySelector('.chat-margin');
+			if (column) observer.observe(column, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
+		};
+		const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(look); };
 		root.addEventListener('scroll', schedule, { passive: true });
 		const observer = new MutationObserver(schedule);
 		observer.observe(root, { childList: true, subtree: true });

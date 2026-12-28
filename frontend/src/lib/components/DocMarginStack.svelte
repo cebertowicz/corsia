@@ -2,6 +2,7 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { get } from 'svelte/store';
 	import { focusWhenPlaced, placeCards, revealShift, type MarginItem } from '$lib/docMarginPlacement';
+	import { newestNewReply } from './comments/newMark';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { codeMarginSource, type MarginAnchorSource, type MarginComposer } from '$lib/docMarginSource';
 	/**
@@ -68,7 +69,10 @@
 			// no placement yet is read from its box. Once placed, the placement and the box agree, except on the pick's own frame.
 			const bottom = top === undefined ? (typing ? el.getBoundingClientRect().bottom : undefined) : columnTop + top + el.offsetHeight;
 			if (bottom === undefined) return;
-			const shift = revealShift({ bottom }, source.view?.() ?? scroller.getBoundingClientRect());
+			// The pick stops at the first line of the card's newest new reply, its place read within the card for the same reason; one who types has the caret to follow instead.
+			const reply = top === undefined || ownInput ? null : newestNewReply(el);
+			const replyTop = reply && { top: columnTop + top! + reply.getBoundingClientRect().top - el.getBoundingClientRect().top };
+			const shift = revealShift({ bottom }, source.view?.() ?? scroller.getBoundingClientRect(), replyTop);
 			if (shift) scroller.scrollBy?.({ top: shift, behavior: typing || get(prefersReducedMotion) ? 'auto' : 'smooth' });
 		};
 		let frame = 0;

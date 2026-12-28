@@ -5,7 +5,9 @@ import { chatReplyJump } from '$lib/stores/chatReplyJump';
 import type { AttentionDestination } from '$lib/api/attentionQueue';
 import type { PagerState } from '$lib/messagePager';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
-import { marginCards, replyPlace } from './chatUnreadTargets';
+import { landingShift } from '$lib/docMarginPlacement';
+import { marginCards, replyPlace, transcriptView } from './chatUnreadTargets';
+import { newestNewReply } from './comments/newMark';
 import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
@@ -129,12 +131,13 @@ export function createChatReplyJumper(port: JumpPort) {
 		if (!landing) return false;
 		const mark = landing.hasAttribute('data-comment-ids') ? landing : null;
 		if (landing === cards.get(comment.id)) {
-			// A pick can move the card within its stack, and the column never scrolls up to one: pick it, then go to where it now sits.
+			// A pick can move the card within its stack and draws its replies: pick it, then go to where the new one now sits.
 			port.pickCard?.(comment.id);
 			await tick();
 			if (!current(item)) return false;
-		}
-		landing.scrollIntoView({ block: 'center' });
+			const card = landing.closest('.margin-card') ?? landing;
+			element.scrollTop += landingShift(card.getBoundingClientRect(), transcriptView(element), newestNewReply(card)?.getBoundingClientRect() ?? null);
+		} else landing.scrollIntoView({ block: 'center' });
 		readerPlaced(element);
 		// A picked card is marked by its pick, and a message body draws no mark: neither takes one, or the focus.
 		if (!mark && !landing.closest('[data-message-id] .chat-comment-thread')) return false;

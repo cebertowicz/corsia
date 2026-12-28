@@ -70,6 +70,26 @@ it('offers the reply whose margin card is out of view though its message still r
 	expect(unreadTargets(lower.root, lower.rows, 't').below?.quote).toBe('second gone');
 });
 
+it('goes by the New mark of a card longer than the view, not by the card', () => {
+	const { root, rows } = tallMessage('chat-margin on-canvas', [-900, 900], [120, 180]);
+	const card = root.querySelector('[data-comment-uuid="first"]')!;
+	card.innerHTML = '<span class="ct-new">New</span>';
+	const mark = vi.spyOn(card.querySelector('.ct-new')!, 'getBoundingClientRect');
+	// The card fills the view, and its new reply is under it, then over it, then in it.
+	mark.mockReturnValue({ top: 500, bottom: 512 } as DOMRect);
+	expect(unreadTargets(root, rows, 't').below?.distance).toBe(300);
+	mark.mockReturnValue({ top: 40, bottom: 52 } as DOMRect);
+	expect(unreadTargets(root, rows, 't').above?.distance).toBe(48);
+	mark.mockReturnValue({ top: 140, bottom: 152 } as DOMRect);
+	expect(unreadTargets(root, rows, 't')).toEqual({ above: null, below: null, count: 2 });
+	// A picked card marks the replies themselves; the newest is the one that counts.
+	card.innerHTML = '<div class="ct-reply" data-reply-id="a"><span class="ct-new">New</span></div><div class="ct-reply" data-reply-id="b"><span class="ct-new">New</span></div>';
+	const [older, newer] = card.querySelectorAll('.ct-new');
+	vi.spyOn(older, 'getBoundingClientRect').mockReturnValue({ top: 140, bottom: 152 } as DOMRect);
+	vi.spyOn(newer, 'getBoundingClientRect').mockReturnValue({ top: 600, bottom: 612 } as DOMRect);
+	expect(unreadTargets(root, rows, 't').below?.distance).toBe(400);
+});
+
 it('goes by the message, not a card, while the column is closed or has not placed the card', () => {
 	// A card that is not drawn measures 0 by 0 at the top left, which would read as above the view.
 	const closed = tallMessage('chat-margin', [0, 0], [0, 0]);

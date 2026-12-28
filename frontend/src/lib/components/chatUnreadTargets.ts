@@ -4,6 +4,7 @@ import { replySending } from '$lib/chatCommentDelivery';
 // The same composition the comment cards use for a quote label: markdown marks out, whitespace flattened, then the shared snippet cut.
 import { clean, snippet } from '$lib/cm/widget-cells';
 import { plainQuote } from '$lib/plainQuote';
+import { newestMark } from './comments/newMark';
 
 /** A comment's quote as an accessible name reads it: cut like a card's quote label and set off in curly quotes, so a screen reader hears where it starts and ends. */
 export const quoteLabel = (quote: string) => `“${snippet(clean(plainQuote(quote)))}”`;
@@ -46,13 +47,17 @@ export const marginCards = (root: ParentNode): Map<string, HTMLElement> =>
 export const replyPlace = (root: ParentNode, messageId: string, comment: Pick<ChatComment, 'id'>, cards: Map<string, HTMLElement>): HTMLElement | null =>
 	commentHighlight(root, comment.id, messageId) ?? cards.get(comment.id) ?? commentLanding(root, messageId, comment);
 
-/** Find the nearest unread reply on each side of the transcript viewport, by the place a jump to it lands on. */
-export function unreadTargets(root: HTMLElement, messages: Message[], threadId: string | null) {
+/** The part of the transcript a reader sees: below the header and above the composer, which both float over it. */
+export function transcriptView(root: HTMLElement): { top: number; bottom: number } {
 	const bounds = root.getBoundingClientRect();
 	const header = document.querySelector<HTMLElement>('.shell-header')?.getBoundingClientRect();
 	const composer = root.closest('.chat-content')?.querySelector<HTMLElement>('.input-floater')?.getBoundingClientRect();
-	const visibleTop = Math.max(bounds.top, header?.bottom ?? bounds.top);
-	const visibleBottom = Math.min(bounds.bottom, composer?.top ?? bounds.bottom);
+	return { top: Math.max(bounds.top, header?.bottom ?? bounds.top), bottom: Math.min(bounds.bottom, composer?.top ?? bounds.bottom) };
+}
+
+/** Find the nearest unread reply on each side of the transcript viewport, by the place a jump to it lands on. */
+export function unreadTargets(root: HTMLElement, messages: Message[], threadId: string | null) {
+	const { top: visibleTop, bottom: visibleBottom } = transcriptView(root);
 	let above: UnreadTarget | null = null;
 	let below: UnreadTarget | null = null;
 	let count = 0;
@@ -70,7 +75,8 @@ export function unreadTargets(root: HTMLElement, messages: Message[], threadId: 
 			const element = replyPlace(root, message.id, comment, cards);
 			// Loaded but not drawn, inside a collapsed run: the reply jumper opens the run, so it is still a destination.
 			if (!element) { hidden ??= { quote: comment.quote, seq: message.seq, destination }; continue; }
-			const rect = element.getBoundingClientRect();
+			// A card can be longer than the view, so what counts as seen is its New mark, not the card.
+			const rect = (element === cards.get(comment.id) ? newestMark(element) ?? element : element).getBoundingClientRect();
 			if (rect.bottom < visibleTop) {
 				const target = { quote: comment.quote, distance: visibleTop - rect.bottom, destination };
 				if (!above || target.distance < above.distance) above = target;
