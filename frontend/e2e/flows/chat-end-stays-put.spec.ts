@@ -34,6 +34,10 @@ async function openLongChat(page: Page, request: Parameters<typeof createThread>
 	await openSidebar(page);
 	await sidebarThread(page, title).click();
 	await expect(page.getByText('Bed 12 gets beans')).toBeVisible();
+	// Answers rise into place as they are first drawn, which would read as the end moving.
+	await expect.poll(() => page.locator('.messages').evaluate((box) =>
+		box.getAnimations({ subtree: true }).filter((motion) =>
+			motion.playState === 'running' && motion.effect?.getComputedTiming().endTime !== Infinity).length)).toBe(0);
 }
 
 /**
