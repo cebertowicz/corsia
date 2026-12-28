@@ -1,14 +1,11 @@
 # Changelog
 
 Shipped behavior, releases newest first. When a later entry changes an earlier
-design, the later entry describes the current behavior; under Unreleased, edit
-the earlier line instead of adding another. A repair of something that is not
-yet in a release adds no line of its own: it is folded into the line for the
-thing it repaired, or left out.
+design, the later entry describes the current behavior.
 
 ## Unreleased
 
-_Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
+_Changes merged since the last release. Some or all of them may still be separate files in the repository's `changelog.d/` folder; they join this list when a release is made. To add one, see Pull requests in `CONTRIBUTING.md`._
 
 - A blueprint pack an agent fetched from the skill library no longer counts as changed because its folder was opened in Finder. Before, the hidden `.DS_Store` file Finder adds made the next fetch tell the agent to remove the folder.
 - A calendar invite sent from a mail account other than Google or Microsoft now gives its start and end as an exact moment. Before, it named a time zone that calendar apps couldn't look up, so guests in another time zone, and your own calendar, could show the wrong hour.

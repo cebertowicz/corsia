@@ -66,11 +66,12 @@ runs:
           exit 1
         fi
         while IFS= read -r -d '' path; do
-          # The root changelog alone starts no gated job. Two unit tests read it:
-          # test_legacy_identifier_guard.py also runs in docs-drift.yml, on every pull
-          # request; test_source_redaction_lexers.py uses it as one of many samples and
-          # reads it again on the next change that runs the unit tests.
-          if [[ "$path" == "CHANGELOG.md" ]]; then
+          # The root changelog and the release notes waiting to join it start no gated
+          # job. Two unit tests read them: test_legacy_identifier_guard.py also runs in
+          # docs-drift.yml, on every pull request; test_source_redaction_lexers.py uses
+          # them as some of many samples and reads them again on the next change that
+          # runs the unit tests.
+          if [[ "$path" == "CHANGELOG.md" || "$path" == changelog.d/*.md ]]; then
             continue
           fi
           if [[ "$path" =~ $PATTERNS ]]; then
