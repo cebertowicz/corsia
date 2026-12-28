@@ -62,6 +62,34 @@ def test_a_moved_document_keeps_its_record_after_its_projects_folder_did_not_res
     assert artifact_owner(first, db=scope['db']) == scope['owner']
 
 
+def test_a_document_keeps_its_record_while_its_projects_folder_is_a_link_into_the_workspace(ownership_scope):
+    import pytest
+    from registry import service
+    from registry.shared_principals import artifact_owner
+    from tests.test_shared_document_ownership import _write
+
+    scope, db = ownership_scope, ownership_scope['db']
+    first = _write(scope, 'plan.md', 'content\n')['artifact']['id']
+    root, away = scope['root'], scope['workspace'] / 'archive' / 'alpha'
+    document = scope['category'] / 'plan.md'
+    away.parent.mkdir()
+    root.rename(away)
+    root.symlink_to(away, target_is_directory=True)
+    before = db.execute('SELECT COUNT(*) FROM artifact_identities').fetchone()[0]
+    for path in (document, document.resolve()):
+        with pytest.raises(ValueError, match="can't be registered yet.*cannot be a symlink"):
+            service.register_write_strict(scope['owner'], str(path), db=db)
+    assert db.execute('SELECT COUNT(*) FROM artifact_identities').fetchone()[0] == before
+    # Beside the linked folder is still outside every project.
+    beside = scope['workspace'] / 'archive' / 'notes.md'
+    beside.write_text('content\n')
+    assert service.register_write_strict(scope['owner'], str(beside), db=db)['path'] == str(beside.resolve())
+    root.unlink()
+    away.rename(root)
+    assert service.register_write_strict(scope['owner'], str(document), db=db)['id'] == first
+    assert artifact_owner(first, db=db) == scope['owner']
+
+
 def test_observed_project_write_and_agent_edits(ownership_scope):
     import pytest
     from registry.observed_write import register_observed_write

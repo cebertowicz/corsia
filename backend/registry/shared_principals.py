@@ -181,13 +181,17 @@ def unresolved_reason(unresolved: dict[str, str]) -> str:
 
 
 def require_placed(path: Path, *, workspace: Path, db) -> None:
-    """Refuse a new record for a file under ``projects/`` that may be an unresolved project's.
+    """Refuse a new record for a file that may be an unresolved project's.
 
-    Its owner depends on its project, and a record made now would keep the wrong
-    one after the folder is put right.
+    That is one under ``projects/``, or where a link there leads. Its owner
+    depends on its project, and a record made now would keep the wrong owner
+    or place after the folder is put right.
     """
     resolved = Path(os.path.realpath(path))
-    if not resolved.is_relative_to(workspace.expanduser().resolve(strict=False) / "projects"):
+    projects = workspace.expanduser().resolve(strict=False) / "projects"
+    if not resolved.is_relative_to(projects) and not any(
+        resolved.is_relative_to(os.path.realpath(entry)) for entry in projects.glob("*") if entry.is_symlink()
+    ):
         return
     roots, unresolved = project_folders(workspace=workspace, db=db)
     if unresolved and project_holding(resolved, roots) is None:
