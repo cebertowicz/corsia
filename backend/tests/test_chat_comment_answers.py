@@ -161,21 +161,61 @@ def test_each_answer_is_placed_in_one_comment_thread(isolated_db, text, placed, 
         db.close()
 
 
-def test_an_answer_saved_in_two_threads_before_still_shows_in_both(isolated_db):
+def _seed_readable(db):
+    _seed(db)
+    comments = [{"cid": cid, "seq": 0, "quote": "text", "note": "why?", "from_off": 0} for cid in ("c1.1", "c1.2")]
+    db.execute("UPDATE messages SET metadata=? WHERE id='question'",
+               (json.dumps({"reply_context": {"comments": comments}}),))
+
+
+def _agent_answers(db):
+    """What the agent's answers say in the threads of c1.1 and c1.2."""
     from infra.chat_comment_index import attach_comments
 
+    page = [{"id": "target", "role": "assistant"}]
+    attach_comments(db, "thread", OWNER_USER, page)
+    return [[a["text"] for a in thread["answers"] if a["author_kind"] == "agent"] for thread in page[0]["chat_comments"]]
+
+
+@pytest.mark.parametrize(("text", "threads", "visible"), [
+    ("[c1.1][c1.2] shared", [["shared"], []], ""),
+    ("[c1.1][c1.2] shared\n\n[c1.2] two", [[], ["shared\n\ntwo"]], ""),
+    ("[c1.1][c1.2] shared\n\n[c1.2][c1.1] again", [["shared\n\nagain"], []], ""),
+    ("[c1.1] one\n\n[c1.2] two\n\n[c1.1][c1.2] shared", [["one\n\nshared"], []], "[c1.2] two"),
+])
+def test_words_that_name_several_comments_show_in_one_thread(isolated_db, caplog, text, threads, visible):
+    """Words that never went through post_update, which refuses them, are placed so that none shows twice."""
     db = get_db()
     try:
-        _seed(db)
-        metadata = json.dumps({"reply_context": {"comments": [
-            {"cid": "c1.1", "seq": 0, "quote": "text", "note": "one", "from_off": 0}, {"cid": "c1.2", "seq": 0, "quote": "text", "note": "two", "from_off": 0}]}})
-        db.execute("UPDATE messages SET metadata=? WHERE id='question'", (metadata,))
+        _seed_readable(db)
+        _answer(db, text)
+        assert _agent_answers(db) == threads
+        assert db.execute("SELECT content FROM chat_visible_content WHERE message_id='answer'").fetchone()[0] == visible
+        assert "named several comments; ids not placed: 1, thread thread message answer" in caplog.text
+        db.rollback()
+    finally:
+        db.close()
+
+
+def test_answers_that_name_one_comment_each_log_nothing(isolated_db, caplog):
+    db = get_db()
+    try:
+        _seed_readable(db)
+        _answer(db, "[c1.1] one\n\n[c1.2] two")
+        assert _agent_answers(db) == [["one"], ["two"]]
+        assert "named several comments" not in caplog.text
+        db.rollback()
+    finally:
+        db.close()
+
+
+def test_an_answer_saved_in_two_threads_before_still_shows_in_both(isolated_db):
+    db = get_db()
+    try:
+        _seed_readable(db)
         _answer(db, "[c1.1][c1.2] shared")
         db.execute("INSERT OR IGNORE INTO chat_comment_answers VALUES ('thread','question','c1.2','answer','2026-01-02')")
-        page = [{"id": "target", "role": "assistant"}]
-        attach_comments(db, "thread", OWNER_USER, page)
-        assert [[a["text"] for a in thread["answers"] if a["author_kind"] == "agent"] for thread in page[0]["chat_comments"]] == [
-            ["shared"], ["shared"]]
+        assert _agent_answers(db) == [["shared"], ["shared"]]
         db.rollback()
     finally:
         db.close()

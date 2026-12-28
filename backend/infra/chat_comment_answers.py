@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 
 from infra.chat_comment_ids import CID_PATTERN, could_start_cid, parse_cid
 from infra.db_async import run_read
+
+log = logging.getLogger(__name__)
 
 _TAGGED = re.compile(rf"(?:\A|\r?\n[ \t]*\r?\n)([ \t]*(?:\[{CID_PATTERN}\][ \t]*)+)")
 _TAG = re.compile(rf"\[({CID_PATTERN})\]")
@@ -237,8 +240,9 @@ def place_answers(
 
     A comment is answered only by words the person is shown: a ``post_update`` message, or a message
     the Focus fallback turns into one (``place_flipped_answers``). Other closing text places nothing.
-    An answer shows in one comment's thread: ``post_update`` refuses one that names several, and words that
-    never went through it go to the first comment they name.
+    An answer shows in one comment's thread. ``post_update`` refuses one that names several. In words that never
+    went through it, no two comments that share a section are placed: the section goes to the one that has an answer
+    of its own, else to the first it names, and a section left with no comment to go to stays in chat.
 
     This is the one stamper of ``metadata.chat_drawn``; the appender clears it (``assistant_step_tool_append``).
     A step that placed answers and has nothing left for chat is stamped ``false`` here, in the transaction
@@ -246,17 +250,25 @@ def place_answers(
     """
     if role != "assistant" or "[c" not in content or not reaches_the_person(db, metadata):
         return
-    placed = []
-    for cids in _section_cids(content):
+    sections = _section_cids(content)
+    placed: list[str] = []
+    shares_a_section: set[str] = set()  # With a placed comment: placing it too would show those words twice.
+    for cids in sorted(sections, key=len):
         for cid in cids:
-            user_message_id = _comment_input(db, thread_id, cid, seq)
+            user_message_id = None if cid in shares_a_section else _comment_input(db, thread_id, cid, seq)
             if user_message_id is not None:
                 db.execute(
                     "INSERT OR IGNORE INTO chat_comment_answers VALUES (?,?,?,?,?)",
                     (thread_id, user_message_id, cid, message_id, created_at),
                 )
                 placed.append(cid)
+                shares_a_section.update(other for names in sections if cid in names for other in names if other != cid)
                 break
+    if shares_a_section:
+        log.warning(
+            "an answer outside post_update named several comments; ids not placed: %d, thread %s message %s",
+            len(shares_a_section), thread_id, message_id,
+        )
     if placed:
         visible = visible_answer_content(content, placed)
         save_visible_content(db, message_id, thread_id, visible)
