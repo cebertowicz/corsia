@@ -7,7 +7,7 @@ Declarations are transcribed from package metadata where available; unspecified 
 
 ## Package counts
 
-- Python: 255
+- Python: 254
 - Rust: 580
 - bundled tool: 5
 - npm: 228
