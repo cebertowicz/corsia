@@ -16,11 +16,11 @@ class UnrecordedKept(CommentActionError):
     """An accept's text stayed in the document while its acceptance went unrecorded, and it could not be put back.
 
     ``kind`` is ``unrecorded_kept``: a second Accept is refused until the suggestion is rejected.
-    ``reference`` ties the message to its log line, which carries the database error; ``landed`` names
-    the suggestions whose accepted text is in the document.
+    ``reference`` ties the message to its log line, which carries the cause (None after a cancelled
+    accept, which logs no line); ``landed`` names the suggestions whose accepted text is in the document.
     """
 
-    def __init__(self, message: str, *, reference: str, landed: tuple[str, ...]):
+    def __init__(self, message: str, *, reference: str | None, landed: tuple[str, ...]):
         super().__init__("unrecorded_kept", message)
         self.reference = reference
         self.landed = landed

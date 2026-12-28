@@ -141,6 +141,29 @@ async def test_a_failed_accept_all_puts_its_text_back_on_disk(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_a_failed_accept_puts_back_a_file_with_windows_line_endings(
+        integration_client, doc, _registrable_roots, monkeypatch, placed, batch):
+    from doceditor import comment_actions, comment_batch_actions
+
+    make, suggest = placed
+    owner, moved, artifact = await make()
+    before = b"Heading\r\nMore\r\n"
+    moved.write_bytes(before)
+    created = await suggest(moved, owner, "Heading", " one", True)
+
+    with monkeypatch.context() as broken:
+        if batch:
+            broken.setattr(comment_batch_actions, "_record_batch", _locked)
+            refused = _accept_all(integration_client, artifact)
+        else:
+            broken.setattr(comment_actions, "record_decision", _locked)
+            refused = _accept(integration_client, created["id"])
+    assert (refused.status_code, refused.json()["kind"]) == (409, "unrecorded")
+    assert moved.read_bytes() == before
+
+
+@pytest.mark.asyncio
 async def test_a_failed_live_accept_puts_its_text_back(ownership_scope, tmp_path, monkeypatch):
     from doceditor import comment_actions
     from tests.test_document_live_file_tools import opened
@@ -268,8 +291,9 @@ async def test_a_live_accept_whose_text_changed_in_between_is_left_and_refused(o
 
         with pytest.raises(comment_actions.CommentActionError) as refused:
             await accept()
-        assert refused.value.kind == "unrecorded"
+        assert refused.value.kind == "unrecorded_kept"
         assert refused.value.message == KEPT
+        assert refused.value.reference == kept.value.reference
         assert entry.live.text == "USER a b one\nsecond\n"
     finally:
         let_go.set()
@@ -300,8 +324,9 @@ async def test_a_disk_accept_whose_document_changed_in_between_is_left_and_refus
     assert created["id"] in comment_actions.landed_accepts
 
     again = _accept(integration_client, created["id"])
-    assert (again.status_code, again.json()["kind"]) == (409, "unrecorded")
+    assert (again.status_code, again.json()["kind"]) == (409, "unrecorded_kept")
     assert again.json()["detail"] == KEPT
+    assert again.json()["reference"] == refused.json()["reference"]
     assert moved.read_text(encoding="utf-8") == "Written over from outside\n"
 
     # Reject closes the suggestion in this state, as the card's words say.
@@ -312,8 +337,9 @@ async def test_a_disk_accept_whose_document_changed_in_between_is_left_and_refus
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cause", [sqlite3.OperationalError("database is locked"), RuntimeError("not a database")])
 async def test_a_put_back_that_fails_is_left_and_refused(
-        integration_client, doc, _registrable_roots, monkeypatch, placed):
+        integration_client, doc, _registrable_roots, monkeypatch, placed, cause):
     from doceditor import comment_actions
     from doceditor.comment_action_errors import UnrecordedKept
 
@@ -333,7 +359,7 @@ async def test_a_put_back_that_fails_is_left_and_refused(
         return {"revision": "r1"}
 
     def fail(*_args, **_kwargs):
-        raise sqlite3.OperationalError("database is locked")
+        raise cause
 
     with monkeypatch.context() as broken:
         broken.setattr(comment_actions, "record_decision", fail)
@@ -349,8 +375,10 @@ async def test_a_put_back_that_fails_is_left_and_refused(
     assert created["id"] in comment_actions.landed_accepts
 
     again = _accept(integration_client, created["id"])
-    assert (again.status_code, again.json()["kind"]) == (409, "unrecorded")
+    assert (again.status_code, again.json()["kind"]) == (409, "unrecorded_kept")
     assert again.json()["detail"] == KEPT
+    assert again.json()["reference"] == kept.value.reference
+    assert again.json()["landed"] == [created["id"]]
 
 
 @pytest.mark.asyncio

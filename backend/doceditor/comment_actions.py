@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -55,6 +54,8 @@ INSERT_STALE_MESSAGE = (
 # The quote an insertion follows is still there, so only this keeps a second Accept from inserting the text again,
 # after a reject and re-open too. Kept in this server process, as the lock below is.
 landed_accepts: set[str] = set()
+# The error reference each one left there was logged with, so a second Accept can say it again.
+landed_references: dict[str, str] = {}
 
 # Writes ``text`` to the document at ``path`` in scope ``project_id``, recording ``reason`` and the
 # accepted suggestion ids (the last argument) where the save keeps history; raises when refused.
@@ -82,10 +83,6 @@ def accept_lock(artifact_id: str) -> asyncio.Lock:
     return lock
 
 
-
-
-
-
 @asynccontextmanager
 async def accepting(
     comment_ids: Sequence[str], undone_message: str,
@@ -95,9 +92,10 @@ async def accepting(
 
     The text from just before the accept goes back first (``undo`` returns whether the document reads
     back holding it, the way an undone acceptance is put back). When it did, the ids leave
-    ``landed_accepts`` and the caller gets the ordinary retry error. When the document changed in
-    between or the put-back failed, the text stays and the failure is ``UnrecordedKept``: a second
-    Accept is refused with ``UNRECORDED_MESSAGE``, and the reference ties the message to its log line.
+    ``landed_accepts`` and the caller gets the ordinary retry error. Anything else that failed after
+    the text landed — whatever the error is — leaves the text in the document and raises
+    ``UnrecordedKept``: a second Accept is refused with ``UNRECORDED_MESSAGE``, and the reference
+    ties the message to its log line, which carries the cause.
     """
     earlier = landed_accepts.intersection(comment_ids)
     try:
@@ -111,12 +109,11 @@ async def accepting(
             log.warning("Suggestions %s were put back after their acceptance was not recorded",
                         landed, exc_info=True)
             raise CommentActionError("unrecorded", undone_message) from exc
-        if isinstance(exc, sqlite3.Error):
-            reference = new_error_reference()
-            log.warning("Suggestions %s are in the document but their acceptance was not recorded "
-                        "(reference %s)", landed, reference, exc_info=True)
-            raise UnrecordedKept(UNRECORDED_MESSAGE, reference=reference, landed=tuple(landed)) from exc
-        raise
+        reference = new_error_reference()
+        landed_references.update(dict.fromkeys(landed, reference))
+        log.warning("Suggestions %s are in the document but their acceptance was not recorded "
+                    "(reference %s)", landed, reference, exc_info=True)
+        raise UnrecordedKept(UNRECORDED_MESSAGE, reference=reference, landed=tuple(landed)) from exc
 
 
 def suggestion_span(comment: dict[str, Any], document_text: str) -> tuple[int, int]:
@@ -124,7 +121,10 @@ def suggestion_span(comment: dict[str, Any], document_text: str) -> tuple[int, i
     if comment.get("replacement") is None:
         raise CommentActionError("not_suggestion", "This comment is not a suggestion.")
     if comment["id"] in landed_accepts:
-        raise CommentActionError("unrecorded", UNRECORDED_MESSAGE)
+        # The same state, words and reference as the first failure that could not be put back; for an
+        # accept, ``unrecorded`` means only "put back, try again".
+        raise UnrecordedKept(UNRECORDED_MESSAGE, reference=landed_references.get(comment["id"]),
+                             landed=(comment["id"],))
     span = reanchor(
         document_text, comment["anchor_text"], from16=comment.get("from_off"),
         to16=comment.get("to_off"), prefix=comment.get("anchor_prefix"),

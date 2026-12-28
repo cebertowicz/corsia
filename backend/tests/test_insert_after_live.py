@@ -100,7 +100,7 @@ async def test_a_live_accept_waiting_behind_a_cancelled_one_does_not_insert_agai
         let_go.set()
         with pytest.raises(comment_actions.CommentActionError) as refused:
             await second
-        assert refused.value.kind == "unrecorded"
+        assert refused.value.kind == "unrecorded_kept"
         assert entry.live.text == "a b one\nsecond\n"
     finally:
         let_go.set()

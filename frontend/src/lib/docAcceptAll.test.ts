@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { get } from 'svelte/store';
 import { acceptAllOpen, openSuggestionCount } from './docAcceptAll';
+import { suggestionLeftovers } from '$lib/stores/suggestionLeftovers';
 import { commentsInDocumentOrder } from './docCanvasComments';
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import type { DocComment } from '$lib/stores/docComments';
@@ -18,6 +20,7 @@ const hooks = () => ({ onText: vi.fn(), onDocumentChanged: vi.fn() });
 
 beforeEach(() => {
 	Object.values(mocks).forEach((mock) => mock.mockReset());
+	suggestionLeftovers.set({});
 	mocks.flushDraft.mockResolvedValue(true);
 	mocks.loadComments.mockResolvedValue({});
 });
@@ -83,12 +86,13 @@ describe('acceptAllOpen', () => {
 		expect(h.onText).not.toHaveBeenCalled();
 	});
 
-	it('leaves the screen alone when the accepted text stayed in the document, and still fails', async () => {
+	it('reads the document again when the accepted text stayed in it, keeps what each card says, and still fails', async () => {
 		mocks.acceptAllSuggestions.mockRejectedValue(new SuggestionRefused('kept', 409, 'unrecorded_kept', 'AB0123', ['c1']));
 		const h = hooks();
 		await expect(acceptAllOpen(() => target, 'art-1', h)).rejects.toBeInstanceOf(SuggestionRefused);
-		expect(h.onDocumentChanged).not.toHaveBeenCalled();
+		expect(h.onDocumentChanged).toHaveBeenCalled();
 		expect(h.onText).not.toHaveBeenCalled();
+		expect(get(suggestionLeftovers)).toEqual({ 'art-1': { c1: { message: 'kept', reference: 'AB0123' } } });
 	});
 
 	it('counts the accept as done when only reading the comments again fails, and reads the document again', async () => {

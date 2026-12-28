@@ -42,6 +42,7 @@
 	import { marginOnCanvas } from '$lib/docMarginCanvas';
 	import { imageGroupKey, onItsImage } from '$lib/docImageComments';
 	import { refusalMessage, suggestionRefusals } from '$lib/stores/suggestionRefusals';
+	import { suggestionLeftovers } from '$lib/stores/suggestionLeftovers';
 	import { hasRoomForMargin, type CardMode, type CommentAnchor } from '$lib/docCommentSurfaceState.svelte';
 	import type { DocCommentSurfaceProps } from '$lib/docCommentSurfaceProps';
 	let { commentTaskBar, state: surfaceState, anchor, anchorAtClick = false, bounds = null, protectReplyLanding = false, narrow, phone = null, onRelease, comments, widgetLabel, focusedId, focusedIds = null, ringId = null, draft, draftReason = '', onDraftBody, onCancelDraft, onClose, restoreFocus, onFocus, onSubmit, onReply, onResolve, onAgree, onViewed, target, docPath = null, artifactId, draftScope = '', feedback = undefined, readOnly = false, onSuggestionBusy, onSuggestionAccepted, onDocumentChanged, load, onRetry, image = null, images = null, covered = false, offScreen = false, onDrawerShown, onSheetModalChange, onRevealDraft, onRevealCard, onThreadMissing, quiet = false, draftOverColumn = false, opened = 0, resolvedOpen = $bindable(false), commentsEntry = null }: DocCommentSurfaceProps = $props();
@@ -263,14 +264,16 @@
 	const acceptInScroller = $derived(!margin && sheet.state?.kind === 'list' && sheetDrawer);
 	/** Accept suggestions shows in every list form outside the margin, when there is something to say. */
 	const acceptAllShown = $derived((!margin || resolvedOpen || !isImage) && !readOnly && !openedComment && !!(decisions.authorsWithOpenSuggestions.length || decisions.outcome.skipped.length || decisions.outcome.acceptAllError));
+	const leftovers = $derived(artifactId ? $suggestionLeftovers[artifactId] ?? {} : {});
 	// Stale and missing-file accept refusals go to `suggestionRefusals`, which also shows the card as orphaned.
 	const cardErrors = $derived({
+		...Object.fromEntries(Object.entries(leftovers).map(([id, leftover]) => [id, leftover.message])),
 		...Object.fromEntries(Object.entries(artifactId ? $suggestionRefusals[artifactId] ?? {} : {}).map(([id, refusal]) => [id, refusalMessage(refusal)])),
-		...Object.fromEntries(Object.entries(decisions.outcome.errors).filter(([, message]) => message)),
+		...Object.fromEntries(Object.entries(decisions.outcome.errors).filter(([id, message]) => message && decisions.outcome.followed.get(id) === leftovers[id])),
 	});
-	// The short error reference a card's failure carries, drawn under its words.
+	// A leftover's error reference is drawn under its own words only.
 	const cardErrorReferences = $derived(Object.fromEntries(
-		Object.entries(decisions.outcome.references).filter(([id]) => decisions.outcome.errors[id]),
+		Object.entries(leftovers).flatMap(([id, { message, reference }]) => reference && cardErrors[id] === message ? [[id, reference]] : []),
 	));
 </script>
 

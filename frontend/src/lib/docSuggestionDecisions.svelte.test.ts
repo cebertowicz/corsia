@@ -8,7 +8,7 @@ const queue = vi.hoisted(() => ({ flushDraft: vi.fn(), seedDraft: vi.fn() }));
 const versions = vi.hoisted(() => ({ versionRecorded: vi.fn() }));
 
 vi.mock('$lib/api/commentSuggestions', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/api/commentSuggestions')>()), decideSuggestion: api.decideSuggestion }));
-vi.mock('$lib/stores/docComments', () => comments);
+vi.mock('$lib/stores/docComments', () => ({ ...comments, docComments: { subscribe: () => () => {} } }));
 vi.mock('$lib/stores/docSaveQueue', () => queue);
 vi.mock('$lib/stores/recordedVersions', () => versions);
 

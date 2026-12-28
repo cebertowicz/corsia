@@ -43,7 +43,8 @@ async def undo_landed_accept(
     the same expected hash. The write asks for no edit feedback and tells no author anything.
     Returns whether the file reads back holding the text from before: the write registers with the
     app database after its bytes land and that database may be the failing thing, so the read judges,
-    not the raise.
+    not the raise. Both checks hash the file's bytes, as the writer writes them: decoding the file
+    could change them (Windows line endings, an invalid byte), and a decoded text hash never matches.
     """
     before_hash = hashlib.sha256(before_text.encode("utf-8")).hexdigest()
     from doceditor.live_tools import find_live
@@ -66,16 +67,16 @@ async def undo_landed_accept(
         if result.outcome != "landed" or result.text != before_text:
             return False
     else:
-        current = await run_off_db(_read_file_text, artifact["path"])
-        if current is None or hashlib.sha256(current.encode("utf-8")).hexdigest() != after_hash:
+        current = await run_off_db(_read_file_bytes, artifact["path"])
+        if current is None or hashlib.sha256(current).hexdigest() != after_hash:
             return False
         try:
             await write(artifact["path"], before_text, project_id, "Undo unrecorded suggestion acceptance",
                         after_hash, None, (), suppress_feedback=True)
         except Exception:
             log.exception("The put-back write of an unrecorded acceptance failed; the read below judges it")
-    restored = await run_off_db(_read_file_text, artifact["path"])
-    return restored is not None and hashlib.sha256(restored.encode("utf-8")).hexdigest() == before_hash
+    restored = await run_off_db(_read_file_bytes, artifact["path"])
+    return restored is not None and hashlib.sha256(restored).hexdigest() == before_hash
 
 
 def undo_factory(
@@ -94,10 +95,10 @@ def undo_factory(
     return undo
 
 
-def _read_file_text(path: str) -> str | None:
-    """The file's text as it lies on disk, or None when it cannot be read; never the live document's."""
+def _read_file_bytes(path: str) -> bytes | None:
+    """The file's bytes as they lie on disk, or None when it cannot be read; never the live document's."""
     try:
-        return Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return Path(path).read_bytes()
+    except OSError:
         log.exception("The document file could not be read while putting an acceptance back")
         return None
