@@ -17,7 +17,7 @@ from host_access.browser_dom_hit import (
     node_for_box as _node_for_box,
     remote_object_id as _object_id, page_viewport as _viewport, read_box as _box,
 )
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed
 from infra.product_events import emit_product_event
 
 # Where an agent wrote: the field's border box and its first label's, in page CSS pixels.
@@ -86,15 +86,17 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
 
 async def write_to(found: Located, args: Sequence[str], on_field: FieldTarget | None = None) -> str:
     """Run the page-context write on a target already located; shared_action says what it returns."""
-    cdp = found.cdp
+    cdp, writing = found.cdp, False
     try:
         context_id = await _isolated_context(cdp, found.frame_id)
         resolved = await cdp.call("DOM.resolveNode", backendNodeId=found.node, executionContextId=context_id)
-        object_id = _object_id(resolved)
+        object_id, writing = _object_id(resolved), True
         outcome = await cdp.call("Runtime.callFunctionOn", objectId=object_id, functionDeclaration=_WRITE,
                                  arguments=_write_arguments(args), awaitPromise=True, returnByValue=True,
                                  silent=True)
     except BrowserSessionError as exc:
+        if writing and isinstance(exc, PageCrashed):
+            raise BrowserSessionError(browser_cdp_frames.CRASHED_MEANWHILE) from exc
         raise DomWriteRefused("page_error") from exc
     # A page function that throws is reported here, not as a protocol error.
     if "exceptionDetails" in outcome:

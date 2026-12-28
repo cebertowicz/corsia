@@ -19,6 +19,9 @@ _NODE_BITS = 32
 # A page with more frames than this is not checked through; the page check fails closed.
 FRAME_LIMIT = 64
 PAGE_CHECK_FAILED = "This page couldn't be checked"
+# The page or a frame crashed while an action was under way, so nobody knows whether it was done.
+CRASHED_MEANWHILE = ("Part of the page crashed while this was being done, so it may or may not have gone through. Close the "
+                     "browser with browser_close and open the page again to see what it shows now.")
 
 
 class Session(Protocol):

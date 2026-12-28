@@ -13,7 +13,7 @@ import websockets
 from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
 from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_targets import page_targets
-from host_access.browser_session_state import BrowserSessionError, CdpCallError
+from host_access.browser_session_state import BrowserSessionError, CdpCallError, PageCrashed
 
 RunCommand = Callable[[Sequence[str], float], Awaitable[browser_cli.CommandResult]]
 log = logging.getLogger(__name__)
@@ -113,7 +113,9 @@ class CdpClient:
 
         Only a frame search reads `session_parents`. A caller that asks for neither keeps its own time limit.
         """
-        if self.crashed or session_id in self.detached and session_id in self._session_parents:
+        if self.crashed:
+            raise PageCrashed(browser_cdp_frames.PAGE_CHECK_FAILED)
+        if session_id in self.detached and session_id in self._session_parents:
             raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
 
     def _event(self, event: dict) -> None:

@@ -27,7 +27,7 @@ from host_access import browser_cdp_frames, browser_cli
 from host_access.browser_cdp import CdpClient, RunCommand, loader_id
 from host_access.browser_dom_hit import isolated_context
 from host_access.browser_domain import url_domain
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
@@ -228,6 +228,8 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
                 await cdp.call("DOM.setFileInputFiles", files=list(files), objectId=field)
         except TimeoutError:
             raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
+        except PageCrashed:
+            raise BrowserSessionError(browser_cdp_frames.CRASHED_MEANWHILE) from None
         except BrowserSessionError:  # the checked document went away with its field
             await _refused(thread_id, "page_changed", PAGE_CHANGED)
         try:

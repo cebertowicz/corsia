@@ -9,7 +9,7 @@ from host_access import browser_dom_write, browser_session_commands, browser_wra
 from host_access.browser_cli import CommandCancelled, CommandResult
 from host_access.browser_dom_frames import FrameWalk
 from host_access.browser_dom_hit import Located
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed
 
 PAGE = "ws://page.test/devtools/page/1"
 BOX = {"x": 48, "y": 34, "width": 100, "height": 40}
@@ -147,6 +147,19 @@ async def test_a_click_the_page_failed_on_is_reported_and_not_pressed_again(page
     with pytest.raises(BrowserSessionError, match="may or may not have gone through"):
         await _click(owner)
     assert owner.ran == []
+
+
+@pytest.mark.asyncio
+async def test_a_crash_heard_during_the_look_refuses_the_click(page, monkeypatch):
+    """The middle may be blank, and a native press there would be reported as a click."""
+    async def crashed(_page, *, limited):
+        raise PageCrashed("This page couldn't be checked")
+    page["lines"] = {}  # not in the page itself, so its frames are searched
+    monkeypatch.setattr(browser_wrapped_click, "walk_frames", crashed)
+    owner = Owner()
+    with pytest.raises(BrowserSessionError, match="couldn't be checked.*close the browser"):
+        await _click(owner)
+    assert owner.ran == [] and page["written"] == []
 
 
 @pytest.mark.asyncio

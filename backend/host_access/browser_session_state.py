@@ -68,6 +68,10 @@ class BrowserSessionError(RuntimeError):
     """A browser session could not be admitted or safely used."""
 
 
+class PageCrashed(BrowserSessionError):
+    """The page, or a frame of it, crashed. A question under way then has no answer, so what it asked for may have been done."""
+
+
 class CdpCallError(BrowserSessionError):
     """Chrome refused one command. ``reason`` is its own text, for the caller to compare; it can quote the
     request's params, so never log or show it."""

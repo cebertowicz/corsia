@@ -13,6 +13,7 @@ from host_access import (
     browser_login_page, browser_shown_password, browser_text_fields, browser_upload,
 )
 from host_access.browser_cli import CommandResult
+from host_access.browser_dom_hit import Located
 from host_access.browser_session_state import BrowserSessionError
 from tests.test_browser_password_guard import clean_password_guard  # noqa: F401 - autouse fixture
 
@@ -256,4 +257,60 @@ async def test_a_crash_during_a_held_reload_fails_the_fresh_page(chrome, monkeyp
     page = chrome((None, "Page.reload"), kind=Entry)
     with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
         await _ends(browser_history.reopen_fresh("ws://page.test"))
+    assert page.crashed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crashed", [None, "one"], ids=["its own page", "a frame it isn't in"])
+async def test_a_crash_during_a_write_doesnt_say_that_nothing_was_done(chrome, crashed):
+    """Chrome may have run the write before the crash, and may have crashed because of it."""
+    class Writes(Chrome):
+        async def send(self, text):
+            if json.loads(text)["method"] == "Runtime.callFunctionOn":
+                self.crashed.add(crashed)
+                self._say({"method": "Inspector.targetCrashed", "params": {}}, crashed)
+            await super().send(text)
+
+    page = chrome(kind=Writes, framed=True)
+    async with browser_cdp.CdpClient("ws://page.test") as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
+        await browser_cdp_frames.child_frames(cdp, cdp)
+        with pytest.raises(BrowserSessionError, match="may or may not have gone through") as unknown:
+            await _ends(browser_dom_write.write_to(Located(5, cdp), ("click", "#go")))
+    assert not isinstance(unknown.value, browser_dom_write.DomWriteRefused) and page.crashed == {crashed}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["Page.createIsolatedWorld", "DOM.resolveNode"])
+async def test_a_crash_before_a_write_is_a_refusal(chrome, asked):
+    page = chrome((None, asked))
+    async with browser_cdp.CdpClient("ws://page.test") as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
+        with pytest.raises(browser_dom_write.DomWriteRefused):
+            await _ends(browser_dom_write.write_to(Located(5, cdp), ("click", "#go")))
+    assert (None, "Runtime.callFunctionOn") not in page.asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked, says", [
+    ("DOM.setFileInputFiles", "may or may not have gone through"), ("Runtime.evaluate", "nothing was uploaded")])
+async def test_a_crash_during_an_upload_says_nothing_was_uploaded_only_before_the_files_go(chrome, monkeypatch, asked, says):
+    class Upload(Chrome):
+        def _answer(self, session, method, params):
+            if method == "Runtime.evaluate":
+                return {"result": {"subtype": "node", "objectId": "field"}}
+            return super()._answer(session, method, params)
+
+    async def marked(*_args):
+        return None
+
+    async def mark(_args, _timeout):
+        return CommandResult(0, json.dumps({"data": {"value": "token 0"}}), "")
+
+    monkeypatch.setattr(browser_upload, "_call", marked)
+    monkeypatch.setattr(browser_upload.secrets, "token_hex", lambda *_: "token")
+    monkeypatch.setattr(browser_upload, "emit_product_event", lambda *_args, **_kwargs: None)
+    page = chrome((None, asked), kind=Upload)
+    with pytest.raises(BrowserSessionError, match=says):
+        await _ends(browser_upload.attach(mark, "ws://page.test", "#file", ["/made-up"], 5, "thread"))
     assert page.crashed

@@ -9,10 +9,10 @@ from typing import Any, Sequence
 from loguru import logger  # the server drops INFO lines from standard-library loggers
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cli, browser_dom_hit, browser_dom_write
+from host_access import browser_cli, browser_control, browser_dom_hit, browser_dom_write
 from host_access.browser_cdp import CdpClient, RunCommand
 from host_access.browser_dom_frames import FrameWalk, walk_frames
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed
 
 _CLICK_ERROR = ("The page gave an error or no answer while handling this click, so it may or may not have gone through. "
                 "Take a snapshot to see what the page shows now.")
@@ -73,6 +73,8 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
         if blank:
             _record(f"not clicked ({type(exc).__name__})")
             raise BrowserSessionError(_MISSED) from exc
+        if isinstance(exc, PageCrashed):  # the middle may be blank, so the native click could miss and be reported as done
+            raise BrowserSessionError(browser_control.PAGE_CHECK_REFUSED) from exc
         logger.info("browser click left to the native click, page not looked at: {}", type(exc).__name__)
         return None
     if found is None:
