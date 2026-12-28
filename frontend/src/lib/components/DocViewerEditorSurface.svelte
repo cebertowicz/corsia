@@ -154,7 +154,8 @@
 		refusedIn = { artifactId: artifactId ?? null, entries: draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [] };
 	});
 	// Only a draft that can still be sent has anything to act on: a sent reply is itself the conversation's newest email.
-	const loudLines = $derived(email && (draft?.state ?? 'open') === 'open' ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
+	const sendable = $derived((draft?.state ?? 'open') === 'open');
+	const loudLines = $derived(email ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
 	const emailHeader = $derived<EmailHeaderOptions | null>(email ? {
 		quiet: email.notes,
 		answered: email.answered ?? null,
@@ -237,7 +238,7 @@
 		<DocLoadState state={docState} name={documentName} {onRetry} />
 	{:else}
 		<div class="doc-body" class:email-scroll={email}>
-			{#if email}{#key artifactId}<EmailNotes lines={loudLines} />{/key}{/if}
+			{#if email}{#key artifactId}<EmailNotes lines={loudLines} {sendable} />{/key}{/if}
 			{@render editorBlock()}
 			{#if email && (email.conversation.length || email.status !== 'ready')}
 				<EmailConversation messages={email.conversation} repliedTo={repliedToId(email)} status={email.status} reason={email.reason} reference={email.reference} detail={email.detail} onretry={() => readAttempt += 1} />

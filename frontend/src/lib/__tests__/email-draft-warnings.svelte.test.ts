@@ -28,7 +28,9 @@ const conversation = [
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
 let sendAnswer: string;
-const lines = () => [...host.querySelectorAll('.email-loud li')].map((line) => line.textContent?.trim());
+const lines = () => [...host.querySelectorAll('.email-loud:not(.over) li')].map((line) => line.textContent?.trim());
+/** The lines that have faded but still hold their room, so the text below them stays where it is. */
+const faded = () => [...host.querySelectorAll('.email-loud.over[aria-hidden="true"] li')].map((line) => line.textContent?.trim());
 const press = (name: string) => { [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === name)!.click(); flushSync(); };
 
 /** Opens a stored draft the way a load does: its record's state is known before its conversation is read. */
@@ -71,23 +73,33 @@ describe('the amber lines above an email draft', () => {
 
 	it.each(['sent', 'discarded', 'sending'] as const)('are not there when the stored draft is %s', async (state) => {
 		await open(state);
-		expect(lines()).toEqual([]);
+		expect(host.querySelector('.email-loud')).toBeNull();
 	});
 
-	it('go once the email is sent', async () => {
+	it('fade once the email is sent, and keep their room while the draft stays open', async () => {
 		sendAnswer = 'sent';
 		await open('open');
 		press('Send now');
 		expect(lines()).toEqual([NEWER, NOT_FULL]);
 		await vi.waitFor(() => expect(host.querySelector('.email-send-bar')?.textContent?.trim()).toBe('Sent'));
 		await vi.waitFor(() => expect(lines()).toEqual([]));
+		expect(faded()).toEqual([NEWER, NOT_FULL]);
+	});
+
+	it('keep the room they had when the conversation is read again after the send', async () => {
+		const props = await open('open');
+		emailDraftHeaders.update((all) => ({ ...all, a: { ...all.a, state: 'sent' } }));
+		flushSync();
+		props.value = TEXT.replace('priya.raman', 'priya.raman, lee.moss');
+		flushSync();
+		expect(faded()).toEqual([NEWER, NOT_FULL]);
 	});
 
 	it('leave with their draft when another draft takes its place', async () => {
 		const props = await open('open');
 		props.artifactId = 'b';
 		flushSync();
-		expect(lines()).toEqual([]);
+		expect(host.querySelector('.email-loud')).toBeNull();
 	});
 
 	it('are the next draft’s own at once when that one is open too', async () => {
@@ -140,5 +152,6 @@ describe('the amber lines above an email draft', () => {
 		press('Send now');
 		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t send.'));
 		expect(lines()).toEqual([NEWER, NOT_FULL]);
+		expect(faded()).toEqual([]);
 	});
 });
