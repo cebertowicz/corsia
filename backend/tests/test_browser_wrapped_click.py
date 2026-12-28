@@ -163,6 +163,15 @@ async def test_a_crash_heard_during_the_look_refuses_the_click(page, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_crash_heard_once_the_middle_is_known_to_be_blank_is_named_as_one(page):
+    page["found"] = PageCrashed("This page couldn't be checked")
+    owner = Owner()
+    with pytest.raises(BrowserSessionError, match="couldn't be checked.*close the browser"):
+        await _click(owner)
+    assert owner.ran == [] and page["written"] == []
+
+
+@pytest.mark.asyncio
 async def test_the_native_click_gets_only_the_time_the_look_at_the_page_left(page, monkeypatch):
     async def slow(_run, _selector):
         await asyncio.sleep(0.05)

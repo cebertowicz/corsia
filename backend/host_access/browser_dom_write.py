@@ -314,8 +314,11 @@ async def _report_field(cdp: Session, node: int, object_id: str, on_field: Field
     if field is None or field["width"] <= 0 or field["height"] <= 0:
         # The write removed or hid its own field, so there is no field left to mark.
         return
-    label = await cdp.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=False, silent=True,
-                           functionDeclaration="function() { return (this.labels && this.labels[0]) || null; }")
+    try:
+        label = await cdp.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=False, silent=True,
+                               functionDeclaration="function() { return (this.labels && this.labels[0]) || null; }")
+    except BrowserSessionError:
+        return  # The write is in, so a page that can't be asked any more costs only the mark, as for the box above.
     label_id = label.get("result", {}).get("objectId")
     label_box = await border_rect(cdp, objectId=label_id) if isinstance(label_id, str) else None
     # A cross-site frame's own target measures from the frame's corner, so its rects move to the page's.

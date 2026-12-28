@@ -281,6 +281,28 @@ async def test_a_crash_during_a_write_doesnt_say_that_nothing_was_done(chrome, c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("crashed", [None, "one"], ids=["its own page", "a frame it isn't in"])
+async def test_a_crash_after_a_fill_is_in_doesnt_report_the_fill_as_failed(chrome, crashed):
+    """The page has already said that the fill applied; only its mark in the pane is still to be placed."""
+    class Labels(Chrome):
+        async def send(self, text):
+            if "this.labels" in text:
+                self.crashed.add(crashed)
+                self._say({"method": "Inspector.targetCrashed", "params": {}}, crashed)
+            await super().send(text)
+
+        def _answer(self, session, method, params):
+            return {"result": {"value": "ok"}} if method == "Runtime.callFunctionOn" else super()._answer(session, method, params)
+
+    page, marked = chrome(kind=Labels, framed=True), []
+    async with browser_cdp.CdpClient("ws://page.test") as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
+        await browser_cdp_frames.child_frames(cdp, cdp)
+        assert await _ends(browser_dom_write.write_to(Located(5, cdp), ("fill", "#name", "Ada"), lambda *places: marked.append(places))) == "ok"
+    assert page.crashed == {crashed} and not marked
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("asked", ["Page.createIsolatedWorld", "DOM.resolveNode"])
 async def test_a_crash_before_a_write_is_a_refusal(chrome, asked):
     page = chrome((None, asked))

@@ -72,9 +72,10 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
             raise BrowserSessionError(_CLICK_ERROR) from exc
         if blank:
             _record(f"not clicked ({type(exc).__name__})")
-            raise BrowserSessionError(_MISSED) from exc
         if isinstance(exc, PageCrashed):  # the middle may be blank, so the native click could miss and be reported as done
             raise BrowserSessionError(browser_control.PAGE_CHECK_REFUSED) from exc
+        if blank:
+            raise BrowserSessionError(_MISSED) from exc
         logger.info("browser click left to the native click, page not looked at: {}", type(exc).__name__)
         return None
     if found is None:
