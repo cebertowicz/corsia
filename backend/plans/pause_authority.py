@@ -102,11 +102,12 @@ def _with_a_helper(db, plan, projected) -> bool:
     """Whether a step is with a helper that a pause above it stopped, not one of its own.
 
     That helper counts when the step would wait on it with nothing paused, or
-    when it has finished: its return is taken after the resume, which wakes the
-    worker. One left with only the user's work does neither, so the worker has
-    stopped.
+    when it has a return the harvest will take after the resume, which wakes the
+    worker. One left with only the user's work has neither, nor has one whose
+    return was already taken, or that finished only work from before this
+    hand-over or its latest requirements (#5323), so the worker has stopped.
     """
-    from plans import projections, wait_causes
+    from plans import delegation_harvest, service, wait_causes
     from plans.lifecycle import carried_pauses
 
     steps = [
@@ -114,9 +115,13 @@ def _with_a_helper(db, plan, projected) -> bool:
         if any(cause["reason_key"] == wait_causes.DELEGATED_CHILD_PAUSED for cause in projection["causes"])
     ]
     helpers = {str(fact["child_plan_id"]): fact for fact in wait_causes.delegation_facts(steps, db=db).values()}
+
+    def returned(plan_id: str) -> bool:
+        step = service._node_row(db, helpers[plan_id]["node_id"])
+        return delegation_harvest._ready_return(step, db) is not None
+
     return any(
-        wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db)
-        or projections.delegated_work_returned(db, plan_id)
+        wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db) or returned(plan_id)
         for plan_id in carried_pauses(db, sorted(helpers))
     )
 
