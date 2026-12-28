@@ -796,6 +796,25 @@ describe('DocCommentSurface suggestions', () => {
 			saysIt('comment-2');
 			log.mockRestore();
 		});
+
+		it('says a refused Resolve on a card whose leftover ended after a failed Reject', async () => {
+			suggestionLeftovers.set({ 'artifact-1': { 'comment-1': { message: 'kept words', reference: 'AB0123' } } });
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const comments = writable([suggestion]);
+			const shown = fromStore(comments);
+			render({ state: { kind: 'list' }, get comments() { return shown.current; }, onResolve: vi.fn(async () => false) });
+			mocks.decideSuggestion.mockRejectedValueOnce(new Error('Network down')).mockResolvedValueOnce({ comment: suggestion });
+			press('comment-1', '.ct-suggestion-actions .ct-link');
+			await vi.waitFor(() => expect(alertOf('comment-1')).toBe('Couldn’t reject this suggestion. Try again.'));
+			await ready('comment-1');
+			press('comment-1', '.ct-suggestion-actions .ct-link');
+			await vi.waitFor(() => expect(alertOf('comment-1')).toBeNull());
+			comments.set([{ ...suggestion, decision: 'rejected' as const, replies: [{ id: 'r1', author: 'agent-1', text: 'Thanks', at: 'now' }] } as unknown as typeof suggestion]); flushSync();
+
+			document.body.querySelector<HTMLButtonElement>('[data-comment-id="comment-1"] .ct-act.resolve')!.click();
+			await vi.waitFor(() => expect(document.body.textContent).toContain('Couldn’t resolve this. Try again.'));
+			log.mockRestore();
+		});
 	});
 
 	it('clears a refusal when the next decision on that suggestion succeeds', async () => {

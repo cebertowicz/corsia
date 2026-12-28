@@ -35,6 +35,10 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 		const fresh = (): Outcome => ({ errors: {}, followed: new Map(), acceptAllError: '', skipped: [], acceptAllShownBusy: null });
 		let outcome = $state<Outcome>(fresh());
 		function settle(started: Outcome, change: (current: Outcome) => void) { if (started === outcome) change(outcome); }
+		function setCardError(current: Outcome, artifact: string | null, id: string, text: string) {
+			current.errors = { ...current.errors, [id]: text };
+			current.followed = new Map(current.followed).set(id, artifact ? get(suggestionLeftovers)[artifact]?.[id] : undefined);
+		}
 		// The reset ends this document's refusals too: reopening the comments offers Accept again. It follows the surface opening and
 		// closing only, never a move from one card or view to another inside it.
 		const open = $derived(inputs.open());
@@ -116,19 +120,16 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				if (error instanceof SuggestionRefused && error.kind === ACCEPT_UNRECORDED_KEPT) return;
 				settle(started, (current) => {
 					if (kind && artifact) recordRefusal(artifact, id, text, kind);
-					else {
-						current.errors = { ...current.errors, [id]: text };
-						current.followed = new Map(current.followed).set(id, artifact ? get(suggestionLeftovers)[artifact]?.[id] : undefined);
-					}
+					else setCardError(current, artifact, id, text);
 				});
 			}
 		}
 		/** Resolves a decided suggestion's card through `request`: on a refusal (`false`) the card says so until this opening ends. Answers whether it was taken. */
 		async function resolveDecided(id: string, request: () => unknown): Promise<boolean> {
-			const started = outcome;
+			const started = outcome, artifact = inputs.artifactId();
 			started.errors = { ...started.errors, [id]: '' };
 			const taken = (await request()) !== false;
-			if (!taken) settle(started, (current) => { current.errors = { ...current.errors, [id]: 'Couldn’t resolve this. Try again.' }; });
+			if (!taken) settle(started, (current) => setCardError(current, artifact, id, 'Couldn’t resolve this. Try again.'));
 			return taken;
 		}
 		async function acceptAllFrom(author: string, id: string): Promise<boolean> {
