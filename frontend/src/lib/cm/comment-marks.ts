@@ -177,7 +177,6 @@ export function createSheetCoverage() {
 const placedIn = new WeakMap<EditorView, () => void>();
 
 export function scrollToRange(view: EditorView, from: number, _to: number, origin: ScrollOrigin = 'navigation') {
-	if (origin === 'comment-save') return;
 	const target = Math.min(from, view.state.doc.length);
 	const widget = widgetTarget(view, target);
 	const quote = origin === 'quote-tap';
@@ -185,7 +184,7 @@ export function scrollToRange(view: EditorView, from: number, _to: number, origi
 	const requestedMargin = Number.parseFloat(getComputedStyle(view.dom).getPropertyValue('--comment-jump-margin'));
 	const quoteMargin = Number.isFinite(requestedMargin) && requestedMargin >= 0 ? requestedMargin : QUOTE_MARGIN;
 	const boxOf = (current: EditorView) => boxAt(current, target, widget);
-	if (origin === 'draft' && placed(boxOf(view), visibleRegion(view).band, quoteMargin)) return;
+	if (origin === 'comment-save' || (origin === 'draft' && placed(boxOf(view), visibleRegion(view).band, quoteMargin))) return;
 	// With comments in the margin the cards move to the line, so a visible line never makes the document scroll.
 	if (view.dom.closest('.doc')?.querySelector('.canvas-comment-drawer.margin') && placed(boxOf(view), visibleRegion(view).band, quoteMargin)) return;
 	// A drawn widget row is placed with the scroller inside CodeMirror's measure cycle: CodeMirror's own scroll target is the
