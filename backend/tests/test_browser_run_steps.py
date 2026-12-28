@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from host_access import browser_control
+from host_access import browser_cli, browser_control, browser_dom_write
 from host_access.browser_sessions import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from tests.skill_sidecar_helpers import POINTER
 from tools import browser_run_steps, browser_runtime
@@ -114,7 +114,7 @@ async def test_off_domain_page_never_receives_a_type_or_click(tool, monkeypatch)
 
     result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
 
-    assert result == {"ok": False, "step": "client-name", "says": "Name the client CORSIA.",
+    assert result == {"ok": False, "steps": [], "step": "client-name", "says": "Name the client CORSIA.",
                       "saw": {"title": "Console", "url_path": "/login", "missing": 'role=textbox[name="Name"]'}}
     assert all(args[0] == "get" for args in calls)
 
@@ -161,6 +161,7 @@ async def test_owner_error_names_the_step_to_go_on_from(tool, monkeypatch, error
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", start_at=start_at, _thread_id="thread"))
     assert (result["ok"], result["error"], result["steps"]) == (False, message.removeprefix("Error: "), ran)
+    may_have_run = may_have_run and not isinstance(error, BrowserSetupError)  # raised before anything starts
     assert (result.get("step"), result.get("may_have_run", False)) == (step, may_have_run)
     assert ("says" in result) is (step is not None)
     assert "start_at" not in result  # a skill reads it as "this page is the person's"
@@ -178,6 +179,72 @@ async def test_wait_does_not_retry_browser_session_error(tool, monkeypatch):
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
     assert result["error"] == "the browser is no longer open" and result["step"] == "project-ready"
     assert len(calls) == 1 and calls[0][0] == "wait"
+
+
+def _before_it_acts(error):
+    error.may_have_run = False
+    return error
+
+
+CREATE = ["click", 'role=button[name="Create"s]']
+
+
+async def _create_ends(tool, monkeypatch, ending):
+    """The run from the client's name on, with ``ending`` raised or answered at the click that creates the client."""
+    calls = []
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+
+    async def run_browser(thread_id, args, **kwargs):
+        calls.append(args)
+        if args == CREATE:
+            if isinstance(ending, Exception):
+                raise ending
+            return ending
+        if args[0] == "get":
+            return json.dumps({"title": "Console"} if args[1] == "title" else {"url": "https://console.cloud.google.com/auth/clients"})
+        return "ok"
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    return json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread")), calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("note", ["", "\nThe step couldn't be recorded."])
+async def test_a_click_that_timed_out_may_have_run(tool, monkeypatch, note):
+    """Its client gave up and the browser may still be doing it. The answer comes back as text, not as an error raised."""
+    timed_out = browser_cli.render_model_result(browser_cli.CommandResult(-1, "", "", timed_out=True), redactions={})
+    result, calls = await _create_ends(tool, monkeypatch, timed_out + note)
+    assert result == {"ok": False, "error": (timed_out + note).removeprefix("Error: "), "steps": ["client-name"],
+                      "step": "client-create", "says": result["says"], "may_have_run": True}
+    assert calls[-1] == CREATE  # the page isn't looked at: the browser is busy, and what the click opened may show a secret
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_meets_a_busy_browser_keeps_trying(monkeypatch):
+    """A wait changes nothing on the page, so a client that gave up on it leaves nothing in doubt."""
+    busy = browser_cli.render_model_result(browser_cli.CommandResult(-1, "", "", timed_out=True), redactions={})
+    answers = [busy, busy, "ok"]
+
+    async def call(_args, **_kwargs):
+        return answers.pop(0)
+
+    monkeypatch.setattr(browser_run_steps, "_call", call)
+    monkeypatch.setattr(browser_run_steps, "_RETRY_PAUSE_S", 0)
+    step = {"id": "shown", "action": "wait_for", "selector": "#shown", "timeout": 30, "says": "Wait."}
+    assert await browser_run_steps._perform(step, "thread") == "ok" and answers == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,may_have_run", [
+    (_before_it_acts(browser_dom_write.DomWriteRefused("no_box")), False),
+    (browser_dom_write.DomWriteRefused("page_error"), True),
+    (_before_it_acts(BrowserSessionError(browser_control.PAGE_CHECK_REFUSED)), False),
+    (BrowserSessionError("the browser is no longer open"), True),
+])
+async def test_a_click_known_not_to_have_been_sent_is_the_step_to_do_next(tool, monkeypatch, error, may_have_run):
+    result, _calls = await _create_ends(tool, monkeypatch, error)
+    assert (result["steps"], result["step"], result["error"]) == (["client-name"], "client-create", str(error))
+    assert result.get("may_have_run", False) is may_have_run
 
 
 @pytest.mark.asyncio

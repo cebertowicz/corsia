@@ -125,8 +125,8 @@ class BrowserRunStepsTool(Tool):
         "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard "
         "result so you can resume at that step. If the browser fails partway, `steps` lists what ran and `step` is the "
         "one to go on from; `may_have_run` means that step may already have run. If it is a click that creates or "
-        "sends something, don't repeat it and don't look at the page to find out: call again with `start_at` set to "
-        "the step after it."
+        "sends something, don't repeat it, here or by hand, even if a skill says to do the stopped step yourself, and "
+        "don't look at the page to find out: call again with `start_at` set to the step after it."
     )
     parameters = {
         "type": "object",
@@ -153,7 +153,7 @@ class BrowserRunStepsTool(Tool):
 async def _run_steps(sequence: list[dict[str, Any]], domains: set[str], thread_id: str) -> str:
     """Run ``sequence`` in order. A step is done once its command returned, so a stop after that names the next one."""
     done: list[str] = []
-    sent = False  # a command is out: if the browser fails now, nobody knows whether the step ran
+    sent = False  # the step's own command is out, and the browser's error says whether it may have acted
     try:
         for step in sequence:
             identifier, says = step["id"], step["says"]
@@ -163,22 +163,10 @@ async def _run_steps(sequence: list[dict[str, Any]], domains: set[str], thread_i
                 if refusal:
                     return _guard_result(identifier, says, refusal)
                 if not allowed:
-                    return _stopped(step=identifier, says=says, saw=saw)
-            deadline = time.monotonic() + step.get("timeout", 0)
+                    return _stopped(steps=done, step=identifier, says=says, saw=saw)
             sent = True
-            while True:
-                result = await _call(_command(step), thread_id=thread_id)
-                message = result.removeprefix("Error: ")
-                if (step["action"] != "wait_for" or "selector" not in step or
-                    message.startswith(_GUARD_REFUSALS) or
-                    not (result.startswith("Error:") or result.startswith(browser_cli.WAIT_TIMED_OUT)) or
-                    time.monotonic() >= deadline):
-                    break
-                await asyncio.sleep(_RETRY_PAUSE_S)
+            result = await _perform(step, thread_id)
             sent = False
-            # A note may follow the sentence. Another step's answer can start with the page's own title.
-            if step["action"] == "wait_for" and result.startswith(browser_cli.WAIT_TIMED_OUT):
-                result = "Error: wait timed out"
             if result.startswith("Error:"):
                 message = result.removeprefix("Error: ")
                 if message.startswith(_GUARD_REFUSALS):
@@ -194,9 +182,29 @@ async def _run_steps(sequence: list[dict[str, Any]], domains: set[str], thread_i
             if not allowed:
                 return _stopped(steps=done, **_named(sequence, done), saw=saw)
     except BrowserOwnerError as exc:
-        unsure = {"may_have_run": True} if sent else {}
+        unsure = {"may_have_run": True} if sent and exc.may_have_run else {}
         return _stopped(error=exc.text.removeprefix("Error: "), steps=done, **_named(sequence, done), **unsure)
     return _result(ok=True, steps=done)
+
+
+async def _perform(step: dict[str, Any], thread_id: str) -> str:
+    """Run one step's command and return its answer; a wait for something on the page tries until its own time is up."""
+    deadline = time.monotonic() + step.get("timeout", 0)
+    while True:
+        result = await _call(_command(step), thread_id=thread_id)
+        message = result.removeprefix("Error: ")
+        if step["action"] != "wait_for" and result.startswith(f"Error: {browser_cli.BROWSER_BUSY}"):
+            # Its client gave up, and the browser may still be doing it.
+            raise BrowserOwnerError(result)
+        if (step["action"] != "wait_for" or "selector" not in step or message.startswith(_GUARD_REFUSALS) or
+                not (result.startswith("Error:") or result.startswith(browser_cli.WAIT_TIMED_OUT)) or
+                time.monotonic() >= deadline):
+            break
+        await asyncio.sleep(_RETRY_PAUSE_S)
+    # A note may follow the sentence. Another step's answer can start with the page's own title.
+    if step["action"] == "wait_for" and result.startswith(browser_cli.WAIT_TIMED_OUT):
+        return "Error: wait timed out"
+    return result
 
 
 def _named(sequence: list[dict[str, Any]], done: list[str]) -> dict[str, str]:
