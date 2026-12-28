@@ -1054,9 +1054,12 @@ def test_the_sweep_runs_after_clean_removals_and_finishes_every_entry(repo):
     assert not any(_record(entry).is_file() for entry in entries)
 
 
-def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch):
+@pytest.mark.parametrize("at_merge", [False, True])
+def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch, at_merge):
     """A plain clean removal runs its check again at the quarantine path."""
-    wt = _add(repo, "racy")
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    wt = _add(repo, "racy", "feature")
+    sha = _git(wt, "rev-parse", "HEAD")
     _age(repo, wt, 8 * DAY)
     real_git = worktree_reaper_remove.git
 
@@ -1069,7 +1072,9 @@ def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypat
 
     monkeypatch.setattr(worktree_reaper_remove, "git", _racing_git)
 
-    report = _run(repo)
+    report = worktree_reaper_pr.reap_merged_pr(
+        _merged(repo, "feature", sha), policies=[_policy(repo)],
+    ) if at_merge else _run(repo)
 
     assert _reasons(report) == {"racy": "raced_dirty"}
     assert (wt / "late.txt").exists()
