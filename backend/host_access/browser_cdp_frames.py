@@ -168,8 +168,8 @@ async def shown_documents(documents: Documents, keys: frozenset[int],
 async def hear_crash(session: Session) -> None:
     """Fail this connection's questions once the page or frame has crashed, or if it had before (CdpClient.require_attached).
 
-    A crashed one stays attached and answers only this, and this makes Chrome say that it crashed. Asked again after a
-    check's last read, it fails if any session that asked has crashed meanwhile, whatever a reader made of its failed read.
+    A crashed one stays attached and answers nothing about its content; this makes Chrome say that it crashed. Asked after
+    a check's last read, it fails if any session that asked has crashed meanwhile, whatever a reader made of its failed read.
     """
     await session.call("Inspector.enable")
 

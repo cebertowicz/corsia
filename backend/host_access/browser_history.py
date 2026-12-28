@@ -95,6 +95,7 @@ async def _reload_sending_no_form(cdp: browser_cdp.CdpClient) -> None:
                 await _decide(cdp, message, get_goes_on=True)
     finally:
         await _release(cdp, loaded)
+    await browser_cdp_frames.hear_crash(cdp)  # The loops above read past Chrome's word that the page crashed.
     for _ in range(COMMIT_READS):
         frame = (await cdp.call("Page.getFrameTree")).get("frameTree", {}).get("frame", {})
         if frame.get("loaderId") and frame.get("loaderId") != before:

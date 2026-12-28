@@ -544,7 +544,7 @@ class FrameCdp:
         return await self.call(method, **params)
 
     async def call(self, method, **params):
-        if method == "Target.setAutoAttach":
+        if method in {"Inspector.enable", "Target.setAutoAttach"}:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": int(params["frameId"][1:]) + 1}

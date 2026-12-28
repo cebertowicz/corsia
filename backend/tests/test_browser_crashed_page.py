@@ -1,7 +1,7 @@
 """A page or frame that has crashed fails each check that asks it, over a fake Chrome behind the real CDP client.
 
-The fake answers as Chrome does: a crashed page or frame stays attached and answers only Inspector.enable, which also
-makes Chrome say that it crashed.
+The fake answers as Chrome does: a crashed page or frame stays attached and answers no question about its content.
+Inspector.enable is answered, and makes Chrome say that it crashed; so are the questions in BY_CHROME.
 """
 import asyncio
 import json
@@ -9,8 +9,8 @@ import json
 import pytest
 
 from host_access import (
-    browser_cdp, browser_cdp_frames, browser_dom_write, browser_fill_marks, browser_history, browser_shown_password,
-    browser_text_fields, browser_upload,
+    browser_cdp, browser_cdp_frames, browser_dom_write, browser_fill_marks, browser_history, browser_login_capture_cdp,
+    browser_login_page, browser_shown_password, browser_text_fields, browser_upload,
 )
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserSessionError
@@ -18,6 +18,9 @@ from tests.test_browser_password_guard import clean_password_guard  # noqa: F401
 
 BOX = {"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10], "content": [0, 0, 10, 0, 10, 10, 0, 10]}}
 VIEW = {"cssVisualViewport": {"pageX": 0, "pageY": 0, "clientWidth": 800, "clientHeight": 600}}
+
+# Asked by a held reload, and answered by Chrome's own process whatever became of the page.
+BY_CHROME = {"Page.stopLoading", "Fetch.disable"}
 
 
 class Chrome:
@@ -39,11 +42,11 @@ class Chrome:
         sent = json.loads(text)
         method, session = sent["method"], sent.get("sessionId")
         self.asked.append((session, method))
-        reply = {"id": sent["id"], "result": self._answer(session, method)}
+        reply = {"id": sent["id"], "result": self._answer(session, method, sent["params"])}
         crashes = (session, method) == self.crash and session not in self.crashed
         if method == "Inspector.enable" and session in self.crashed:
             self._say({"method": "Inspector.targetCrashed", "params": {}}, session)
-        elif session in self.crashed:
+        elif session in self.crashed and method not in BY_CHROME:
             return
         elif crashes:
             self.crashed.add(session)
@@ -62,7 +65,7 @@ class Chrome:
     async def close(self):
         pass
 
-    def _answer(self, session, method):
+    def _answer(self, session, method, _params):
         holds = (session == "one") == self.framed
         frame = "target-one" if session else "top"
         return {
@@ -83,8 +86,8 @@ class Chrome:
 
 @pytest.fixture
 def chrome(monkeypatch):
-    def behind(*args, **options):
-        page = Chrome(*args, **options)
+    def behind(*args, kind=Chrome, **options):
+        page = kind(*args, **options)
 
         async def connect(*_args, **_options):
             return page
@@ -140,7 +143,7 @@ async def _command(args, _timeout):
     return CommandResult(0, json.dumps({"data": data}), "")
 
 
-# Each asks the page itself, with no time limit of its own.
+# Each asks the page itself.
 CHECKS = {
     "which document a tab shows": lambda: browser_shown_password._visit("ws://page.test"),
     "the pane's fields": lambda: browser_text_fields.probe_fields("ws://page.test", 800, 600),
@@ -182,3 +185,75 @@ async def test_a_caller_that_does_not_ask_for_crashes_keeps_its_own_time_limit(c
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.05):
                 await page.call("Page.getFrameTree")
+
+
+class SignIn(Chrome):
+    """The page and frame "one" each hold a filled sign-in form, with a different value; only the frame's names an account."""
+
+    def _answer(self, session, method, params):
+        if method == "Page.getFrameTree":
+            origin = "https://frame.example" if session else "https://shop.example"
+            return {"frameTree": {"frame": {"id": "target-one" if session else "top", "loaderId": "visit", "securityOrigin": origin}}}
+        if method == "Runtime.evaluate" and params["expression"] == browser_login_capture_cdp.READ_ACCOUNT:
+            return {"result": {"value": "person" if session else None}}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"passwords": 1}}}
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == browser_login_capture_cdp.READ_LOGIN:
+            return {"result": {"value": [f"typed in {session}", "person"]}}
+        return super()._answer(session, method, params)
+
+
+async def _typed_login(page):
+    frame = browser_cdp_frames.document_key(10, "visit")
+    nodes = frozenset({5, browser_cdp_frames.node_key(frame, 5)})
+    _, frames = await browser_login_capture_cdp.frame_tree(page)
+    return await browser_login_capture_cdp.read_login(page, nodes, frames, "capture", bool)
+
+
+async def _account(page):
+    _, frames = await browser_login_capture_cdp.frame_tree(page)
+    return await browser_login_capture_cdp.read_account(page, frames, "capture", bool)
+
+
+# Each saved-login read, what it answers on this page, and a question it asks the frame on the way.
+FORM = (lambda page: browser_login_page.find_form(page, "https://shop.example", str), "no_field")
+LISTED = (browser_login_page.listing_origin, None)
+TYPED, ACCOUNT = (_typed_login, None), (_account, ("https://frame.example", "person"))
+SIGN_IN_READS = [
+    (*FORM, None), (*FORM, "Page.createIsolatedWorld"), (*FORM, "Runtime.evaluate"), (*LISTED, "Runtime.evaluate"),
+    (*TYPED, None), (*TYPED, "Page.createIsolatedWorld"), (*TYPED, "DOM.resolveNode"), (*TYPED, "Runtime.callFunctionOn"),
+    (*ACCOUNT, None), (*ACCOUNT, "Page.createIsolatedWorld"), (*ACCOUNT, "Runtime.evaluate"),
+]
+
+
+async def _sign_in(read):
+    async with browser_cdp.CdpClient("ws://page.test") as page:
+        return await _ends(read(page))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read, answer, asked", SIGN_IN_READS)
+async def test_a_saved_login_read_never_answers_without_a_crashed_frame(chrome, read, answer, asked):
+    """The page's own form is not the only one when a frame's form couldn't be read."""
+    chrome(kind=SignIn, framed=True)
+    assert await _sign_in(read) == answer
+    page = chrome(("one", asked), kind=SignIn, framed=True)
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await _sign_in(read)
+    assert page.crashed
+
+
+@pytest.mark.asyncio
+async def test_a_crash_during_a_held_reload_fails_the_fresh_page(chrome, monkeypatch):
+    monkeypatch.setattr(browser_history, "RELOAD_SECONDS", 0.05)
+
+    class Entry(Chrome):
+        def _answer(self, session, method, params):
+            if method == "Page.getNavigationHistory":
+                return {"currentIndex": 0, "entries": [{"url": "https://shop.example/#cart"}]}
+            return super()._answer(session, method, params)
+
+    page = chrome((None, "Page.reload"), kind=Entry)
+    with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
+        await _ends(browser_history.reopen_fresh("ws://page.test"))
+    assert page.crashed
