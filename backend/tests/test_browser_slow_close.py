@@ -144,6 +144,43 @@ async def test_a_chat_refused_while_a_slow_close_was_ending_is_let_in_after_it(
     assert cleared.await_count == 1 and not records.fenced(saved_profile)
 
 
+async def test_two_commands_of_a_refused_chat_choose_its_profile_once(synthetic_browser, saved_profile, slow_close, monkeypatch):
+    """Both look at the finished browser at once; the later look ends when the first command's browser is running."""
+    fake, old = synthetic_browser, slow_close
+    monkeypatch.setattr(browser_grant_cleanup, '_clear_site', AsyncMock(return_value=True))
+    monkeypatch.setattr(launch.browser_copy_state, 'read', AsyncMock(return_value={'cookies': [], 'origins': []}))
+    records.end(saved_profile, 'https://example.com')
+    with pytest.raises(sessions.BrowserSessionError):
+        await fake.owner.run('other', ['snapshot'])
+    _exit(fake, old)
+    exited, looks, both_looking, go_on = reap._exited, [], threading.Event(), threading.Event()
+
+    def look(binding):
+        gone = exited(binding)
+        looks.append(gone)
+        if len(looks) == 1:
+            assert both_looking.wait(EXIT_TIMEOUT)
+        else:
+            both_looking.set()
+            assert go_on.wait(EXIT_TIMEOUT)
+        return gone
+
+    monkeypatch.setattr(reap, '_exited', look)
+    commands_sent = [asyncio.create_task(fake.owner.run('other', ['snapshot'])) for _ in range(2)]
+    try:
+        async with asyncio.timeout(EXIT_TIMEOUT):
+            await asyncio.wait(commands_sent, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        go_on.set()
+    await asyncio.gather(*commands_sent)
+    await fake.owner.run('third', ['snapshot'])
+
+    other, third = (fake.owner._sessions[thread_id].record for thread_id in ('other', 'third'))
+    assert looks == [True, True]
+    assert other.profile == saved_profile and other.copy_of is None
+    assert third.profile is None and third.copy_of == 'other'
+
+
 @pytest.fixture
 async def copy_left(synthetic_browser, saved_profile, monkeypatch):
     """A session that never started, whose holder has closed: the session, its copy's path, and a call that writes it."""
