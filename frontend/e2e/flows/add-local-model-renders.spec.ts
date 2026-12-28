@@ -119,6 +119,13 @@ const localPickerModel = {
 	id: 'omlx@omlx-local/local-model', selector: 'omlx@omlx-local/local-model', litellm_model: 'omlx@omlx-local/local-model',
 	name: 'Local model', display_name: 'Local model', server_name: 'CORSIA',
 };
+// Not an oMLX model: the picker offers "Add a local model" only when it lists none.
+const cloudPickerModel = {
+	...studioPickerModel,
+	id: 'claude-code/opus', selector: 'claude-code/opus', litellm_model: 'claude-code/opus',
+	name: 'Claude Code · Opus', display_name: 'Opus', connection: 'claude-code', provider: 'claude-code', backend: 'cc',
+	server_name: undefined, is_local: false,
+};
 const studioRows = {
 	loaded: [serverRow('studio-qwen', 'Studio Qwen', 16 * 1024 ** 3)],
 	available: [serverRow('studio-gemma', 'Studio Gemma', 20 * 1024 ** 3)],
@@ -318,7 +325,7 @@ for (const viewport of [{ name: '1440', width: 1440, height: 900 }, { name: '393
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'This test sets its desktop and phone viewports itself.');
 		await page.setViewportSize({ width: viewport.width, height: viewport.height });
 		const source = { source: 'omlx', name: 'Local model', state: 'ready', eligible: true, corsia_omlx: true, corsia_omlx_online: true };
-		await fixtureOwnershipState(page, [studio, server], source, [studioPickerModel]);
+		await fixtureOwnershipState(page, [server], source, [cloudPickerModel]);
 		const picked = recommendations.models[0];
 		const requested: unknown[] = [];
 		await page.route('**/api/providers/local/downloads', async (route) => {
