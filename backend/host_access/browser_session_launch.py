@@ -175,6 +175,11 @@ async def resolve_profile(thread_id: str, *, fallback: bool = False) -> tuple[st
     return (str(profile), None) if profile is not None else (None, _SIGNIN_MISSED)
 
 
+def not_started(runtime: Any) -> bool:
+    """Whether this session has no browser and none on the way: only its place is kept."""
+    return runtime.record.binding is None and runtime.attempt is None and not runtime.command_lock.locked()
+
+
 def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> tuple[str | None, str | None]:
     """Transfer an idle reservation, or copy from a holder that has started launching."""
     if profile is None:
@@ -182,7 +187,7 @@ def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> 
     holder = next((runtime for runtime in sessions.values() if runtime.record.profile == profile), None)
     if holder is None:
         return profile, None
-    if holder.record.binding is None and not holder.command_lock.locked() and holder.attempt is None:
+    if not_started(holder):
         previous = holder.record.thread_id
         holder.record = replace(holder.record, profile=None, copy_of=thread_id)
         for waiting in sessions.values():
@@ -267,10 +272,9 @@ async def seed_copy(owner: Any, runtime: Any) -> None:
 
 
 def drop_copy(record: Any) -> None:
-    """Delete this session's copy of the sign-in once it is gone."""
-    if record.copy_of:
-        with contextlib.suppress(OSError):
-            browser_launch.copy_path(record.session).unlink()
+    """Delete this session's copy of the sign-in, if there is one."""
+    with contextlib.suppress(OSError):
+        browser_launch.copy_path(record.session).unlink()
 
 
 def kept_signins_path(profile: str) -> Path:

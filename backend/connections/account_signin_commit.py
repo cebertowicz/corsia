@@ -1,6 +1,9 @@
 """Atomic sign-in completion: identity and state land in one transaction."""
 from __future__ import annotations
 
+import logging
+import sqlite3
+
 from connections import harness_usage
 from connections.account_lifecycle import change_state
 from connections.account_receipts import account_receipt
@@ -15,6 +18,8 @@ from connections.vendor_accounts import (
     record_evidence,
 )
 from infra.database import write_transaction
+
+log = logging.getLogger(__name__)
 
 
 class SameAccount(Exception):
@@ -37,7 +42,8 @@ def commit_signed_in(account_id: str, revision: int, identity: dict[str, str]):
 
     A signed-in repeat is refused before any write. Changed comparison facts
     clear usage in this transaction. A match with a signed-out row may complete
-    and names that row; the last cleanup result is cleared.
+    and names that row; the last cleanup result is cleared. The links the previous
+    login left are then cleared: until they are, the account stays refused.
     """
     with write_transaction(None, scope="vendor_account_signin") as connection:
         account = get_account(account_id, db=connection)
@@ -58,4 +64,13 @@ def commit_signed_in(account_id: str, revision: int, identity: dict[str, str]):
         completed = change_state(account_id, "signed_in", expected_revision=revision, db=connection)
         default_on_first_signin(completed, db=connection)
         completed = get_account(account_id, db=connection)
-        return duplicate_of(completed, db=connection), account_receipt(completed)
+        duplicate, receipt = duplicate_of(completed, db=connection), account_receipt(completed)
+    if completed["provider"] == "codex" and receipt is not None:
+        from connections.account_projection import cleanup_stale
+
+        # After the commit: a file removal cannot be rolled back with it, and the sign-in stands either way.
+        try:
+            cleanup_stale(receipt)
+        except (sqlite3.Error, OSError) as exc:
+            log.warning("account %s: clearing the previous login's links failed: %s", account_id, exc)
+    return duplicate, receipt

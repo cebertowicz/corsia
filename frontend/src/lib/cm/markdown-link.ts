@@ -2,7 +2,7 @@ import { Decoration, EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { Facet, Prec, type EditorState, type Text } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { resolveImagePath } from './markdown-image';
+import { resolveImagePath } from './markdown-image-source';
 
 /** Supplied by the editor's host; with none, a link is only styled and never opens. */
 export const linkOpener = Facet.define<(href: string) => void, ((href: string) => void) | null>({

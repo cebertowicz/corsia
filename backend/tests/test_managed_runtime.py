@@ -43,7 +43,7 @@ def _pin(monkeypatch, payload: bytes):
 
     pin = managed_runtime.RuntimePin("test", "https://nodejs.org/test.tar.gz", hashlib.sha256(payload).hexdigest(), "tar.gz", "node/bin/node")
     monkeypatch.setitem(managed_runtime.RUNTIME_PINS, "node", {"arm64": pin})
-    monkeypatch.setattr(managed_runtime, "macos_arch", lambda: "arm64")
+    monkeypatch.setattr(managed_runtime, "machine_key", lambda: "arm64")
     return pin
 
 
@@ -107,6 +107,47 @@ def test_finder_path_uses_the_pinned_npx(monkeypatch, tmp_path):
     assert command.name == "npx"
     assert command.is_file()
     assert command.is_absolute()
+
+
+@pytest.mark.parametrize("machine, key", [("aarch64", "linux-arm64"), ("x86_64", "linux-x86_64")])
+@pytest.mark.parametrize("command, kind", [("npx", "node"), ("uvx", "uv")])
+def test_linux_without_node_or_uv_fetches_the_linux_archive(monkeypatch, tmp_path, machine, key, command, kind):
+    from tools import managed_runtime
+
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(managed_runtime.platform, "machine", lambda: machine)
+    asked = []
+
+    def download(url, *_args):
+        asked.append(url)
+        raise managed_runtime.ManagedRuntimeDownloadError("offline")
+
+    monkeypatch.setattr(managed_runtime, "_download", download)
+    pin = managed_runtime.RUNTIME_PINS[kind][key]
+    empty = str(tmp_path / "empty")
+
+    assert managed_runtime.runtime_fetch_plan(command, path=empty, root=tmp_path) == (kind, pin)
+    for resolve in (lambda: managed_runtime.command_path(command, path=empty, root=tmp_path),
+                    lambda: managed_runtime.command_bin_dir(command, root=tmp_path)):
+        with pytest.raises(managed_runtime.ManagedRuntimeDownloadError):
+            resolve()
+    assert asked == [pin.url, pin.url]
+    assert "linux" in pin.url
+    # Agents' shells get the folder that archive unpacks into.
+    assert managed_runtime.runtime_bin_dir(kind, root=tmp_path) == (tmp_path / kind / pin.version / key / pin.executable).parent
+
+
+def test_linux_has_no_pinned_gh_so_nothing_is_fetched_or_promised(monkeypatch, tmp_path):
+    from tools import managed_runtime
+
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(managed_runtime, "_download", lambda *_args: pytest.fail("must not download"))
+
+    assert managed_runtime.runtime_fetch_plan("gh", path=str(tmp_path), root=tmp_path) is None
+    assert managed_runtime.installed_command_path("gh", root=tmp_path) is None
+    assert managed_runtime.runtime_bin_dir("gh", root=tmp_path) is None
+    with pytest.raises(managed_runtime.ManagedRuntimeError, match="no pinned gh runtime for this computer"):
+        managed_runtime.command_path("gh", path=str(tmp_path), root=tmp_path)
 
 
 def test_approval_notice_names_only_a_pending_runtime_fetch(monkeypatch):

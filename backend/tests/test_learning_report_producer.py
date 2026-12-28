@@ -63,16 +63,24 @@ def _event(db, *, event_name, ts, project_id=None, agent_thread_id="agent", subj
     )
 
 
-def _offer_receipt(db, *, usage_id, manifest_id, lessons, created_at="2026-10-22T18:00:00+00:00"):
-    db.execute(
-        "INSERT INTO context_manifests(id,harness,entries_json,entry_count,created_at) VALUES(?,?,?,?,?)",
-        (manifest_id, "native", json.dumps([{"source_id": "dynamic:skills-index", "lessons": lessons}]), 1, created_at),
-    )
-    db.execute(
-        """INSERT INTO llm_usage
-           (id,thread_id,turn_id,model,context_manifest_id,created_at)
-           VALUES(?,'owner','turn','test/model',?,?)""",
-        (usage_id, manifest_id, created_at),
+def _lesson_owner(db):
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
+    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
+               "VALUES ('owner','user','proj','test/model','t','t')")
+    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
+               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
+
+
+def _task_start(db, lesson_id, sha, *, variant="with"):
+    """Record a trial lesson at a task's start, as the delivery itself does."""
+    from pathlib import Path
+
+    from core.guidance_loads import insert_guidance_load
+
+    insert_guidance_load(
+        db, thread_id="owner", turn_id=None, path=Path(f"{lesson_id}.md"), data=b"lesson",
+        returned_text="lesson" if variant == "with" else "", partial=False, node_id=f"task-{lesson_id}",
+        variant=variant, lesson_id=lesson_id, lesson_behavioral_sha256=sha,
     )
 
 
@@ -309,28 +317,24 @@ def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch, 
     assert delivered == ["later:2026-10-22:daily"]
 
 
-def test_in_use_matches_recorded_lessons_to_offer_receipts(db):
+def test_in_use_counts_the_lessons_delivered_at_a_task_start_that_day(db):
+    """Not one a task went without, one delivered on another day, or another version (#5370)."""
     from datetime import datetime, timezone
 
     from jobs import learning_report
     from plans import lesson_reviews
 
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
-               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
+    _lesson_owner(db)
     review = {"artifact_id": "art", "title": "Review", "acceptance": "Decide.", "review_after": "2099-01-01T00:00:00+00:00"}
     today = learning_report.report_date_for(datetime.now(timezone.utc))
-    for lesson_id, sha in (("a", "a" * 64), ("b", "b" * 64)):
-        lesson_reviews.ensure_lesson_review(db, "owner", lesson_id=lesson_id, behavioral_sha256=sha, **review)
-    _offer_receipt(db, usage_id="usage:one", manifest_id="manifest:one", lessons=[
-        {"id": "a", "behavioral_sha256": "a" * 64},
-    ], created_at=f"{today}T18:00:00+00:00")
-    _offer_receipt(db, usage_id="usage:two", manifest_id="manifest:two", lessons=[
-        {"id": "a", "behavioral_sha256": "a" * 64},
-        {"id": "b", "behavioral_sha256": "b" * 64},
-    ], created_at=f"{today}T18:00:00+00:00")
+    for lesson_id in ("a", "b", "held-back", "earlier", "reworded"):
+        lesson_reviews.ensure_lesson_review(
+            db, "owner", lesson_id=lesson_id, behavioral_sha256=lesson_id[0] * 64, **review)
+    for lesson_id in ("a", "a", "b", "earlier"):
+        _task_start(db, lesson_id, lesson_id[0] * 64)
+    _task_start(db, "held-back", "h" * 64, variant="without")
+    _task_start(db, "reworded", "0" * 64)
+    db.execute("UPDATE guidance_loads SET created_at='2026-10-22T18:00:00+00:00' WHERE lesson_id='earlier'")
     db.commit()
 
     report = learning_report.build_report(db, scope="proj", report_date=today)
@@ -340,57 +344,13 @@ def test_in_use_matches_recorded_lessons_to_offer_receipts(db):
     }
 
 
-def test_in_use_is_unknown_when_any_dated_offer_receipt_is_unavailable(db):
-    from datetime import datetime, timezone
-
-    from jobs import learning_report
-    from plans import lesson_reviews
-
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
-               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
-    review = {"artifact_id": "art", "title": "Review", "acceptance": "Decide.", "review_after": "2099-01-01T00:00:00+00:00"}
-    today = learning_report.report_date_for(datetime.now(timezone.utc))
-    lesson_reviews.ensure_lesson_review(db, "owner", lesson_id="a", behavioral_sha256="a" * 64, **review)
-    _offer_receipt(db, usage_id="usage:complete", manifest_id="manifest:complete", lessons=[
-        {"id": "a", "behavioral_sha256": "a" * 64},
-    ], created_at=f"{today}T18:00:00+00:00")
-    db.execute(
-        "INSERT INTO llm_usage(id,thread_id,turn_id,model,context_manifest_id,created_at) "
-        "VALUES ('usage:unavailable','owner','turn','test/model',NULL,?)",
-        (f"{today}T18:01:00+00:00",),
-    )
-    db.commit()
-
-    report = learning_report.build_report(db, scope="proj", report_date=today)
-
-    assert report["items"]["lessons"]["in_use"] is None
-
-
-def test_in_use_is_unknown_without_dated_offer_receipts(db):
-    from jobs.learning_report import build_report
-
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.commit()
-
-    assert build_report(db, scope="proj", report_date="2026-10-22")["items"]["lessons"]["in_use"] is None
-
-
 def test_recorded_lessons_count_each_lesson_once_with_a_reference_per_version(db):
     from datetime import datetime, timezone
 
     from jobs import learning_report
     from plans import lesson_reviews
 
-    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Project','t','t')")
-    db.execute("INSERT INTO threads (id,user_id,project_id,model,created_at,updated_at) "
-               "VALUES ('owner','user','proj','test/model','t','t')")
-    db.execute("INSERT INTO artifact_identities (id,integration,type,external_id,title,state,created_at,updated_at) "
-               "VALUES ('art','workspace','skill','workspace://art','art','active','t','t')")
+    _lesson_owner(db)
     review = {"artifact_id": "art", "title": "Review", "acceptance": "Decide.", "review_after": "2099-01-01T00:00:00+00:00"}
     today = learning_report.report_date_for(datetime.now(timezone.utc))
 
@@ -399,8 +359,6 @@ def test_recorded_lessons_count_each_lesson_once_with_a_reference_per_version(db
 
     for lesson_id, sha in (("a", "1"), ("a", "2"), ("b", "1")):
         lesson_reviews.ensure_lesson_review(db, "owner", lesson_id=lesson_id, behavioral_sha256=sha, **review)
-    _offer_receipt(db, usage_id="usage:without-lessons", manifest_id="manifest:without-lessons", lessons=[],
-                   created_at=f"{today}T18:00:00+00:00")
     assert (recorded()["count"], len(recorded()["refs"])) == (2, 3)
     assert learning_report.build_report(db, scope="proj", report_date=today)["items"]["lessons"]["in_use"] == {
         "count": 0, "refs": [],

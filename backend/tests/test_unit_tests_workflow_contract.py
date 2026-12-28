@@ -612,6 +612,42 @@ def test_relevance_action_fails_closed_and_emits_only_successful_results(tmp_pat
     assert dispatched_output.read_text() == "relevant=true\n"
 
 
+@pytest.mark.parametrize(
+    ("changed_paths", "relevant"),
+    [
+        (("CHANGELOG.md",), "false"),
+        (("CHANGELOG.md", "README.md"), "true"),
+        (("CHANGELOG.md", "backend/module.py"), "true"),
+        (("docs/CHANGELOG.md",), "true"),
+        (("changelog.d/a-note.md",), "false"),
+        (("CHANGELOG.md", "changelog.d/a-note.md"), "false"),
+        (("changelog.d/a-note.md", "backend/module.py"), "true"),
+        (("docs/changelog.d/a-note.md",), "true"),
+        (("CHANGELOG.md", "pyproject.toml"), "false"),
+    ],
+)
+def test_release_notes_do_not_start_the_unit_tests(
+    tmp_path: Path, changed_paths: tuple[str, ...], relevant: str
+) -> None:
+    repo = _scratch_relevance_repo(tmp_path, changed_paths[0])
+    for changed_path in changed_paths[1:]:
+        (repo / changed_path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / changed_path).write_text("another change\n")
+        _run_git(repo, "add", changed_path)
+        _run_git(repo, "commit", "-m", "another change")
+    result, output = _run_relevance_action(
+        repo, tmp_path, base_ref="main", patterns=_relevance_pattern(WORKFLOW.read_text())
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_text() == f"relevant={relevant}\n"
+
+
+def test_docs_drift_runs_the_old_identifier_test_on_every_pull_request() -> None:
+    [job] = yaml.safe_load((REPO_ROOT / ".github/workflows/docs-drift.yml").read_text())["jobs"].values()
+    [step] = [step for step in job["steps"] if "test_legacy_identifier_guard.py" in step.get("run", "")]
+    assert "if" not in step and "continue-on-error" not in step
+
+
 def test_relevance_action_fails_closed_when_diff_fails(tmp_path: Path) -> None:
     repo = _scratch_relevance_repo(tmp_path, "backend/example.py")
     fake_bin = tmp_path / "bin"

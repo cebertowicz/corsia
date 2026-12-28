@@ -119,8 +119,10 @@ def test_execute_does_not_raise_import_error(monkeypatch, tmp_path):
     )
     conn.execute("CREATE TABLE context_change_journal (seq INTEGER PRIMARY KEY)")
     conn.execute("CREATE TABLE connections (id TEXT PRIMARY KEY, provider TEXT NOT NULL)")
+    from infra.project_policy_schema import PROJECT_INFERENCE_POLICY_TABLE_SQL
     from infra.vendor_account_schema import VENDOR_ACCOUNT_SCHEMA_SQL
     conn.executescript(VENDOR_ACCOUNT_SCHEMA_SQL)
+    conn.execute(PROJECT_INFERENCE_POLICY_TABLE_SQL)
     # The conductor's model binds its vendor account from the catalog; an
     # empty catalog reads that model's vendor as unknown, so nothing binds.
     conn.execute(

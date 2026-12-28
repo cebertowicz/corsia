@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import subprocess
 
 import pytest
@@ -36,7 +37,7 @@ def entry(monkeypatch, tmp_path):
     monkeypatch.setattr("llm.local_setup_gates.local_memory_ok", lambda *_args: True)
     for name in ("STREAM_COMMAND_OUTPUT",):
         monkeypatch.setattr(local_setup_executable, name, getattr(local_setup_executable, name))
-    for name in ("DOWNLOAD_WAIT_SECONDS", "DOWNLOAD_FOLLOW_SECONDS"):
+    for name in ("DOWNLOAD_WAIT_SECONDS",):
         monkeypatch.setattr(local_setup_download, name, getattr(local_setup_download, name))
     for name in ("STEP", "SECONDS"):
         monkeypatch.setattr(DownloadProgress, name, getattr(DownloadProgress, name))
@@ -89,8 +90,8 @@ def test_no_subscription_runs_the_shared_flight_in_installer_mode(monkeypatch, e
     assert local_setup_executable.STREAM_COMMAND_OUTPUT is True
     assert DownloadProgress.STEP == 5
     assert DownloadProgress.SECONDS == 10
-    # No background hand-off: the wait and the ceiling are the same 4 hours.
-    assert local_setup_download.DOWNLOAD_WAIT_SECONDS == local_setup_download.DOWNLOAD_FOLLOW_SECONDS == 4 * 60 * 60
+    # No background hand-off: the installer follows the download until it ends.
+    assert local_setup_download.DOWNLOAD_WAIT_SECONDS == math.inf
 
 
 def test_local_flag_skips_the_subscription_check(monkeypatch, entry):
@@ -104,8 +105,6 @@ def test_local_flag_skips_the_subscription_check(monkeypatch, entry):
 @pytest.mark.parametrize(("result", "why"), [
     ({"ok": False, "message": "Homebrew couldn't install oMLX. Try again."},
      "Homebrew couldn't install oMLX. Try again."),
-    ({"ok": True, "downloading": True, "message": "still"},
-     "the model download did not finish within 4 hours."),
 ])
 def test_a_failed_flight_exits_non_zero_and_says_why(monkeypatch, entry, capsys, result, why):
     _subscription(monkeypatch, None)

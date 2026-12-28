@@ -36662,12 +36662,12 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ````
 
-### pillow_heif 1.7.0 (Python)
+### pillow_heif 1.9.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python314t/backend-packages/pillow_heif-1.7.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pillow_heif-1.9.0.dist-info/METADATA
 
-#### Resources/python314t/backend-packages/pillow_heif-1.7.0.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/pillow_heif-1.9.0.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright (c) 2021-2023, Pillow-Heif contributors.
@@ -36702,7 +36702,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python314t/backend-packages/pillow_heif-1.7.0.dist-info/licenses/LICENSES_bundled.txt
+#### Resources/python314t/backend-packages/pillow_heif-1.9.0.dist-info/licenses/LICENSES_bundled.txt
 
 ```
 The "pillow-heif" source code is licensed under the BSD-3-Clause license, see LICENSE.txt.
@@ -36713,20 +36713,20 @@ Binary wheels combine several license-compatible libraries. Here they are listed
 Name: libheif
 License: LGPLv3
 Files: libheif.[dylib|so|dll]
-  For details, see https://github.com/strukturag/libheif/tree/v1.23.3/COPYING
-  Source code: https://github.com/strukturag/libheif/tree/v1.23.3
+  For details, see https://github.com/strukturag/libheif/tree/v1.23.7/COPYING
+  Source code: https://github.com/strukturag/libheif/tree/v1.23.7
 
 Name: libde265
 License: LGPLv3
 Files: libde265.[dylib|so|dll]
-  For details, see https://github.com/strukturag/libde265/tree/v1.1.2/COPYING
-  Source code: https://github.com/strukturag/libde265/tree/v1.1.2
+  For details, see https://github.com/strukturag/libde265/tree/v1.1.3/COPYING
+  Source code: https://github.com/strukturag/libde265/tree/v1.1.3
 
 Name: x265
 License: GPLv2
 Files: libx265.[dylib|so|dll]
-  For details, see https://bitbucket.org/multicoreware/x265_git/src/4.2/COPYING
-  Source code: https://bitbucket.org/multicoreware/x265_git/src/4.2
+  For details, see https://github.com/Multicorewareinc/x265/tree/4.3/COPYING
+  Source code: https://github.com/Multicorewareinc/x265/tree/4.3
 
 Name: MinGW-w64 runtime (Windows wheels only)
 License: GPL-3.0-with-GCC-exception (libgcc, libstdc++), MIT and BSD (libwinpthread)

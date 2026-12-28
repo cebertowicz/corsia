@@ -47,11 +47,12 @@ def _execution_context(kwargs: dict[str, Any]) -> tuple[str, str | None]:
 
 
 class BrowserOwnerError(Exception):
-    """A failure from the browser session owner, with its existing tool text."""
+    """A failure from the browser session owner, with its existing tool text and whether the command may have acted."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, may_have_run: bool = True) -> None:
         super().__init__(text)
         self.text = text
+        self.may_have_run = may_have_run
 
 
 async def _run(args: list[str], *, thread_id: str, lease_id: str | None = None,
@@ -87,7 +88,7 @@ async def _run_owned_checked(args: list[str], *, thread_id: str, lease_id: str |
     """Run the owner and expose only the blanked result and a trusted check's boolean."""
     err = _check_installed()
     if err:
-        raise BrowserOwnerError(err)
+        raise BrowserOwnerError(err, may_have_run=False)
     try:
         options: dict[str, Any] = {"navigation_url": navigation_url} if navigation_url is not None else {}
         if not notice:
@@ -96,9 +97,9 @@ async def _run_owned_checked(args: list[str], *, thread_id: str, lease_id: str |
             thread_id, args, lease_id=lease_id, timeout=timeout, show_window=show_window, **options,
         )
     except (BrowserSessionCleanupError, BrowserSetupError) as exc:
-        raise BrowserOwnerError(await _blanked(exc.tool_message)) from exc
+        raise BrowserOwnerError(await _blanked(exc.tool_message), may_have_run=exc.may_have_run) from exc
     except BrowserSessionError as exc:
-        raise BrowserOwnerError(await _blanked(f"Error: {exc}")) from exc
+        raise BrowserOwnerError(await _blanked(f"Error: {exc}"), may_have_run=exc.may_have_run) from exc
     except Exception as exc:
         # The subcommand, the thread and the exception's type only: its message and traceback can quote page
         # text or a typed value, so neither reaches a log.

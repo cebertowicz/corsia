@@ -10,11 +10,13 @@ from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc
 from test_comment_action_visibility import (  # noqa: F401
     NOT_SHOWN, QUOTE, WORDS, _comment, _models, _noted, _row, _set, scene,
 )
+from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_PROJECT
 from tools.conductor_api_words import READS
 from tools.corsia_api import CorsiaApiTool
 
 COMMENTS = "/api/artifacts/{artifact_id}/comments"
 REVIEWS = "/api/artifacts/{artifact_id}/reviews"
+TITLE, JOB = "Zebra title", "Zebra job"
 
 
 @pytest.fixture
@@ -114,6 +116,110 @@ async def test_a_review_row_loses_only_the_hidden_agents_note(integration_client
 
     hidden = f"agent-{artifact_id}"
     assert read == {**person, hidden: {**person[hidden], "note": NOT_SHOWN}}
+
+
+@pytest.fixture
+def make_project(lead):
+    """Create projects for one test; its chats leave them and they are deleted afterwards."""
+    from infra.database import get_db, write_transaction
+
+    def run(*statements: tuple[str, tuple]) -> None:
+        db = get_db()
+        try:
+            with write_transaction(db, scope="test_project") as connection:
+                for sql, values in statements:
+                    connection.execute(sql, values)
+        finally:
+            db.close()
+
+    made = []
+
+    def make(project_id: str, *, local_only: bool = False, lead: str | None = None) -> None:
+        made.append(project_id)
+        run(("INSERT INTO projects(id,name,conductor_thread_id,created_at,updated_at) VALUES (?,?,?,'t','t')",
+             (project_id, project_id, lead)),
+            ("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES (?,?)",
+             (project_id, int(local_only))))
+
+    yield make
+    for project_id in made:
+        run(("UPDATE threads SET project_id=NULL WHERE project_id=?", (project_id,)),
+            ("DELETE FROM project_inference_policies WHERE project_id=?", (project_id,)),
+            ("DELETE FROM projects WHERE id=?", (project_id,)))
+
+
+def _names(answer: dict) -> set[tuple[str, str]]:
+    return {(row["requester_name"], row["reviewer_name"]) for row in answer["reviews"]}
+
+
+@pytest.mark.asyncio
+async def test_a_review_row_names_a_project_chat_as_the_chat_list_does(integration_client, lead, make_project):
+    owner, writer, artifact_id, _comment_id = lead
+    make_project("named-local", local_only=True)
+    _set(writer, title=TITLE, local_only=0, project_id="named-local")
+    person = _person(integration_client, REVIEWS, artifact_id)
+
+    cloud = await _agent(owner, REVIEWS, artifact_id)
+
+    assert {TITLE} < {name for pair in _names(person) for name in pair}
+    assert TITLE not in json.dumps(cloud)
+    changed = {"note", "requester_name", "reviewer_name"}
+    assert [{key: row[key] for key in row.keys() - changed} for row in cloud["reviews"]] == [
+        {key: row[key] for key in row.keys() - changed} for row in person["reviews"]]
+    by_id = {row["id"]: row for row in cloud["reviews"]}
+    assert by_id[f"agent-{artifact_id}"]["requester_name"] == WITHHELD_LOCAL_ONLY
+    assert by_id[f"user-{artifact_id}"]["reviewer_name"] == WITHHELD_LOCAL_ONLY
+    _set(owner, local_only=1, model="local/model")
+    assert _names(await _agent(owner, REVIEWS, artifact_id)) == _names(person)
+
+
+@pytest.mark.asyncio
+async def test_the_agents_offered_beside_a_document_are_named_as_the_chat_list_does(
+    integration_client, lead, make_project,
+):
+    owner, writer, artifact_id, _comment_id = lead
+    make_project("offered-local", local_only=True)
+    viewer = _mk_thread(integration_client, _OWNER, title="Viewer")
+    _set(viewer, project_id="offered-local", model="local/model")
+    _set(writer, title=TITLE, model="", local_only=0, project_id="offered-local", agent_enabled=1,
+         agent_responsibility=JOB)
+    template = f"{REVIEWS}?thread_id={viewer}"
+    person = integration_client.get(f"{template.format(artifact_id=artifact_id)}&token={_OWNER}").json()
+
+    cloud = await _agent(owner, REVIEWS, artifact_id, query={"thread_id": viewer})
+
+    for offered in ("reviewers", "taggable_agents"):
+        [shown] = [row for row in person[offered] if row["id"] == writer]
+        assert (shown["name"], shown["responsibility"]) == (TITLE, JOB)
+        assert cloud[offered] == [
+            {**row, "name": WITHHELD_LOCAL_ONLY, "responsibility": WITHHELD_LOCAL_ONLY}
+            if row["id"] == writer else row for row in person[offered]]
+
+
+@pytest.mark.asyncio
+async def test_a_project_lead_gets_names_from_its_own_project_only(integration_client, lead, make_project):
+    from infra.conductor import set_scope_coordinator
+    from infra.database import get_db, write_transaction
+
+    owner, writer, artifact_id, _comment_id = lead
+    db = get_db()
+    try:
+        with write_transaction(db, scope="test_project_lead") as connection:
+            set_scope_coordinator("workspace", None, db=connection)
+    finally:
+        db.close()
+    make_project("own", lead=owner)
+    make_project("other")
+    _set(owner, title="Lead", project_id="own")
+    _set(writer, title=TITLE, local_only=0, project_id="other")
+
+    outside = _names(await _agent(owner, REVIEWS, artifact_id))
+    _set(writer, project_id="own")
+    inside = _names(await _agent(owner, REVIEWS, artifact_id))
+
+    assert (WITHHELD_PROJECT, "Lead") in outside and TITLE not in json.dumps(sorted(outside))
+    assert (TITLE, "Lead") in inside
+    assert inside == _names(_person(integration_client, REVIEWS, artifact_id))
 
 
 @pytest.mark.asyncio

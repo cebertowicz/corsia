@@ -1,5 +1,6 @@
 import type { EditorView } from '@codemirror/view';
 import { pressSpan } from '$lib/cm/comment-marks';
+import { spanToShown } from '$lib/cm/stored-text';
 import { visibleRegion } from '$lib/cm/visible-region';
 import { releasePlace } from '$lib/documentReadingPlace';
 import { capSheetAboveText, giveBackRoom, placeAboveSheet, sheetRaised } from '$lib/sheetClearance';
@@ -28,8 +29,10 @@ export function createPressReveal(deps: {
 	$effect(() => { if (deps.sheetUp()) return; pressedAt = null; pressedRange = null; if (placed) giveBackRoom(placed); placed = null; });
 	return {
 		notePress(ids: string[], click?: MouseEvent) {
-			const range = deps.highlights().find((h) => h.id === ids[0]);
-			const at = click && click.detail !== 0 ? deps.view()?.posAtCoords({ x: click.clientX, y: click.clientY }, false) : null;
+			const view = deps.view(), held = deps.highlights().find((h) => h.id === ids[0]);
+			// A highlight is held in the document's own text; the press is where the reader tapped in what the editor draws.
+			const range = held && view ? spanToShown(view.state, held) : null;
+			const at = click && click.detail !== 0 ? view?.posAtCoords({ x: click.clientX, y: click.clientY }, false) : null;
 			pressedAt = range ? (at != null && at >= range.from && at <= range.to ? at : range.from) : null;
 			pressedRange = range ? { from: range.from, to: range.to } : null;
 		},

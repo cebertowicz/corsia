@@ -6,6 +6,7 @@ import uuid
 
 from connections.account_policy import AccountAdmissionError, admit_account, thread_project_scopes
 from connections.vendor_accounts import get_account
+from infra.model_switch_inputs import switch_can_commit
 from infra.time import utc_now_iso
 from infra.write_effects import after_commit, after_commit_merged
 
@@ -17,9 +18,9 @@ MOVE_REASONS = frozenset({'account_limit', 'account_not_permitted', 'account_sig
 def movable_thread(thread_id: str, *, db) -> bool:
     """Whether changing this thread's account cannot cross an in-flight write."""
     row = db.execute(
-        "SELECT lifecycle_state,switch_operation_id FROM threads WHERE id=?", (thread_id,),
+        "SELECT lifecycle_state,switch_operation_id,switch_status FROM threads WHERE id=?", (thread_id,),
     ).fetchone()
-    if row is None or row['lifecycle_state'] != 'active' or row['switch_operation_id'] is not None:
+    if row is None or row['lifecycle_state'] != 'active' or switch_can_commit(row):
         return False
     if db.execute(
         "SELECT 1 FROM active_turns WHERE thread_id=? AND status IN ('running','waiting_retry')", (thread_id,),

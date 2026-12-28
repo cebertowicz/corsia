@@ -456,7 +456,7 @@ def api(isolated_db, monkeypatch):
 
     monkeypatch.setattr("infra.state.ws.notify_models_changed", Mock())
     app = FastAPI()
-    app.dependency_overrides[require_user] = lambda: {"id": "test"}
+    app.dependency_overrides[require_user] = lambda: {"id": "test", "token_kind": "session"}
     app.include_router(api_accounts.router)
     return TestClient(app)
 
@@ -1739,6 +1739,24 @@ def test_switch_route_stores_the_flag_identically_for_both_harnesses(api, provid
     assert (response.json()["id"], response.json()["allow_overage"]) == (account_id, True)
     usage = harness_usage.stored_usage(provider=provider, db=get_db(), account_id=account_id)
     assert harness_usage.project_for_model(usage)["allow_overage"] is True
+
+
+@pytest.mark.parametrize("token_kind", ["api", "service", "internal", None])
+def test_switch_route_takes_only_the_signed_in_person(api, no_stops, releases, token_kind) -> None:
+    from infra.auth import require_user
+
+    account_id = default_id("claude-code")
+    path = f"/api/vendor-accounts/{account_id}/usage"
+    harness_usage.record_usage(provider="claude-code", windows=[_window()], receipt=default_receipt("claude-code"))
+    for stored in (False, True):
+        api.app.dependency_overrides[require_user] = lambda: {"id": "test", "token_kind": "session"}
+        assert api.put(path, json={"allow_overage": stored}).json()["allow_overage"] is stored
+        before = harness_usage.stored_usage(provider="claude-code", account_id=account_id)
+        releases.reset_mock()
+        api.app.dependency_overrides[require_user] = lambda: {"id": "test", "token_kind": token_kind}
+        assert api.put(path, json={"allow_overage": not stored}).status_code == 403
+        assert harness_usage.stored_usage(provider="claude-code", account_id=account_id) == before
+        releases.assert_not_called()
 
 
 def test_switch_route_refuses_unknown_accounts_and_non_boolean_values(api) -> None:

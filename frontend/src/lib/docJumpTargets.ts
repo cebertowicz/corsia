@@ -1,5 +1,6 @@
 import { EditorView } from '@codemirror/view';
 import { clean, snippet } from '$lib/cm/widget-cells';
+import { toStored } from '$lib/cm/stored-text';
 import { plainQuote } from '$lib/plainQuote';
 import { unreadCommentCount } from '$lib/docUnread';
 import type { DocComment } from '$lib/stores/docComments';
@@ -77,13 +78,14 @@ function textPort(scroller: HTMLElement | null, root: HTMLElement): HTMLElement 
 	return scroller ?? root;
 }
 
-/** The text offset at the top of the scrollport, or null when no editor answers there. */
+/** The held text offset at the top of the scrollport, or null when no editor answers there. */
 function offsetAtTop(scroller: HTMLElement | null, top: number): number | null {
 	// From the scroller, whose first `.cm-content` is the document's; inside that content is an open table cell's editor.
 	const editor = scroller ? EditorView.findFromDOM(scroller) : null;
 	if (!editor || !scroller) return null;
 	const at = editor.posAtCoords({ x: scroller.getBoundingClientRect().left + 1, y: top + 1 });
-	return typeof at === 'number' && Number.isFinite(at) ? at : null;
+	// The offset is one the editor draws; the threads' places are the document's own, which keeps every stored line break.
+	return typeof at === 'number' && Number.isFinite(at) ? toStored(editor.state, at) : null;
 }
 
 /**
