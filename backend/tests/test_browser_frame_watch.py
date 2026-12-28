@@ -461,6 +461,38 @@ async def test_a_frame_that_moves_and_does_not_come_back_before_its_key_is_read(
     assert records.frames(world.profile, "example.com") == (((KEY,), True) if ends == "into its page" else ((), False))
 
 
+@pytest.mark.parametrize("ends", ["its page closes", "the frame is removed", "the browser stops"])
+@pytest.mark.parametrize("order", ["the new one shows nothing", "the new one ends first"])
+async def test_a_frame_whose_new_session_ends_too_before_a_key_is_read_counts_as_missed(world, order, ends):
+    """Neither session gave the key, so the record must not say the frame was read."""
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", SITE, parent="P")
+    world.answered = len(world.cdp.sent)  # never answered
+    if order == "the new one shows nothing":
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+        await world.frame("again", SITE)
+        await world.answer()  # its events are on
+        await world.tells("Target.detachedFromTarget", "page", sessionId="again")
+    else:
+        await world.frame("again", SITE)
+        await world.answer()
+        await world.shows("again", "F", SITE, parent="P")
+        await world.tells("Target.detachedFromTarget", "page", sessionId="again")
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    assert not await world.watch.written("example.com")  # Chrome can still attach it again
+    if ends == "the browser stops":
+        await world.watch.stop()
+    else:
+        if ends == "its page closes":
+            await world.tells("Target.detachedFromTarget", sessionId="page")
+        else:
+            await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+        assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
 async def test_a_page_that_never_stops_navigating_does_not_hold_up_the_wait(world):
     """What is seen while the wait writes is written too; what comes after that is for the next one."""
     await world.page()

@@ -308,7 +308,8 @@ class FrameWatch:
         if kept and (shown := self._frames.get(kept)) and shown.session != session:
             self._moved(kept, shown.session, shown.origin)
         if ended.frame and around is not None and not (steps and reported):
-            if (steps or reported) and all(one.frame != ended.frame for one in self._sessions.values()):
+            unread = any(asked.frame == ended.frame for asked in self._early)
+            if (steps or reported or unread) and all(one.frame != ended.frame for one in self._sessions.values()):
                 known = self._frames.get(ended.frame)
                 self._away[ended.frame] = _Away(around, (known and known.parent) or ended.inside,
                                                 steps[0].domain if steps else None, shown=not steps)
