@@ -32,7 +32,8 @@
 	let loading = $state(false);
 	let error = $state('');
 	let loadedKey = $state('');
-	let latestLoad = 0;
+	/** The running read of each chat's or project's list: one at a time, joined by whoever comes back to it. `made` holds skills saved meanwhile. */
+	const reads = new Map<string, { answer: Promise<SkillRow[]>; made: SkillRow[] }>();
 	let createOpen = $state(false);
 	let newName = $state('');
 	let newDescription = $state('');
@@ -59,9 +60,32 @@
 		void load();
 	});
 
+	/** The list with each saved skill in it once, whether or not the list was read after the save. */
+	function withSaved(list: SkillRow[], saved: SkillRow[]): SkillRow[] {
+		if (!saved.length) return list;
+		const others = list.filter((row) => !saved.some((made) => made.path === row.path));
+		return [...others, ...saved].sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	function read(key: string): Promise<SkillRow[]> {
+		const running = reads.get(key);
+		if (running) return running.answer;
+		const made: SkillRow[] = [];
+		const ask = async () => {
+			try {
+				const data = await fetchSkills({ scope, projectId, threadId });
+				return withSaved(Array.isArray(data.skills) ? data.skills : [], made);
+			} finally {
+				reads.delete(key);
+			}
+		};
+		const answer = ask();
+		reads.set(key, { answer, made });
+		return answer;
+	}
+
 	async function load() {
-		// Only the newest load may change the panel, also when an older one was for this same chat.
-		const mine = ++latestLoad;
+		const key = loadedKey; // an answer for a chat the panel has left changes nothing
 		if ((scope === 'project' && !projectId) || (scope === 'thread' && !threadId)) {
 			rows = [];
 			return;
@@ -69,12 +93,12 @@
 		loading = true;
 		error = '';
 		try {
-			const data = await fetchSkills({ scope, projectId, threadId });
-			if (mine === latestLoad) rows = Array.isArray(data.skills) ? data.skills : [];
+			const skills = await read(key);
+			if (key === loadedKey) rows = skills;
 		} catch (exc) {
-			if (mine === latestLoad) error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
+			if (key === loadedKey) error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
 		} finally {
-			if (mine === latestLoad) loading = false;
+			if (key === loadedKey) loading = false;
 		}
 	}
 
@@ -98,6 +122,7 @@
 		if (creating || !newName.trim() || !newDescription.trim()) return;
 		creating = true;
 		error = '';
+		const key = loadedKey;
 		try {
 			const row = await createSkill({
 				scope,
@@ -106,8 +131,10 @@
 				projectId,
 				threadId,
 			});
-			if (rows) rows = [...rows, row].sort((a, b) => a.name.localeCompare(b.name));
-			else void load(); // the rest of the list isn't known, so this one alone would miscount it
+			// The skill joins the list of the chat it was made in: the rows on screen, and a read still on its way.
+			reads.get(key)?.made.push(row);
+			if (key === loadedKey && rows) rows = withSaved(rows, [row]);
+			else if (key === loadedKey) void load(); // the rest isn't known: this one alone would miscount it
 			newName = '';
 			newDescription = '';
 			createOpen = false;
@@ -122,11 +149,9 @@
 
 <div class="skills-panel">
 	{#if heading}<div class="skills-scope">Managing skills for {scopeLabel}</div>{/if}
-	{#if rows}
-		<p class="skills-summary">
-			{countLabel}<span class="sep" aria-hidden="true">{' · '}</span><span class:bad={invalidRows.length > 0}>{invalidLabel}</span>
-		</p>
-	{/if}
+	<p class="skills-summary">
+		{#if rows}{countLabel}<span class="sep" aria-hidden="true">{' · '}</span><span class:bad={invalidRows.length > 0}>{invalidLabel}</span>{/if}
+	</p>
 	<p class="skills-hint">{inheritanceHint}</p>
 
 	{#if error}
@@ -185,6 +210,8 @@
 	.skills-scope, .skills-summary, .skills-hint, .skills-empty, .skills-error { padding: 0 var(--space-2); }
 	.skills-scope { color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: var(--fw-semibold); }
 	.skills-summary, .skills-hint, .skills-empty, .skills-error { margin: 0; font-size: var(--text-caption); color: var(--text-tertiary); }
+	/* Keeps its line while the count isn't known, so the panels below don't move when it is. */
+	.skills-summary { min-height: 1lh; }
 	.skills-summary .bad, .skills-error { color: var(--red-text); }
 	.skills-list { display: flex; flex-direction: column; }
 	/* Settings action labels share the group label's row-text edge without changing Button globally. */

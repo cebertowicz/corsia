@@ -56,6 +56,26 @@ const isLoading = () => host.textContent?.includes('Loading skills...');
 const claims = () => host.textContent?.match(/\d+ local skills?|No invalid skills|No skills saved yet\./g) ?? [];
 const press = (label: string) =>
 	[...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)!.click();
+/** The parts of the panel from top to bottom, up to its buttons. */
+const layout = () => [...host.querySelector('.skills-panel')!.children].map((part) => part.classList[0]);
+
+/** Fills in the create form and presses Create. The save answers when the test calls what this returns. */
+function startCreate(name: string) {
+	let answer!: () => void;
+	createSkill.mockReset().mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(skill(name)); }));
+	if (!host.querySelector('input')) press('Create skill');
+	flushSync();
+	const [nameBox, useBox] = host.querySelectorAll('input');
+	for (const [input, text] of [[nameBox, name], [useBox, 'Use when pricing.']] as const) {
+		input.value = text;
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+	flushSync();
+	press('Create');
+	flushSync();
+	expect(createSkill).toHaveBeenCalledOnce();
+	return answer;
+}
 
 describe('SkillScopePanel shows only the skills of the chat it is open on', () => {
 	it('drops the first chat’s skills at once, and a failed load leaves none of them', async () => {
@@ -88,33 +108,145 @@ describe('SkillScopePanel shows only the skills of the chat it is open on', () =
 	it.each([
 		['a list', () => loads[0].answer(['old-skill'])],
 		['an error', () => loads[0].fail('Too late')],
-	])('ignores a chat’s older load when it ends with %s after the person came back to that chat', async (_what, endOldest) => {
-		for (const oldestFirst of [true, false]) {
-			loads = [];
-			const props = open('first');
-			props.threadId = 'second';
-			flushSync();
-			props.threadId = 'first';
-			flushSync();
-			expect(loads.map((load) => load.threadId)).toEqual(['first', 'second', 'first']);
+	])('joins a chat’s running load, which ends with %s, when the person comes back to that chat', async (what, endFirst) => {
+		const props = open('first');
+		props.threadId = 'second';
+		flushSync();
+		props.threadId = 'first';
+		flushSync();
+		expect(loads.map((load) => load.threadId)).toEqual(['first', 'second']);
 
-			if (oldestFirst) {
-				endOldest();
-				await settle();
-				expect(isLoading()).toBe(true); // the newest load is still running
-				expect(alert()).toBeNull();
-			}
-			loads[2].answer(['new-skill']);
+		loads[1].answer(['second-skill']);
+		await settle();
+		expect(isLoading()).toBe(true); // the second chat's list came, and this chat's is still on its way
+		expect(names()).toEqual([]);
+
+		endFirst();
+		await settle();
+		expect(isLoading()).toBe(false);
+		expect(names()).toEqual(what === 'a list' ? ['old-skill'] : []);
+		expect(alert()).toBe(what === 'a list' ? null : 'Too late');
+
+		press('Refresh'); // the joined load is over, so this one starts
+		expect(loads).toHaveLength(3);
+		loads[2].answer(['new-skill']);
+		await settle();
+		expect(names()).toEqual(['new-skill']);
+		expect(alert()).toBeNull();
+	});
+
+	it('keeps the count line’s place while the list isn’t known, so nothing below it moves', async () => {
+		const parts = ['skills-scope', 'skills-summary', 'skills-hint', 'skills-empty', 'skills-actions'];
+		const count = () => host.querySelector('.skills-summary')?.textContent?.trim();
+		const props = open('first');
+		expect(layout()).toEqual(parts);
+		expect(count()).toBe('');
+		loads[0].answer([]);
+		await settle();
+		expect(layout()).toEqual(parts);
+		expect(count()).toBe('0 local skills · No invalid skills');
+
+		props.threadId = 'second';
+		flushSync();
+		expect(layout()).toEqual(parts);
+		expect(count()).toBe('');
+		loads[1].fail('No answer');
+		await settle();
+		expect(layout()).toEqual(parts.with(3, 'skills-error'));
+		expect(count()).toBe('');
+	});
+
+	it('doesn’t add a skill saved for the first chat to the second chat’s list', async () => {
+		const props = open('first');
+		loads[0].answer([]);
+		await settle();
+		const save = startCreate('made-in-first');
+		props.threadId = 'second';
+		flushSync();
+		loads[1].answer(['second-skill']);
+		await settle();
+
+		save();
+		await settle();
+		expect(names()).toEqual(['second-skill']);
+		expect(claims()).toEqual(['1 local skill', 'No invalid skills']);
+		expect(loads).toHaveLength(2);
+	});
+
+	it('doesn’t load the second chat’s list again when a skill is saved for the first', async () => {
+		const props = open('first');
+		loads[0].answer([]);
+		await settle();
+		const save = startCreate('made-in-first');
+		props.threadId = 'second';
+		flushSync();
+		loads[1].fail('No answer');
+		await settle();
+
+		save();
+		await settle();
+		expect(loads).toHaveLength(2);
+		expect(names()).toEqual([]);
+	});
+
+	it.each([
+		['before', ['there-before']],
+		['after', ['made-here', 'there-before']],
+	])('shows a skill saved during a load once, with no second load, when the list was read %s the save', async (_when, listed) => {
+		const props = open('first');
+		loads[0].answer([]);
+		await settle();
+		press('Create skill');
+		flushSync();
+		props.threadId = 'second';
+		flushSync();
+		startCreate('made-here')();
+		await settle();
+		expect(isLoading()).toBe(true);
+		expect(claims()).toEqual([]);
+
+		loads[1].answer(listed);
+		await settle();
+		expect(names()).toEqual(['made-here', 'there-before']);
+		expect(loads).toHaveLength(2);
+	});
+
+	it('keeps a skill saved during a Refresh, also when the Refresh fails', async () => {
+		for (const fails of [false, true]) {
+			loads = [];
+			open('first');
+			loads[0].answer(['there-before']);
 			await settle();
-			if (!oldestFirst) {
-				endOldest();
-				await settle();
-			}
-			expect(names()).toEqual(['new-skill']);
-			expect(alert()).toBeNull();
+			const save = startCreate('made-here');
+			press('Refresh');
+			save();
+			await settle();
+			if (fails) loads[1].fail('No answer');
+			else loads[1].answer(['there-before']);
+			await settle();
+			expect(names()).toEqual(['made-here', 'there-before']);
+			expect(loads).toHaveLength(2);
 			unmount(component!);
 			component = null;
 		}
+	});
+
+	it('shows a skill saved while the person was away from its chat, on a load that was already running', async () => {
+		const props = open('first');
+		loads[0].answer([]);
+		await settle();
+		const save = startCreate('made-here');
+		press('Refresh');
+		props.threadId = 'second';
+		flushSync();
+		save();
+		await settle();
+		props.threadId = 'first';
+		flushSync();
+		loads[1].answer([]);
+		await settle();
+		expect(names()).toEqual(['made-here']);
+		expect(loads.map((load) => load.threadId)).toEqual(['first', 'first', 'second']);
 	});
 
 	it('loads the whole list after a skill is created while the list isn’t known', async () => {
@@ -122,16 +254,7 @@ describe('SkillScopePanel shows only the skills of the chat it is open on', () =
 		loads[0].fail('No answer');
 		await settle();
 
-		createSkill.mockResolvedValueOnce(skill('made-here'));
-		press('Create skill');
-		flushSync();
-		const [name, use] = host.querySelectorAll('input');
-		for (const [input, text] of [[name, 'made-here'], [use, 'Use when pricing.']] as const) {
-			input.value = text;
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-		}
-		flushSync();
-		press('Create');
+		startCreate('made-here')();
 		await settle();
 		expect(claims()).toEqual([]);
 
