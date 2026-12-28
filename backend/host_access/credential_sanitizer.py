@@ -14,6 +14,7 @@ from typing import Any
 from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
     ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, WORD_START,
+    break_before,
 )
 
 
@@ -50,10 +51,11 @@ _OAUTH_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTH_VALUE_RE = re.compile(r"(?P<scheme>bearer|basic|token)(?:\s+(?P<value>[\s\S]*))?", re.IGNORECASE)
+# After an escaped tab, the next \n or \r with as many backslashes ends the value.
 _COOKIE_HEADER_RE = re.compile(
-    r"(?P<boundary>^|[^A-Za-z0-9_-]|\\[nrt])"
+    r"(?P<boundary>(?<!\\)(?P<escape>\\++)(?-i:t)|^|[^A-Za-z0-9_-]|\\[nr])"
     r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
-    r"(?P<value>[^\r\n\"']*)",
+    r"(?P<value>(?(escape)(?:(?!(?<!\\)(?P=escape)(?-i:[nr]))[^\r\n\"'])*+|[^\r\n\"']*))",
     re.IGNORECASE,
 )
 _URL_USERINFO_RE = re.compile(
@@ -160,24 +162,24 @@ def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]
     at = 0
     while match := pattern.search(text, at):
         at = match.end("prefix")
-        if not _is_placeholder_at(text, *match.span("value")):
-            yield match.span("value")
+        start, end = match.span("value")
+        if line_break := break_before(text, match.start("prefix")):
+            while gap := line_break.match(text, start, end):
+                start = gap.end()
+            end = found.start() if (found := line_break.search(text, start, end)) else end
+        if start < end and not _is_placeholder_at(text, start, end):
+            yield start, end
 
 
-def _redact_cookie_header(match: re.Match[str]) -> str:
-    segments = match.group("value").split(";")
-    limit = 1 if match.group("kind").casefold() == "set-cookie" else len(segments)
-    rendered: list[str] = []
-    for index, segment in enumerate(segments):
-        key, separator, value = segment.partition("=")
-        if (
-            index < limit
-            and separator
-            and not _is_placeholder(value)
-        ):
-            segment = f"{key}={REDACTION_MARKER}"
-        rendered.append(segment)
-    return match.group("boundary") + match.group("prefix") + ";".join(rendered)
+def _cookie_values(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """The value of each cookie in a header; a Set-Cookie header has one, and its attributes stay."""
+    for match in pattern.finditer(text):
+        at, segments = match.start("value"), match.group("value").split(";")
+        for segment in segments[:1] if match.group("kind").casefold() == "set-cookie" else segments:
+            key, separator, value = segment.partition("=")
+            if separator and not _is_placeholder(value):
+                yield at + len(key) + 1, at + len(segment)
+            at += len(segment) + 1
 
 
 def _redact_url_userinfo(match: re.Match[str]) -> str:
@@ -219,11 +221,11 @@ _Rewriter = Callable[[re.Match[str]], str]
 _WHOLE_VALUE_RULES: tuple[tuple[re.Pattern[str], _Rewriter], ...] = (
     (_PEM_PRIVATE_KEY_RE, _redact_private_key),
     (_URL_USERINFO_RE, _redact_url_userinfo),
-    (_COOKIE_HEADER_RE, _redact_cookie_header),
 )
 # These find what follows a name, which may itself be a name. Each reads the text as it was
 # before the others changed it, so a name one of them hides still hides its own value.
 _NAMED_VALUE_RULES: tuple[tuple[re.Pattern[str], _Finder], ...] = (
+    (_COOKIE_HEADER_RE, _cookie_values),
     (_AUTH_SCHEME_RE, _next_words),
     (_AUTH_SPACE_SCHEME_RE, _next_words),
     (_NETRC_PASSWORD_RE, _next_words),

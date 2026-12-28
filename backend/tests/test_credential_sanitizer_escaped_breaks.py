@@ -51,6 +51,59 @@ def test_a_name_or_key_straight_after_an_escaped_break_is_found(case, depth, lin
     assert safe.startswith(before) and safe.count("ann") == text.count("ann")
 
 
+def in_json(text, depth):
+    for _ in range(depth):
+        text = json.dumps(text)[1:-1]
+    return text
+
+
+UNQUOTED = {name: CASES[name] for name in (
+    "equals", "colon", "hyphen", "header", "header_words", "cookie_header", "cookie_setting", "netrc_default", "oauth",
+)} | {
+    "value_on_the_next_line": f"{WORD}:\n{SHOWN}",
+    "call": f"{WORD}=f(1)-{SHOWN}",
+    "two": f"{WORD}={SHOWN}\n{WORD}={SHOWN}",
+}
+
+
+@pytest.mark.parametrize("after", ["\nstatus: ready now", "\r\nstatus: ready now", "\n\nstatus: ready"], ids=["n", "rn", "nn"])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("case", UNQUOTED.values(), ids=UNQUOTED)
+def test_the_line_after_an_unquoted_value_stays_as_it_does_outside_json(case, depth, after):
+    text = f"x\t{case}{after}"
+    safe = sanitize_credential_text(in_json(text, depth))
+
+    assert safe == in_json(sanitize_credential_text(text), depth)
+    assert SHOWN not in safe and safe.endswith(in_json(after, depth))
+
+
+def test_a_break_written_one_string_deeper_is_part_of_an_unquoted_value():
+    safe = sanitize_credential_text(rf"x\n{WORD}=ab\\n{SHOWN}\nstatus: ready")
+
+    assert SHOWN not in safe and safe.endswith(r"\nstatus: ready")
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("gap", ["\n", "\t", "\r\n"], ids=["n", "t", "rn"])
+@pytest.mark.parametrize("before", ["\n", "\t"], ids=["after_n", "after_t"])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_a_name_that_a_cookie_header_runs_into_still_hides_its_value(depth, before, gap, quote):
+    text = f"x{before}{COOKIE.title()}: a=one; b=two{gap}{WORD}: {quote}{SHOWN}{quote}"
+
+    assert SHOWN not in sanitize_credential_text(in_json(text, depth))
+
+
+# The two left out are hidden after any letter, or after \N and \R, with or without this rule.
+BARE = {name: case for name, case in CASES.items() if name not in ("proxy_header", "cookie_header")}
+
+
+@pytest.mark.parametrize("letter", "NRT")
+@pytest.mark.parametrize("case", BARE.values(), ids=BARE)
+def test_a_capital_letter_after_a_backslash_is_no_break(case, letter):
+    text = rf"C:\{letter}{case}"
+    assert sanitize_credential_text(text) == text
+
+
 @pytest.mark.parametrize("text", [
     r"C:\new-name\report.txt and C:\temp\notes: open",
     r"C:\\new-name\\report.txt and C:\\temp\\notes: open",

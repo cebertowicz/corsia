@@ -12,9 +12,23 @@ CREDENTIAL_KEY = (
     r"private[-_]?key|secret[-_]access[-_]key))"
 )
 # Where a name or a key may start. In a JSON string the letter of an escaped line break or tab touches what follows.
-_AFTER_BREAK = r"(?<=\\[nrt])"
+# A capital letter there is no escape.
+_AFTER_BREAK = r"(?-i:(?<=\\[nrt]))"
 WORD_START = rf"(?:\b|{_AFTER_BREAK})"
 NAME_START = rf"(?:(?<![A-Za-z0-9_-])|{_AFTER_BREAK})"
+_BREAK_BEFORE_RE = re.compile(r"(?<!\\)(\\{1,7})[nrt]\Z")
+_BREAKS = tuple(re.compile(rf"(?<!\\)\\{{{depth}}}[nrt]") for depth in range(1, 8))
+
+
+def break_before(text: str, name: int) -> re.Pattern[str] | None:
+    """When the bare name at ``name`` touches an escaped break: how the breaks of that JSON string are written.
+
+    The next of them ends an unquoted value of the name, as a real one does outside JSON.
+    """
+    found = _BREAK_BEFORE_RE.search(text, max(0, name - 9), name) if text[name].isalnum() else None
+    return _BREAKS[len(found.group(1)) - 1] if found else None
+
+
 # Text that is itself in a JSON string has its quotes escaped: \" one string deep, \\\" two, and
 # seven backslashes three deep. A quote inside the value stands one level deeper than the value's own.
 _ESCAPE = r"\\{0,7}"
@@ -76,6 +90,7 @@ MARK_RE = re.compile(
 )
 UNBROKEN_END_RE = re.compile(r"[\s,;&}\]]")
 WORD_RE = re.compile(r"\w")
+SPACE_RE = re.compile(r"\s++")
 LINE_END_RE = re.compile(r"[\r\n]")
 ANY_LINE_END_RE = re.compile(r"[\r\n]|\\{1,7}[nr]")
 

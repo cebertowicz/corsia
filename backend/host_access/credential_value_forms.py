@@ -15,35 +15,10 @@ from dataclasses import dataclass
 import re
 
 from host_access.credential_value_patterns import (
-    ANY_LINE_END_RE,
-    AUTH_ASSIGNMENT_RE,
-    BETWEEN_RE,
-    BLOCK_HOLDERS,
-    BLOCK_LEAD_RE,
-    BLOCK_LINES,
-    BLOCK_RE,
-    CODE_RE,
-    COMMENT_RE,
-    COOKIE_ASSIGNMENT_RE,
-    GLUED_RE,
-    HOLDER_RE,
-    JOINED_RE,
-    LINE_END_RE,
-    LIST_LINE_RE,
-    LIST_START_RE,
-    LONG_OPENING_RE,
-    MARK_RE,
-    NESTED_GLUED,
-    OPENING_RE,
-    QUOTED_TYPE_END_RE,
-    STRING_RE,
-    TEMPLATE_RE,
-    TYPE_END_RE,
-    TYPE_PART_RE,
-    TYPE_START_RE,
-    UNBROKEN_END_RE,
-    WORD_RE,
-    YAML_MARK_RE,
+    ANY_LINE_END_RE, AUTH_ASSIGNMENT_RE, BETWEEN_RE, BLOCK_HOLDERS, BLOCK_LEAD_RE, BLOCK_LINES, BLOCK_RE, CODE_RE,
+    COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, LINE_END_RE, LIST_LINE_RE, LIST_START_RE,
+    LONG_OPENING_RE, MARK_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE, SPACE_RE, STRING_RE, TEMPLATE_RE,
+    TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE, YAML_MARK_RE, break_before,
 )
 
 
@@ -335,12 +310,17 @@ class _Reader:
         opening = OPENING_RE.match(self.text, at)
         return bool(holder and opening and HOLDER_RE.search(opening.group()).group() == holder.group())
 
+    def _unbroken(self, label: int, at: int) -> int:
+        """Where unquoted text ends: at a space or separator, or with its line in the JSON string (``break_before``)."""
+        end = self._next(UNBROKEN_END_RE, at)
+        return min(end, self._next(line_break, at)) if (line_break := break_before(self.text, label)) else end
+
     def value(self, label: int, at: int, *, after_colon: bool) -> LabelledValue | None:
         """The value that starts at ``at``, of the label that starts at ``label``."""
         place = None
         if after_colon and (before := self._before(label, at)):
             place, at = (at, before[0]), before[1]
-        unbroken = self._next(UNBROKEN_END_RE, at)
+        unbroken = self._unbroken(label, at)
         string = self._string(at)
         if string:
             end = string.end
@@ -356,10 +336,10 @@ class _Reader:
             if string and end == string.end and string.start > at:
                 return LabelledValue(string.start, string.text_end, "string", place)
             return LabelledValue(at, end, "parts", place)
-        return self.words(at, place)
+        return self.words(label, at, place)
 
-    def words(self, at: int, before: tuple[int, int] | None = None) -> LabelledValue | None:
-        end = self._next(UNBROKEN_END_RE, at)
+    def words(self, label: int, at: int, before: tuple[int, int] | None = None) -> LabelledValue | None:
+        end = self._unbroken(label, at)
         return LabelledValue(at, end, "words", before) if end > at else None
 
     def ends_inline_code(self, label: int, at: int) -> bool:
@@ -383,11 +363,14 @@ def labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[LabelledVal
     at = hidden_to = 0
     while label := pattern.search(text, at):
         at = label.end()
+        if line_break := break_before(text, label.start()):  # The value may start on a later line, as outside JSON.
+            while gap := line_break.match(text, at) or SPACE_RE.match(text, at):
+                at = gap.end()
         colon = label.group("colon") is not None
         if at < hidden_to and not reader.is_written(at):
             continue  # Unquoted words inside others end where those end, and are hidden already.
         if reader.ends_inline_code(label.start(), at):
-            value = reader.words(at)
+            value = reader.words(label.start(), at)
         else:
             value = reader.value(label.start(), at, after_colon=colon)
         if value is None:

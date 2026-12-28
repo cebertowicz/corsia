@@ -140,7 +140,7 @@ def test_sanitize_text_redacts_http_userinfo_without_password_separator():
     [
         ("_PEM_PRIVATE_KEY_RE", "_redact_private_key", "-----BEGIN PRIVATE KEY-----\nvalue\n-----END PRIVATE KEY-----"),
         ("_URL_USERINFO_RE", "_redact_url_userinfo", "https://user:password@example.test"),
-        ("_COOKIE_HEADER_RE", "_redact_cookie_header", "Cookie: session=value"),
+        ("_COOKIE_HEADER_RE", "_cookie_values", "Cookie: session=value"),
         ("_AUTH_SCHEME_RE", "_next_words", "Authorization: Bearer value"),
         ("_AUTH_SPACE_SCHEME_RE", "_next_words", "Authorization Bearer value"),
         ("_NETRC_PASSWORD_RE", "_next_words", "machine example.test password value"),
