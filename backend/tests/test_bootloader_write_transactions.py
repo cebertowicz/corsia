@@ -8,7 +8,7 @@ from fastapi import HTTPException
 import pytest
 
 from api import context_bootloader as api
-from core.workspace_context_sources import workspace_context_path
+from core.workspace_context_sources import workspace_context_files
 from infra import config, database
 from infra.platform_paths import WorkspaceSelection
 from registry import bootload, service
@@ -170,25 +170,21 @@ async def test_removing_one_file_keeps_one_added_since_the_page_loaded(context_s
 
 
 @pytest.mark.asyncio
-async def test_a_saved_link_or_relative_entry_is_removed_by_the_file_settings_shows(context_scope):
-    """Settings lists the file an entry leads to, so the saved text and the name it sends differ."""
+@pytest.mark.parametrize("chosen", [0, 1, 2], ids=["link", "its target", "relative entry"])
+async def test_only_the_chosen_row_goes_when_several_lead_to_one_file(context_scope, chosen):
+    """Each Settings row carries its saved text as `name`; these three share one `path`."""
     db_path, workspace = context_scope
     link = workspace / "link.md"
     link.symlink_to(workspace / "first.md")
-    second = str(workspace / "second.md")
+    saved = [str(link), str(workspace / "first.md"), "first.md"]
+    _replace_from_another_connection(db_path, "workspace", saved)
+    with closing(sqlite3.connect(str(db_path))) as db:
+        rows = [row.to_dict() for row in workspace_context_files(workspace, db=db)][:3]
+    assert len({row["path"] for row in rows}) == 1
 
-    for entry in (str(link), "first.md"):
-        _replace_from_another_connection(db_path, "workspace", [entry, second])
-        shown = str(workspace_context_path(workspace, entry))
-        assert shown != entry
-        assert (await _remove("workspace", shown))["files"] == [second], entry
+    result = await _remove("workspace", rows[chosen]["name"])
 
-    # Saved text comes first: removing the link leaves the file it leads to, saved beside it.
-    first = str(workspace / "first.md")
-    _replace_from_another_connection(db_path, "workspace", [str(link), first])
-    assert (await _remove("workspace", str(link)))["files"] == [first]
-    # With only the file saved, the link's name still means that file.
-    assert (await _remove("workspace", str(link)))["files"] == []
+    assert result["files"] == saved[:chosen] + saved[chosen + 1:]
 
 
 @pytest.mark.asyncio

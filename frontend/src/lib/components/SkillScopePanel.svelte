@@ -27,10 +27,12 @@
 		heading?: boolean;
 	} = $props();
 
-	let rows = $state<SkillRow[]>([]);
+	/** Null until a load answers: the panel doesn't know yet, so it states no count and no "none". */
+	let rows = $state<SkillRow[] | null>(null);
 	let loading = $state(false);
 	let error = $state('');
 	let loadedKey = $state('');
+	let latestLoad = 0;
 	let createOpen = $state(false);
 	let newName = $state('');
 	let newDescription = $state('');
@@ -39,9 +41,10 @@
 	// With no thread on screen (Settings opened from Activity) a skill opens beside its scope's own thread.
 	const home = createScopeDocumentHome(() => (scope === 'project' ? projectId : null), () => threadId);
 
-	const invalidRows = $derived(rows.filter((row) => row.status === 'error'));
-	const validRows = $derived(rows.filter((row) => row.status !== 'error'));
-	const countLabel = $derived(`${rows.length} local ${rows.length === 1 ? 'skill' : 'skills'}`);
+	const known = $derived(rows ?? []);
+	const invalidRows = $derived(known.filter((row) => row.status === 'error'));
+	const validRows = $derived(known.filter((row) => row.status !== 'error'));
+	const countLabel = $derived(`${known.length} local ${known.length === 1 ? 'skill' : 'skills'}`);
 	const invalidLabel = $derived(
 		invalidRows.length ? `${invalidRows.length} invalid` : 'No invalid skills',
 	);
@@ -50,26 +53,28 @@
 		const key = `${scope}:${projectId ?? ''}:${threadId ?? ''}`;
 		if (key === loadedKey) return;
 		loadedKey = key;
-		rows = [];
+		rows = null;
 		error = '';
 		loading = false;
 		void load();
 	});
 
 	async function load() {
-		if (scope === 'project' && !projectId) return;
-		if (scope === 'thread' && !threadId) return;
-		// An answer for a chat or project the panel has since left changes nothing here.
-		const key = loadedKey;
+		// Only the newest load may change the panel, also when an older one was for this same chat.
+		const mine = ++latestLoad;
+		if ((scope === 'project' && !projectId) || (scope === 'thread' && !threadId)) {
+			rows = [];
+			return;
+		}
 		loading = true;
 		error = '';
 		try {
 			const data = await fetchSkills({ scope, projectId, threadId });
-			if (key === loadedKey) rows = Array.isArray(data.skills) ? data.skills : [];
+			if (mine === latestLoad) rows = Array.isArray(data.skills) ? data.skills : [];
 		} catch (exc) {
-			if (key === loadedKey) error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
+			if (mine === latestLoad) error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
 		} finally {
-			if (key === loadedKey) loading = false;
+			if (mine === latestLoad) loading = false;
 		}
 	}
 
@@ -101,7 +106,8 @@
 				projectId,
 				threadId,
 			});
-			rows = [...rows, row].sort((a, b) => a.name.localeCompare(b.name));
+			if (rows) rows = [...rows, row].sort((a, b) => a.name.localeCompare(b.name));
+			else void load(); // the rest of the list isn't known, so this one alone would miscount it
 			newName = '';
 			newDescription = '';
 			createOpen = false;
@@ -116,9 +122,11 @@
 
 <div class="skills-panel">
 	{#if heading}<div class="skills-scope">Managing skills for {scopeLabel}</div>{/if}
-	<p class="skills-summary">
-		{countLabel}<span class="sep" aria-hidden="true">{' · '}</span><span class:bad={invalidRows.length > 0}>{invalidLabel}</span>
-	</p>
+	{#if rows}
+		<p class="skills-summary">
+			{countLabel}<span class="sep" aria-hidden="true">{' · '}</span><span class:bad={invalidRows.length > 0}>{invalidLabel}</span>
+		</p>
+	{/if}
 	<p class="skills-hint">{inheritanceHint}</p>
 
 	{#if error}
@@ -127,9 +135,9 @@
 
 	{#if loading}
 		<div class="skills-empty">Loading skills...</div>
-	{:else if rows.length === 0}
+	{:else if rows?.length === 0}
 		<div class="skills-empty">No skills saved yet.</div>
-	{:else}
+	{:else if rows}
 		<div class="skills-list">
 			{#each validRows as row (row.path)}
 				<SettingsRow name={row.name} sub={row.description ?? ''} onOpen={home.canOpen ? () => openSkill(row) : undefined} />

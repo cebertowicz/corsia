@@ -63,7 +63,8 @@
 	}
 
 	function remove(file: WorkspaceContextFile) {
-		void request('/api/context/bootloader', 'PATCH', { scope: 'workspace', remove: file.path }, 'Couldn’t save these settings. Try again.');
+		// `name` is the saved entry. `path` is the file it leads to, which another row can share.
+		void request('/api/context/bootloader', 'PATCH', { scope: 'workspace', remove: file.name }, 'Couldn’t save these settings. Try again.');
 	}
 
 	function create(path: string): Promise<boolean> {

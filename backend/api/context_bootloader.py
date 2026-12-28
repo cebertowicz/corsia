@@ -242,7 +242,7 @@ async def update_bootloader_files(body: dict, user: dict = Depends(require_user)
             if "remove" in body:
                 if "files" in body:
                     raise ValueError("Send `files` or `remove`, not both")
-                files = without_bootloader_entry(current, body["remove"], target)
+                files = without_bootloader_entry(current, body["remove"])
                 if files == current:  # already gone
                     return {"scope": target.scope, "target_id": target.target_id, "files": files}
             else:

@@ -71,11 +71,17 @@ describe('SettingsContext', () => {
 		expect(get(showArtifactThreadRequest)).toEqual({ threadId: 'home-thread' });
 	});
 
-	it('Remove names the one file, never the list this page loaded', async () => {
+	it('Remove names the chosen row’s saved entry, not the list or the file it leads to', async () => {
+		// CLAUDE.md is a link to AGENTS.md: two rows, one path.
+		coreSettings.update((settings) => {
+			const [agents] = settings!.workspace_context_files!;
+			const link = { ...agents, source_id: 'workspace-context:CLAUDE.md', name: 'CLAUDE.md', label: 'CLAUDE.md' };
+			return { ...settings!, workspace_context_files: [agents, link] };
+		});
 		component = mount(SettingsContext, { target: host, props: {} });
 		flushSync();
 
-		row('AGENTS.md')!.dispatchEvent(
+		row('CLAUDE.md')!.dispatchEvent(
 			new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 8, clientY: 8 }),
 		);
 		flushSync();
@@ -85,9 +91,7 @@ describe('SettingsContext', () => {
 		await vi.waitFor(() => {
 			const call = vi.mocked(fetch).mock.calls.find((c) => String(c[0]) === '/api/context/bootloader');
 			expect(call?.[1]?.method).toBe('PATCH');
-			expect(JSON.parse(String(call?.[1]?.body))).toEqual({
-				scope: 'workspace', remove: '/Users/alice/Documents/AGENTS.md',
-			});
+			expect(JSON.parse(String(call?.[1]?.body))).toEqual({ scope: 'workspace', remove: 'CLAUDE.md' });
 		});
 	});
 
