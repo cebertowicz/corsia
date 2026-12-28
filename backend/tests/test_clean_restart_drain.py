@@ -654,7 +654,7 @@ async def test_startup_wakes_large_pending_switch_only_after_readiness_phase(
         "automation.restart_wakes.materialize_pending_registrations", lambda: ()
     )
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", no_webhooks)
-    monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: None)
+    monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: ((), None))
     monkeypatch.setattr(model_pending, "drive_pending_model_switch", record_preparation)
 
     logger = SimpleNamespace(info=lambda *_args: None)
@@ -709,11 +709,11 @@ def _startup_recovery_probe(
         return ("wake-thread",)
 
     def recover(**_kwargs):
-        from infra.thread_driver_types import StartupRecovery
+        from infra.thread_driver_types import StartupRecovery, TerminalResult, TerminalSettlement
 
         events.append("recover_turns")
         return StartupRecovery(
-            settlements=(SimpleNamespace(thread_id="settled-thread"),),
+            settlements=(TerminalSettlement(TerminalResult.APPLIED, "settled-thread"),),
             ended_turns=(),
             batches=batches,
         )
@@ -734,8 +734,9 @@ def _startup_recovery_probe(
         if replay_error is not None:
             raise replay_error
 
-    def complete() -> None:
+    def complete():
         events.append("release_ingress")
+        return (), None
 
     monkeypatch.setattr(restart_startup, "run_in_db", run_in_db)
     monkeypatch.setattr(restart_startup, "close_out_prior_self_restart", close_restart)

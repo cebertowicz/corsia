@@ -6,8 +6,10 @@ import { CommentConnectionError } from '$lib/api/boundedRequest';
 import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 
 const imageRequestAt = vi.fn();
+const widgetImageRequestAt = vi.fn();
 const remapTabDocumentImage = vi.fn();
 vi.mock('$lib/cm/markdown-image', () => ({ imageRequestAt: (...args: unknown[]) => imageRequestAt(...args) }));
+vi.mock('$lib/cm/widget-open', () => ({ widgetImageRequestAt: (...args: unknown[]) => widgetImageRequestAt(...args) }));
 vi.mock('$lib/stores/tabViewState', () => ({ remapTabDocumentImage: (...args: unknown[]) => remapTabDocumentImage(...args) }));
 
 const { createDocViewerImages } = await import('./docViewerImages');
@@ -21,7 +23,7 @@ const TARGET: DocViewerTarget = { instanceId: 'tab-1', path: 'doc.md', name: 'do
 const batch = { pendingCount: 0 } as unknown as DocFeedback;
 const DRAWN = { src: '/ws/a.png', alt: 'Mock', from: 10, to: 24, scrollTop: 0, top: 0 };
 
-function viewer(overrides: { onOpenImage?: ((request: unknown) => void) | null; target?: DocViewerTarget | null; artifactId?: string | null; imageCacheKey?: string; tabThreadId?: string | null; session?: LiveDocumentSession } = {}) {
+function viewer(overrides: { onOpenImage?: ((request: unknown) => void) | null; target?: DocViewerTarget | null; artifactId?: string | null; imageCacheKey?: string; tabThreadId?: string | null; session?: LiveDocumentSession; text?: string } = {}) {
 	const onOpenImage = overrides.onOpenImage === undefined ? vi.fn() : overrides.onOpenImage;
 	const showInText = vi.fn();
 	const imageCacheKey = { value: overrides.imageCacheKey ?? 'open-1' };
@@ -29,7 +31,7 @@ function viewer(overrides: { onOpenImage?: ((request: unknown) => void) | null; 
 	const images = createDocViewerImages({
 		onOpenImage: () => onOpenImage ?? undefined, root: () => document.createElement('div'), comments: () => comments,
 		artifactId: () => (overrides.artifactId === undefined ? 'a1' : overrides.artifactId), target: () => (overrides.target === undefined ? TARGET : overrides.target), tabThreadId: () => (overrides.tabThreadId === undefined ? 't1' : overrides.tabThreadId), readOnly: () => false,
-		text: () => '', session: () => overrides.session, accent: () => null, feedback: () => batch, showInText,
+		text: () => overrides.text ?? '', session: () => overrides.session, accent: () => null, feedback: () => batch, showInText,
 		imageCacheKey: () => imageCacheKey.value,
 	});
 	return { images, onOpenImage, showInText, imageCacheKey };
@@ -111,6 +113,15 @@ describe('opening a document image from its comments', () => {
 		images.groups.onOpen(onImage('two'), { id: 'two', move: true });
 		await vi.waitFor(() => expect(showInText).toHaveBeenCalledWith('two'));
 		expect(onOpenImage).not.toHaveBeenCalled();
+	});
+
+	it.each([['ordinary', '\n'], ['Windows', '\r\n']])('a diagram in a file with %s line endings keeps its refreshed picture and its place in the list', async (_kind, end) => {
+		const text = ['# Flow', '', 'words', '', '```mermaid', 'graph TD', '  A-->B', '```', ''].join(end), from = text.indexOf('```mermaid'), to = from + 10;
+		const diagramSource = 'graph TD\n  A-->B', snapshot = { ...DRAWN, src: 'blob:diagram', from, to, diagramSource };
+		widgetImageRequestAt.mockResolvedValue(snapshot);
+		const { images } = viewer({ text });
+		expect(await images.comments()!.refreshDiagram(from, to)).toEqual(snapshot);
+		expect(images.groups.diagramOf(comment('pin', { region: BOX, regionNumber: 1, from, to }))).toEqual({ source: diagramSource, caption: 'Diagram in \u201cFlow\u201d' });
 	});
 
 	it('keeps an open image on its markdown when the document changes, only for a document in a thread', () => {

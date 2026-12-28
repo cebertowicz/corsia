@@ -25,6 +25,7 @@ from host_access.browser_dom_hit import Located
 from host_access.browser_session_state import BrowserSessionError
 from infra import key_store, key_store_values, saved_item_fills
 from infra.database import get_db
+from infra.settings import set_devices_outside_address
 from tools import browser_saved_login
 
 THREAD = "item-fill-thread"
@@ -211,6 +212,20 @@ async def test_every_refusal_leaves_the_value_unread_and_the_page_unfilled(world
     text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
     assert text == _line(status)
     assert "fill" not in world.steps and "mark" not in world.steps and _audit() == []
+    _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("granted", [False, True])
+async def test_an_item_for_corsia_itself_is_not_read_filled_or_asked_for(world, caplog, granted):
+    if granted:
+        _grant()
+    before = [row["id"] for row in fills.listed(PERSON)]
+    await asyncio.to_thread(set_devices_outside_address, SITE.removeprefix("https://"))
+    text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
+    assert text == f"{LABEL} wasn't filled: this page is CORSIA itself, where only the person enters saved items."
+    assert text.failed and [row["id"] for row in fills.listed(PERSON)] == before
+    assert not world.filled and "mark" not in world.steps
     _never_shown(world, caplog, text)
 
 

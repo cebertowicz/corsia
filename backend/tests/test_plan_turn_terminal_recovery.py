@@ -256,7 +256,7 @@ async def test_direct_send_does_not_report_an_earlier_epoch_failure_as_its_own(
     monkeypatch,
 ) -> None:
     """A destination input stays queued while the failed source drains its switch."""
-    from infra import input_preparation, send_service, turn_admission_driver, turn_claim
+    from infra import input_preparation, send_post_admission, send_service, turn_admission_driver, turn_claim
     from infra.input_admission import accept_thread_input
     from infra.model_switches import request_switch
     from infra.send_types import InboxQueuedInput
@@ -294,6 +294,7 @@ async def test_direct_send_does_not_report_an_earlier_epoch_failure_as_its_own(
 
         monkeypatch.setattr(public, "snapshot_after_admission", snapshot)
         monkeypatch.setattr(send_service, "run_in_db", run_with_db)
+        monkeypatch.setattr(send_post_admission, "run_in_db", run_with_db)
         # Admission runs through the input-preparation entry point.
         monkeypatch.setattr(input_preparation, "run_in_db", run_with_db)
         monkeypatch.setattr(turn_claim, "run_in_db", run_with_db)
