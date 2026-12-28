@@ -119,6 +119,10 @@ for (const [width, height, project] of layouts) {
 			await expect(added(ids[1])).toHaveAttribute('data-insert', ' Smith');
 			await expect(page.locator('.cm-md-table td').filter({ hasText: 'Ben' }).locator('.cm-suggestion-insert')).toHaveCount(1);
 			await expect(page.locator('.cm-suggestion-del')).toHaveCount(0);
+			// The row below the break has left the table's grid; the row above has not.
+			const border = (name: string) => page.locator('.cm-md-table td', { hasText: name }).evaluate((cell) => getComputedStyle(cell).borderLeftColor);
+			expect(await border('Bravo')).toBe('rgba(0, 0, 0, 0)');
+			expect(await border('Alpha')).not.toBe('rgba(0, 0, 0, 0)');
 			await frame('drawn');
 			await openComments(page);
 			await showAllThreads(drawer);
