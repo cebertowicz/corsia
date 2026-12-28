@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import { get } from 'svelte/store';
 import { connectionState } from './connection';
 import { emit } from '$lib/ws/events';
-import { encodeUpdate, textDigest } from './documentWire';
+import { decodeUpdate, encodeUpdate, textDigest } from './documentWire';
 import { liveDocumentBindings, openLiveDocument, reopenLiveSession, startLiveDocuments } from './liveDocuments';
 import type { LiveDocumentSession } from './liveDocumentSession';
 import { closeTabWithSaveGate, seedDraft, setDraftText } from './docSaveQueue';
@@ -119,6 +119,7 @@ describe('closing a document tab closes its live binding', () => {
 		const reopening = wire.frames.findLast(frame => frame.type === 'doc_open')!;
 		emit('doc_error', { type: 'doc_error', ...error, request_id: reopening.request_id });
 		await vi.waitFor(() => expect(session.connection).toBe('refused'));
+		session.text.insert(0, 'later '); setDraftText(target, session.text.toString());
 		const onClose = vi.fn(), onBringIntoView = vi.fn();
 		expect(await closeTabWithSaveGate(target, { onClose, onBringIntoView })).toEqual({ closed: false });
 		expect([onClose.mock.calls.length, onBringIntoView.mock.calls.length]).toEqual([0, 1]);
@@ -129,6 +130,10 @@ describe('closing a document tab closes its live binding', () => {
 		await vi.waitFor(() => expect(session.connection).toBe('connected'));
 		await answerFlush();
 		await vi.waitFor(() => expect(session.durability.saved).toBe(true));
+		const received = new Y.Doc();
+		for (const frame of after('doc_open')) if (frame.type === 'doc_sync') Y.applyUpdate(received, decodeUpdate(frame.update));
+		expect(received.getText('text').toString()).toContain('later local ');
+		received.destroy();
 		expect(await closeTabWithSaveGate(target, { onClose, onBringIntoView })).toEqual({ closed: true });
 		logged.mockRestore();
 	});

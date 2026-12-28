@@ -182,8 +182,9 @@ describe('a live session whose reconnect is refused', () => {
 		expect(host.querySelector('.cm-content')?.textContent).toBe('offline server text');
 	});
 
-	it('a Retry answered by a damaged store stays refused, with no Retry', async () => {
-		await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+	it('a Retry answered by a damaged store stays refused, with no Retry, and Copy gives what was typed meanwhile', async () => {
+		const { copy, view } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+		view.dispatch({ changes: { from: 0, insert: 'later ' }, userEvent: 'input.type' });
 		[...rows()[0].querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		emit('doc_opened', { type: 'doc_opened', request_id: opens()[2].request_id, live: false, live_unavailable: 'store_damaged' });
@@ -191,6 +192,9 @@ describe('a live session whose reconnect is refused', () => {
 		expect(rows()).toHaveLength(1);
 		expect(buttons(rows()[0])).toEqual(['Copy']);
 		expect(EditorView.findFromDOM(host.querySelector<HTMLElement>('.cm-editor')!)!.state.readOnly).toBe(true);
+		expect(host.querySelector('.cm-content')?.textContent).toBe('later offline server text');
+		rows()[0].querySelector('button')!.click();
+		await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('later offline server text'));
 		expect(api.fetchContent).toHaveBeenCalledOnce();
 	});
 });

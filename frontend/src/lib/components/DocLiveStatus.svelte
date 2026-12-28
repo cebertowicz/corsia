@@ -152,7 +152,7 @@
 			{#if shownLine === 'disconnected-unsaved'}<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>{/if}
 		</div>
 	{:else if shownLine === 'reconnecting'}<div class="live-line" id={connectionStatusId} role="status">Reconnecting…</div>{/if}
-	{#if view.connection === 'connected' && view.deviceError}
+	{#if (view.connection === 'connected' && view.deviceError) || (refused && view.writable && view.deviceUnsaved)}
 		<div class="live-block" role="status">Changes aren't saved on this device; keep this tab open. <Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button></div>
 	{/if}
 	{#if settling}<div class="live-block" role="status">Still saving. If it doesn’t finish, open Details to reload the latest version.</div>{/if}
