@@ -120,6 +120,19 @@ describe('a document whose bar is on screen', () => {
 		expect(keptReviewRead('doc')).toBeNull();
 	});
 
+	it('is read again after its bar goes, when the connection came back while the bar was reading', async () => {
+		const close = await open();
+		let now = ask;
+		answerSlowly(() => now);
+		planChanged('agent'); await wait(200);
+		now = none;
+		emit('connected', {}); await wait(100);
+		expect(keptReviewRead('doc')).toEqual(ask);
+		close(); await wait(1_000);
+		expect(api.fetchReviewBar).toHaveBeenCalledTimes(2);
+		expect(keptReviewRead('doc')).toBeNull();
+	});
+
 	it('stays with its bars until the last of two on it goes', async () => {
 		const closeFirst = await open(), closeSecond = await open();
 		planChanged('agent'); await wait(100);

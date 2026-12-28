@@ -20,6 +20,7 @@ const shown = new Map<string, number>();
 function forgetAll(): void {
 	kept.clear();
 	changed.clear();
+	for (const id of reading.keys()) changedSince.add(id);
 }
 // Another person's session never sees this one's asks.
 token.subscribe(forgetAll);
