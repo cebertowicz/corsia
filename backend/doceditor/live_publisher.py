@@ -81,6 +81,18 @@ def roots_that_moved(current_rows: dict, applied: list[dict]) -> set[str]:
             != (row.get("from_off"), row.get("to_off"))}
 
 
+def _applied_suggestions(current_rows: dict, ids: set[str], text: str, ranges: dict | None) -> set[str]:
+    """The suggestions whose words this save replaced with what they suggest.
+
+    An Accept writes the text before it records the decision, so the save that applies a suggestion still reads it
+    as open and finds its words nowhere. They were replaced as asked, not lost.
+    """
+    replacement = _ROOT_COLUMNS.index("replacement")
+    return {identifier for identifier in ids & (ranges or {}).keys()
+            if current_rows[identifier][replacement] is not None
+            and comment_anchoring._text_in_range(text, *ranges[identifier]) == current_rows[identifier][replacement]}
+
+
 def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
                 stopped: Callable[[], bool] = lambda: False) -> None:
     """Commit registration, exact owner events and stamp before deleting evidence."""
@@ -135,8 +147,8 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     artifact = service.find_file_identity(prepared.identity, db=db)
     expected, unplaced, typed, own_again = _unplaced_sources(
         db, artifact['id'], before.decode('utf-8'), text, publication, state) if artifact else ({}, set(), {}, set())
-    positions = comment_anchoring.prepare_positions(artifact["id"], text, db,
-                                                    ranges=publication.ranges) if artifact else []
+    positions, orphaned = comment_anchoring.prepare_positions(
+        artifact["id"], text, db, ranges=publication.ranges) if artifact else ([], set())
     authority = publication.authority()
     payload = prepare_owner_report(authority, artifact, path=path, before=before, after=after, db=db,
                                    classification=shared.classification if shared else None)
@@ -159,8 +171,10 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             applied = [p for p in positions if p['id'] in eligible - preserved]
             if applied:
                 comments.update_positions(artifact["id"], applied, db=db)
-            gone = comment_snapshots.pair_published_positions(
-                db, artifact["id"], text, preserve=preserved, eligible=eligible)
+            # A quote can stop matching while its comment keeps its place: an accepted suggestion, or an open
+            # one edited inside. Only a comment with no place left has lost its words.
+            gone = [row for row in comment_snapshots.pair_published_positions(
+                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned]
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
             typed_places.save(db, typed, text)
             typed_places.drop(db, own_again & eligible)
@@ -168,12 +182,14 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             # evidence either way. A root whose words are gone is text gone, not kept. A root the re-anchor
             # pass could not place at all is also text gone: the pairing check is handed it as one to leave
             # alone, so it is recorded here from the version it already holds, unless it sits on the words typed
-            # over its own. No extra read: every id here came from ``eligible``, which is ``current_rows``.
+            # over its own or is a suggestion this save applied. No extra read: every id here came from
+            # ``eligible``, which is ``current_rows``.
             placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
             health_records.reanchored(db, artifact["id"], "live_edit",
-                                      list(gone)
+                                      gone
                                       + [(identifier, current_rows[identifier][0], "text_gone", "unplaced")
-                                         for identifier in sorted(preserved - typed.keys())]
+                                         for identifier in sorted(preserved - typed.keys() - _applied_suggestions(
+                                             current_rows, preserved, text, publication.ranges))]
                                       + [(identifier, current_rows[identifier][0], "kept", None)
                                          for identifier in sorted(placed | typed.keys())])
             if shared:
