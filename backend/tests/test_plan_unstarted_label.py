@@ -9,7 +9,9 @@ from __future__ import annotations
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
+from doceditor import page_claims
 from infra.database import get_db
+from page_claim_helpers import side_run_page
 from plans import admission, operator_projection, service, status
 from plans.boundary import PlanActor
 
@@ -40,10 +42,14 @@ def _attempts(db, node_id: str) -> int:
     return db.execute("SELECT COUNT(*) FROM plan_node_attempts WHERE node_id=?", (node_id,)).fetchone()[0]
 
 
+def _row(db, node_id: str, thread_id: str = "agent") -> dict:
+    plan = operator_projection.read_thread(thread_id, actor=PERSON, db=db)["plans"][0]
+    return next(node for node in plan["nodes"] if node["id"] == node_id)
+
+
 def _pane_reason(db, node_id: str) -> str | None:
     """What the person reads on the plan row."""
-    plan = operator_projection.read_thread("agent", actor=PERSON, db=db)["plans"][0]
-    return next(node["status_reason"] for node in plan["nodes"] if node["id"] == node_id)
+    return _row(db, node_id)["status_reason"]
 
 
 def _agent_reason(db, node_id: str) -> str | None:
@@ -70,3 +76,17 @@ def test_a_task_its_agent_picked_up_and_left_reads_set_aside(db) -> None:
     assert _pane_reason(db, in_hand) == "Set aside"
     assert _agent_reason(db, in_hand) == "Set aside"
     assert _pane_reason(db, waits) == "Not started"
+
+
+def test_a_side_run_that_stops_with_a_comment_open_leaves_not_started(db, monkeypatch) -> None:
+    """A side run records no attempt, so what it left reads like a task nobody has reached (#5544)."""
+    monkeypatch.setattr(page_claims, "start_side_run", lambda _fork_id: None)
+    _artifact, _root, page, fork_id = side_run_page(db)
+    working = _row(db, page, "owner")
+    assert (working["display"]["label_key"], working["status_reason"]) == ("working", None)
+
+    with service._write(db):
+        assert page_claims.fail_side_run(db, fork_id, at_limit=True)
+
+    assert _attempts(db, page) == 0
+    assert _row(db, page, "owner")["status_reason"] == "Not started"
