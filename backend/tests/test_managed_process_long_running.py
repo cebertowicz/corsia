@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -262,6 +263,69 @@ async def test_long_running_ignores_default_timeout_but_obeys_lifetime_cap(owner
     capped_record = owner.record(capped.handle)
     assert capped_record.reason == "max_lifetime"
     assert outcome_for(capped_record) == "failed"
+
+
+def _refuse_saves(owner, producer, monkeypatch, *refused: str) -> list[str]:
+    """The real save, except that every try to save a ``refused`` change fails; returns each try's kind, in order."""
+    from host_access import managed_lifecycle
+
+    tries: list[str] = []
+
+    async def save(record, kind) -> None:
+        tries.append(kind)
+        if kind in refused:
+            raise sqlite3.OperationalError("database is locked")
+        await producer.on_background_transition(record, kind)
+
+    monkeypatch.setattr(managed_lifecycle, "TRANSITION_RETRY_DELAYS", (0.0, 0.0))
+    owner.configure_transition_callback(save)
+    return tries
+
+
+async def test_a_run_is_recorded_and_its_chat_closes_after_an_earlier_save_failed(
+    owner, producer, monkeypatch, tmp_path,
+) -> None:
+    from host_access import processes
+    from infra.managed_process_store import get_handle
+
+    mk_thread("thread-a")
+    monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
+    tries = _refuse_saves(owner, producer, monkeypatch, "stalled")
+    finish = tmp_path / "finish"
+    started = await _spawn(
+        owner,
+        f"import os,time\nwhile not os.path.exists({str(finish)!r}): time.sleep(0.02)",
+        **_long("goes quiet", stall_after_seconds=0.2),
+    )
+    await _wait_until(lambda: tries.count("stalled") == 3)
+    finish.touch()
+    await _wait_until(_ended(owner, started.handle))
+    await asyncio.wait({owner._runtimes[started.handle].transition_task})
+
+    row = get_handle(started.handle)
+    assert (row["state"], row["outcome"]) == ("exited", "completed")
+    assert tries == ["spawned", "stalled", "stalled", "stalled", "terminal"]
+    assert [event.split("]")[0] for event in _events("thread-a")] == ["[EVENT: managed_process.completed"]
+    token = await producer.prepare_thread_close(["thread-a"])
+    assert token.handles == (started.handle,)
+    await owner.drain_transitions()
+
+
+async def test_shutdown_raises_no_failed_save_that_its_own_last_save_makes_good(
+    owner, producer, monkeypatch,
+) -> None:
+    from infra.managed_process_store import get_handle
+
+    mk_thread("thread-a")
+    tries = _refuse_saves(owner, producer, monkeypatch, "stalled")
+    started = await _spawn(
+        owner, "import time;time.sleep(30)", **_long("goes quiet", stall_after_seconds=0.2),
+    )
+    await _wait_until(lambda: tries.count("stalled") == 3)
+
+    await owner.shutdown()
+
+    assert get_handle(started.handle)["state"] == "interrupted_by_restart"
 
 
 async def test_stall_and_terminal_events_use_only_approved_outcomes(
