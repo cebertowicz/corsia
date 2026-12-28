@@ -195,10 +195,11 @@ async def test_a_click_or_a_type_checks_the_page_before_it_runs(monkeypatch, ste
 
 
 @pytest.mark.asyncio
-async def test_a_selector_wait_that_times_out_is_a_miss_that_reports_what_the_page_shows(monkeypatch):
+@pytest.mark.parametrize("note", ["", "\n" + browser_control.STEP_NOT_RECORDED], ids=["alone", "with-a-note"])
+async def test_a_selector_wait_that_times_out_is_a_miss_that_reports_what_the_page_shows(monkeypatch, note):
     clock = iter([0, 100, 100, 100])
     monkeypatch.setattr(browser_run_steps, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-    page = Page(monkeypatch, _file(WAIT_SELECTOR), waits=[browser_cli.WAIT_TIMED_OUT])
+    page = Page(monkeypatch, _file(WAIT_SELECTOR), waits=[browser_cli.WAIT_TIMED_OUT + note])
     result = await _execute()
     assert result == {"ok": False, "step": "ready", "says": "Wait for it",
                       "saw": {"title": "Console", "url_path": "/home", "missing": "#ready"}}
@@ -216,7 +217,8 @@ async def test_a_selector_wait_is_not_retried_after_a_guard_refusal(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_selector_wait_that_times_out_is_tried_again_before_its_deadline(monkeypatch):
+@pytest.mark.parametrize("note", ["", "\n" + browser_control.STEP_NOT_RECORDED], ids=["alone", "with-a-note"])
+async def test_a_selector_wait_that_times_out_is_tried_again_before_its_deadline(monkeypatch, note):
     pauses = []
 
     async def sleep(seconds):
@@ -224,7 +226,7 @@ async def test_a_selector_wait_that_times_out_is_tried_again_before_its_deadline
 
     monkeypatch.setattr(browser_run_steps, "time", SimpleNamespace(monotonic=lambda: 0))
     monkeypatch.setattr(browser_run_steps, "asyncio", SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread))
-    page = Page(monkeypatch, _file(WAIT_SELECTOR), waits=[browser_cli.WAIT_TIMED_OUT, "ok"])
+    page = Page(monkeypatch, _file(WAIT_SELECTOR), waits=[browser_cli.WAIT_TIMED_OUT + note, "ok"])
     assert await _execute() == {"ok": True, "steps": ["ready"]}
     assert [call for call in page.calls if call[0] == "wait"] == [["wait", "#ready"]] * 2
     assert pauses == [browser_run_steps._RETRY_PAUSE_S]
@@ -232,3 +234,23 @@ async def test_a_selector_wait_that_times_out_is_tried_again_before_its_deadline
 
 async def _no_sleep(_seconds):
     return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("note", ["", "\n" + browser_control.STEP_NOT_RECORDED], ids=["alone", "with-a-note"])
+async def test_a_wait_in_milliseconds_that_times_out_stops_the_run(monkeypatch, note):
+    page = Page(monkeypatch, _file(WAIT_MS, CLICK), waits=[browser_cli.WAIT_TIMED_OUT + note])
+    result = await _execute()
+    assert result["ok"] is False and result["step"] == "pause"
+    assert page.commands() == [["wait", "500"]]
+
+
+@pytest.mark.asyncio
+async def test_a_page_titled_like_a_timed_out_wait_does_not_stop_the_goto_that_opened_it(monkeypatch):
+    Page(monkeypatch, _file(GOTO), title=browser_cli.WAIT_TIMED_OUT)
+
+    async def opened(args, **_kwargs):
+        return f"{browser_cli.WAIT_TIMED_OUT}\n{HOME}"
+
+    monkeypatch.setattr(browser_run_steps, "_call", opened)
+    assert await _execute() == {"ok": True, "steps": ["go"]}

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ReviewBar from './ReviewBar.svelte';
 import CommentTaskDismiss from './comments/CommentTaskDismiss.svelte';
 import ReviewBarHarness from '$lib/__tests__/fixtures/ReviewBarHarness.svelte';
-import { createReviewBarState, DRAFT_OPEN, SEND_FAILED } from '$lib/reviewBarState.svelte';
+import { createReviewBarState, DRAFT_OPEN, resetReviewBarForTests, SEND_FAILED } from '$lib/reviewBarState.svelte';
 import { ReviewRefusal, type ReviewBarRead } from '$lib/api/reviewBar';
 import { submittedAnswers } from '$lib/stores/cardAnswers';
 import { token } from '$lib/stores/auth';
@@ -52,6 +52,7 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	resetReviewBarForTests();
 });
 
 describe('ReviewBar', () => {

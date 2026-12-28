@@ -42,6 +42,12 @@ def _version_208() -> sqlite3.Connection:
 _FIXTURES = {208: _version_208}
 # The guard and body-pin proof share this mapping so neither can drift.
 _PINNED_BODIES = {
+    238: '''
+    def step(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+        if {"id", "created_at", "thread_id", "active_turn_id", "role"} <= columns:
+            db.execute(CREATE_INDEX)
+    ''',
     236: '''
     def step(db):
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -199,6 +205,12 @@ _PINNED_BODIES = {
         if "context_change_journal" not in tables:
             return
         conn.execute(CREATE_NOTE_INDEX)
+    ''',
+    239: '''
+    def step(conn):
+        columns = {column[1] for column in conn.execute("PRAGMA table_info(doc_comments)")}
+        if columns and "anchor_moves" not in columns:
+            conn.execute("ALTER TABLE doc_comments ADD COLUMN anchor_moves INTEGER NOT NULL DEFAULT 0")
     ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
@@ -425,6 +437,11 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "ON continuity_entries(thread_id, history_epoch, revision, placement_revision) "
         "WHERE state='active' AND placement_state='selected'"
     )
+    from infra.migration_238_to_239_user_message_times import CREATE_INDEX as USER_MESSAGES_INDEX
+    assert ' '.join(USER_MESSAGES_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_measurement_user_messages "
+        "ON messages(id, created_at, thread_id, active_turn_id) WHERE role='user'"
+    )
     from infra.migration_227_to_228_registration_origin_index import CREATE_INDEX as ORIGIN_NODE_INDEX
     assert ' '.join(ORIGIN_NODE_INDEX.split()) == (
         "CREATE INDEX IF NOT EXISTS idx_artifact_registrations_origin_node "
@@ -464,7 +481,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE held_replies (id TEXT PRIMARY KEY);
             CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
             CREATE TABLE messages (id TEXT, thread_id TEXT, seq INTEGER, created_at TEXT, role TEXT,
-                metadata TEXT);
+                metadata TEXT, active_turn_id TEXT);
             CREATE TABLE active_turns (thread_id TEXT);
             CREATE TABLE artifact_reconcile_receipts (thread_id TEXT, created_at TEXT);
             CREATE TABLE llm_usage (plan_node_id TEXT, model TEXT, context_manifest_id TEXT,

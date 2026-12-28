@@ -72,7 +72,7 @@ async def test_cloud_fork_keeps_public_replies_to_withheld_root(review_env, monk
 @pytest.mark.parametrize(('resolved', 'decision'), [(1, None), (1, 'accepted')])
 async def test_withheld_root_preserves_closed_state(review_env, monkeypatch, resolved, decision):
     from doceditor.comment_anchoring import anchored_threads
-    from doceditor.comment_recipients import visible_comment_threads
+    from doceditor.comment_visibility import visible_comment_threads
     from tools.document_comment_listing import select_comment_threads
     from infra import local_only
 
@@ -91,7 +91,7 @@ async def test_withheld_root_preserves_closed_state(review_env, monkeypatch, res
 
 
 def test_ordinary_listing_visibility_uses_one_query_without_local_only_authors(review_env):
-    from doceditor.comment_recipients import visible_comment_threads
+    from doceditor.comment_visibility import visible_comment_threads
 
     db, aid = review_env
     root, _ = add_comment(db, aid, author_id='second')
@@ -105,7 +105,7 @@ def test_ordinary_listing_visibility_uses_one_query_without_local_only_authors(r
 
 
 def test_withheld_suggestion_preserves_anchor_without_revealing_replacement(review_env, monkeypatch):
-    from doceditor.comment_recipients import visible_comment_threads
+    from doceditor.comment_visibility import visible_comment_threads
     from infra import local_only
 
     db, _aid = review_env

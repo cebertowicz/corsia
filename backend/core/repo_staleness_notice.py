@@ -48,6 +48,7 @@ from typing import Any
 
 from infra.backend_git import git_argv
 from infra.config import WORKSPACE
+from infra.https_context import git_settings
 from infra.product_events import emit_product_event
 from infra.project_repo_policy import (
     RepoPolicy,
@@ -244,7 +245,7 @@ def _run_git(
         text=True,
         timeout=timeout,
         check=False,
-        env={**os.environ, **_GIT_ENV_OVERRIDES},
+        env={**os.environ, **_GIT_ENV_OVERRIDES, **(git_settings(repo_root, "origin") if args[0] == "ls-remote" else {})},
     )
 
 
