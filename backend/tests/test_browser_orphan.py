@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import psutil
 import pytest
 
-from host_access import browser_chrome, browser_download, browser_orphan, browser_owner_lock, browser_session_launch, group_probe, processes
+from host_access import browser_chrome, browser_download, browser_own_address, browser_orphan, browser_owner_lock, browser_session_launch, group_probe, processes
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionRecord, BrowserSessionError
 from host_access.browser_sessions import BrowserSessionOwner
 
@@ -89,6 +89,7 @@ async def test_sweep_closes_orphan_then_starts_and_preserves_other_holders(monke
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', launch)
     monkeypatch.setattr(browser_session_launch, 'apply_kept_signins', AsyncMock())
     monkeypatch.setattr(browser_session_launch, 'verify_stream', AsyncMock())
+    monkeypatch.setattr(browser_own_address, 'clear_serving_storage', AsyncMock())
     record = Mock()
     monkeypatch.setattr(browser_owner_lock, 'record_launched_chrome', record)
     runtime = BrowserRuntime(BrowserSessionRecord('new', 'session', profile=profile))
