@@ -1,0 +1,1 @@
+- Sending a comment on a document no longer moves the page. Before, the page could jump when the line you commented on was cut off by the edge of the screen, sat low in a tall table row, or had been scrolled away while you wrote.
