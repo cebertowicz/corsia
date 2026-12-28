@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from core.workspace_layout import resolve_project_root, resolve_thread_working_root
+from core.workspace_layout import resolve_thread_working_root
 from doceditor import comment_snapshots
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry.shared_category_index import (
@@ -23,7 +23,7 @@ from registry.durable_write_inputs import source_claim, validate_publication_inp
 from registry.durable_write_preconditions import _publish_stage, checked_file_mode, restore_if_owned
 from registry.durable_write_recovery import recover_intents, recovery_shared_target, remove_created_parent
 from registry import models, registration_writer, service, write_preparation
-from registry.shared_principals import WriteAuthority
+from registry.shared_principals import WriteAuthority, project_roots, require_placed
 from registry.promote_recovery_notice import INTERRUPTED, announce_undone_promote, recovery_path
 from registry.shared_file_scan import similar_files
 from registry.shared_target import SharedTarget
@@ -267,11 +267,8 @@ def _validated_intent_paths(
         scope_root = category_root.parent.parent
         valid_scope = scope_root == workspace
         if not valid_scope:
-            project_rows = db.execute("SELECT id FROM projects").fetchall()
-            valid_scope = any(
-                resolve_project_root(workspace, project["id"], db=db) == scope_root
-                for project in project_rows
-            )
+            require_placed(target, workspace=workspace, db=db)
+            valid_scope = any(root == scope_root for root, _id in project_roots(workspace=workspace, db=db))
         if (
             row["operation"] != "write"
             or source is not None

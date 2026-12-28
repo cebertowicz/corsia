@@ -152,12 +152,6 @@ async def test_failed_recovery_admission_tells_parent_once(delegation, monkeypat
     from automation import restart_startup
     from infra import thread_execution, unavailable_model_recovery
     from infra.send_types import SendRejected
-    from plans import public
-
-    driven = []
-
-    async def drive_threads(thread_ids):
-        driven.extend(thread_ids)
 
     async def resolve(_model, _batch):
         return object()
@@ -168,7 +162,6 @@ async def test_failed_recovery_admission_tells_parent_once(delegation, monkeypat
     async def replay():
         return None
 
-    monkeypatch.setattr(public, "drive_threads", drive_threads)
     monkeypatch.setattr(unavailable_model_recovery, "resolve_or_hold", resolve)
     monkeypatch.setattr(thread_execution, "_prepare_batch", refuse)
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)

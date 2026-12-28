@@ -53,7 +53,7 @@ Some failures get one more try:
 
 If the second try fails too, the turn ends with the error. There is no third try.
 
-When a turn is stopped by a plan limit or vendor usage limit, the system can queue a continue input so work can resume when the limit allows it. It does not add one when other queued input will restart the thread, and repeated vendor refusals can stop the continuation chain (`backend/infra/plan_limit_continue.py`).
+When a turn is stopped by a plan limit or vendor usage limit, the system can queue a continue input so work can resume when the limit allows it. It does not add one when other queued input will restart the thread, and repeated vendor refusals can stop the continuation chain (`backend/infra/plan_limit_continue.py`). A turn that failed because its account's login ended gets one too, at its end or once the sign-out is found, but only when rollover is on and another account can take the work (`backend/infra/ended_login_continue.py`).
 
 ### Stop
 
@@ -61,8 +61,8 @@ Stop names one exact turn. If that turn has already ended, or a newer one is run
 
 - A stopped turn ends as cancelled and is not resumed. If it was waiting for a checkpoint, it stops without waiting for the checkpoint to finish (`backend/core/checkpoint_wait.py`).
 - Inputs the stopped turn had claimed but never written end as cancelled. An agent whose message was one of them is told it was not delivered, and its own turn goes on (`backend/infra/send_service.py`). Other inputs still waiting in the queue stay there, and the next one can start a new turn (`backend/infra/thread_driver.py`).
-- A person's Stop also cancels the thread's queued plan liveness wakes (see [Plans](plans.md)), so a liveness wake does not restart a thread the person just stopped (`backend/infra/queued_input_settlement.py`).
-- A stop caused by a plan limit is different: the turn's unwritten inputs go back to the queue, and queued liveness wakes are kept.
+- A person's Stop also ends the thread's plan liveness wake, armed or queued (see [Plans](plans.md)), and the plan watchdog skips a thread whose last turn was stopped, so neither restarts a thread the person just stopped. This holds whichever side saves the end of the turn first, the Stop or the runtime: the turn is stored as `cancelled` with the reason `stopped` (`backend/core/stop_causes.py`, `backend/infra/plan_limit_continue.py`). When the thread runs again, the watchdog measures from that turn.
+- A stop caused by a plan limit is different: the turn's unwritten inputs go back to the queue, and queued liveness wakes are kept. If a person had already asked to stop that turn, their Stop wins, and the turn ends as in the bullets above.
 
 ### Checkpoints during a turn
 
@@ -104,6 +104,7 @@ Actionable plan work can receive a liveness wake with backoff; a wake delivered 
 | Native safe-boundary claim | `backend/core/turn_safe_boundary.py` |
 | Restart recovery | `backend/infra/thread_recovery.py` |
 | Limit continue | `backend/infra/plan_limit_continue.py` |
+| Ended-login continue | `backend/infra/ended_login_continue.py` |
 | Stop | `backend/ws/stop_control.py`, `backend/core/checkpoint_wait.py` |
 | Checkpoint at a turn boundary | `backend/core/fork_fit.py`, `backend/core/checkpoint_cold_fallback.py` |
 | WebSocket ingress for the UI | `backend/ws/ingress.py`, `backend/ws/message_dispatch.py` |

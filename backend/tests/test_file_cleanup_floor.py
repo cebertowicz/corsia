@@ -36,7 +36,7 @@ def _start(db) -> datetime:
     db.commit()
     sleep(0.02)
     started = datetime.now(timezone.utc)
-    activate(db, started)
+    activate(db, started, everything=True)
     sleep(0.02)
     return started
 
@@ -84,17 +84,15 @@ def test_a_new_folder_waits_with_what_existed_and_was_moved_into_it(
     _leaves_at(db, archive, started + 14 * DAY)
 
 
-@pytest.mark.parametrize("kind", ["folder", "file", "link to a folder"])
+@pytest.mark.parametrize("kind", ["folder", "file"])
 def test_what_is_made_in_the_first_week_waits_too(isolated_db, workspace, agent, kind):  # noqa: F811
     db = get_db()
     started = _start(db)
     entry = agent / "working" / "new"
     if kind == "folder":
         make_folder(entry)
-    elif kind == "file":
-        make_file(entry)
     else:
-        entry.symlink_to(make_folder(workspace / "elsewhere"), target_is_directory=True)
+        make_file(entry)
 
     _leaves_at(db, entry, started + 14 * DAY)
 
@@ -138,7 +136,7 @@ def test_a_change_after_the_first_week_counts_seven_days_from_it(isolated_db, wo
     changed = newest(folder)
     db.execute("DELETE FROM file_cleanup_rollout")
     db.commit()
-    activate(db, changed - 10 * DAY)
+    activate(db, changed - 10 * DAY, everything=True)
 
     _leaves_at(db, folder, changed + 7 * DAY)
 

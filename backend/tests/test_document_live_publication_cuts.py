@@ -110,7 +110,7 @@ def test_maximum_publication_prepares_files_store_and_diff_before_begin(ownershi
 
 
 def test_closed_feedback_segment_is_combined_before_publisher_begin(ownership_scope, tmp_path, monkeypatch):
-    from doceditor import live_publisher, feedback_edits, feedback_edit_preparation
+    from doceditor import live_publisher, feedback_edit_preparation
     from registry import shared_edit_classification
     scope = ownership_scope
     store = setup(scope, tmp_path)
@@ -136,8 +136,7 @@ def test_closed_feedback_segment_is_combined_before_publisher_begin(ownership_sc
         return original(*args, **kwargs)
     monkeypatch.setattr(live_publisher, "write_transaction", measured)
     monkeypatch.setattr(shared_edit_classification, "combine_capped_diffs", guarded)
-    monkeypatch.setattr(feedback_edits, "combine_capped_diffs", guarded)
-    monkeypatch.setattr(feedback_edit_preparation, "combine_capped_diffs", guarded, raising=False)
+    monkeypatch.setattr(feedback_edit_preparation, "combine_capped_diffs", guarded)
     live_publisher.publish_one(store, store.next_publication(), db=scope["db"])
     assert calls == [True]
     assert len(events(scope)) == 2

@@ -46,11 +46,36 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         "document.waiting_draft.file_missing": {
             "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
         },
+        # The night cleanup started on this install, for whose files, and what it marked Keep then.
+        "document.file_cleanup.started": {
+            "covers": enum_attr("finished_helpers", "everything"),
+            "entries": count_attr(), "pointed_to": count_attr(), "documents": count_attr(),
+            "unread": count_attr(), "seconds": numeric_attr(),
+            "unlisted": count_attr(),  # work areas nobody could list; nothing in them was marked
+        },
+        # The start was put off: one for each reason of a day, and how many folders of documents couldn't be listed.
+        "document.file_cleanup.start_stopped": {
+            "covers": enum_attr("finished_helpers", "everything"),
+            "reason": enum_attr("inventory", "documents", "failed", "crashed"), "unlisted": count_attr(),
+        },
+        # Someone opened a path that cleanup had removed: one per removal and kind of reader.
+        "document.file_cleanup.needed": {
+            "removal_id": id_attr(), "by": enum_attr("person", "agent"), "days_since": numeric_attr(),
+        },
         # One attempt at a night's file cleanup, with the night's counts so far. Never a path or a name.
         "document.file_cleanup.attempted": {
             "result": enum_attr("ok", "failed"), "attempt": count_attr(), "seconds": numeric_attr(),
-            "removed": count_attr(), "put_back": count_attr(), "kept": count_attr(), "held": count_attr(),
+            "removed": count_attr(), "put_back": count_attr(), "kept": count_attr(),
+            # Moved aside and still wanted; recorded as left and not deleted yet.
+            "held": count_attr(), "undeleted": count_attr(),
             "unread": count_attr(), "refused": count_attr(), "stuck": count_attr(),
+            # Folders only named like cleanup's own; entries due but held by a registered script's folder,
+            # or because they hold a Git repository; and the most readings of the registry one removal's record took.
+            "lookalikes": count_attr(), "script_held": count_attr(), "repository_held": count_attr(),
+            "record_passes": count_attr(),
+            # What the night before warned of, and how many were kept since.
+            "warned": count_attr(), "warned_kept": count_attr(),
+            "unwarned": count_attr(),  # due to leave, but there was no agent to warn, so they stay
         },
         "document.comment.posted": {
             "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),

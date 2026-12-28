@@ -319,8 +319,9 @@ def test_drain_cap_and_service_token_cover_the_full_authenticated_shell_span(mon
     hard_cap_timeout = int(re.search(
         r'hard_cap_response=\$\(loopback_curl -sf --max-time (\d+)', shell_source
     ).group(1))
+    # The options may run onto continued lines, but not past the end of the command.
     terminal_cancel_timeout = int(re.search(
-        r'if loopback_curl -sf --max-time (\d+) -X DELETE', shell_source
+        r'loopback_curl -sf --max-time (\d+)(?:[^\\\n]|\\\n)*? -X DELETE ', shell_source
     ).group(1))
 
     monkeypatch.setenv("CORSIA_DRAIN_MAX_WAIT", str(backend_cap + 1))

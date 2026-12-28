@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_person_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import side_run_page
@@ -124,7 +124,7 @@ def test_a_task_whose_side_run_only_checked_an_edit_never_reads_not_started(db, 
             connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n")
-    feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+    deliver_person_comment(db, [edit], artifact_id)
     with write_transaction(db, scope="test_unstarted_label") as connection:
         feedback_answered.give(connection, [edit], run=fork_id)
         page_claims.release_side_run(connection, fork_id, note=None, writes=0, settle=True)

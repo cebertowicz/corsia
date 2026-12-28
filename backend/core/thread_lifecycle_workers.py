@@ -9,6 +9,12 @@ from infra.constants import STOPPED_BY_DELEGATOR_REASON
 SETTLED_WORKER_REASON = "assignment_settled"
 #: A settled or delegator-stopped worker is retired; only a new assignment brings it back.
 RETIRED_WORKER_REASONS = (SETTLED_WORKER_REASON, STOPPED_BY_DELEGATOR_REASON)
+#: The one test, on a row of ``threads``, for a worker retired that way and not a standing agent since.
+RETIRED_WORKER = (
+    "COALESCE(lifecycle_state, 'active') = 'archived' "
+    f"AND archived_reason IN ({', '.join(repr(r) for r in RETIRED_WORKER_REASONS)}) AND spawned_by IS NOT NULL "
+    "AND COALESCE(agent_enabled, 0) = 0"
+)
 
 
 def _timestamp(now: datetime | str | None) -> str:

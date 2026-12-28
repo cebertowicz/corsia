@@ -13,6 +13,7 @@ from infra.db_async import run_in_db, run_off_db
 from infra.guidance_targets import history_target
 from infra.guidance_history_paths import read_regular
 from registry.promoted_path import moved_message
+from registry.removal_needed import opened_missing
 from tools.base import Tool
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
@@ -28,6 +29,7 @@ from doceditor.live_tools import write_live
 
 async def _not_found(path: str, resolved: Path | None) -> str:
     """The missing-file error; for a path a promote moved, it points at where the document went."""
+    opened_missing(resolved, "agent")
     moved = None if resolved is None else await run_in_db(moved_message, resolved, "edit")
     return f"Error: {moved or f'File not found: {path}'}"
 
@@ -282,6 +284,7 @@ class ListDirTool(Tool):
         }
 
     async def execute(self, path: str, **kwargs: Any) -> str:
+        authorized = None
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,
@@ -307,6 +310,7 @@ class ListDirTool(Tool):
 
             return "\n".join(items)
         except FileNotFoundError:
+            opened_missing(authorized.resolved if authorized else None, "agent")
             return f"Error: Directory not found: {path}"
         except PermissionError as e:
             return f"Error: {e}"

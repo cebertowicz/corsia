@@ -270,16 +270,11 @@ async def _execute_claimed_batch(
 def _load_thread(thread_id: str) -> dict:
     from infra.database import get_db
 
-    connection = get_db()
-    try:
-        row = connection.execute(
-            "SELECT * FROM threads WHERE id=?", (thread_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError(f"task does not exist: {thread_id}")
-        return dict(row)
-    finally:
-        connection.close()
+    with closing(get_db()) as connection:
+        row = connection.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"task does not exist: {thread_id}")
+    return dict(row)
 
 
 async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput | None:
@@ -307,9 +302,7 @@ async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedIn
         return None
 
 
-async def drive_thread(
-    thread_id: str,
-) -> SendResult | InboxQueuedInput | None:
+async def drive_thread(thread_id: str) -> SendResult | InboxQueuedInput | None:
     """Start one idle FIFO head or request the active Turn's safe boundary."""
     from infra.model_switches import advance_pending_switch, read_switch
 
@@ -370,7 +363,17 @@ async def _request_active_boundary(thread_id: str) -> None:
 
 
 async def drive_terminal_settlement(settlement) -> None:
-    """Drive every task made runnable by one committed terminal transition."""
+    """Drive every chat one committed terminal made runnable; one that can't start never stops another."""
+    from plans import public
+
+    try:
+        await public.drive_after(_drive_ended_thread(settlement), settlement.wake_thread_ids)
+    finally:
+        await drive_failed_wake_owners(settlement.failed_message_ids)
+
+
+async def _drive_ended_thread(settlement) -> None:
+    """Drive the ended Turn's own thread: its switch, then its next Turn or its error."""
     from infra.connection_limit_drive import record_probe_outcome
     record_probe_outcome(settlement.thread_id, settlement.probe_outcome)
     await report_terminal_unknown(settlement)
@@ -394,6 +397,3 @@ async def drive_terminal_settlement(settlement) -> None:
         # The live error frame was sent while the Turn still ran, with no next_step;
         # this is the re-publish that carries the real one ('held' with an input queued).
         await broadcast_newest_error(settlement.thread_id)
-    for thread_id in settlement.wake_thread_ids:
-        await drive_thread(thread_id)
-    await drive_failed_wake_owners(settlement.failed_message_ids)

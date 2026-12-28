@@ -144,11 +144,13 @@ async def setup_local_source(
 
 
 @router.post("/local/cancel")
-async def cancel_local_source(_user: dict = Depends(require_user_header_only)) -> dict[str, Any]:
-    """Cancel a running local-model download; a completed flight is a no-op."""
+async def cancel_local_source(
+    delete_files: bool = Body(False, embed=True), _user: dict = Depends(require_user_header_only),
+) -> dict[str, Any]:
+    """Cancel a running local-model download, deleting its files when asked; a completed flight is a no-op."""
     from llm.local_setup import cancel_local_setup
 
-    return await cancel_local_setup()
+    return await cancel_local_setup(delete_files=delete_files)
 
 
 @router.get("/local/setup")

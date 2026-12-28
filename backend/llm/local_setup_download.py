@@ -16,6 +16,8 @@ DOWNLOAD_WAIT_SECONDS = 60 * 60
 DOWNLOAD_POLL_SECONDS = 2.0
 DOWNLOAD_BACKGROUND_POLL_SECONDS = 30.0
 _ACTIVE = frozenset({"pending", "downloading"})
+_COMPLETED = frozenset({"completed", "complete", "success", "succeeded"})
+_ENDED_UNFINISHED = frozenset({"failed", "error", "cancelled", "canceled"})
 
 
 async def wait_for_download(
@@ -30,6 +32,7 @@ async def wait_for_download(
     background_poll_seconds: float = DOWNLOAD_BACKGROUND_POLL_SECONDS,
 ) -> None:
     """Request one persisted HF task and follow it until oMLX ends it, without duplicating requests."""
+    from llm.local_setup_stop import note_own_download
     from llm.providers.omlx_endpoints import admin_request
 
     cfg = {"server_id": server_id}
@@ -51,7 +54,10 @@ async def wait_for_download(
         task = task_from_payload(payload, task_id)
         if task is None and resumed:
             # oMLX restarted too: it gives a download it goes on with a new id, and forgets one that finished.
-            task_id = _running_task_id(payload, model.repository) or await _request_download(server_id, model)
+            task_id = _running_task_id(payload, model.repository)
+            if task_id is None:  # a new request, so what is in its folder by now is not from it
+                await note_own_download(await download_dir(server_id), model.repository, asked_again=True)
+                task_id = await _request_download(server_id, model)
             record_task(model, task_id)
             resumed = False
             continue
@@ -66,9 +72,9 @@ async def wait_for_download(
         shown = tracker.due(downloaded, total, observed_at)
         if shown is not None:
             progress(f"Downloading {model.model} ({format_size(model.download_size_bytes)}, {shown}%)")
-        if status in {"completed", "complete", "success", "succeeded"}:
+        if status in _COMPLETED:
             return
-        if status in {"failed", "error", "cancelled", "canceled"}:
+        if status in _ENDED_UNFINISHED:
             raise RuntimeError(str(task.get("error") or "The oMLX download task failed."))
         if time.monotonic() - started >= wait_seconds and not following:
             following = True
@@ -76,6 +82,19 @@ async def wait_for_download(
         await asyncio.sleep(
             background_poll_seconds if following else poll_seconds,
         )
+
+
+async def ended_unfinished(server_id: str, task_id: str, repository: str) -> bool:
+    """Whether oMLX says this task ended without a finished model, and that it isn't downloading the model again."""
+    from llm.providers.omlx_endpoints import admin_request
+
+    response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
+    if response.status_code != 200:
+        return False
+    payload = response.json()
+    task = task_from_payload(payload, task_id)
+    ended = task is not None and str(task.get("status") or "").lower() in _ENDED_UNFINISHED
+    return ended and _running_task_id(payload, repository) is None
 
 
 async def _request_download(server_id: str, model: LocalModel) -> str:
