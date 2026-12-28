@@ -58,13 +58,7 @@ def sweep(db, rank, monkeypatch, tmp_path):  # noqa: F811
     import infra.database
     from automation.continuation import runner
     from automation.continuation.sources import activity_ranking
-    from infra import config
-    from infra.platform_paths import WorkspaceSelection
 
-    monkeypatch.setattr(config, "WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(config, "WORKSPACE_SELECTION", WorkspaceSelection(
-        workspace_id="test-workspace", root=tmp_path.resolve(), name="Test workspace"))
-    (tmp_path / "projects" / "project").mkdir(parents=True)
     for module in (infra.database, runner, activity_ranking):
         monkeypatch.setattr(module, "get_db", lambda: _DbProxy(db))
     monkeypatch.setattr(activity_ranking, "_failing", {})

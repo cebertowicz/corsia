@@ -3,12 +3,14 @@
 First the priorities files that rank the lead's own work, then every ask it places, oldest first and
 each with its own text. The review starts at the first page and ends when the last one is served
 (``plans.ask_review`` stores both). With no page named, a call serves the next page not yet read, so
-a lead that lost its place just calls again; calls made together each get their own page.
+a lead that lost its place just calls again. ``attention_rank`` serves one page at a time, so calls
+made together each get their own.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,52 +21,46 @@ from infra import config
 from infra.activity_queue_base import flat
 from infra.database import write_transaction
 from plans.public import (
-    Withheld, annotate_places, ask_pages, ask_place, ask_review, asker_dates, open_asks_sql, read_asks,
+    Withheld, account_read_snapshot, annotate_places, ask_pages, ask_place, ask_review, asker_dates, open_asks_sql, read_asks,
 )
 from prompts import ask_review as text
 from registry.priorities_ownership import agent_priorities_files
 from tools.withheld_documents import document_words
 
-#: Calls made together race for the next page; each loser reads the list again and takes the one after.
-TRIES = 8
-
 
 def read_review(db, thread_id: str, user_id: str, project_id: str | None, scope: str, page: Any) -> str:
     """One page of this lead's open review; the next unread one when ``page`` is None."""
-    number = page
-    for _ in range(TRIES):
-        review = ask_review.stored(db, user_id, scope)
-        if review.review_lead != thread_id:
-            return text.NO_REVIEW
-        marks = _marks(review)
-        number = len(marks) + 1 if page is None else page
-        if refusal := page_ahead(number, marks):
-            return refusal
-        try:
-            files = priorities(db, thread_id)
-        except (OSError, UnicodeError) as error:
-            logger.warning('activity review page {} unread scope={} cause={}', number, scope, type(error).__name__)
-            return text.PAGE_FAILED.format(page=number, cause='a priorities file could not be opened')
-        rows = placed(db, thread_id, user_id, listed(db, user_id, project_id))
-        asks = read_asks(db, user_id, [row['key'] for row in rows])
-        served = None
-        if files:
-            served = ask_pages.cut([*files, *ask_blocks(db, thread_id, user_id, rows, asks)], marks, number)
-            if number <= len(marks):
-                return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_REVIEW)
-        state = None
-        if served is not None and served.after is not None:
-            state = json.dumps({'marks': [*marks, served.after], 'of': served.of})
-        covers = sorted(f'{key}@{ask.version}' for key, ask in asks.items())
-        if not _record(db, user_id, scope, review, thread_id, covers, state):
-            continue
-        if served is None:
-            return text.NO_PRIORITIES
-        shown = page_text(db, user_id, served, number, number + 1, text.PAGE_NEXT_REVIEW)
-        logger.info('activity review page scope={} page={} of={} asks={} tokens={}',
-                    scope, number, served.of, len(rows), _estimate_tokens(shown))
-        return shown
-    return text.PAGE_FAILED.format(page=number, cause='other reads of it were under way')
+    review = ask_review.stored(db, user_id, scope)
+    if review.review_lead != thread_id:
+        return text.NO_REVIEW
+    marks = _marks(review)
+    number = len(marks) + 1 if page is None else page
+    if refusal := page_ahead(number, marks):
+        return refusal
+    now = datetime.now(timezone.utc).isoformat()  # before the reads: a file saved during them is a later change
+    try:
+        files = priorities(db, thread_id)
+    except (OSError, UnicodeError) as error:
+        logger.warning('activity review page {} unread scope={} cause={}', number, scope, type(error).__name__)
+        return text.PAGE_FAILED.format(page=number, cause='a priorities file could not be opened')
+    blocks = read_list(db, thread_id, user_id, project_id).asks
+    served = None
+    if files:
+        served = ask_pages.cut([*files, *blocks], marks, number)
+        if number <= len(marks):
+            return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_REVIEW)
+    state = None
+    if served is not None and served.after is not None:
+        state = json.dumps({'marks': [*marks, served.after], 'of': served.of})
+    covers = sorted(f'{block.order[-1]}@{block.version}' for block in blocks)
+    if not _record(db, user_id, scope, review, thread_id, covers, state, now):
+        return text.NO_REVIEW  # sent to a new lead since it was read above
+    if served is None:
+        return text.NO_PRIORITIES
+    shown = page_text(db, user_id, served, number, number + 1, text.PAGE_NEXT_REVIEW)
+    logger.info('activity review page scope={} page={} of={} asks={} tokens={}',
+                scope, number, served.of, len(blocks), _estimate_tokens(shown))
+    return shown
 
 
 def page_ahead(number: Any, marks: list[list[Any]]) -> str | None:
@@ -103,8 +99,32 @@ def priorities(db, thread_id: str) -> list[ask_pages.Block]:
     return blocks
 
 
-def ask_blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], asks: dict) -> list[ask_pages.Block]:
-    """Each ask as its page shows it, oldest first: when it was raised never changes with a move."""
+@dataclass(frozen=True)
+class Listed:
+    """One reading of the list: this lead's asks as their pages show them, and the keys behind them."""
+
+    asks: list[ask_pages.Block]  # oldest first: when an ask was raised never changes with a move
+    waiting: frozenset[str]  # every key on the list, another lead's too
+    unreadable: frozenset[str]  # this lead's, but its text couldn't be opened, so it isn't shown for judging
+
+
+def read_list(db, thread_id: str, user_id: str, project_id: str | None, *, only: set[str] | None = None) -> Listed:
+    """The asks this lead places, or those of ``only``, read in one snapshot: a page never gives old words a new version."""
+    with account_read_snapshot(db):
+        rows = listed(db, user_id, project_id)
+        mine = [row for row in placed(db, thread_id, user_id, rows) if only is None or row['key'] in only]
+        drafts = {row['key']: draft_body(row) for row in mine if row['kind'] == 'draft'}
+        unreadable = frozenset(key for key, body in drafts.items() if body is None)
+        if unreadable:
+            logger.warning('activity asks left off the page: draft unreadable keys={}', sorted(unreadable))
+        shown = [row for row in mine if row['key'] not in unreadable]
+        asks = read_asks(db, user_id, [row['key'] for row in shown])
+        blocks = _blocks(db, thread_id, user_id, shown, asks, drafts)
+    return Listed(blocks, frozenset(row['key'] for row in rows), unreadable)
+
+
+def _blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], asks: dict,
+            drafts: dict[str, str | None]) -> list[ask_pages.Block]:
     now = datetime.now(timezone.utc)
     dates = asker_dates(db, user_id, asks)
     reasons = _review_reasons(db, thread_id, rows)
@@ -118,7 +138,7 @@ def ask_blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], ask
             place=_place(row['place'], row['place_reason'], reader),
         ) + _days(row['place_reason'], dates.get(key))
         order = (ask_pages.ASKS, raised.isoformat(timespec='microseconds') if raised else '', key)
-        blocks.append(ask_pages.Block(order, str(version), head, _text(row, reasons)))
+        blocks.append(ask_pages.Block(order, str(version), head, _text(row, reasons, drafts)))
     return sorted(blocks, key=lambda block: block.order)
 
 
@@ -137,11 +157,14 @@ def placed(db, thread_id: str, user_id: str, rows: list[dict[str, Any]]) -> list
 
 
 def _record(db, user_id: str, scope: str, review: ask_review.Review, thread_id: str,
-            covers: list[str], pages: str | None) -> bool:
-    """Store that this page was served; False when the review moved since it was read."""
-    now = datetime.now(timezone.utc).isoformat()
+            covers: list[str], pages: str | None, now: str) -> bool:
+    """Store that this page was served; False when the review is no longer where this read found it.
+
+    The sweep may write the row meanwhile. Sending the same review again, or noting Today emptied, moves no page.
+    """
     with write_transaction(db, scope='activity_review_page') as tx:
-        if ask_review.stored(tx, user_id, scope) != review:
+        current = ask_review.stored(tx, user_id, scope)
+        if (current.review_lead, current.review_pages) != (review.review_lead, review.review_pages):
             return False
         if review.review_pages is None:
             ask_review.start(tx, user_id, scope, lead_id=thread_id, covers=covers, pages=pages or '', now=now)
@@ -184,7 +207,7 @@ def _days(reason: dict[str, Any] | None, due: str | None) -> str:
     return (f', until {until}' if until else '') + (f', due {due}' if due else '')
 
 
-def _text(row: dict[str, Any], reasons: dict[str, str]) -> str:
+def _text(row: dict[str, Any], reasons: dict[str, str], drafts: dict[str, str | None]) -> str:
     """The ask's own words on one line, so nothing in them can read as a line of the page."""
     kind, detail = row['kind'], row['detail']
     if kind == 'decision':
@@ -192,7 +215,7 @@ def _text(row: dict[str, Any], reasons: dict[str, str]) -> str:
     if kind == 'review':
         return flat(reasons.get(detail['artifact_id']))
     if kind == 'draft':
-        return flat(_draft_body(row))
+        return flat(drafts[row['key']])
     return flat(detail.get('text') if kind == 'message' else detail.get('description'))
 
 
@@ -211,15 +234,17 @@ def _review_reasons(db, thread_id: str, rows: list[dict[str, Any]]) -> dict[str,
     A row is judged by the chat that asked last, so an older request this lead may not read is
     judged here, and says why its words are missing.
     """
-    withheld = Withheld(thread_id, db=db)
     documents = [row['detail']['artifact_id'] for row in rows if row['kind'] == 'review']
     said: dict[str, list[str]] = {}
     if documents:
-        for hold in db.execute(
+        holds = db.execute(
             open_asks_sql('l.artifact_id, h.reason, p.owner_kind, p.owner_id', by='all')
             + ' AND l.artifact_id IN (SELECT value FROM json_each(?)) ORDER BY h.created_at DESC, h.id DESC',
             (json.dumps(documents),),
-        ):
+        ).fetchall()
+        withheld = Withheld(thread_id, db=db)
+        withheld.chats(hold['owner_id'] for hold in holds if hold['owner_kind'] == 'thread')  # all in one read
+        for hold in holds:
             asked = said.setdefault(str(hold['artifact_id']), [])
             reason = withheld.owner(hold['owner_kind'], hold['owner_id']) or hold['reason']
             if reason and reason not in asked:
@@ -227,7 +252,8 @@ def _review_reasons(db, thread_id: str, rows: list[dict[str, Any]]) -> dict[str,
     return {document: ' / '.join(asked) for document, asked in said.items()}
 
 
-def _draft_body(row: dict[str, Any]) -> str | None:
+def draft_body(row: dict[str, Any]) -> str | None:
+    """The draft's own words; None when its file is gone or can't be parsed."""
     from connections.mail.email_document import parse_document
     from tools.action_gate import _read_bytes
 

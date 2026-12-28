@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -27,10 +28,17 @@ def _day(offset: int) -> str:
 
 
 @pytest.fixture
-def rank(db, person, monkeypatch):  # noqa: F811
+def rank(db, person, monkeypatch, tmp_path):  # noqa: F811
     """``attention_rank`` as a thread calls it; ``lead`` leads the project and ``agent`` the workspace."""
+    from infra import config
+    from infra.platform_paths import WorkspaceSelection
+    from registry.priorities_ownership import agent_priorities_files
     from tools import attention_rank
 
+    monkeypatch.setattr(config, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(config, "WORKSPACE_SELECTION", WorkspaceSelection(
+        workspace_id="test-workspace", root=tmp_path.resolve(), name="Test workspace"))
+    (tmp_path / "projects" / "project").mkdir(parents=True)
     for thread, title, project in (("lead", "Project lead", "project"), ("agent", "Workspace agent", None),
                                    ("other", "Other", "project")):
         db.execute("INSERT INTO threads (id,user_id,project_id,title,model,created_at,updated_at)"
@@ -38,6 +46,14 @@ def rank(db, person, monkeypatch):  # noqa: F811
     db.execute("UPDATE projects SET conductor_thread_id='lead' WHERE id='project'")
     set_scope_coordinator("workspace", "agent", db=db)
     db.commit()
+
+    def priorities(lead):
+        path = agent_priorities_files(lead, workspace=tmp_path, db=db)[0]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("1. Ship the release\n")
+        return path
+
+    priorities("lead")
     monkeypatch.setattr(attention_rank, "get_db", lambda: _DbProxy(db))
     sent: list[tuple] = []
 
@@ -45,10 +61,23 @@ def rank(db, person, monkeypatch):  # noqa: F811
         context = LEAD if thread != "agent" else {**LEAD, "project_id": None}
         return attention_rank._run(thread, context, operation, items, move)
 
-    call.sent = sent
+    call.sent, call.priorities = sent, priorities
     call.client = _client(db, monkeypatch)
     monkeypatch.setattr(ask_place, "notify", lambda *args: sent.append(args))
     return call
+
+
+def _draft(db, raw: bytes = b"To: a@example.com\nSubject: Hi\n\nHello") -> str:  # noqa: F811
+    """An email draft waiting on the person, its file holding ``raw``; its key."""
+    from infra import config
+    from tools import action_drafts
+
+    note = Path(config.WORKSPACE) / "drafts" / "note.eml"
+    note.parent.mkdir(exist_ok=True)
+    note.write_bytes(raw)
+    made = action_drafts.create_draft("owner", "email", "drafts/note.eml", raw, db=db)
+    db.commit()
+    return f"draft:{made['draft_id']}"
 
 
 def _shown(rank, key: str) -> str:
@@ -221,6 +250,61 @@ def test_a_rewritten_decision_returns_to_today_and_a_reordered_one_stays(db, ran
     assert _views(rank, key) == [("today", None)] * 2
 
 
+def test_a_lead_with_no_priorities_file_moves_nothing(db, rank):  # noqa: F811
+    from prompts.ask_review import NO_PRIORITIES
+
+    key = _task_ask(db)["key"]
+    shown = _shown(rank, key)
+    rank.priorities("lead").unlink()
+    for to in ("later", "today", "clear"):
+        assert rank("place", key=shown, place=to, reason=WHY if to != "clear" else None) == NO_PRIORITIES
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_a_draft_that_cannot_be_read_is_not_moved_from_the_plain_read(db, rank):  # noqa: F811
+    """The plain read lists it by title, and no page shows it: nobody judged its words."""
+    key = _draft(db, b"\xff\xfe\x00")
+    assert rank("place", key=_shown(rank, key), place="later", reason=WHY).startswith("Error: Unknown key ")
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_a_set_aside_ask_says_the_day_it_really_comes_back(db, rank):  # noqa: F811
+    """Its asker's own day brings an ask back even when its lead gave a later one."""
+    key = _task_ask(db)["key"]
+    rank("place", key=_shown(rank, key), place="later", until=_day(20), reason=WHY)
+    assert _views(rank, key)[0][1]["date"] == _day(20)
+    _due(db, key, _day(5))
+    assert [(place, reason["by"], reason["date"]) for place, reason in _views(rank, key)] == [
+        ("later", "lead", _day(5))] * 2
+    _due(db, key, _day(30))
+    assert _views(rank, key)[0][1]["date"] == _day(20)
+
+
+@pytest.mark.parametrize("reader,named", [("owner", False), ("lead", True)])
+def test_an_asker_never_reads_the_name_of_a_lead_kept_from_it(db, rank, reader, named):  # noqa: F811
+    """A Local only lead's title is its own words, so an asker on a cloud model reads what stands in for it."""
+    key = _task_ask(db)["key"]
+    rank("place", key=_shown(rank, key), place="later", reason=WHY)
+    db.execute("UPDATE threads SET local_only=1 WHERE id='lead'")
+    db.commit()
+    lines = [ask_place.preview_due(db, "user", key, due=_day(12), clear_due=False, reader=reader),
+             ask_place.asker_due(db, "user", key, due=_day(12), clear_due=False, asker_id="owner", reader=reader)]
+    for line in lines:
+        assert ("Project lead" in line) is named and ("Withheld: this chat is Local only." in line) is not named
+
+
+def test_an_edit_that_dates_a_set_aside_ask_answers_as_its_own_agent_may_read(db, rank):  # noqa: F811
+    from tests.test_ask_pile_journeys import _plan_op
+
+    ask = _task_ask(db)
+    rank("place", key=_shown(rank, ask["key"]), place="later", reason=WHY)
+    db.execute("UPDATE threads SET local_only=1 WHERE id='lead'")
+    db.commit()
+    result = _plan_op(db, ask["plan"], "edit", {"node_id": ask["node"], "due": _day(12)}, AGENT)
+    assert result.result["placement"] == (f"It waits in the person's Later until {_day(12)}: "
+                                   "Withheld: this chat is Local only. set it aside.")
+
+
 @pytest.mark.parametrize("gone", ["replaced", "paused"])
 def test_a_lead_who_no_longer_leads_holds_nothing(db, rank, gone):  # noqa: F811
     key = _task_ask(db)["key"]
@@ -293,6 +377,7 @@ def test_only_the_lead_of_the_asks_own_project_places_it(db, rank, thread, line)
 
 
 def test_the_workspace_agent_places_asks_of_a_project_with_no_lead(db, rank):  # noqa: F811
+    rank.priorities("agent")
     key = _task_ask(db)["key"]
     shown = _shown(rank, key)
     db.execute("UPDATE projects SET conductor_thread_id=NULL WHERE id='project'")

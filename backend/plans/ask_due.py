@@ -101,7 +101,8 @@ def _raises(db, operation: str, params: dict[str, Any]) -> bool:
     return False
 
 
-def placed(db, plan_id: str, operation: str, params: dict[str, Any], result: Any, asked: Asked | None) -> Any:
+def placed(db, plan_id: str, operation: str, params: dict[str, Any], result: Any, asked: Asked | None,
+           *, reader: str | None) -> Any:
     """After dispatch, in the same write: store the asker's side and end the result with its line."""
     if asked is None:
         return result
@@ -116,7 +117,7 @@ def placed(db, plan_id: str, operation: str, params: dict[str, Any], result: Any
     owner = db.execute("SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     result["placement"] = ask_place.asker_due(
         db, user_id, key, due=asked.due, clear_due=asked.clear, asker_id=owner["owner_id"] if owner else None,
-        source=_source(owner),
+        source=_source(owner), reader=reader,
     )
     return result
 
@@ -148,7 +149,7 @@ def _key(db, operation: str, params: dict[str, Any], result: dict[str, Any]) -> 
 _PENDING = "ask_due_pending"
 
 
-def on_decision(db, plan: dict, result: dict, asked: Asked | None) -> dict:
+def on_decision(db, plan: dict, result: dict, asked: Asked | None, *, reader: str | None) -> dict:
     """``plan_decision``. A date given while the decision isn't raised is kept with the decision
     (its identity metadata, beside its body) and written to ``ask_places`` only at the raise, so a
     decision never raised leaves no row. On a raised decision a date takes effect at once. Each
@@ -161,7 +162,7 @@ def on_decision(db, plan: dict, result: dict, asked: Asked | None) -> dict:
         _keep(db, decision["id"], {"due": asked.due} if asked.due is not None else {"clear": True})
         if user_id is not None:
             result["placement"] = ask_place.preview_due(
-                db, user_id, f"decision:{decision['id']}", due=asked.due, clear_due=asked.clear,
+                db, user_id, f"decision:{decision['id']}", due=asked.due, clear_due=asked.clear, reader=reader,
             )
         return result
     if asked is None:  # the raise: the kept date, if any, takes effect now
@@ -173,7 +174,7 @@ def on_decision(db, plan: dict, result: dict, asked: Asked | None) -> dict:
         return result
     result["placement"] = ask_place.asker_due(
         db, user_id, f"decision:{decision['id']}", due=asked.due, clear_due=asked.clear,
-        asker_id=plan["owner_id"], source=_source(plan),
+        asker_id=plan["owner_id"], source=_source(plan), reader=reader,
     )
     return result
 

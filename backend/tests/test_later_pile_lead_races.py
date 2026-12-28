@@ -9,10 +9,11 @@ from __future__ import annotations
 import pytest
 
 from plans import ask_place, service
+from plans.boundary import mutate
 from tests.test_agent_later_asks import PERSON, _node_op, _task_ask
 from tests.test_ask_pile_journeys import _ask, _document
 from tests.test_later_pile_instances import _two_threads
-from tests.test_later_pile_lead import WHY, _day, _due, _id, _shown, _views, rank  # noqa: F401
+from tests.test_later_pile_lead import WHY, _day, _draft, _due, _id, _shown, _views, rank  # noqa: F401
 from tests.test_later_pile_places import _DbProxy, db, person  # noqa: F401
 
 
@@ -73,6 +74,30 @@ def test_an_ask_answered_meanwhile_is_refused_and_leaves_no_row(db, rank, meanwh
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("to", ["later", "today"])
+@pytest.mark.parametrize("change,line", [
+    ("replaced", "Error: Other places asks in this scope, not you."),
+    ("paused", "Error: Plan is paused."),
+])
+def test_a_lead_who_stops_leading_meanwhile_places_nothing(db, rank, meanwhile, to, change, line):  # noqa: F811
+    """A pull-up counts whoever leads later, so one written after the lead changed would stay."""
+    key = _task_ask(db)["key"]
+    _due(db, key, _day(12))
+    shown = _shown(rank, key)
+
+    def stop():
+        if change == "replaced":
+            db.execute("UPDATE projects SET conductor_thread_id='other' WHERE id='project'")
+        else:
+            plan = service.ensure_plan("thread", "lead", db=db)
+            mutate(plan.id, "pause", {"expected_revision": plan.revision}, actor=PERSON, provenance="test.lead",
+                   mutation_id=_id(), db=db)
+
+    meanwhile(stop)
+    assert rank("place", key=shown, place=to, reason=WHY) == line
+    assert db.execute("SELECT lead_place FROM ask_places").fetchone()["lead_place"] is None
+
+
 def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  # noqa: F811
     ask = _task_ask(db)
     shown = _shown(rank, ask["key"])
@@ -86,8 +111,6 @@ def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  #
 
 
 def test_only_new_words_bring_a_set_aside_task_back(db, rank):  # noqa: F811
-    from plans.boundary import mutate
-
     _task_ask(db)
     ask = _task_ask(db)
     rank("place", key=_shown(rank, ask["key"]), place="later", reason=WHY)
@@ -131,16 +154,11 @@ def test_a_new_comment_brings_a_set_aside_comment_task_back_and_reading_one_does
 
 def test_a_draft_its_agent_set_aside_is_answered_where_the_list_shows_it(db, rank):  # noqa: F811
     from infra import config
-    from tools import action_drafts
 
-    note = config.WORKSPACE / "drafts" / "note.eml"
-    note.parent.mkdir(exist_ok=True)
-    note.write_bytes(b"Subject: Hi\n\nHello")
-    draft = action_drafts.create_draft("owner", "email", "drafts/note.eml", b"Subject: Hi\n\nHello", db=db)
+    key = _draft(db)
     plan = service.ensure_plan("thread", "owner", db=db).id
     node = service.add_node(plan, kind="task", title="Send note", acceptance_criteria="Sent", db=db).id
-    _ask(db, plan, node, _document(db, str(note)))
-    key = f"draft:{draft['draft_id']}"
+    _ask(db, plan, node, _document(db, str(config.WORKSPACE / "drafts" / "note.eml")))
     _due(db, key, _day(12))
     shown = _shown(rank, key)
     _node_op(db, plan, node, "edit", later=True, reason="Waits behind the release")

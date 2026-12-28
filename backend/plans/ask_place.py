@@ -28,6 +28,7 @@ source (``plans.ask_place_sources``). Today or Later is worked out at read time
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Any, Collection, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -198,13 +199,13 @@ def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, a
 
 
 def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool, asker_id: str | None,
-              at: str | None = None, source: Source = NO_SOURCE) -> str:
+              at: str | None = None, source: Source = NO_SOURCE, reader: str | None = None) -> str:
     """Apply a raise tool's ``due``: a new day replaces, ``clear_due`` clears, neither keeps.
 
     A new day is one that differs from the stored one: repeating it writes nothing, so it can't
     outrank a later set-aside by the person (rules 3 and 4 compare ``asker_set_at``). Never touches
     the person's side. Returns the raise result's placement line, worked out by the placement rules
-    after the write.
+    after the write, as ``reader``, the chat that gets it, may read it.
     """
     if due is not None and clear_due:
         raise PlanInputError("Pass either `due` or `clear_due`, not both.")
@@ -217,10 +218,11 @@ def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: boo
         row.update(asker_due=due, asker_id=asker_id, asker_set_at=at)
         _drop_spent_lead(db, user_id, row, ask)
         _write(db, row, ask.instance, user_id, ask_key, "asker", at, source)
-    return _raise_line(db, user_id, sides(db, user_id, ask_key, ask.instance), ask)
+    return _raise_line(db, user_id, sides(db, user_id, ask_key, ask.instance), ask, reader)
 
 
-def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool) -> str:
+def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool,
+                reader: str | None = None) -> str:
     """The line ``asker_due`` would give once the ask is raised, with nothing written."""
     ask = probe(db, user_id, ask_key)
     row = sides(db, user_id, ask_key, ask.instance)
@@ -228,12 +230,17 @@ def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: b
         row = {**row, "asker_due": valid_date(due, "due"), "asker_set_at": _now()}
     elif clear_due:
         row = {**row, "asker_due": None}
-    return _raise_line(db, user_id, row, ask)
+    return _raise_line(db, user_id, row, ask, reader)
 
 
-def _raise_line(db, user_id: str, row: dict[str, Any], ask: SourceAsk) -> str:
+def _raise_line(db, user_id: str, row: dict[str, Any], ask: SourceAsk, reader: str | None) -> str:
+    from plans.withheld_projection import Withheld  # it loads the boundary, which loads this module
+
     today, zone, _ = person_today(db, user_id)
-    return rules.raise_line(row, today, zone, Leads(db, user_id).of_ask(row, ask))
+    lead = Leads(db, user_id).of_ask(row, ask)
+    if lead is not None and (words := Withheld(reader, db=db).owner("thread", row["lead_id"])):
+        lead = replace(lead, name=words)
+    return rules.raise_line(row, today, zone, lead)
 
 
 def _drop_spent_lead(db, user_id: str, row: dict[str, Any], ask: SourceAsk) -> None:

@@ -1,7 +1,9 @@
 """The coordinating agent's read and replacement of an Activity order, and its moves of single asks."""
 from __future__ import annotations
 
+import asyncio
 import json
+import weakref
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,7 +13,7 @@ from infra.product_events import emit_product_event
 from infra.db_async import run_in_db
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
-from plans.public import ask_arrivals, ask_place, read_asks, withhold_for_activity
+from plans.public import account_read_snapshot, ask_arrivals, ask_place, read_asks, withhold_for_activity
 from prompts.ask_review import CONTINUE_ARRIVALS, CONTINUE_REVIEW
 from tools.attention_arrivals import read_arrivals
 from tools.attention_place import PLACES, place, split_version
@@ -19,6 +21,10 @@ from tools.attention_review import read_review, set_refusal, unread
 from tools.base import Tool
 from tools.delegation import _require_context, read_context
 from tools.withheld_documents import document_words
+
+
+# Weak, so a lead's lock goes once no call holds or waits on it. In-process: the server runs one event loop.
+_page_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _age_seconds(raised_at: str | None, now: datetime) -> int | None:
@@ -112,10 +118,12 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None, option
             return read_arrivals(db, thread_id, user_id, queue_project, scope, options.get('page'))
         if operation == 'set' and (pages := unread(db, user_id, scope, thread_id)):
             return set_refusal(pages)
-        rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         if operation == 'read':
-            return _read(db, user_id, scope, withhold_for_activity(
-                rows, recipient=thread_id, db=db, documents=document_words(thread_id, db=db)))
+            with account_read_snapshot(db):  # each version is of the words beside it
+                rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
+                return _read(db, user_id, scope, withhold_for_activity(
+                    rows, recipient=thread_id, db=db, documents=document_words(thread_id, db=db)))
+        rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         return _set(db, thread_id, user_id, project_id, scope, rows, items)
     finally:
         db.close()
@@ -171,4 +179,9 @@ class AttentionRankTool(Tool):
         if isinstance(context, str):
             return context
         thread_id, actor = context
-        return await run_in_db(_run, thread_id, actor, kwargs.get('operation'), kwargs.get('items'), kwargs)
+        call = (_run, thread_id, actor, kwargs.get('operation'), kwargs.get('items'), kwargs)
+        if not (kwargs.get('review') or kwargs.get('arrivals')):
+            return await run_in_db(*call)
+        # A page starts where the one before it ended, so pages asked for together are read in turn.
+        async with _page_locks.setdefault(thread_id, asyncio.Lock()):
+            return await run_in_db(*call)

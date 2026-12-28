@@ -6,6 +6,7 @@ page holds what a lead would be shown in use.
 
 from __future__ import annotations
 
+import asyncio
 import re
 
 import pytest
@@ -18,7 +19,7 @@ from tests.test_agent_later_asks import ASKS, _decision_ask, _node_op, _park, _t
 from tests.test_ask_review import sweep  # noqa: F401
 from tests.test_conductor_api_words import scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
-from tests.test_later_pile_lead import WHY, _day, _due, _his, rank  # noqa: F401
+from tests.test_later_pile_lead import WHY, _day, _draft, _due, _his, rank  # noqa: F401
 from tests.test_later_pile_places import _add_user_task, db, person  # noqa: F401
 
 KEY = re.compile(r"^(\d+)\. key ([^,]+), (\w+), \"(.*?)\", age (.*?), place (.*?), (?:text|no text)", re.M)
@@ -135,21 +136,93 @@ def test_a_page_read_again_is_the_same_and_names_the_next_unread_one(db, sweep, 
     assert not set(_keys(third)) & set(_keys(second))
 
 
-def test_calls_made_together_each_get_their_own_page(db, sweep, rank, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("asked,most", [({"review": True}, 1), ({"arrivals": True}, 1), ({}, 3)])
+def test_pages_asked_for_together_are_read_in_turn(monkeypatch, asked, most):
+    """Read side by side, each would build the same page; a plain read has no page to wait for."""
+    from tools import attention_rank
+
+    running = seen = 0
+
+    async def read(_run, thread_id, *_args):
+        nonlocal running, seen
+        running += 1
+        seen = max(seen, running)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        running -= 1
+        return thread_id
+
+    async def context(kwargs, _require):
+        return kwargs["who"], {}
+    monkeypatch.setattr(attention_rank, "run_in_db", read)
+    monkeypatch.setattr(attention_rank, "read_context", context)
+
+    async def together(*leads):
+        tool = attention_rank.AttentionRankTool()
+        return await asyncio.gather(*(tool.execute(operation="read", who=who, **asked) for who in leads))
+    assert asyncio.run(together("lead", "lead", "lead")) == ["lead"] * 3 and seen == most
+    running = seen = 0
+    asyncio.run(together("lead", "other", "agent"))
+    assert seen == 3 and not attention_rank._page_locks  # one lead never waits for another
+
+
+@pytest.mark.parametrize("sweeps", ["Today emptied", "a new lead"])
+def test_a_page_stands_when_the_sweep_writes_beside_it_and_goes_with_a_new_lead(  # noqa: F811
+        db, sweep, rank, monkeypatch, sweeps):
     from tools import attention_review
 
     _tasks(db, 60)
     sweep()
-    record, inside = attention_review._record, []
+    record = attention_review._record
 
-    def raced(*args):
-        if not inside:
-            inside.append(None)
-            inside[0] = _review(rank)
+    def meanwhile(*args):
+        db.execute("UPDATE activity_rank_nudges SET today_empty=1" if sweeps == "Today emptied"
+                   else "UPDATE activity_rank_nudges SET review_lead='other'")
+        db.commit()
         return record(*args)
-    monkeypatch.setattr(attention_review, "_record", raced)
-    outer = _review(rank)
-    assert "(page 1 of" in inside[0] and "(page 2 of" in outer
+    monkeypatch.setattr(attention_review, "_record", meanwhile)
+    if sweeps == "Today emptied":
+        assert "(page 1 of" in _review(rank) and "(page 2 of" in _review(rank)
+    else:
+        assert _review(rank) == text.NO_REVIEW and _state(db).review_pages is None
+
+
+def test_a_draft_that_cannot_be_read_is_left_off_and_never_counted_as_read(db, sweep, rank):  # noqa: F811
+    """With no words there is nothing to judge, and an ask that looked empty could be set aside."""
+    key, draft = _task_ask(db)["key"], _draft(db, b"\xff\xfe\x00")
+    sweep()
+    assert [one.split("@")[0] for page in _read_all(rank) for one in _keys(page)] == [key]
+    assert draft not in _state(db).review_basis and key in _state(db).review_basis
+
+
+def test_a_page_never_gives_old_words_a_new_version(scene, monkeypatch):  # noqa: F811
+    """An edit that lands between the two reads is seen by both or by neither."""
+    import sqlite3
+
+    from tests.test_conductor_api_words import USER
+    from tools import attention_review
+
+    db = scene["db"]
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
+    db.execute("UPDATE projects SET conductor_thread_id=NULL")
+    db.commit()
+    read, edited = attention_review.read_asks, []
+
+    def edit_first(*args):
+        if not edited:
+            other = sqlite3.connect(path)  # another writer: get_db would hand back the reader's own connection
+            edited.append(other.execute("UPDATE plan_nodes SET description='New words' WHERE title='PLAIN errand'").rowcount)
+            other.commit()
+            other.close()
+        return read(*args)
+    monkeypatch.setattr(attention_review, "read_asks", edit_first)
+
+    def errand():
+        [one] = [one for one in attention_review.read_list(db, "agent", USER, None).asks if "PLAIN errand" in one.head]
+        return one
+    before, after = errand(), errand()
+    assert edited == [1] and "New words" not in before.body and after.body == "New words"
+    assert before.version != after.version == read(db, USER, [after.order[-1]])[after.order[-1]].version
 
 
 def test_set_waits_for_the_pages_and_place_says_to_go_on(db, sweep, rank):  # noqa: F811
@@ -236,13 +309,20 @@ def test_an_ask_that_changes_after_the_last_page_is_shown_again_as_it_is_refused
 @pytest.mark.parametrize("sealed_by", ["project", "chat"])
 def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypatch):  # noqa: F811
     """A sealed chat's asks, an open chat's ask on a sealed document, and a sealed owner's older request."""
+    from pathlib import Path
+
+    from infra import config
     from registry.ownership import rehome_artifact
+    from registry.priorities_ownership import agent_priorities_files
     from tests.test_conductor_api_words import USER, _actor, _ask_review, _cloud_off, _document
     from tools import attention_place, attention_review
 
     db = scene["db"]
     db.execute("UPDATE projects SET conductor_thread_id=NULL")  # so the workspace agent places every ask
     db.commit()
+    file = agent_priorities_files("agent", workspace=Path(config.WORKSPACE), db=db)[0]
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("1. Ship the release\n")
 
     def ask(chat, project, document, reason):
         node = service.add_node(scene[chat], kind="task", title="Read step", acceptance_criteria="Read", db=db).id
@@ -251,10 +331,8 @@ def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypa
         db.commit()
 
     def page() -> str:
-        rows = attention_review.placed(db, "agent", USER, attention_review.listed(db, USER, None))
-        asks = attention_review.read_asks(db, USER, [row["key"] for row in rows])
         return "\n".join(f"{one.head} {one.body}"
-                         for one in attention_review.ask_blocks(db, "agent", USER, rows, asks))
+                         for one in attention_review.read_list(db, "agent", USER, None).asks)
 
     def refusals() -> str:
         """What a place with an old version answers for every ask, read or not."""
@@ -282,6 +360,12 @@ def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypa
     else:
         db.execute("UPDATE threads SET local_only=1 WHERE id IN ('sealed','worker','alpha-lead')")
         db.commit()
+    [errand] = [row for row in attention_review.listed(db, USER, None) if row["title"] == "SEALED errand"]
+    version = attention_review.read_asks(db, USER, [errand["key"]])[errand["key"]].version
+    stored = [tuple(row) for row in db.execute("SELECT * FROM ask_places")]
+    assert attention_place.place(db, "agent", USER, key=f"{errand['key']}@{version}", to="later", until=None,
+                                 reason=WHY).startswith("Error: Unknown key ")  # its version alone moves nothing
+    assert [tuple(row) for row in db.execute("SELECT * FROM ask_places")] == stored
     after = page()
     assert "SEALED" not in after and "PLAIN errand" in after
     assert "SEALED" not in refusals() and "PLAIN errand" in refusals()

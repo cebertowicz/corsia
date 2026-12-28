@@ -19,7 +19,7 @@ from tests.test_ask_review import sweep  # noqa: F401
 from tests.test_attention_review_pages import _keys, _tasks
 from tests.test_conductor_api_words import USER, scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
-from tests.test_later_pile_lead import WHY, _day, _due, _shown, rank  # noqa: F401
+from tests.test_later_pile_lead import WHY, _day, _draft, _due, _shown, rank  # noqa: F401
 from tests.test_later_pile_places import db, person  # noqa: F401
 
 
@@ -120,20 +120,12 @@ def test_a_page_read_again_is_the_same_and_one_too_far_is_refused(db, sweep, ran
     assert _arrivals(rank, page=9) == text.PAGE_AHEAD.format(page=9, next=4)
 
 
-def test_calls_made_together_each_get_their_own_page(db, sweep, rank, monkeypatch):  # noqa: F811
-    _tasks(db, 60)
+def test_a_draft_that_cannot_be_read_is_named_nowhere(db, sweep, rank):  # noqa: F811
+    """It is this lead's and still waiting, so neither line at the end of the read is true of it."""
+    [key], draft = _tasks(db, 1), _draft(db, b"\xff\xfe\x00")
     sweep()
-    turn, inside = ask_arrivals.turn_page, []
-
-    def raced(tx, *args, **kwargs):
-        if not inside:
-            inside.append(None)
-            state = ask_arrivals.stored(tx, "user", "project")
-            inside[0] = turn(tx, "user", "project", read=state, lead_id="lead", upto=kwargs["upto"],
-                             marks=kwargs["marks"])
-        return turn(tx, *args, **kwargs)
-    monkeypatch.setattr(ask_arrivals, "turn_page", raced)
-    assert "(page 2 of" in _arrivals(rank) and inside == [True]
+    pages = _read_all(rank)
+    assert _asks(pages) == [key] and draft not in "\n".join(pages)
 
 
 def test_a_lead_without_a_priorities_file_is_not_asked_to_judge(db, sweep, rank):  # noqa: F811
