@@ -87,10 +87,10 @@ def _applied_suggestions(current_rows: dict, ids: set[str], text: str, ranges: d
     An Accept writes the text before it records the decision, so the save that applies a suggestion still reads it
     as open and finds its words nowhere. They were replaced as asked, not lost.
     """
-    replacement = _ROOT_COLUMNS.index("replacement")
-    return {identifier for identifier in ids & (ranges or {}).keys()
+    replacement, places = _ROOT_COLUMNS.index("replacement"), ranges or {}
+    return {identifier for identifier in ids & places.keys()
             if current_rows[identifier][replacement] is not None
-            and comment_anchoring._text_in_range(text, *ranges[identifier]) == current_rows[identifier][replacement]}
+            and comment_anchoring._text_in_range(text, *places[identifier]) == current_rows[identifier][replacement]}
 
 
 def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
@@ -171,8 +171,8 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             applied = [p for p in positions if p['id'] in eligible - preserved]
             if applied:
                 comments.update_positions(artifact["id"], applied, db=db)
-            # A quote can stop matching while its comment keeps its place: an accepted suggestion, or an open
-            # one edited inside. Only a comment with no place left has lost its words.
+            # A quote can stop matching while its comment keeps its place, as an accepted suggestion's does.
+            # Only a comment with no place left has lost its words.
             gone = [row for row in comment_snapshots.pair_published_positions(
                 db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned]
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
