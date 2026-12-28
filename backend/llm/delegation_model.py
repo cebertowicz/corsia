@@ -239,3 +239,37 @@ def eligible_delegation_model(
         selector, thread_id=thread_id, project_id=project_id, account_id=account_id, started_by=started_by, own=own,
     )
     return start_id, refusal
+
+
+def eligible_switch_model(
+    selector: str, *, thread_id: str, account_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """The ready catalog id an agent may move chat ``thread_id`` to, or a refusal.
+
+    The one check for the set-model route and ``delegate_set_model``. A chat held to local models
+    hears that first, as ``LocalityRefused``: the hold refuses every cloud model, so "hidden" or
+    "not ready" would send the agent on to another one. A name no one model answers to is told so
+    instead, with the models this chat can use; the route has refused such a name before it asks.
+    """
+    from connections.account_policy import thread_scope
+    from connections.vendor_accounts import AccountError
+    from infra.database import get_db
+    from infra.local_only import require_startable_model
+    from llm.resolution import catalog_row
+
+    db = get_db()
+    try:
+        project_id = thread_scope(thread_id, db=db)["project_id"]
+        listed = catalog_row(selector.strip(), db=db) is not None
+    except AccountError:
+        # The chat was deleted after the caller found it: no hold is left to read, and the
+        # eligibility read below refuses a chat that is gone.
+        project_id, listed = None, False
+    except ValueError:  # two rows claim the name
+        listed = False
+    finally:
+        db.close()
+    if listed:
+        require_startable_model(selector, project_id=project_id, started_by=(thread_id,), spawn=False)
+    # Read on the account the target thread runs on, or the one it is moving to.
+    return eligible_delegation_model(selector, thread_id=thread_id, account_id=account_id)

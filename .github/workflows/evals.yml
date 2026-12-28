@@ -7,9 +7,11 @@ on:
       - 'backend/**'
       - 'evals/**'
       - 'scripts/eval-local'
-      - 'requirements*.txt'
       - '.github/workflows/evals.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: evals-${{ github.ref }}

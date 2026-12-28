@@ -3,17 +3,18 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from core.thread_identity import never_standing_sql
 from core.thread_lifecycle_plans import withdraw_owned_decisions
 from infra.constants import STOPPED_BY_DELEGATOR_REASON
 
 SETTLED_WORKER_REASON = "assignment_settled"
 #: A settled or delegator-stopped worker is retired; only a new assignment brings it back.
 RETIRED_WORKER_REASONS = (SETTLED_WORKER_REASON, STOPPED_BY_DELEGATOR_REASON)
-#: The one test, on a row of ``threads``, for a worker retired that way and not a standing agent since.
+#: The one test, on a row of ``threads``, for a worker retired that way and never made a standing agent.
 RETIRED_WORKER = (
     "COALESCE(lifecycle_state, 'active') = 'archived' "
     f"AND archived_reason IN ({', '.join(repr(r) for r in RETIRED_WORKER_REASONS)}) AND spawned_by IS NOT NULL "
-    "AND COALESCE(agent_enabled, 0) = 0"
+    f"AND {never_standing_sql()}"
 )
 
 
