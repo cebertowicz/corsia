@@ -876,6 +876,31 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
 			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
 		}, reduced);
+		for (const [part, reduced] of [['j', false], ['k', true]] as const) await step(`11${part}. The waiting line and the pressed row’s own list leave together, and the rows being read above it do not move${reduced ? ', with reduced motion' : ''}`, 'ideal', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			await openList(page, 'sorted');
+			await openList(page, 'set_aside');
+			await expect(listItems(page, 'set_aside')).toHaveCount(1);
+			await expect(countButton(page, 'waiting'), 'nothing is waiting to begin with').toHaveCount(1);
+			const pressed = madeLink(listItems(page, 'set_aside').first());
+			await pressed.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			await page.route('**/corrected-mistakes**', (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), waiting: 0, set_aside: 0 } });
+				return route.fulfill({ json: url.searchParams.get('list') === 'sorted' ? listBody('ideal', seeded, url) : { items: [], next_offset: null } });
+			});
+			const places = await follow(page, (await link(page, await listItems(page, 'sorted').count() - 1).getAttribute('data-opener'))!);
+			await pressed.click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await page.waitForTimeout(700);
+			for (const id of ['waiting', 'set_aside'] as const) await expect(countButton(page, id), `the ${id} line is still there`).toHaveCount(0);
+			await holdsFocus(page, section(page).locator('#corrected-title'), 'after the lists left');
+			const tops = await places();
+			seen.push(`where the row being read was drawn: ${tops.join(', ')}`);
+			expect(Math.max(...tops) - Math.min(...tops), 'the row being read moved').toBeLessThanOrEqual(1);
+		}, reduced);
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
 			await settle(page);
