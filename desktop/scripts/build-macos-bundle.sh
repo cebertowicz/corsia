@@ -203,6 +203,10 @@ macos_bundle_version="${CORSIA_MACOS_BUNDLE_VERSION:-1.0.$build_number}"
 export RUSTUP_HOME="$ROOT/desktop/.rust-toolchain/rustup"
 export CARGO_HOME="$ROOT/desktop/.rust-toolchain/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
+# Every pip below checks package servers with the bundled Python and pip's own certificate list,
+# not the build machine's trust settings. A variable, not a flag: when pip compiles a package it
+# starts another pip for the build tools, and passes this option on only through the environment.
+export PIP_USE_DEPRECATED=legacy-certs
 command -v cargo >/dev/null || fail "scoped Rust cargo is required"
 
 rm -rf "$BUILD_ROOT" "$BUNDLE_ROOT"
