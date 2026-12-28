@@ -30,11 +30,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 from datetime import UTC, datetime
-
-import psutil
 
 log = logging.getLogger("llm.providers.omlx.cache_loss")
 
@@ -62,17 +59,9 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     return prompt > 0 and cached * 2 < prompt
 
 
-# A restart erases which process was running and which drives were mounted, so a loss is logged with
-# both, as the system and the spawn record give them. The line draws no conclusion from them. A lookup
-# that fails says why in its place; it never holds up the restart.
-
-
-def _mounts() -> str:
-    """Every mount point, from the system's own list, which it gives even when macOS refuses access to a drive."""
-    try:
-        return ", ".join(mount.mountpoint for mount in psutil.disk_partitions(all=True))
-    except (OSError, psutil.Error) as exc:
-        return f"unknown ({exc!r})"
+# A restart erases which process was running, so a loss is logged with it, as the spawn record gives it.
+# The line draws no conclusion from it. A record that can't be read says why in its place; it never
+# holds up the restart.
 
 
 def _spawned(server_id: str) -> str:
@@ -129,8 +118,7 @@ async def cache_out_of_reach(server_id: str) -> bool:
     if lost:
         after = await asyncio.to_thread(_spawned, server_id)
         process = before if after == before else f"{before} before this check, {after} after it"
-        evidence = (f"; folder {await asyncio.to_thread(os.path.realpath, folder)}; process on record {process}; "
-                    f"mounts {await asyncio.to_thread(_mounts)}")
+        evidence = f"; folder {folder}; process on record {process}"
     log.log(logging.WARNING if lost else logging.INFO,
             "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d%s",
             server_id, listed, least, most, evidence)
