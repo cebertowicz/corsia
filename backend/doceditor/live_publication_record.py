@@ -41,8 +41,6 @@ class Publication:
     moves: dict[str, int] | None = None
     #: The write saves what people typed in the open page, so ``ranges`` followed each edit as it was made.
     typed: bool = False
-    #: The suggestions this write applied, which are still stored as open: the decision is recorded after the write.
-    accepted: tuple[str, ...] = ()
 
     @staticmethod
     def decision_for(path: Path, shared: SharedTarget | None, authority: WriteAuthority | None = None) -> dict:
@@ -72,9 +70,8 @@ class Publication:
         """Encode evidence without consulting files or the application database."""
         data = asdict(self)
         data["prior_mirror"] = base64.b64encode(self.prior_mirror).decode("ascii")
-        for name in ("moves", "accepted"):
-            if not data[name]:
-                del data[name]  # A build from before this field can't read a record that names it.
+        if not data["moves"]:
+            del data["moves"]  # A build from before this field can't read a record that names it.
         return json.dumps(data)
 
     @classmethod
@@ -84,7 +81,6 @@ class Publication:
             return None
         data = json.loads(value)
         data["prior_mirror"] = base64.b64decode(data["prior_mirror"], validate=True)
-        data["accepted"] = tuple(data.get("accepted", ()))
         return cls(**data)
 
 

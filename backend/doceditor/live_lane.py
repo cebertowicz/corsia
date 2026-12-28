@@ -60,6 +60,7 @@ class DocumentLane:
         published: Callable[[], None] | None = None, artifact_id: str = "",
         admission: PublicationGate | None = None,
         promoted: Callable[[], Awaitable[None]] | None = None,
+        applied: Callable[[str, tuple[str, ...]], None] | None = None,
     ):
         self.live = live
         self.artifact_id = artifact_id
@@ -69,6 +70,7 @@ class DocumentLane:
         self.published = published
         self.admission = admission
         self.promoted = promoted
+        self.applied = applied
         self._queue: deque[_Queued] = deque()
         self._worker: asyncio.Task | None = None
         self.closed = False
@@ -311,7 +313,7 @@ class DocumentLane:
         # never able to fail it.
         writer = await agent_author(operation.actor, operation.kind)
         if publication is not None:
-            publication = replace(publication, **places, typed=operation.kind == "flush", accepted=operation.accepted)
+            publication = replace(publication, **places, typed=operation.kind == "flush")
         record = await record_candidate(self.live, fork, prior_hash, publication, operation)
         await _checkpoint("record")
         try:
@@ -321,6 +323,8 @@ class DocumentLane:
             self.live.pending_changed()
             raise
         await _checkpoint("rename")
+        if operation.accepted and self.applied:
+            self.applied(record.result_hash, operation.accepted)
         server_saved, cleared = True, False
         try:
             await _checkpoint("promote")

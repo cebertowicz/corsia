@@ -82,7 +82,7 @@ def roots_that_moved(current_rows: dict, applied: list[dict]) -> set[str]:
 
 
 def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
-                stopped: Callable[[], bool] = lambda: False) -> None:
+                stopped: Callable[[], bool] = lambda: False, accepted: tuple[str, ...] = ()) -> None:
     """Commit registration, exact owner events and stamp before deleting evidence."""
     if stopped():
         return
@@ -91,7 +91,7 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
         after = str(clone(row.mirror_state)["text"])
         register_publication(row.publication, after, row.result_hash,
                              stamp={"store_id": store.store_id, "seq": row.seq}, db=connection,
-                             state=row.mirror_state)
+                             state=row.mirror_state, accepted=accepted)
         if not stopped():
             store.delete_publication(row.seq)
     finally:
@@ -113,10 +113,12 @@ def _roots_not_moved_since(db, artifact_id: str, publication: Publication) -> di
 
 
 def register_publication(publication: Publication, text: str, result_hash: str, *,
-                         stamp: dict | None, db, state: bytes | None = None) -> None:
+                         stamp: dict | None, db, state: bytes | None = None,
+                         accepted: tuple[str, ...] = ()) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
 
-    ``state`` is the document state ``text`` came from, when the store still has it.
+    ``state`` is the document state ``text`` came from, when the store still has it. ``accepted`` names the
+    suggestions the write applied, which may still be stored as open: the decision is recorded after the write.
 
     With a store stamp, a row this store already published is skipped. With
     none (a damaged store's one save), the registration always runs.
@@ -162,9 +164,9 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             # A quote can stop matching while its comment keeps its place, as an accepted suggestion's does.
             # Only a comment with no place left has lost its words, and a suggestion this save applied had them
             # replaced as asked.
-            accepted = set(publication.accepted)
+            lost = orphaned.difference(accepted)
             gone = [row for row in comment_snapshots.pair_published_positions(
-                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned - accepted]
+                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in lost]
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
             typed_places.save(db, typed, text)
             typed_places.drop(db, own_again & eligible)
@@ -178,7 +180,7 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             health_records.reanchored(db, artifact["id"], "live_edit",
                                       gone
                                       + [(identifier, current_rows[identifier][0], "text_gone", "unplaced")
-                                         for identifier in sorted(preserved - typed.keys() - accepted)]
+                                         for identifier in sorted(preserved.difference(typed, accepted))]
                                       + [(identifier, current_rows[identifier][0], "kept", None)
                                          for identifier in sorted(placed | typed.keys())])
             if shared:
@@ -206,6 +208,9 @@ class DocumentPublisher:
         self.stop_cause: StoreRefused | None = None
         self.requested = False
         self.drained = False
+        #: Suggestions an owed write applied, by the write's result hash. Only the running process needs them: after a
+        #: restart the stored decision answers, and one never stored leaves a suggestion with no place, a real loss.
+        self.accepted: dict[str, tuple[str, ...]] = {}
         self.blocked = lambda kind, message, provenance: None
         self.on_drained: Callable[[], None] = lambda: None
         self.budget = FailureBudget(store, "publication_failed", PUBLICATION_ATTEMPTS,
@@ -264,9 +269,11 @@ class DocumentPublisher:
                     return
                 if self.closed:
                     return
-                await asyncio.to_thread(publish_one, self.store, row, stopped=lambda: self.closed)
+                await asyncio.to_thread(publish_one, self.store, row, stopped=lambda: self.closed,
+                                        accepted=self.accepted.get(row.result_hash, ()))
                 if self.closed:
                     return
+                self.accepted.pop(row.result_hash, None)
                 self._signal()
                 await self.budget.clear()
         except Exception as error:

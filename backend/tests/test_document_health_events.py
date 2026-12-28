@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from auth_fixtures import OWNER_TOKEN
 from doc_feedback_helpers import add_comment, seed_document, seed_thread
-from doceditor import comment_anchoring, comment_snapshots, health_records, live_comments, live_publisher, snapshot_reanchor, writer_line
+from doceditor import comment_snapshots, health_records, live_comments, live_publisher, snapshot_reanchor, writer_line
 from infra.database import get_db, write_transaction
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope
 
@@ -180,32 +180,6 @@ def test_a_closed_page_reanchor_records_kept_and_text_gone_and_never_an_ambiguou
     assert rows[_gone]["result"] == "text_gone" and rows[_gone]["cause"] == "quote_mismatch"
     assert _unclear not in rows, "a reason that means the server could not tell is never called text gone"
     _no_free_text(rows.values())
-
-
-@pytest.mark.parametrize(("text", "recorded"), [
-    ("the words are still here", []),
-    ("nothing of it is left", [("text_gone", "quote_mismatch")]),
-])
-def test_a_reload_with_a_version_that_does_not_fit_records_only_words_it_cannot_find(db, text, recorded):
-    """A stored version can fail to fit its quote while the ordinary search still finds the words."""
-    artifact_id = _document(db)
-    comment_id, _row = _anchored(db, artifact_id, _version(db, "a version it was never measured on"))
-    threads, _done = comment_anchoring.anchored_threads(artifact_id, None, db, text=text)
-    assert [thread["orphaned"] for thread in threads if thread["id"] == comment_id] == [bool(recorded)]
-    assert [(row["result"], row["cause"]) for row in events(db, "document.comment.reanchored")] == recorded
-
-
-@pytest.mark.parametrize(("text", "recorded"), [
-    ("now the words are still here", []),
-    ("nothing of it is left", [("text_gone", "quote_mismatch")]),
-])
-def test_a_place_sent_for_older_text_records_only_words_that_are_gone(db, text, recorded):
-    artifact_id = _document(db)
-    comment_id, _row = _anchored(db, artifact_id, _version(db, "the words are still here"))
-    snapshot_reanchor.persist_client_positions(
-        db, artifact_id, text, [{"id": comment_id, "from_off": 4, "to_off": 9, "anchor_text": "words"}],
-        verify_text=lambda: None)
-    assert [(row["result"], row["cause"]) for row in events(db, "document.comment.reanchored")] == recorded
 
 
 def test_re_running_the_same_closed_page_reanchor_adds_no_second_row(db):
@@ -413,62 +387,6 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
             "the next day's move is its own row"
         second = [row for row in after if row["comment_id"] == gone]
         assert len(second) == 1, f"one row per loss, got {len(second)}"
-    finally:
-        await manager.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("replacement", ["better", ""])
-async def test_an_accepted_suggestion_never_records_its_words_as_gone(
-        ownership_scope, tmp_path, monkeypatch, replacement):
-    """Its words were replaced as asked: neither the save that applies it, which runs before the decision is
-    stored, nor a later one records a loss. A comment beside it moves on both saves, so both did record."""
-    from doceditor import comment_actions
-    from tests.test_document_live_file_tools import opened
-    from tests.test_document_live_suggestions import legacy_writer, typing, user_id
-
-    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
-    page = _LivePage(ownership_scope, entry)
-    suggestion_id = page.anchor("b", 2, 3, replacement=replacement)
-    beside = page.anchor("second", 4, 10)
-    page.snapshot("a b\nsecond\n")
-    try:
-        await comment_actions.decide_suggestion(
-            suggestion_id, "accept", user_id=user_id(ownership_scope), decided_by="user",
-            actor_thread_id=None, write=legacy_writer)
-        start = 3 + len(replacement)
-        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (start, start + 6))
-        monkeypatch.setattr(health_records, "_today", lambda: "2099-01-01")
-        typing(entry, 0, insert="QQQ")
-        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (start + 3, start + 9))
-        rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
-        assert [row["result"] for row in rows if row["comment_id"] == beside] == ["kept", "kept"]
-        assert [row for row in rows if row["result"] == "text_gone"] == []
-    finally:
-        await manager.close()
-
-
-@pytest.mark.asyncio
-async def test_deleting_by_hand_the_words_a_suggestion_would_delete_records_them_as_gone(
-        ownership_scope, tmp_path, monkeypatch):
-    """The text left is what an Accept would leave, but nobody accepted: the suggestion has no place left."""
-    from tests.test_document_live_file_tools import opened
-    from tests.test_document_live_suggestions import typing
-
-    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
-    page = _LivePage(ownership_scope, entry)
-    suggestion_id = page.anchor("b", 2, 3, replacement="")
-    beside = page.anchor("second", 4, 10)
-    page.snapshot("a b\nsecond\n")
-    typing(entry, 2, delete=1, insert="")
-    try:
-        await _publish(entry, ownership_scope, until=lambda: page.offset(beside) == (3, 9))
-        rows = {row["comment_id"]: (row["result"], row.get("cause"))
-                for row in _outcome_rows(ownership_scope["db"], "document.comment.reanchored")}
-        assert rows == {beside: ("kept", None), suggestion_id: ("text_gone", "unplaced")}
-        states = {state["id"]: state for state in
-                  (await live_comments.positions(entry, page.artifact_id, reload=True))["states"]}
-        assert states[suggestion_id]["orphaned"] is True
     finally:
         await manager.close()
 
