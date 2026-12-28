@@ -116,7 +116,7 @@ def floor_hits(diff: str, *, ci_paths: set[str] | None = None) -> set[str]:
     ci = ci_paths or set()
     for path in diff_paths(diff):
         hits.update(_path_rules(path, ci))
-    lines = diff.splitlines()
+    lines = diff.split("\n")
     for line in lines:
         if line.startswith(("Binary files ", "GIT binary patch")):
             hits.add("floor.binary")
