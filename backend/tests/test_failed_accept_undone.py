@@ -242,6 +242,34 @@ async def test_a_failed_live_accept_all_puts_its_text_back(ownership_scope, tmp_
     await manager.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["B!", "b two"])  # without its quote, and with it
+async def test_a_comment_on_the_replaced_words_is_back_on_them(ownership_scope, tmp_path, monkeypatch, replacement):
+    from doceditor import comment_actions
+    from doceditor.comment_anchoring import anchored_threads
+    from tests.test_document_live_file_tools import opened
+    from tests.test_document_live_suggestions import legacy_writer, user_id
+
+    scope = ownership_scope
+    manager, entry, _ = await opened(scope, tmp_path, monkeypatch)
+    artifact = scope["db"].execute(
+        "SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
+    ids = [store.create_with_status(artifact, author_thread_id=scope["owner"], anchor_text="b", from_off=2, to_off=3,
+                                    db=scope["db"], **fields)[0]["id"]
+           for fields in ({"body": "", "author": "author", "author_kind": "agent", "replacement": replacement},
+                          {"body": "why b?", "author": "person", "author_kind": "user"})]
+    for identifier in ids:
+        entry.live.track_range(identifier, 2, 3)
+    with monkeypatch.context() as broken:
+        broken.setattr(comment_actions, "record_decision", _locked)
+        with pytest.raises(comment_actions.CommentActionError):
+            await comment_actions.decide_suggestion(ids[0], "accept", user_id=user_id(scope),
+                decided_by="user", actor_thread_id=None, write=legacy_writer)
+    threads, _ = anchored_threads(artifact, str(entry.live.path), scope["db"])
+    assert {row["id"]: (row["from_off"], row["to_off"], row["orphaned"]) for row in threads} == dict.fromkeys(ids, (2, 3, False))
+    await manager.close()
+
+
 # --- The leftover case: the text stays, a second Accept is refused, and the words say so. ---
 
 @pytest.mark.asyncio
