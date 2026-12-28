@@ -51,6 +51,7 @@ describe('clickAnchor', () => {
 		words.getClientRects = () => [new DOMRect(10, 208, 90, 20), new DOMRect(10, 232, 60, 20)] as unknown as DOMRectList;
 		inCell.getClientRects = () => [new DOMRect(60, 268, 70, 20)] as unknown as DOMRectList;
 		inCell.getBoundingClientRect = () => new DOMRect(60, 268, 70, 20);
+		words.getBoundingClientRect = () => new DOMRect(10, 208, 90, 44);
 		row.getBoundingClientRect = () => new DOMRect(0, 200, 300, 60);
 		const table = () => new DOMRect(0, 100, 300, 400);
 		const added = clickAnchor(press(words, { detail: 1, clientX: 40, clientY: 215 }), table)!()!;
@@ -62,7 +63,13 @@ describe('clickAnchor', () => {
 		cell.style.lineHeight = '24px';
 		const padding = clickAnchor(press(cell, { detail: 1, clientX: 200, clientY: 256 }), table)!()!;
 		expect([padding.x, padding.top, padding.bottom]).toEqual([200, 200, 268]);
+		// Three lines of words are kept whole, though the cell's padding makes the row taller than three lines.
+		words.getBoundingClientRect = () => new DOMRect(10, 208, 90, 68);
+		row.getBoundingClientRect = () => new DOMRect(0, 200, 300, 84);
+		const three = clickAnchor(press(words, { detail: 1, clientX: 40, clientY: 215 }), table)!()!;
+		expect([three.top, three.bottom]).toEqual([200, 284]);
 		// A row too tall to keep whole: the pressed line of it.
+		words.getBoundingClientRect = () => new DOMRect(10, 208, 90, 184);
 		row.getBoundingClientRect = () => new DOMRect(0, 200, 300, 200);
 		const tall = clickAnchor(press(words, { detail: 1, clientX: 40, clientY: 240 }), table)!()!;
 		expect([tall.top, tall.bottom]).toEqual([230, 254]);

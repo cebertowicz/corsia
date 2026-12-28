@@ -60,9 +60,12 @@ export function clickAnchor(click: MouseEvent | undefined, live: () => DOMRect |
 	// A highlight of up to three lines is one thing to keep clear: the card sits against all of it, not only the pressed line (as the phone sheet keeps up to three lines above itself).
 	// In a table the comment's own box is the table, so pressed suggested words count as the row they make, or as themselves inside a cell.
 	const el = click.target instanceof Element ? click.target : click.target.parentElement;
-	const suggested = (el?.closest(`.${ADDED}`) ?? el?.closest(INSERT))?.getBoundingClientRect();
+	// The row is measured by its tallest words: the padding of its cells is not a line of text.
+	const row = el?.closest(`.${ADDED}`), own = el?.closest(INSERT);
+	const words = Math.max(0, ...[...(row?.querySelectorAll(INSERT) ?? (own ? [own] : []))].map((span) => span.getBoundingClientRect().height));
+	const boxes = [{ box: from, height: from?.height ?? 0 }, { box: (row ?? own)?.getBoundingClientRect(), height: words }];
 	const whole = line && !el?.closest('.cm-comment-marker')
-		? [from, suggested].find((box) => box && box.top <= line.bottom && box.bottom >= line.top && keptWhole(box.height, line.bottom - line.top)) : null;
+		? boxes.find(({ box, height }) => box && box.top <= line.bottom && box.bottom >= line.top && keptWhole(height, line.bottom - line.top))?.box : null;
 	const top = whole ? Math.min(line!.top, whole.top) : line?.top ?? click.clientY;
 	const bottom = whole ? Math.max(line!.bottom, whole.bottom) : line?.bottom ?? click.clientY;
 	const rect = new DOMRect(click.clientX, top, 0, bottom - top);
