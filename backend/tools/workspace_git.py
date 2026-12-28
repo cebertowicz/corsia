@@ -30,7 +30,7 @@ def _normal_name(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _check_path(repo: Path, path: str, fence, projects: set[str], *, history: bool) -> str:
+def _check_path(repo: Path, path: str, fence, projects: set[str], *, history: bool, unresolved: str = "") -> str:
     if not isinstance(path, str) or not path or path.startswith("/"):
         raise ValueError("Path must be a canonical workspace-relative path.")
     parts = path.split("/")
@@ -41,7 +41,7 @@ def _check_path(repo: Path, path: str, fence, projects: set[str], *, history: bo
     if (history and contains(candidate, projects_root)) or (
         _normal_name(parts[0]) == "projects" and len(parts) > 1 and _normal_name(parts[1]) not in projects
     ):
-        raise ValueError("Path is not in a current project.")
+        raise ValueError(f"Path is not in a current project. {unresolved}".rstrip())
     for root in fence.roots:
         for form in root.forms:
             if contains(form, candidate) or (history and contains(candidate, form)):
@@ -51,11 +51,13 @@ def _check_path(repo: Path, path: str, fence, projects: set[str], *, history: bo
     return path
 
 
-def _current_projects(repo: Path, db) -> set[str]:
-    from registry.shared_principals import project_roots
+def _current_projects(repo: Path, db) -> tuple[set[str], str]:
+    """The folder names of the projects under ``projects/``, and why any other project isn't among them."""
+    from registry.shared_principals import project_folders, unresolved_reason
 
-    roots = (root for root, _id in project_roots(workspace=repo, db=db))
-    return {_normal_name(root.name) for root in roots if root.parent == repo / "projects"}
+    projects, unresolved = project_folders(workspace=repo, db=db)
+    names = {_normal_name(root.name) for root, _id in projects if root.parent == repo / "projects"}
+    return names, unresolved_reason(unresolved)
 
 
 def _read_file(repo: Path, path: str) -> bytes | None:
@@ -100,15 +102,15 @@ def _context(thread_id: str):
     if repo is None:
         raise ValueError(reason or "Workspace history is unavailable.")
     with closing(get_db()) as db:
-        return repo, fence_for_thread(thread_id, db=db), _current_projects(repo, db)
+        return repo, fence_for_thread(thread_id, db=db), *_current_projects(repo, db)
 
 
 def _commit(thread_id: str, paths: list[str], message: str) -> str:
     from infra.guidance_git import _acquire, _commit as commit, _git, _locked
     from infra.guidance_messages import saver_author
 
-    repo, fence, projects = _context(thread_id)
-    checked = [_check_path(repo, path, fence, projects, history=False) for path in paths]
+    repo, fence, projects, unresolved = _context(thread_id)
+    checked = [_check_path(repo, path, fence, projects, history=False, unresolved=unresolved) for path in paths]
     with _locked(_acquire(repo)[0]):
         files = {}
         for path in checked:
@@ -128,8 +130,8 @@ def _commit(thread_id: str, paths: list[str], message: str) -> str:
 def _history(thread_id: str, path: str, count: int) -> str:
     from infra.guidance_git import _git
 
-    repo, fence, projects = _context(thread_id)
-    _check_path(repo, path, fence, projects, history=True)
+    repo, fence, projects, unresolved = _context(thread_id)
+    _check_path(repo, path, fence, projects, history=True, unresolved=unresolved)
     return _git(repo, "--literal-pathspecs", "-c", "core.fsmonitor=false", "log", "-n", str(count), "-p", "--no-ext-diff", "--no-textconv", "--", path)
 
 

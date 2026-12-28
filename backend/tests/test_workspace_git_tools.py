@@ -36,7 +36,7 @@ def repo(tmp_path, monkeypatch):
     git(tmp_path, "add", ".")
     git(tmp_path, "commit", "-qm", "initial")
     fence = Fence((FencedRoot(other, "other"),), "thread")
-    monkeypatch.setattr(workspace_git, "_context", lambda thread: (tmp_path, fence, {"own", "café"}))
+    monkeypatch.setattr(workspace_git, "_context", lambda thread: (tmp_path, fence, {"own", "café"}, ""))
     monkeypatch.setattr("infra.guidance_messages.saver_author", lambda **kwargs: "Agent <agent@example.invalid>")
     return tmp_path
 
@@ -106,7 +106,7 @@ async def test_tools_refuse_decomposed_fenced_root(repo):
 def test_history_rejects_fenced_folder_and_ancestor(repo, monkeypatch):
     nested = repo / "projects/own/restricted"
     fence = Fence((FencedRoot(nested, "restricted"),), "thread")
-    monkeypatch.setattr(workspace_git, "_context", lambda thread: (repo, fence, {"own"}))
+    monkeypatch.setattr(workspace_git, "_context", lambda thread: (repo, fence, {"own"}, ""))
     for path in ("projects/own/restricted/file", "projects/own"):
         with pytest.raises(ValueError, match="outside your scope"):
             workspace_git._history("thread", path, 5)
@@ -121,7 +121,7 @@ async def test_project_ancestor_refuses_past_history_for_every_caller(repo, monk
     git(repo, "commit", "-qm", "past")
     git(repo, "rm", "-qr", "projects/old")
     git(repo, "commit", "-qm", "remove past")
-    monkeypatch.setattr(workspace_git, "_context", lambda thread: (repo, Fence(), {"own"}))
+    monkeypatch.setattr(workspace_git, "_context", lambda thread: (repo, Fence(), {"own"}, ""))
     history = workspace_git.WorkspaceHistoryTool()
     # ASCII has no distinct NFD spelling, but it passes through the same normalization.
     for caller in ("agent", "workspace"):
@@ -198,7 +198,7 @@ def test_nested_repo_does_not_redirect_or_run_hooks(repo):
 
 
 def test_workspace_agent_with_empty_fence(repo, monkeypatch):
-    monkeypatch.setattr(workspace_git, "_context", lambda thread: (repo, Fence(), {"own", "café"}))
+    monkeypatch.setattr(workspace_git, "_context", lambda thread: (repo, Fence(), {"own", "café"}, ""))
     (repo / "projects/Café/secret.txt").write_text("workspace edit\n")
     workspace_git._commit("workspace", ["projects/Café/secret.txt"], "workspace change")
     assert "workspace edit" in workspace_git._history("workspace", "projects/Café/secret.txt", 5)
@@ -258,7 +258,10 @@ async def test_native_tools_use_live_fence_and_author(tmp_path, isolated_db, mon
     (repo / "projects/own/file.txt").write_text("changed again")
     for thread_id in ("agent", "corsia"):
         refused = await commit.execute(_thread_id=thread_id, paths=["projects/other/file.txt"], message="linked")
-        assert refused == "Error: Path is not in a current project."
+        assert refused == (
+            "Error: Path is not in a current project. A project's folder can't be resolved, so this may be its file: "
+            f"logical project root cannot be a symlink: {repo / 'projects/other'}"
+        )
         assert await history.execute(_thread_id=thread_id, path="projects/other/file.txt") == refused
     assert "Committed" in await commit.execute(_thread_id="agent", paths=["projects/own/file.txt"], message="again")
     assert "changed again" in await history.execute(_thread_id="agent", path="projects/own/file.txt")

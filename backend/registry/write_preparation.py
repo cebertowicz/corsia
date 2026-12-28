@@ -31,8 +31,11 @@ def prepare_file_write(
         moved_from = None
         existing = service.find_file_identity(identity, db=_db)
         if existing is None:
+            from infra.config import WORKSPACE
             from registry.moved_files import plan_shared_moved_file_recovery
+            from registry.shared_principals import require_placed
 
+            require_placed(path, workspace=Path(WORKSPACE), db=_db)
             moved_from = plan_shared_moved_file_recovery(path, thread_id, _db)
     finally:
         if not db:
