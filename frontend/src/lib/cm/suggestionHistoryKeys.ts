@@ -1,6 +1,7 @@
 import { Compartment, EditorState, Prec, type Transaction } from '@codemirror/state';
 import { historyKeymap, redo, undo } from '@codemirror/commands';
 import { EditorView, keymap } from '@codemirror/view';
+import { storedText } from './stored-text';
 import { suggestionHistoryEffect, type SuggestionHistoryEntry } from './suggestionHistory';
 
 type Transition = (entry: SuggestionHistoryEntry, before: string, after: string) => Promise<boolean>;
@@ -20,7 +21,7 @@ export function suggestionHistoryKeys(transition: Transition, recover: () => voi
 		if (!pending) return false;
 		const entry = pending.effects.find(effect => effect.is(suggestionHistoryEffect))?.value;
 		if (!entry) { view.dispatch(pending); return true; }
-		const before = view.state.doc.toString(), after = pending.newDoc.toString();
+		const before = storedText(view.state), after = storedText(pending.state);
 		busy = true;
 		view.dispatch({ effects: locked.reconfigure(EditorState.readOnly.of(true)) });
 		void (async () => {
@@ -29,7 +30,7 @@ export function suggestionHistoryKeys(transition: Transition, recover: () => voi
 				view.dispatch({ effects: locked.reconfigure([]) });
 				const next = capture(view, direction);
 				const nextEntry = next?.effects.find(effect => effect.is(suggestionHistoryEffect))?.value;
-				if (view.state.doc.toString() !== before || next?.newDoc.toString() !== after || nextEntry?.eventId !== entry.eventId) {
+				if (storedText(view.state) !== before || !next || storedText(next.state) !== after || nextEntry?.eventId !== entry.eventId) {
 					recover();
 					return;
 				}

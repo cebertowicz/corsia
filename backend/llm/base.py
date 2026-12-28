@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import json_repair
 from litellm import acompletion
 from loguru import logger
@@ -47,15 +48,19 @@ def filter_kwargs(kwargs: dict[str, Any], allowed: frozenset[str], where: str) -
 
 def _humanize_error(error: Exception, model: str) -> str:
     """Turn cryptic LLM errors into messages a human can act on."""
+    from llm.providers.omlx_lifecycle import OmlxNoAnswerError
+
     msg = str(error).lower()
+    # Decided by type: the text names the model, and httpx's own wording is for the log. A timeout has its own sentence.
+    no_answer = isinstance(error, OmlxNoAnswerError) and not isinstance(error.__cause__, httpx.TimeoutException)
+    if no_answer or "connection refused" in msg or "connect error" in msg:
+        return "The provider endpoint is not running or not reachable. Start the server and try again."
     if "upgrade required" in msg or "426" in msg:
         return (
             f"The server for '{model}' returned 'Upgrade Required' (HTTP 426) — "
             "its endpoint is not serving the expected HTTP API. Check the "
             "provider's URL/port and that the server is running."
         )
-    if "connection refused" in msg or "connect error" in msg:
-        return "The provider endpoint is not running or not reachable. Start the server and try again."
     if "model not loaded" in msg or ("404" in msg and "not loaded" in msg):
         return (
             f"'{model}' is no longer loaded on its server. "
@@ -238,23 +243,13 @@ async def _omlx_loaded_only_preflight(
     api_base: str | None,
     model: str,
     server_id: str | None = None,
-) -> "LLMResponse | None":
+) -> None:
+    """Raise unless the oMLX model is loaded; the caller's retry loop decides what follows."""
     if api_key != "omlx":
-        return None
-    from llm.providers.omlx_lifecycle import (
-        OmlxLoadedStateError,
-        require_loaded_model,
-    )
-    from llm.router import provider_error_response
+        return
+    from llm.providers.omlx_lifecycle import require_loaded_model
 
-    try:
-        await require_loaded_model(api_base, model, server_id=server_id)
-    except OmlxLoadedStateError as error:
-        logger.error("oMLX loaded-only preflight failed for {}: {}", model, error)
-        return provider_error_response(
-            error, f"Error calling LLM: {_humanize_error(error, model)}",
-        )
-    return None
+    await require_loaded_model(api_base, model, server_id=server_id)
 
 
 def _merge_provider_extra_body(
@@ -364,9 +359,7 @@ async def _completion_with_retries(
     while True:
         try:
             async with request_slot(omlx_server_id):
-                error = await _omlx_loaded_only_preflight(kwargs.get("api_key"), kwargs.get("api_base"), model, omlx_server_id)
-                if error is not None:
-                    return error
+                await _omlx_loaded_only_preflight(kwargs.get("api_key"), kwargs.get("api_base"), model, omlx_server_id)
                 if use_streaming:
                     return await _streaming_completion(
                         kwargs, model, on_reasoning_chunk, on_content_chunk,

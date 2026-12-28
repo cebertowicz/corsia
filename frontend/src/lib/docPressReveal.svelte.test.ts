@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
+import { EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
 const { pressSpan, visibleRegion, releasePlace, capSheetAboveText, placeAboveSheet, giveBackRoom } = vi.hoisted(() => ({
@@ -18,7 +19,8 @@ import { onSheetMoved } from '$lib/docCommentDrawer';
 import { createPressReveal } from './docPressReveal.svelte';
 
 let stop: (() => void) | null = null;
-const view = { posAtCoords: () => 12 } as unknown as EditorView;
+// A view with nothing held beyond its own text, so a highlight's place is read as it is given.
+const view = { state: EditorState.create({ doc: '' }), posAtCoords: () => 12 } as unknown as EditorView;
 const scroller = document.createElement('div');
 const span = { top: 300, bottom: 321, height: 21, regionTop: 100 };
 
@@ -171,6 +173,26 @@ describe('createPressReveal', () => {
 		expect(sheetRaised(panel)).toBe(false);
 		stopMoved();
 		backdrop.remove();
+	});
+
+	it('presses the words the reader sees in a file with Windows line endings, not the place the server holds them', async () => {
+		const { EditorState } = await import('@codemirror/state');
+		const { EditorView } = await import('@codemirror/view');
+		const { parseStored, storedTextExtension } = await import('$lib/cm/stored-text');
+		pressSpan.mockReturnValue(span);
+		visibleRegion.mockReturnValue({ scroller, band: { top: 100, bottom: 500 } });
+		// 'TARGET here' is held by the server at 10..21 and drawn by the editor at 8..19.
+		const raw = 'one\r\ntwo\r\nTARGET here\r\n', parsed = parseStored(raw);
+		const view = new EditorView({ state: EditorState.create({ doc: parsed.text, extensions: storedTextExtension(raw) }), parent: document.body.appendChild(document.createElement('div')) });
+		view.posAtCoords = () => 12;
+		let reveal!: ReturnType<typeof createPressReveal>;
+		const stopRoot = $effect.root(() => {
+			reveal = createPressReveal({ highlights: () => [{ id: 'c1', from: 10, to: 21 }], view: () => view, coveredBySheet: () => true, scrollTo: vi.fn(), draft: () => null, sheetUp: () => true });
+		});
+		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
+		reveal.revealCard(true, document.createElement('div'));
+		stopRoot();
+		expect(pressSpan).toHaveBeenCalledWith(view, { from: 8, to: 19 }, 12);
 	});
 
 	it('places nothing for a comment that was not opened by a press, and forgets a press once its sheet is gone, giving back the room it added', () => {
