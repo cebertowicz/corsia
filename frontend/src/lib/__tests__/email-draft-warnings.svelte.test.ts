@@ -95,6 +95,45 @@ describe('the amber lines above an email draft', () => {
 		expect(faded()).toEqual([NEWER, NOT_FULL]);
 	});
 
+	it('come back in the same room when the draft can be sent again', async () => {
+		await open('open');
+		const room = host.querySelector('.email-loud');
+		emailDraftHeaders.update((all) => ({ ...all, a: { ...all.a, state: 'sending' } }));
+		flushSync();
+		expect(faded()).toEqual([NEWER, NOT_FULL]);
+		emailDraftHeaders.update((all) => ({ ...all, a: { ...all.a, state: 'open' } }));
+		flushSync();
+		expect(lines()).toEqual([NEWER, NOT_FULL]);
+		expect(host.querySelector('.email-loud')).toBe(room);
+	});
+
+	it('leave no room when the draft had none before it was sent', async () => {
+		apiFetch.mockImplementation(async () => answer({ status: 'ready', state: 'open', replied_to: 'm2', conversation, notes: [], attachments: [] }));
+		header.recipients[0].full = true;
+		try {
+			await open('open');
+			expect(lines()).toEqual([]);
+			emailDraftHeaders.update((all) => ({ ...all, a: { ...all.a, state: 'sent' } }));
+			flushSync();
+			expect(host.querySelector('.email-loud')).toBeNull();
+		} finally { header.recipients[0].full = false; }
+	});
+
+	it('leave no room when the person comes back to the sent draft from another one', async () => {
+		const props = await open('open');
+		emailDraftHeaders.update((all) => ({ ...all, a: { ...all.a, state: 'sent' } }));
+		flushSync();
+		expect(faded()).toEqual([NEWER, NOT_FULL]);
+		for (const id of ['b', 'a']) {
+			props.artifactId = id;
+			flushSync();
+			expect(host.querySelector('.email-loud')).toBeNull();
+		}
+		await vi.waitFor(() => expect(host.textContent).toContain('In this conversation'));
+		flushSync();
+		expect(host.querySelector('.email-loud')).toBeNull();
+	});
+
 	it('leave with their draft when another draft takes its place', async () => {
 		const props = await open('open');
 		props.artifactId = 'b';

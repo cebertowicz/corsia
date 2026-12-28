@@ -5,8 +5,9 @@
 	// Once the draft can't be sent, the lines on screen fade and keep their room until the draft is opened again, so the
 	// text below never moves under its reader. A draft opened after that has none, and leaves no room.
 	let { lines, sendable }: { lines: string[]; sendable: boolean } = $props();
-	let last: string[] = [];
-	const drawn = $derived(sendable ? (last = lines) : last);
+	let onScreen = $state.raw<string[]>([]);
+	$effect.pre(() => { if (sendable) onScreen = lines; });
+	const drawn = $derived(sendable ? lines : onScreen);
 </script>
 
 {#if drawn.length}
