@@ -77,6 +77,25 @@ def test_the_line_after_an_unquoted_value_stays_as_it_does_outside_json(case, de
     assert SHOWN not in safe and safe.endswith(in_json(after, depth))
 
 
+# A quote ends the string around it, and a value may end with backslashes of its own.
+@pytest.mark.parametrize("ending", ["", "\\", "\\\\"], ids=["plain", "one", "two"])
+@pytest.mark.parametrize("after", ["", "\tstatus: ready", "\nstatus: ready"], ids=["string_end", "t", "n"])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("case", UNQUOTED.values(), ids=UNQUOTED)
+def test_the_string_around_an_unquoted_value_and_the_field_after_it_stay(case, depth, after, ending):
+    text = f"x\t{case}{ending}{after}"
+    for _ in range(depth):
+        text = json.dumps({"log": text, "state": "fine"})
+    safe = sanitize_credential_text(text)
+
+    assert SHOWN not in safe
+    for _ in range(depth):
+        outer = json.loads(safe)
+        safe = outer["log"]
+        assert outer["state"] == "fine"
+    assert safe.endswith(after)
+
+
 def test_a_break_written_one_string_deeper_is_part_of_an_unquoted_value():
     safe = sanitize_credential_text(rf"x\n{WORD}=ab\\n{SHOWN}\nstatus: ready")
 

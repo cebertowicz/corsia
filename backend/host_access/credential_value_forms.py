@@ -18,7 +18,7 @@ from host_access.credential_value_patterns import (
     ANY_LINE_END_RE, AUTH_ASSIGNMENT_RE, BETWEEN_RE, BLOCK_HOLDERS, BLOCK_LEAD_RE, BLOCK_LINES, BLOCK_RE, CODE_RE,
     COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, LINE_END_RE, LIST_LINE_RE, LIST_START_RE,
     LONG_OPENING_RE, MARK_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE, SPACE_RE, STRING_RE, TEMPLATE_RE,
-    TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE, YAML_MARK_RE, break_before,
+    TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE, YAML_MARK_RE, end_after_break,
 )
 
 
@@ -311,9 +311,9 @@ class _Reader:
         return bool(holder and opening and HOLDER_RE.search(opening.group()).group() == holder.group())
 
     def _unbroken(self, label: int, at: int) -> int:
-        """Where unquoted text ends: at a space or separator, or with its line in the JSON string (``break_before``)."""
+        """Where unquoted text ends: at a space or separator, or in a JSON string as ``end_after_break`` says."""
         end = self._next(UNBROKEN_END_RE, at)
-        return min(end, self._next(line_break, at)) if (line_break := break_before(self.text, label)) else end
+        return min(end, self._next(in_string, at)) if (in_string := end_after_break(self.text, label)) else end
 
     def value(self, label: int, at: int, *, after_colon: bool) -> LabelledValue | None:
         """The value that starts at ``at``, of the label that starts at ``label``."""
@@ -363,8 +363,8 @@ def labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[LabelledVal
     at = hidden_to = 0
     while label := pattern.search(text, at):
         at = label.end()
-        if line_break := break_before(text, label.start()):  # The value may start on a later line, as outside JSON.
-            while gap := line_break.match(text, at) or SPACE_RE.match(text, at):
+        if in_string := end_after_break(text, label.start()):  # The value may start on a later line, as outside JSON.
+            while (gap := in_string.match(text, at) or SPACE_RE.match(text, at)) and gap.lastgroup != "closing":
                 at = gap.end()
         colon = label.group("colon") is not None
         if at < hidden_to and not reader.is_written(at):

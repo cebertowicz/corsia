@@ -14,7 +14,7 @@ from typing import Any
 from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
     ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, WORD_START,
-    break_before,
+    end_after_break,
 )
 
 
@@ -51,11 +51,13 @@ _OAUTH_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTH_VALUE_RE = re.compile(r"(?P<scheme>bearer|basic|token)(?:\s+(?P<value>[\s\S]*))?", re.IGNORECASE)
-# After an escaped tab, the next \n or \r with as many backslashes ends the value.
+# The backslashes before a quote are that quote's. After an escaped tab, the next escaped break with as many
+# backslashes ends the value.
+_COOKIE_CHARACTER = r"(?!(?<!\\)\\++[\"'])[^\r\n\"']"
 _COOKIE_HEADER_RE = re.compile(
     r"(?P<boundary>(?<!\\)(?P<escape>\\++)(?-i:t)|^|[^A-Za-z0-9_-]|\\[nr])"
     r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
-    r"(?P<value>(?(escape)(?:(?!(?<!\\)(?P=escape)(?-i:[nr]))[^\r\n\"'])*+|[^\r\n\"']*))",
+    rf"(?P<value>(?(escape)(?:(?!(?<!\\)(?:(?P=escape){{2}})*+(?P=escape)(?-i:[nrt])){_COOKIE_CHARACTER})*+|(?:{_COOKIE_CHARACTER})*+))",
     re.IGNORECASE,
 )
 _URL_USERINFO_RE = re.compile(
@@ -163,10 +165,11 @@ def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]
     while match := pattern.search(text, at):
         at = match.end("prefix")
         start, end = match.span("value")
-        if line_break := break_before(text, match.start("prefix")):
-            while gap := line_break.match(text, start, end):
+        if in_string := end_after_break(text, match.start("prefix")):
+            while (gap := in_string.match(text, start, end)) and gap.lastgroup != "closing":
                 start = gap.end()
-            end = found.start() if (found := line_break.search(text, start, end)) else end
+            # The quote that ended the match counts too: the backslashes before it are the string's.
+            end = found.start() if (found := in_string.search(text, start, end + 1)) else end
         if start < end and not _is_placeholder_at(text, start, end):
             yield start, end
 

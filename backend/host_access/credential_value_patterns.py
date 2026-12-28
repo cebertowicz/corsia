@@ -17,16 +17,25 @@ _AFTER_BREAK = r"(?-i:(?<=\\[nrt]))"
 WORD_START = rf"(?:\b|{_AFTER_BREAK})"
 NAME_START = rf"(?:(?<![A-Za-z0-9_-])|{_AFTER_BREAK})"
 _BREAK_BEFORE_RE = re.compile(r"(?<!\\)(\\{1,7})[nrt]\Z")
-_BREAKS = tuple(re.compile(rf"(?<!\\)\\{{{depth}}}[nrt]") for depth in range(1, 8))
 
 
-def break_before(text: str, name: int) -> re.Pattern[str] | None:
-    """When the bare name at ``name`` touches an escaped break: how the breaks of that JSON string are written.
+def _end_in_string(depth: int) -> re.Pattern[str]:
+    """What ends an unquoted value in a string whose breaks have ``depth`` backslashes: a break, or the string's end.
 
-    The next of them ends an unquoted value of the name, as a real one does outside JSON.
+    Fewer backslashes stand before the string's closing quote. Pairs before either are the value's own last
+    backslashes. An apostrophe may be the value's own too, so it counts only where the value ends anyway.
     """
+    closing = r"(?P<closing>\"(?=[\s,;:)}\]\\]|\Z)|'(?=[\s,;}\]]|\Z))"
+    return re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+(?:\\{{{depth}}}[nrt]|\\{{0,{depth - 1}}}{closing})")
+
+
+_ENDS_IN_STRING = tuple(_end_in_string(depth) for depth in range(1, 8))
+
+
+def end_after_break(text: str, name: int) -> re.Pattern[str] | None:
+    """When the bare name at ``name`` touches an escaped break: what ends an unquoted value of the name there."""
     found = _BREAK_BEFORE_RE.search(text, max(0, name - 9), name) if text[name].isalnum() else None
-    return _BREAKS[len(found.group(1)) - 1] if found else None
+    return _ENDS_IN_STRING[len(found.group(1)) - 1] if found else None
 
 
 # Text that is itself in a JSON string has its quotes escaped: \" one string deep, \\\" two, and
