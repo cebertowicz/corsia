@@ -280,18 +280,25 @@ def test_a_callers_own_write_that_fails_is_left_to_the_caller(history_scope):  #
     assert (folder / "a.md").read_bytes() == b"new a\n"
 
 
-def _commit_fails(monkeypatch, then=lambda: None) -> None:
+def _commit_fails(monkeypatch, then=lambda: None, *, after: int = 0) -> None:
+    """Every commit past the first ``after`` fails, once ``then`` has run."""
     from infra import guidance_git
 
-    def failing(*_args, **_kwargs):
+    real, made = guidance_git._commit, []
+
+    def failing(*args, **kwargs):
+        if len(made) < after:
+            made.append(real(*args, **kwargs))
+            return made[-1]
         then()
         raise guidance_git.GitFault("injected commit fault")
 
     monkeypatch.setattr(guidance_git, "_commit", failing)
 
 
-def test_a_failed_commit_on_a_full_disk_leaves_every_file_as_it_was(history_scope, monkeypatch):  # noqa: F811
-    """The disk fills up after the new content is written: no old content can be written back into its file."""
+@pytest.mark.parametrize("after", [0, 1], ids=["the outside edits' commit", "the save's own commit"])
+def test_a_failed_commit_with_no_room_leaves_every_file_as_it_was(history_scope, monkeypatch, after):  # noqa: F811
+    """No old content can be written back into its file once the new content is in place."""
     workspace, _thread_id = history_scope
     folder = _folder(workspace)
     (folder / "a.md").write_bytes(TOO_BIG)
@@ -299,7 +306,7 @@ def test_a_failed_commit_on_a_full_disk_leaves_every_file_as_it_was(history_scop
     inode = (folder / "gone.md").stat().st_ino
     before = _held(folder)
     soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-    _commit_fails(monkeypatch, then=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard)))
+    _commit_fails(monkeypatch, lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard)), after=after)
     try:
         result = _save(workspace, {folder / "a.md": b"new a\n", folder / "b.md": b"new b\n", folder / "new.md": b"new\n"},
                        {folder / "gone.md": digest("old gone.md\n")})
@@ -310,6 +317,8 @@ def test_a_failed_commit_on_a_full_disk_leaves_every_file_as_it_was(history_scop
     assert _held(folder) == before
     back = (folder / "gone.md").stat()
     assert (stat.S_IMODE(back.st_mode), back.st_ino) == (0o755, inode)
+    recorded = _git(["ls-tree", "-r", "--name-only", "HEAD", "context"], cwd=workspace).splitlines()
+    assert recorded == (["context/a.md", "context/b.md", "context/gone.md"] if after else [])
 
 
 def test_a_file_that_cannot_be_put_back_after_a_failed_commit_is_not_called_undone(history_scope, monkeypatch):  # noqa: F811
@@ -375,19 +384,70 @@ def test_a_failed_save_does_not_bring_back_a_file_something_else_removed(history
     assert _held(folder) == {"a.md": b"old a.md\n", "b.md": b"old b.md\n"}
 
 
-def test_a_copy_left_behind_never_enters_history(history_scope):  # noqa: F811
-    from infra.guidance_history_paths import keep_copy
+def _copies(folder: Path) -> list[bytes]:
+    return sorted(path.read_bytes() for path in folder.iterdir() if path.name.endswith(".tmp"))
+
+
+def test_an_interrupted_save_keeps_its_copies(history_scope, monkeypatch):  # noqa: F811
+    """History may not have the old content yet, so a copy can be the only place it is."""
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    _commit_fails(monkeypatch, interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _save(workspace, {folder / "a.md": b"new a\n"}, {folder / "gone.md": digest("old gone.md\n")})
+
+    assert _copies(folder) == [b"old a.md\n", b"old gone.md\n"]
+
+
+def test_a_file_changed_since_keeps_the_change_and_its_old_copy(history_scope, monkeypatch):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    _commit_fails(monkeypatch, lambda: (folder / "a.md").write_bytes(b"edited outside\n"))
+
+    result = _save(workspace, {folder / "a.md": b"new a\n", folder / "b.md": b"new b\n"})
+
+    assert result.outcome == "failed"
+    assert (folder / "a.md").read_bytes() == b"edited outside\n"
+    assert (folder / "b.md").read_bytes() == b"old b.md\n"
+    assert _copies(folder) == [b"old a.md\n"]
+
+
+def test_a_file_made_anew_right_before_the_old_one_returns_is_kept(history_scope, monkeypatch):  # noqa: F811
+    from infra import history_record
 
     workspace, _thread_id = history_scope
     folder = _folder(workspace)
-    evals = workspace / "skills" / "one" / "evals"
-    evals.mkdir(parents=True)
-    (evals / "case.md").write_bytes(b"a case\n")
-    (evals / ".case.md.notes.tmp").write_bytes(b"someone's own file\n")
-    copy = keep_copy(evals / "case.md")
+    real_rename = history_record.atomic_rename_noreplace
 
-    assert _save(workspace, {folder / "a.md": b"new a\n"}).outcome == "written"
+    def made_first(source, destination):
+        destination.write_bytes(b"made outside\n")
+        return real_rename(source, destination)
 
-    recorded = _git(["ls-tree", "-r", "--name-only", "HEAD", "skills"], cwd=workspace).splitlines()
-    assert recorded == ["skills/one/evals/.case.md.notes.tmp", "skills/one/evals/case.md"]
-    assert copy.read_bytes() == b"a case\n"
+    monkeypatch.setattr(history_record, "atomic_rename_noreplace", made_first)
+    _commit_fails(monkeypatch)
+
+    result = _save(workspace, {}, {folder / "gone.md": digest("old gone.md\n")})
+
+    assert result.outcome == "failed"
+    assert (folder / "gone.md").read_bytes() == b"made outside\n"
+    assert _copies(folder) == [b"old gone.md\n"]
+
+
+def test_a_second_name_that_stays_cut_short_is_not_called_undone(history_scope, monkeypatch):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    (folder / "a.md").write_bytes(TOO_BIG)
+    os.link(folder / "a.md", workspace / "twin.md")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    _commit_fails(monkeypatch, lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, hard)))
+    try:
+        with pytest.raises(OSError, match="other hard links do not"):
+            _save(workspace, {folder / "a.md": b"new a\n"})
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+    assert (folder / "a.md").read_bytes() == TOO_BIG

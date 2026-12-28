@@ -245,25 +245,6 @@ def test_remove_deletes_nested_bundle_folders_and_finder_metadata_then_allows_re
     assert reinstalled["outcome"] == "installed"
 
 
-def test_remove_clears_a_copy_a_failed_save_left_but_nothing_else_hidden(library_skill):
-    from infra.guidance_history_paths import keep_copy
-    from infra.skill_install import remove_skill_bundle
-
-    workspace, target = library_skill
-    keep_copy(target / "notes.md")
-    keep_copy(target / "scripts" / "lib" / "x.py")
-    result = remove_skill_bundle(workspace, "example", author_thread_id="owner", thread_id="owner")
-    assert (result["outcome"], result["history_outcome"]) == ("removed", "written")
-    assert not target.exists()
-
-    target.mkdir(parents=True)
-    (target / "SKILL.md").write_bytes(b"---\nname: example\ndescription: mine\n---\n")
-    (target / ".notes.md.mine.tmp").write_bytes(b"someone's own file\n")
-    result = remove_skill_bundle(workspace, "example", author_thread_id="owner", thread_id="owner")
-    assert (result["outcome"], result["reason"]) == ("not_removed", "leftover_folder")
-    assert (target / ".notes.md.mine.tmp").read_bytes() == b"someone's own file\n"
-
-
 @pytest.mark.parametrize("writer", ["update", "remove"])
 def test_mutations_report_history_off_without_writing(library_skill, monkeypatch, writer):
     from infra import skill_install

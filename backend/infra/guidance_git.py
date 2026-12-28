@@ -308,7 +308,7 @@ def _save(
     expected: dict[Path, str | None] | None, atomic: bool, binary_safe_history: bool,
     write: Callable[[Path, bytes], object], timing: dict[str, float],
 ) -> SaveResult:
-    from infra.history_record import Version, old_copies, put_back, record, undo, write_checked, write_whole
+    from infra.history_record import Version, drop_copies, put_back, record, undo, write_checked, write_whole
 
     not_recorded = SAVE_NOT_KEPT if atomic else SAVE_FAILED
 
@@ -340,7 +340,8 @@ def _save(
         return unrecorded("deferred", "deferred-guidance-lock", not_recorded.format(error=exc))
     except (GitFault, ValueError) as exc:
         return unrecorded("failed", str(exc), not_recorded.format(error=exc))
-    with _locked(handle), old_copies() as copies:
+    copies: dict[Path, Path | None] = {}
+    with _locked(handle):
         # A caller's own write says itself what a failure left, so only the default one is undone here.
         whole = atomic and write is _write_bytes
         prior = write_whole(writes, expected, copies) if whole else write_checked(writes, expected, write)
@@ -357,6 +358,7 @@ def _save(
             elif atomic:
                 put_back(prior, writes)
             return SaveResult("failed", str(fault), line="\n".join([*lines, not_recorded.format(error=fault)]))
+        drop_copies(copies)
         landed = landed_all[0]
         if landed is not None:
             lines += ([done.format(sha=landed.sha[:7])] if done and landed.changed and not landed.unsynced else []) + landed.unsynced_line()

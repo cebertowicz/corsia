@@ -1,2 +1,1 @@
-- An instruction or skill change that can't be recorded in version history now leaves every file as it was, even when the disk is full. Before, a file could be left cut short.
-- Removing a skill now also clears a temporary copy that an interrupted save left in its folder. Before, the skill's folder stayed behind.
+- When an instruction or skill change can't be recorded in version history, its files now get their old content back even if the disk is full. Before, a file could be left cut short.
