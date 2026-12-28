@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 from core.stop_causes import PLAN_LIMIT_REASON
+from infra.app_loop import shutting_down
 from infra.database import write_transaction
 from infra.input_sequencing import sequence_attempt
 from infra.thread_input_types import ClaimedBatch
@@ -47,12 +48,15 @@ def settle_proved_unwritten(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> 
     """Replace a Stop's "maybe written" once the start proves it wrote nothing; whether it is queued again.
 
     The Stop had only the open fence to go by. The input now ends as any unwritten
-    input of that Turn does: back in the queue after a plan limit, otherwise cancelled.
+    input of that Turn does: back in the queue after a plan limit or a shutdown, otherwise
+    cancelled. A shutdown's cancel stores no reason; a person's Stop does, and still cancels.
     It returns as if never tried, on the thread's current model: the Turn's end may have
     committed a model switch, and a queued input for the old one would block all after it.
     """
-    turn = db.execute("SELECT error FROM active_turns WHERE id=?", (rows[0]["active_turn_id"],)).fetchone()
-    if turn is not None and turn["error"] == PLAN_LIMIT_REASON:
+    turn = db.execute("SELECT status,error FROM active_turns WHERE id=?", (rows[0]["active_turn_id"],)).fetchone()
+    if turn is not None and (
+        turn["error"] == PLAN_LIMIT_REASON or (tuple(turn) == ("cancelled", None) and shutting_down())
+    ):
         db.executemany(
             f"UPDATE messages SET metadata={without_login_sql()},active_turn_id=NULL,delivery_attempt_id=NULL,"
             "write_started_at=NULL,write_outcome=NULL,delivery_state='queued',delivery_error=NULL,seq=NULL,"
