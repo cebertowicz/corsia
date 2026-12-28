@@ -36,7 +36,7 @@
 		userIsNearBottom: boolean;
 		ignoreScrollEvents: boolean;
 		hideScrollFab?: boolean;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: import('$lib/lightbox').OpenLightbox;
 		hasMoreMessages?: boolean;
 		loadingOlderMessages?: boolean;
 		olderLoadFailed?: boolean;

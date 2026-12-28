@@ -7,8 +7,9 @@ provider, which is claimed again (#4406), and a Turn whose open tool call the st
 itself ended, whose agent is woken to continue (#4622). A Turn still preparing when the stop
 begins may finish preparing uncancelled: ``thread_execution`` checks before its write fence and
 leaves it running too, unsent (#4676). Input that arrives once the stop has begun waits in the
-queue for that startup. A person's Stop commits its own terminal (``ws.stop_control``) and
-still ends them all.
+queue for that startup. A frame a session this process is closing refuses before its write is
+that same cancellation, so its Turn is left running too (#5359). A person's Stop commits its own
+terminal (``ws.stop_control``) and still ends them all.
 """
 
 from __future__ import annotations
@@ -41,6 +42,28 @@ def shutdown_before_write(error: BaseException, evidence: ProviderWriteEvidence)
         isinstance(error, asyncio.CancelledError) and shutting_down()
         and not (evidence.accepted or evidence.ambiguous)
     )
+
+
+def stopped_before_write(error: BaseException, evidence: ProviderWriteEvidence) -> bool:
+    """Whether the Turn's own Stop ended an unwritten dispatch that runs in its sender's task.
+
+    Such a Stop also arrives as ``CancelledError``; only ``Task.cancelling()`` tells it from a
+    cancel of the sender, which stays a cancellation.
+    """
+    if not isinstance(error, asyncio.CancelledError) or shutting_down():
+        return False
+    task = asyncio.current_task()
+    return not (evidence.accepted or evidence.ambiguous) and task is not None and not task.cancelling()
+
+
+def closing_refusal(message: str) -> BaseException:
+    """The exception for a provider write a session refuses because it is closing.
+
+    While this process is shutting down that is a cancellation, as a Stop at the same point
+    is, so the input keeps its claim and the next startup takes it again. At any other time it
+    is the error it always was: a session closing outside a shutdown ended on its own terms.
+    """
+    return asyncio.CancelledError(message) if shutting_down() else RuntimeError(message)
 
 
 def holds_new_turns(*, db=None) -> bool:

@@ -10,6 +10,7 @@
 	import InputBar from './InputBar.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import { apiFetch } from '$lib/api/request';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	type TurnSummary = {
 		started_at: string | null;
@@ -24,7 +25,7 @@
 		onOpenLightbox = () => {},
 	}: {
 		threadId: string;
-		onOpenLightbox?: (url: string) => void;
+		onOpenLightbox?: OpenLightbox;
 	} = $props();
 
 	// The leaf claims its thread in the shared message store (#1949), so every
