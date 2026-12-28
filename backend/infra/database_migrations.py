@@ -176,6 +176,7 @@ from infra.migration_236_to_237_waiting_lessons_index import migrate_236_to_237
 from infra.migration_237_to_238_comment_typed_places import migrate_237_to_238
 from infra.migration_238_to_239_user_message_times import migrate_238_to_239
 from infra.migration_239_to_240_comment_anchor_moves import migrate_239_to_240
+from infra.migration_240_to_241_left_project_folders import migrate_240_to_241
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -400,6 +401,7 @@ MIGRATIONS[236] = migrate_236_to_237
 MIGRATIONS[237] = migrate_237_to_238
 MIGRATIONS[238] = migrate_238_to_239
 MIGRATIONS[239] = migrate_239_to_240
+MIGRATIONS[240] = migrate_240_to_241
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

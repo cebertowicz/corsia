@@ -176,6 +176,23 @@ def test_a_project_whose_folder_was_renamed_keeps_its_documents(two_projects, po
     assert _record(db, scope["first"]) == (str(here), scope["owner"], scope["first"])
 
 
+def test_a_folder_changed_before_the_note_existed_keeps_its_documents_after_the_upgrade(two_projects):
+    from infra.migration_240_to_241_left_project_folders import migrate_240_to_241
+
+    scope, db = two_projects, two_projects["db"]
+    renamed = scope["root"].with_name("alpha-renamed")
+    scope["root"].rename(renamed)
+    # What an older build wrote: the project's new folder, and nothing on the records in the old one.
+    db.execute("UPDATE projects SET path=? WHERE id='project-alpha'",
+               ("workspace://workspace-stable-id/projects/alpha-renamed",))
+    migrate_240_to_241(db)
+    db.commit()
+    here = renamed / "shared" / "documents" / "plan.md"
+
+    assert _create(scope, here, thread_id=scope["owner"], project_id="project-alpha") == scope["first"]
+    assert _record(db, scope["first"]) == (str(here), scope["owner"], scope["first"])
+
+
 def test_a_former_folder_given_to_another_project_does_not_give_it_the_documents(two_projects, point_at):
     scope, db = two_projects, two_projects["db"]
     before = _record(db, scope["first"])
