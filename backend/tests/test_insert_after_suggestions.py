@@ -62,11 +62,11 @@ def test_open_older_sibling_does_not_split_an_accepted_one_it_prefixes():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     columns = ("id", "artifact_id", "parent_id", "anchor_text", "from_off", "to_off", "anchor_prefix", "anchor_suffix",
-               "replacement", "insert_after", "created_at", "decision", "resolved", "review")
+               "replacement", "insert_after", "created_at", "decision", "resolved", "review", "anchor_moves")
     db.execute(f"CREATE TABLE doc_comments ({', '.join(columns)})")
     for identifier, text, created, decision in (("a", " t", "1", None), ("b", " two", "2", "accepted"), ("c", " three", "3", None)):
         db.execute(f"INSERT INTO doc_comments VALUES ({','.join('?' * len(columns))})",
-                   (identifier, "doc", None, "Heading", 0, 7, "", "\n", text, 1, created, decision, 0, 0))
+                   (identifier, "doc", None, "Heading", 0, 7, "", "\n", text, 1, created, decision, 0, 0, 0))
     (third,) = _reread_open(db, "doc", [{"id": "c"}])
     assert [sibling["id"] for sibling in third["_accepted_insertions"]] == ["b"]
     assert applied_text(third, "Heading two\n") == "Heading two three\n"

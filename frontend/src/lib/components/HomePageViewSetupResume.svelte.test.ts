@@ -32,7 +32,7 @@ async function open(isAuthenticated: boolean) {
 		target: host,
 		props: {
 			isAuthenticated, activeView: 'chat', sidebarOpen: false, chatPanelRef: undefined, conductorThreadId: null,
-			systemStatus: {}, isDraggingOver: false, paneConfig: {}, lightboxUrl: '', lightboxOpen: false, deleteConfirmId: null,
+			systemStatus: {}, isDraggingOver: false, paneConfig: {}, lightbox: null, deleteConfirmId: null,
 			onNewChat: noop, onActivity: noop, onConductor: noop, onSetupFinished: noop, onDocuments: noop, onAttachProject: noop, onSelectThread: noop,
 			onDeleteThread: noop, onArchiveThread: noop, onOpenSettings: noop, onMeasurement: noop, onCloseMeasurement: noop,
 			onToggleSidebar: noop, onTogglePane: noop, onOpenLightbox: noop, onAutoCreateThread: async () => {},

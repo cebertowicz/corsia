@@ -7,6 +7,7 @@ from pathlib import Path
 from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
+from loguru import logger
 
 from api.locality_refusal import agent_locality_refused_response
 from connections.account_policy import AccountAdmissionError
@@ -35,7 +36,11 @@ from api.project_scaffolding import (  # noqa: F401
     compute_doc_roots,
     initialize_project,
 )
-from core.project_context import project_context_filenames, resolve_project_paths
+from core.project_context import (
+    project_context_filenames,
+    project_row_folder,
+    resolve_project_paths,
+)
 from infra.workspace_paths import WorkspaceReference, looks_like_workspace_reference
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -57,6 +62,20 @@ def _project_api_projection(project, *, db) -> dict:
     return projected
 
 
+def _listed_project(row) -> dict:
+    """A catalog row with its absolute folder, or none when that can't be resolved.
+
+    One such project must not take the others off the list.
+    """
+    listed = dict(row)
+    if looks_like_workspace_reference(listed.get("path")):
+        folder = project_row_folder(config.WORKSPACE, row)
+        if folder is None:
+            logger.warning("Project {} is listed with no folder: its stored folder can't be resolved", row["id"])
+        listed["path"] = str(folder) if folder else None
+    return listed
+
+
 @router.get("")
 async def list_projects(token: str, status: str = "active"):
     """List the project catalog, filtered by status ("all" for every project)."""
@@ -74,7 +93,7 @@ async def list_projects(token: str, status: str = "active"):
                 "SELECT * FROM projects WHERE status = ? ORDER BY name", (status,)
             ).fetchall()
 
-        result = [_project_api_projection(p, db=db) for p in projects]
+        result = [_listed_project(p) for p in projects]
         db.close()
         return result
 
