@@ -135,7 +135,7 @@ test('@flow:doc-margin-cards where the cards above a picked card do not fit, it 
 		return {
 			cards: stack.length,
 			flush: stack.every((row, i) => Math.abs(row.card!.top - (i ? stack[i - 1].card!.bottom + 8 : top)) <= 0.5),
-			belowItsLine: bravo.card!.top > bravo.line!,
+			belowItsLine: bravo.line !== null && bravo.card!.top > bravo.line,
 		};
 	};
 	// While the text is still laying out the cards can stand flush with nothing picked, so the slack at rest is seen before the pick: only the pick can close it.
@@ -165,7 +165,7 @@ test('@flow:doc-margin-cards focusing a card below the visible column does not s
 		return column.scrollTop;
 	});
 	expect(columnScroll, 'the column itself did not scroll').toBe(0);
-	// The cards are placed a frame after the text moves a line, so the rule is read until it holds.
+	// The cards are placed a frame after the text moves a line, so the rule is read until it holds, within the test's own time.
 	await expect(async () => {
 		await expectFirstCardAtColumnOrLine(page, doc.ids);
 		const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
@@ -174,7 +174,7 @@ test('@flow:doc-margin-cards focusing a card below the visible column does not s
 				expect(Math.abs(rows[i].card!.top - rows[i].line!), 'unblocked card stays beside its line').toBeLessThanOrEqual(12);
 			}
 		}
-	}).toPass({ timeout: 10_000 });
+	}).toPass();
 });
 
 test('@flow:doc-margin-cards from the text, Escape then Tab reaches the cards in document order with a focus ring, and Escape goes back', async ({ page, request }, info) => {
