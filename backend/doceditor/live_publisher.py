@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from dataclasses import replace
 import logging
 
@@ -112,6 +112,21 @@ def _roots_not_moved_since(db, artifact_id: str, publication: Publication) -> di
     ) if row[1] <= shown.get(row[0], 0)}
 
 
+def _reanchor_outcomes(current_rows: dict, applied: list[dict], gone: list[tuple],
+                       typed: Set[str], lost_place: set[str]) -> list[tuple]:
+    """What this save did to each root's words, for the health record.
+
+    A root whose offsets changed kept its words at a new place; one left where it was is no evidence either
+    way. A root whose words are ``gone`` is text gone, not kept. A root in ``lost_place``, which the re-anchor
+    pass could not place at all, is also text gone: the pairing check left it alone, so it is recorded here from
+    the version it already holds. One sitting on the words ``typed`` over its own kept its place.
+    """
+    placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
+    return [*gone,
+            *((identifier, current_rows[identifier][0], "text_gone", "unplaced") for identifier in sorted(lost_place)),
+            *((identifier, current_rows[identifier][0], "kept", None) for identifier in sorted(placed | typed))]
+
+
 def register_publication(publication: Publication, text: str, result_hash: str, *,
                          stamp: dict | None, db, state: bytes | None = None,
                          accepted: tuple[str, ...] = ()) -> None:
@@ -170,19 +185,8 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
             typed_places.save(db, typed, text)
             typed_places.drop(db, own_again & eligible)
-            # A root whose offsets changed here kept its words at a new place; one left where it was is no
-            # evidence either way. A root whose words are gone is text gone, not kept. A root the re-anchor
-            # pass could not place at all is also text gone: the pairing check is handed it as one to leave
-            # alone, so it is recorded here from the version it already holds, unless it sits on the words typed
-            # over its own or is a suggestion this save applied. No extra read: every id here came from
-            # ``eligible``, which is ``current_rows``.
-            placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
-            health_records.reanchored(db, artifact["id"], "live_edit",
-                                      gone
-                                      + [(identifier, current_rows[identifier][0], "text_gone", "unplaced")
-                                         for identifier in sorted(preserved.difference(typed, accepted))]
-                                      + [(identifier, current_rows[identifier][0], "kept", None)
-                                         for identifier in sorted(placed | typed.keys())])
+            health_records.reanchored(db, artifact["id"], "live_edit", _reanchor_outcomes(
+                current_rows, applied, gone, typed.keys(), preserved.difference(typed, accepted)))
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)
