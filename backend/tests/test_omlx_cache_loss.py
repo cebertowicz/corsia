@@ -86,7 +86,8 @@ async def test_loss_is_files_listed_but_not_found(monkeypatch, listed, found, fr
 async def test_a_loss_records_the_process_and_the_drive_a_restart_would_erase(monkeypatch, tmp_path, caplog):
     drive = str(tmp_path.resolve() / "drive")
     monkeypatch.setattr("infra.config.RUNTIME_DIR", tmp_path)
-    monkeypatch.setattr(omlx_cache_loss.os.path, "ismount", lambda path: path in (drive, "/"))
+    mounts = [SimpleNamespace(mountpoint=path) for path in ("/", drive, f"{drive}/cache-of-another")]
+    monkeypatch.setattr(omlx_cache_loss.psutil, "disk_partitions", lambda all: mounts)
     (tmp_path / "omlx-seat.pid").write_text('{"pid": 4242, "create_time": 1767225600.0, "started": 1}')
 
     assert omlx_cache_loss._loss_evidence("seat", f"{drive}/cache") == (
@@ -94,10 +95,15 @@ async def test_a_loss_records_the_process_and_the_drive_a_restart_would_erase(mo
     # the drive is mounted under another name, and the folder was made again on the startup drive
     assert "is on the drive mounted at /;" in omlx_cache_loss._loss_evidence("seat", "/not-mounted/cache")
 
+    def refused(all):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(omlx_cache_loss.psutil, "disk_partitions", refused)
     (tmp_path / "omlx-seat.pid").unlink()
     _server_says(monkeypatch, listed=490 * GB, found=0, free=[980 * GB, 980 * GB])
-    assert await omlx_cache_loss.cache_out_of_reach("seat")
-    assert "finds 0 to 0; folder /cache is on the drive mounted at /; process unknown started unknown" in caplog.text
+    assert await omlx_cache_loss.cache_out_of_reach("seat")  # still a loss, so still a restart
+    assert ("finds 0 to 0; folder /cache is on the drive mounted at unknown; process unknown started unknown"
+            in caplog.text)
 
     caplog.clear()
     _server_says(monkeypatch, listed=490 * GB, found=490 * GB, free=[980 * GB, 980 * GB])

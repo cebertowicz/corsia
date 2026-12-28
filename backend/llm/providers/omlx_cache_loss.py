@@ -32,6 +32,9 @@ import logging
 import os
 import shutil
 from datetime import UTC, datetime
+from pathlib import Path
+
+import psutil
 
 log = logging.getLogger("llm.providers.omlx.cache_loss")
 
@@ -63,14 +66,18 @@ def _loss_evidence(server_id: str, folder: str) -> str:
     """What a restart erases: which process lost the folder, and where the folder's drive is mounted now.
 
     When the drive is mounted under another name and the folder was made again at the old path, that
-    path is on the startup drive. Only the folder and its parents are asked about; nothing is listed.
+    path is on the startup drive. The system's own list of mounts answers this even when macOS
+    refuses access to the drive, and nothing on the drive is listed.
     """
     from infra.config import RUNTIME_DIR
     from llm.providers.omlx_process import spawn_record
 
-    drive = os.path.realpath(folder)
-    while not os.path.ismount(drive):
-        drive = os.path.dirname(drive)
+    path = Path(os.path.realpath(folder))
+    try:
+        mounts = [mount.mountpoint for mount in psutil.disk_partitions(all=True)]
+    except OSError:  # a log line never stands in the way of the restart
+        mounts = []
+    drive = max((mount for mount in mounts if path.is_relative_to(mount)), key=len, default="unknown")
     record = spawn_record(RUNTIME_DIR, server_id)
     began = record.get("create_time")
     since = datetime.fromtimestamp(began, UTC).isoformat(timespec="seconds") if isinstance(began, float) else "unknown"
