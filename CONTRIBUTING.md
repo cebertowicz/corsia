@@ -30,7 +30,17 @@ Search issues before filing. Add new evidence to an existing issue instead of op
 
 Open a public pull request to `dev` from your feature branch. Explain the user-visible or technical change, include focused tests, and keep the PR within its stated scope.
 
-If your PR changes what a person sees or does, add a release note: one plain-language line that starts with `- ` and describes the change as a user would notice it, in a new file named after your branch with `-` for each `/`, such as `changelog.d/contrib-123-faster-search.md` for `contrib/123-faster-search`, so no two pull requests use the same file. Leave `CHANGELOG.md` alone; the notes are joined into it at each release. To change a note that isn't released yet, edit its file, or its line under `## Unreleased` in `CHANGELOG.md` if it is there. If your PR doesn't change what a person sees or does (tests, refactors, CI, internal docs), write `none` under **Release note** in the pull request description.
+If your PR changes what a person sees or does, add a release note as a new file in `changelog.d/`; create the folder if it isn't there. Name the file after your branch, with `-` for each `/`: for the branch `contrib/123-faster-search`, the file is `changelog.d/contrib-123-faster-search.md`. In it, write one plain-language line that starts with `- ` and describes the change as a user would notice it:
+
+```markdown
+- Searching your chats is faster.
+```
+
+Don't add a line to `CHANGELOG.md`; the files are joined into it at each release.
+
+If your PR changes or repairs something that isn't in a release yet, don't add a second note. If the existing note no longer reads right, edit it: it is either a file in `changelog.d/` or a line under `## Unreleased` in `CHANGELOG.md`.
+
+If your PR changes nothing a person sees or does (tests, refactors, CI, internal docs), add no file and write `none` under **Release note** in the pull request description.
 
 Before pushing, test your change and run the local gate as [Testing and review](docs/contributing/testing.md) describes; that page also explains the checks and the review your pull request gets. For system design and runtime boundaries, use the architecture documents above.
 

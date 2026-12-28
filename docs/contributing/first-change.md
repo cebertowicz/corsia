@@ -55,9 +55,9 @@ The same loop, with the project's rules around it:
 
 1. Pick an issue. For anything beyond a mechanical fix, discuss the approach on it first, as [`CONTRIBUTING.md`](../../CONTRIBUTING.md#issues) says.
 2. Branch from `dev` with the branch name `CONTRIBUTING.md` gives.
-3. Make the change. For a docs page, follow [Writing docs](writing-docs.md), including the line at the end of the page that says which commit you checked it against.
+3. Make the change. If it changes what a person sees or does, add the release note file that [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests) describes. For a docs page, follow [Writing docs](writing-docs.md), including the line at the end of the page that says which commit you checked it against.
 4. Run the tests your change can affect, then `bash scripts/check-pr`.
-5. Open the pull request against `dev`. Whether it needs a release note file, or `none` under **Release note**, is in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests).
+5. Open the pull request against `dev` and fill in its description. If the change needs no release note, write `none` under **Release note**.
 6. Accept the Contributor License Agreement on your first pull request from a fork, and read the checks and the review as [Testing and review](testing.md#after-you-push) describes.
 
 Checked against the code at `ea522c7d6`.
