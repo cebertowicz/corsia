@@ -10,6 +10,13 @@ export function hasNewLease(leases: { id: string }[], existingIds: Set<string>):
 	return leases.some((lease) => !existingIds.has(lease.id));
 }
 
+/** A held Enter, the one key a browser presses a button with again on each repeat, is one press until it is let go. */
+export function pressOnce(): void {
+	const stop = (event: KeyboardEvent) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
+	document.addEventListener('keydown', stop, true);
+	document.addEventListener('keyup', () => document.removeEventListener('keydown', stop, true), { capture: true, once: true });
+}
+
 export function claimDecision(leaseId: string): symbol | null {
 	const attempt = Symbol(leaseId);
 	let claimed = false;

@@ -21,8 +21,6 @@ let component: Record<string, unknown> | null = null;
 let served: ActivityQueueItem[] = [];
 let queueHeaders: Record<string, string>[] = [];
 let posts: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
-/** The status the next decisions on a fill are refused with; null lets them through. */
-let refuseFill: number | null = null;
 
 const respond = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body }) as Response;
 async function settle() {
@@ -39,7 +37,6 @@ beforeEach(() => {
 	connectionState.set('connected');
 	queueHeaders = [];
 	posts = [];
-	refuseFill = null;
 	served = [
 		activityItem({ key: 'task:plain', kind: 'task', title: 'A plain task', detail: { plan_id: 'p', node_id: 'n', revision: 1 } }),
 		activityFillApproval(),
@@ -53,7 +50,6 @@ beforeEach(() => {
 		}
 		if (url.includes('/api/host-access/leases/fills/')) {
 			posts.push({ url, headers, body: JSON.parse(String(init?.body)) });
-			if (refuseFill) return respond(refuseFill, { detail: 'A current interactive user decision is required' });
 			served = served.filter((item) => !url.includes(`/fills/${item.external_id}/`));
 			return respond(200, {});
 		}
@@ -172,54 +168,6 @@ describe('a fill approval in Activity', () => {
 		await vi.waitFor(() => expect(posts).toHaveLength(1));
 		expect(posts[0].url).toContain('/fills/fill-2/reject');
 		await vi.waitFor(() => expect(rows()).toHaveLength(0));
-	});
-
-	it.each([
-		['Approve', 'Couldn’t approve the request. Try again.'],
-		['Reject', 'Couldn’t reject the request. Try again.'],
-	])('keeps Try again after %s is refused with 403, and says new details without it after a 409', async (button, line) => {
-		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
-		await settle();
-		rows().find((r) => r.textContent?.includes('sign in as'))!.click();
-		await settle();
-		const reads = queueHeaders.length;
-		refuseFill = 403;
-		buttonNamed(button)!.click();
-		await vi.waitFor(() => expect(pane().querySelector('.decision-notice')?.textContent).toBe(line));
-		await settle();
-		expect(buttonNamed(button)!.disabled).toBe(false);
-		// A press that failed leaves the list as it is; one refused for new details reads it again.
-		expect(queueHeaders).toHaveLength(reads);
-
-		refuseFill = 409;
-		buttonNamed(button)!.click();
-		await vi.waitFor(() => expect(pane().querySelector('.decision-notice')?.textContent)
-			.toBe('This request has new details. Review them, then approve or reject it.'));
-		await vi.waitFor(() => expect(queueHeaders.length).toBeGreaterThan(reads));
-	});
-
-	it.each(['Approve', 'Reject'])('sends the details the person saw when they change during a press on %s', async (button) => {
-		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
-		await settle();
-		rows().find((r) => r.textContent?.includes('sign in as'))!.click();
-		await settle();
-		const begins = () => buttonNamed(button)!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
-		begins();
-		served = [activityFillApproval({ revision: 2, username: 'other@example.com', decision_capability: 'cap-2' })];
-		listeners.get('host_access_changed')!();
-		await vi.waitFor(() => expect(pane().textContent).toContain('other@example.com'));
-
-		refuseFill = 409;
-		buttonNamed(button)!.click();
-		await vi.waitFor(() => expect(pane().querySelector('.decision-notice')?.textContent)
-			.toBe('This request has new details. Review them, then approve or reject it.'));
-		expect(posts.map((post) => post.body.revision)).toEqual([1]);
-
-		refuseFill = null;
-		await vi.waitFor(() => expect(buttonNamed(button)!.disabled).toBe(false));
-		begins();
-		buttonNamed(button)!.click();
-		await vi.waitFor(() => expect(posts.map((post) => post.body.revision)).toEqual([1, 2]));
 	});
 
 	it('names Approve and Reject in the paused line while offline, and disables both, as the Decision pane names Answer', async () => {

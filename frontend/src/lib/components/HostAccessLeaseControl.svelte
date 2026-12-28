@@ -1,5 +1,5 @@
 <script module lang="ts">
-	import { claimDecision, failureLeaseIds, hasNewLease, inFlightDecisionAttempts, isCurrentDecision, releaseDecision } from './hostAccessDecisionAttempts';
+	import { claimDecision, failureLeaseIds, hasNewLease, inFlightDecisionAttempts, isCurrentDecision, pressOnce, releaseDecision } from './hostAccessDecisionAttempts';
 
 	/*
 	 * "A lease is asking the user right now" is deliberately NOT a module
@@ -30,7 +30,7 @@
 		type HostAccessLease, type HostAccessItem, type HostAccessTimed,
 		type HostAccessLeaseDecision, type FillChoice,
 	} from '$lib/api/hostAccess';
-	import { decisionFailure, noticeLine, type DecisionNotice } from '$lib/hostAccess/decisionFailure';
+	import { decisionFailure, listedAgain } from '$lib/hostAccess/decisionFailure';
 	import { token } from '$lib/stores/auth';
 	import { on } from '$lib/ws/events';
 
@@ -49,16 +49,16 @@
 	} = $props();
 
 	let leases = $state<HostAccessItem[]>([]);
-	/** The last failed decision, whose one line stays on that request's drawer while it is listed (`noticeLine`). */
-	let decisionNotice = $state<DecisionNotice | null>(null);
+	/** The one line for a failed decision, kept on that request's drawer after the re-read while it is listed. */
+	let decisionNotice = $state<{ leaseId: string; message: string } | null>(null);
+	/** Requests a 403 refused, as the person saw them. The next press on one reads the list before it decides. */
+	const refused = new Map<string, HostAccessItem>();
 	let activationFailure = $state('');
 	let failureIds = new Set<string>();
 	let inFlightDecisionIds = $state<Set<string>>(new Set());
 	let nowMs = $state(Date.now());
 	let generation = 0;
 	let activeRequest: AbortController | null = null;
-	/** The newest list read while it runs; it replaces any earlier one. */
-	let newestRead: Promise<void> | null = null;
 	const expiryRefreshes = new Map<string, { attempts: number; nextAttemptAt: number }>();
 	let expiryRefreshAttempt: symbol | null = null;
 	let focusRestoreIntent: FocusRestoreIntent | null = null;
@@ -136,12 +136,7 @@
 		);
 	}
 
-	function refresh(requestedThreadId = threadId): Promise<void> {
-		const run = readLeases(requestedThreadId).finally(() => { if (newestRead === run) newestRead = null; });
-		return (newestRead = run);
-	}
-
-	async function readLeases(requestedThreadId: string | null): Promise<void> {
+	async function refresh(requestedThreadId = threadId): Promise<void> {
 		// No chat, or signed out: nothing to show.
 		if (!text(requestedThreadId) || !get(token)) {
 			generation += 1;
@@ -180,12 +175,18 @@
 		const decisionThreadId = lease.root_thread_id;
 		const decisionAttempt = claimDecision(lease.id);
 		if (!decisionAttempt) return;
+		if (event?.detail === 0) pressOnce();
 		const { pressed, panel, control } = decisionTargets(event, decision);
 		focusRestoreIntent = focusRestoreIntentForDecision(decision, lease.id, decisionThreadId, control);
 		decisionNotice = null;
 		activationFailure = '';
-		let refreshTruth: boolean | 'running' = true, failed = false;
+		let refreshTruth = true, failed = false;
 		try {
+			const before = refused.get(lease.id);
+			if (before && refused.delete(lease.id)) {
+				await refresh(decisionThreadId);
+				lease = listedAgain(before, leases);
+			}
 			const result = await decideHostAccessLease(lease, decision, durationSeconds);
 			if (decision === 'approve' && result.state === 'blocked'
 				&& isCurrentDecision(lease.id, decisionAttempt) && threadId === decisionThreadId) {
@@ -198,16 +199,16 @@
 			failed = true;
 			// One line in the drawer; the server's words never reach the status strip.
 			const failure = decisionFailure(caught, decision, lease.kind);
-			if (failure.notice) decisionNotice = { pressed: lease, decision, message: failure.notice };
+			if (failure.notice) decisionNotice = { leaseId: lease.id, message: failure.notice };
 			refreshTruth = failure.refresh;
+			if (failure.stale) refused.set(lease.id, lease);
 			if (failure.gone) {
 				focusRestoreIntent = focusRestoreIntentForDecision(decision, lease.id, decisionThreadId, control, true);
 			}
 			if (!refreshTruth && focusRestoreIntent?.leaseId === lease.id) focusRestoreIntent = null;
 		} finally {
 			if (refreshTruth && isCurrentDecision(lease.id, decisionAttempt) && threadId === decisionThreadId) {
-				if (refreshTruth !== 'running' || !newestRead) void refresh(decisionThreadId);
-				while (newestRead) await newestRead; // a later read can replace this one: the buttons stay off until the newest ends
+				await refresh(decisionThreadId);
 			}
 			releaseDecision(lease.id, decisionAttempt);
 			// Still listed, so its drawer stays open: give focus back to what the person pressed.
@@ -315,7 +316,7 @@
 								open={openActiveLeaseId === lease.id}
 								deciding={decidingLeaseId === lease.id}
 								disabled={decisionBlocked(lease, decidingLeaseId)}
-								notice={noticeLine(decisionNotice, lease)}
+								notice={decisionNotice?.leaseId === lease.id ? decisionNotice.message : null}
 								onOpen={(event) => { openActiveDrawer(lease, event); }}
 								onClose={closeActiveDrawer}
 								onRevoke={(event) => { void decide(lease, 'revoke', event); }}
@@ -347,9 +348,9 @@
 						deciding={decidingLeaseId === currentPending.id}
 						rejectDisabled={decisionBlocked(currentPending, decidingLeaseId)}
 						approveDisabled={decidingLeaseId !== null}
-						notice={noticeLine(decisionNotice, currentPending)}
-						onApprove={(event, durationSeconds, seen) => { void decide(seen, 'approve', event, durationSeconds); }}
-						onReject={(event, seen) => { void decide(seen, 'reject', event); }}
+						notice={decisionNotice?.leaseId === currentPending.id ? decisionNotice.message : null}
+						onApprove={(event, durationSeconds) => { void decide(currentPending, 'approve', event, durationSeconds); }}
+						onReject={(event) => { void decide(currentPending, 'reject', event); }}
 					/>
 				</AdaptiveDrawer>
 			{/key}
