@@ -64,8 +64,8 @@ for (const [width, height, project] of layouts) {
 
 			// Pressing the drawn row opens its card, marks the row and leaves it in view beside or above the card.
 			await drawn(ids[0]).first().click();
-			await expect(row(ids[0])).toBeVisible();
-			await expect(row(ids[0])).toContainText('After the last row');
+			const card = page.getByRole('region', { name: 'Comment threads', exact: true }).getByRole('region', { name: /^Comment by / }).filter({ hasText: 'Add Charlie' });
+			await expect(card).toBeVisible();
 			await expect(rows.locator('.cm-suggestion-focus')).toHaveCount(3);
 			await expect(drawn(ids[0]).first()).toBeInViewport({ ratio: 1 });
 			const uncovered = () => drawn(ids[0]).first().evaluate((el) => {
@@ -74,10 +74,14 @@ for (const [width, height, project] of layouts) {
 			});
 			await expect.poll(uncovered, 'the row is not under its card').toBe(true);
 			await frame('focused');
+			await page.keyboard.press('Escape');
+			await expect(card).toHaveCount(0);
 
 			await openComments(page);
 			await showAllThreads(drawer);
+			await expect(row(ids[0])).toContainText('After the last row');
 			await expect(row(ids[2])).toContainText('After “Alpha”');
+			await frame('listed');
 			await accept(ids[0]).click();
 			await expect.poll(storedText).toBe(table.replace(lastRow, `${lastRow}\n| Charlie | Cam | Wed |`));
 			await reject(ids[1]).click();
