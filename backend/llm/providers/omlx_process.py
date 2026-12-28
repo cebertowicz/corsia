@@ -133,13 +133,18 @@ def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str 
     pid_path(runtime_dir, server_id).write_text(json.dumps(record))
 
 
-def recorded_omlx_version(runtime_dir: Path, server_id: str) -> str | None:
-    """The build recorded when this server was spawned; None when the record is older than that field or gone."""
+def spawn_record(runtime_dir: Path, server_id: str) -> dict[str, Any]:
+    """What was recorded when this server was spawned, as it stands; empty when it is gone or only a number."""
     try:
         record = json.loads(pid_path(runtime_dir, server_id).read_text())
     except (OSError, ValueError):
-        return None
-    version = record.get("omlx") if isinstance(record, dict) else None
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def recorded_omlx_version(runtime_dir: Path, server_id: str) -> str | None:
+    """The build recorded when this server was spawned; None when the record is older than that field or gone."""
+    version = spawn_record(runtime_dir, server_id).get("omlx")
     return version if isinstance(version, str) else None
 
 

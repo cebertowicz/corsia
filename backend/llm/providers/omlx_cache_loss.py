@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
+from datetime import UTC, datetime
 
 log = logging.getLogger("llm.providers.omlx.cache_loss")
 
@@ -55,6 +57,24 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
         return False
     _window_start[server_id] = totals
     return prompt > 0 and cached * 2 < prompt
+
+
+def _loss_evidence(server_id: str, folder: str) -> str:
+    """What a restart erases: which process lost the folder, and where the folder's drive is mounted now.
+
+    When the drive is mounted under another name and the folder was made again at the old path, that
+    path is on the startup drive. Only the folder and its parents are asked about; nothing is listed.
+    """
+    from infra.config import RUNTIME_DIR
+    from llm.providers.omlx_process import spawn_record
+
+    drive = os.path.realpath(folder)
+    while not os.path.ismount(drive):
+        drive = os.path.dirname(drive)
+    record = spawn_record(RUNTIME_DIR, server_id)
+    began = record.get("create_time")
+    since = datetime.fromtimestamp(began, UTC).isoformat(timespec="seconds") if isinstance(began, float) else "unknown"
+    return f"; folder {folder} is on the drive mounted at {drive}; process {record.get('pid', 'unknown')} started {since}"
 
 
 async def cache_out_of_reach(server_id: str) -> bool:
@@ -93,8 +113,10 @@ async def cache_out_of_reach(server_id: str) -> bool:
     least = max(0, half * 2 - max(free_before, free_after))
     most = max(0, half * 2 - min(free_before, free_after))
     lost = least == 0 and most * 2 < listed
+    evidence = await asyncio.to_thread(_loss_evidence, server_id, folder) if lost else ""
     log.log(logging.WARNING if lost else logging.INFO,
-            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d", server_id, listed, least, most)
+            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d%s",
+            server_id, listed, least, most, evidence)
     return lost
 
 
