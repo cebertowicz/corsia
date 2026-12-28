@@ -184,7 +184,7 @@ describe('MeasurementSizeHeadline', () => {
 		expect(future.querySelector('.comparability')?.textContent).toBe('Not comparable with other weeks.');
 	});
 
-	it('names the period in every sentence when no week has a rate', () => {
+	it('names the period under a headline without one when no week has a rate', () => {
 		const el = render(coverage({ outcomes: 12, sized: 0, unsized: 12, estimated_hours: 0, rate_reason: 'no_usable_ratings' }), null, true,
 			{ latest: win(null, 0, { outcomes: 12, excluded: 12 }), previous: win(null, 0) });
 		expect(el.querySelector('.stat')?.textContent).toBe('– h of work per hour you spend');
