@@ -155,6 +155,13 @@ class PageKeeper:
             await self._fill(target)
 
     async def _run(self) -> None:
+        try:
+            await self._keep()
+        finally:
+            if self._dialog is not None:  # nothing is left to send the setting on, or to read its answers
+                await self._dialog.stop()
+
+    async def _keep(self) -> None:
         await self._read()
         while self._frames is not None:
             self._frames.lost()

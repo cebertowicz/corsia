@@ -338,6 +338,28 @@ async def test_a_keeper_that_could_not_start_or_was_followed_by_another_is_not_t
     assert browser_passkey_dialog._hidden == {}
 
 
+@pytest.mark.parametrize("ending", ["no watch to connect again for", "dropped with answers owed", "can't connect again"])
+async def test_the_passkey_setting_is_not_sent_once_the_keepers_connection_has_ended_for_good(chrome, ending):
+    """The browser runs on, and each tap closes a connection: every send to the ended one would be kept as unanswered."""
+    socket = chrome["socket"] = _Chrome()
+    frames = None if ending == "no watch to connect again for" else _Frames()
+    keeper = await PageKeeper.start("ws://browser", None, frames, hidden=True)  # type: ignore[arg-type]
+    assert keeper is not None and keeper._reader is not None
+    if ending == "can't connect again":
+        for request in list(keeper._cdp.unanswered):  # type: ignore[attr-defined]
+            socket.push({"id": request, "result": {}})
+        await _drained(socket, lambda: keeper._caught_up)
+        del chrome["socket"]
+    socket.inbox.put_nowait("not json")
+    await asyncio.wait_for(asyncio.shield(keeper._reader), 1)
+    sent, chrome["socket"] = len(socket.sent), _Chrome()
+    async with browser_ua_hints.CdpClient("ws://browser"):
+        pass
+    await asyncio.sleep(0.02)
+    assert len(socket.sent) == sent and browser_passkey_dialog._hidden == {}
+    await keeper.stop()
+
+
 @pytest.mark.parametrize("headless", [True, False])
 async def test_every_hidden_browser_has_a_keeper_also_with_no_version_details_to_fill(monkeypatch, headless):
     started = []
