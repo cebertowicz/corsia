@@ -56,6 +56,25 @@ describe('a kept read whose document is closed', () => {
 		planChanged('agent'); planChanged('agent'); emit('artifacts_changed', { artifact_id: 'doc' }); await later();
 		expect(api.fetchReviewBar).toHaveBeenCalledTimes(1);
 	});
+	it('is read on time while other agents’ plans and other documents keep changing', async () => {
+		keepReviewRead('doc', ask); api.fetchReviewBar.mockResolvedValue(none);
+		planChanged('agent');
+		for (let waited = 0; waited < 400; waited += 100) {
+			expect(api.fetchReviewBar).not.toHaveBeenCalled();
+			planChanged('someone'); emit('artifacts_changed', { artifact_id: 'unkept' }); await vi.advanceTimersByTimeAsync(100);
+		}
+		expect(api.fetchReviewBar.mock.calls).toEqual([['doc']]);
+		expect(keptReviewRead('doc')).toBeNull();
+	});
+	it('is read on time while another kept document keeps changing, which is read after its own last change', async () => {
+		keepReviewRead('doc', ask); keepReviewRead('other', { ...ask, asker: { id: 'someone', name: 'Someone' } });
+		api.fetchReviewBar.mockResolvedValue(none);
+		planChanged('agent');
+		for (let waited = 0; waited < 400; waited += 100) { planChanged('someone'); await vi.advanceTimersByTimeAsync(100); }
+		expect(api.fetchReviewBar.mock.calls).toEqual([['doc']]);
+		await vi.advanceTimersByTimeAsync(300);
+		expect(api.fetchReviewBar.mock.calls).toEqual([['doc'], ['other']]);
+	});
 	it('is not read again when its own bar on screen already did', async () => {
 		keepReviewRead('doc', ask); planChanged('agent');
 		keepReviewRead('doc', { ...ask }); await later();

@@ -50,10 +50,11 @@ export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
 /**
  * An ask can end while its document is closed (withdrawn, or answered on another device). Its kept read is read again
  * when the asking agent's plan or the document changes, so the document never opens under a bar that then goes away.
- * Counted from the last change, as a bar on screen counts its 150 ms (`ReviewBar`), and longer, so that bar reads first.
+ * Counted from the last change that touched this document, and longer than the 150 ms a bar on screen counts
+ * (`ReviewBar`), so that bar reads first. Each document has its own wait: a change to another never puts it off.
  */
 const REREAD_AFTER_MS = 400;
-let timer: ReturnType<typeof setTimeout> | undefined;
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Documents whose re-read is under way: one at a time each, so a later change waits for it and then is read once. */
 const rereading = new Set<string>();
@@ -77,10 +78,12 @@ async function reread(artifactId: string): Promise<void> {
 }
 
 function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
-	for (const [id, read] of kept) if (touched(id, read)) changed.add(id);
-	if (changed.size === 0) return;
-	clearTimeout(timer);
-	timer = setTimeout(() => { for (const id of changed) void reread(id); }, REREAD_AFTER_MS);
+	for (const [id, read] of kept) {
+		if (!touched(id, read)) continue;
+		changed.add(id);
+		clearTimeout(timers.get(id));
+		timers.set(id, setTimeout(() => { timers.delete(id); void reread(id); }, REREAD_AFTER_MS));
+	}
 }
 
 interface ChangedPlan { plan_id?: string; owner?: { id?: string } }
