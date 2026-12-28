@@ -483,7 +483,7 @@ curl() {
     esac
 }
 cancel_failed_drain() { printf '%s' "$2" > "$CANCELLED"; }
-drain_and_wait "update and restart" 9999 legacy-settings-update
+begin_legacy_settings_drain 'http://127.0.0.1:9999/api/system/drain?token=test'
 """,
         env={"CANCELLED": str(cancelled)},
     )

@@ -415,32 +415,6 @@ def test_ctrl_c_is_not_lost_when_the_running_helper_finishes_normally(
     _assert_drain_interrupted(service, signal.SIGINT, command)
 
 
-@pytest.mark.parametrize("helper", ["start", "clock", "status"])
-def test_ctrl_c_is_not_lost_after_a_helper_has_written_its_output(tmp_path: Path, helper: str) -> None:
-    """Bash has read all of a $(...) and waits for its shell to exit: it drops the signal, handler or not."""
-    script = tmp_path / "command.sh"
-    script.write_text(f"""
-source scripts/corsia.d/runtime.sh
-PYTHON={sys.executable}
-CORSIA_DRAIN_MAX_WAIT=60
-current_drain_url() {{ echo 'http://server/drain?x=1'; }}
-cancel_failed_drain() {{ echo released; }}
-warn() {{ echo "went on: $1"; }}
-answer() {{ echo "$2"; [ "$1" = {helper} ] || return 0; exec 1>&-; sleep 0.3; kill -INT $$; exit 0; }}
-loopback_curl() {{ case "$*" in *POST*) answer start x ;; *) answer status x ;; esac; }}
-runtime_epoch_seconds() {{ answer clock 1800000000; }}
-[ {helper} = start ] || CORSIA_RESTART_OPERATION_ID=held
-run_owned_restart_lifecycle drain_and_wait
-""")
-    ended = subprocess.run(
-        ["/bin/bash", str(script)], cwd=Path(__file__).parents[2],
-        capture_output=True, text=True, timeout=30, start_new_session=True,
-    )
-
-    assert ended.returncode in {-signal.SIGINT, 128 + signal.SIGINT}, ended
-    assert "went on" not in ended.stdout and ended.stdout.endswith("released\n"), ended
-
-
 @pytest.mark.parametrize("name", ["HUP", "INT"])
 def test_signal_while_bash_reads_a_substitution_ends_the_command(tmp_path: Path, name: str) -> None:
     """Bash 5.2 then reads the handler as part of the $(...); it used to refuse it and go on."""

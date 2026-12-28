@@ -6,7 +6,7 @@ lifecycle_log_prefix() {
     fi
 }
 
-lifecycle_say() { lifecycle_log_prefix; printf '%s\n' "$1"; }
+lifecycle_say() { printf '%s%s\n' "$(lifecycle_log_prefix)" "$1"; }
 
 # Compare literal paths first, then their physical directories when they exist.
 same_directory() {
@@ -384,8 +384,11 @@ if (
 print(detail)' 2>/dev/null
 }
 
-legacy_settings_operation_id() {
-    printf '%s' "$1" | "$PYTHON" -I -B -c 'import json,re,sys
+# Sets CORSIA_RESTART_OPERATION_ID in the calling shell, so its exit can release the hold.
+begin_legacy_settings_drain() {
+    local drain_url="$1" status operation_id response
+    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?)" || return 1
+    operation_id="$(printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,re,sys
 payload = json.load(sys.stdin)
 if payload.get("active") is not True:
     print("none")
@@ -397,24 +400,16 @@ if (
     or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{3}", operation_id) is None
 ):
     raise ValueError("active operation is not the legacy Settings Update handoff")
-print(operation_id)' 2>/dev/null
-}
-
-# Sets CORSIA_RESTART_OPERATION_ID in the calling shell, so its exit can release the hold.
-begin_legacy_settings_drain() {
-    local drain_url="$1" operation_id response captured
-    _capture loopback_curl -sf --max-time 5 "$drain_url" || return 1
-    _capture legacy_settings_operation_id "$captured" || return 1
-    operation_id="$captured"
+print(operation_id)' 2>/dev/null)" || return 1
     [ "$operation_id" != none ] || return 2
     export CORSIA_RESTART_OPERATION_ID="$operation_id"
-    _capture loopback_curl -sf --max-time 5 -X POST "$drain_url" \
+    response="$(loopback_curl -sf --max-time 5 -X POST "$drain_url" \
         -H "Content-Type: application/json" \
-        -d "{\"reason\":\"update\",\"operation_id\":\"$operation_id\"}" || {
+        -d "{\"reason\":\"update\",\"operation_id\":\"$operation_id\"}" \
+        2>/dev/null || exit $?)" || {
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
         }
-    response="$captured"
     if ! printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
@@ -431,10 +426,126 @@ current_drain_url() {
         "$port" "to""ken" "$CORSIA_TOKEN"
 }
 
-# Print what one drain status reply says: how much work is left, or that the
-# operation ended or was replaced, then what is holding it up.
-read_drain_status() {
-    printf '%s' "$1" | "$PYTHON" -I -B -c 'import json,sys
+# Bash drops a Ctrl-C when the command it is waiting for finishes normally
+# instead of dying of it, and the wait goes on. Two things stop that during the
+# wait: this handler, and `|| exit $?` inside each $(...) around a function whose
+# only command Bash 5 would otherwise run in place of the $(...) shell. A Ctrl-C
+# that lands just as such a shell exits can still be dropped. Neither may outlast
+# the wait: once teardown begins, ending the command would leave no server
+# running. The detached restart shell keeps the INT handler it already has.
+drain_and_wait() {
+    if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
+        _wait_for_drain "$@"
+        return $?
+    fi
+    local wait_status=0
+    # `exit` and `)` are there for the reason given at the HUP handler.
+    trap $'trap - INT; kill -INT $$; exit 130\n)' INT
+    _wait_for_drain "$@" || wait_status=$?
+    trap - INT
+    return "$wait_status"
+}
+
+_wait_for_drain() {
+    local reason="${1:-restart}"
+    local port="${2:-$BACKEND_PORT}"
+    local drain_url
+    drain_url="$(current_drain_url "$port")"
+    local max_wait="$CORSIA_DRAIN_MAX_WAIT"
+    local drain_base="${drain_url%%\?*}"
+    local drain_query="${drain_url#*\?}"
+    local ready_url="$drain_base/ready?$drain_query"
+    local hard_cap_url="$drain_base/hard-cap?$drain_query"
+    case "$max_wait" in
+        ""|*[!0-9]*)
+            warn "Invalid drain timeout: $max_wait"
+            return 1
+            ;;
+    esac
+    if [ "$max_wait" -gt 1800 ]; then
+        warn "Drain timeout capped at 1800 seconds (was $max_wait)"
+        max_wait=1800
+    fi
+
+    local operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
+    local compatibility_handoff="${3:-}" handoff_status
+    if [ -z "$operation_id" ] && [ "$compatibility_handoff" = legacy-settings-update ]; then
+        if begin_legacy_settings_drain "$drain_url"; then
+            operation_id="$CORSIA_RESTART_OPERATION_ID"
+        else
+            handoff_status=$?
+            if [ "$handoff_status" -ne 2 ]; then
+                warn "Could not establish the exact prepared Update drain operation"
+                return 1
+            fi
+        fi
+    fi
+    if [ -z "$operation_id" ]; then
+        local requested_id start_output start_response start_http_status start_refusal
+        operation_id="$("$PYTHON" -I -B -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null)" \
+            || { warn "Could not create an exact drain operation id"; return 1; }
+        # Known before the server can take the hold, so any exit from here on can release it.
+        export CORSIA_RESTART_OPERATION_ID="$operation_id"
+        requested_id="$operation_id"
+        reason="$reason [corsia-operation:$requested_id]"
+        # The running server makes the claim. It knows its own data; these files may be newer than it.
+        # curl's errors go straight to the caller's stderr: mixed into the reply, they would break parsing it.
+        if ! start_output=$(loopback_curl -sS --max-time 5 \
+            --write-out $'\n%{http_code}' \
+            -X POST "$drain_url" \
+            -H "Content-Type: application/json" \
+            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" || exit $?); then
+            warn "Could not set drain mode"
+            cancel_failed_drain "$drain_url" "$requested_id" || :
+            return 1
+        fi
+        if [[ "$start_output" != *$'\n'* ]]; then
+            warn "Could not set drain mode"
+            cancel_failed_drain "$drain_url" "$requested_id" || :
+            return 1
+        fi
+        start_http_status="${start_output##*$'\n'}"
+        start_response="${start_output%$'\n'*}"
+        case "$start_http_status" in
+            [0-9][0-9][0-9]) ;;
+            *)
+                warn "Could not set drain mode"
+                cancel_failed_drain "$drain_url" "$requested_id" || :
+                return 1
+                ;;
+        esac
+        if [ "$start_http_status" != "200" ]; then
+            if start_refusal="$(parse_drain_refusal_detail "$start_response")"; then
+                warn "Could not set drain mode: $start_refusal"
+            else
+                warn "Could not set drain mode"
+            fi
+            cancel_failed_drain "$drain_url" "$requested_id" || :
+            return 1
+        fi
+        parse_started_drain_operation "$start_response" "$requested_id" || {
+            warn "Drain start response did not establish this restart operation"
+            cancel_failed_drain "$drain_url" "$requested_id" || :
+            return 1
+        }
+    fi
+
+    lifecycle_say "  Drain started..."
+    local started_at waited
+    started_at="$(runtime_epoch_seconds || exit $?)"
+    while :; do
+        waited=$(( $(runtime_epoch_seconds || exit $?) - started_at ))
+        [ "$waited" -lt "$max_wait" ] || break
+        local status
+        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?); then
+            warn "Could not read drain status"
+            cancel_failed_drain "$drain_url" "$operation_id" || :
+            return 1
+        fi
+        local poll_status
+        if ! poll_status=$(
+            printf '%s' "$status" |
+                "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 active_state = payload.get("active")
@@ -489,149 +600,16 @@ if blocker and details:
 elif not blocker:
     blocker = details
 print(active)
-print(blocker)' "$2" 2>/dev/null
-}
-
-# Run a command and set `captured` to what it prints. The wait uses this instead
-# of $(...): there, Bash drops a Ctrl-C that arrives once the command has written
-# its output, whatever handler is set. drain_and_wait opens 8 and 9 on one file,
-# so each read takes only what this command added. Don't redirect a call to this:
-# a handler that runs meanwhile would write its messages there too.
-_capture() {
-    local status=0
-    ("$@") >&8 8>&- 9<&- || status=$?
-    IFS= read -r -d '' captured <&9 || :
-    while [[ "$captured" == *$'\n' ]]; do captured="${captured%$'\n'}"; done
-    return "$status"
-}
-
-# Bash also drops a Ctrl-C when a command it runs directly finishes normally
-# instead of dying of it, unless INT has a handler. The handler may not outlast
-# the wait: once teardown begins, ending the command would leave no server
-# running. The detached restart shell keeps the INT handler it already has.
-drain_and_wait() {
-    local wait_status=0 output_file direct=true
-    [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" != true ] || direct=false
-    # `exit` and `)` are there for the reason given at the HUP handler.
-    [ "$direct" = false ] || trap $'trap - INT; kill -INT $$; exit 130\n)' INT
-    if output_file="$(mktemp "${TMPDIR:-/tmp}/corsia-drain.XXXXXX")"; then
-        # Unlinked first, so no exit can leave it behind.
-        { rm -f "$output_file"; _wait_for_drain "$@"; } 8> "$output_file" 9< "$output_file" || wait_status=$?
-    else
-        warn "Could not create a temporary file for the drain wait"
-        wait_status=1
-    fi
-    [ "$direct" = false ] || trap - INT
-    return "$wait_status"
-}
-
-_wait_for_drain() {
-    local reason="${1:-restart}"
-    local port="${2:-$BACKEND_PORT}"
-    local drain_url
-    drain_url="$(current_drain_url "$port")"
-    local max_wait="$CORSIA_DRAIN_MAX_WAIT"
-    local drain_base="${drain_url%%\?*}"
-    local drain_query="${drain_url#*\?}"
-    local ready_url="$drain_base/ready?$drain_query"
-    local hard_cap_url="$drain_base/hard-cap?$drain_query"
-    case "$max_wait" in
-        ""|*[!0-9]*)
-            warn "Invalid drain timeout: $max_wait"
-            return 1
-            ;;
-    esac
-    if [ "$max_wait" -gt 1800 ]; then
-        warn "Drain timeout capped at 1800 seconds (was $max_wait)"
-        max_wait=1800
-    fi
-
-    local captured operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
-    local compatibility_handoff="${3:-}" handoff_status
-    if [ -z "$operation_id" ] && [ "$compatibility_handoff" = legacy-settings-update ]; then
-        if begin_legacy_settings_drain "$drain_url"; then
-            operation_id="$CORSIA_RESTART_OPERATION_ID"
-        else
-            handoff_status=$?
-            if [ "$handoff_status" -ne 2 ]; then
-                warn "Could not establish the exact prepared Update drain operation"
-                return 1
-            fi
-        fi
-    fi
-    if [ -z "$operation_id" ]; then
-        local requested_id start_response start_http_status start_refusal
-        _capture "$PYTHON" -I -B -c 'import uuid; print(uuid.uuid4().hex)' \
-            || { warn "Could not create an exact drain operation id"; return 1; }
-        operation_id="$captured"
-        # Known before the server can take the hold, so any exit from here on can release it.
-        export CORSIA_RESTART_OPERATION_ID="$operation_id"
-        requested_id="$operation_id"
-        reason="$reason [corsia-operation:$requested_id]"
-        # The running server makes the claim. It knows its own data; these files may be newer than it.
-        # curl's errors go straight to the caller's stderr: mixed into the reply, they would break parsing it.
-        if ! _capture loopback_curl -sS --max-time 5 \
-            --write-out $'\n%{http_code}' \
-            -X POST "$drain_url" \
-            -H "Content-Type: application/json" \
-            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}"; then
-            warn "Could not set drain mode"
-            cancel_failed_drain "$drain_url" "$requested_id" || :
-            return 1
-        fi
-        if [[ "$captured" != *$'\n'* ]]; then
-            warn "Could not set drain mode"
-            cancel_failed_drain "$drain_url" "$requested_id" || :
-            return 1
-        fi
-        start_http_status="${captured##*$'\n'}"
-        start_response="${captured%$'\n'*}"
-        case "$start_http_status" in
-            [0-9][0-9][0-9]) ;;
-            *)
-                warn "Could not set drain mode"
-                cancel_failed_drain "$drain_url" "$requested_id" || :
-                return 1
-                ;;
-        esac
-        if [ "$start_http_status" != "200" ]; then
-            if start_refusal="$(parse_drain_refusal_detail "$start_response")"; then
-                warn "Could not set drain mode: $start_refusal"
-            else
-                warn "Could not set drain mode"
-            fi
-            cancel_failed_drain "$drain_url" "$requested_id" || :
-            return 1
-        fi
-        parse_started_drain_operation "$start_response" "$requested_id" || {
-            warn "Drain start response did not establish this restart operation"
-            cancel_failed_drain "$drain_url" "$requested_id" || :
-            return 1
-        }
-    fi
-
-    lifecycle_say "  Drain started..."
-    local started_at waited
-    _capture runtime_epoch_seconds || :
-    started_at="$captured"
-    while :; do
-        _capture runtime_epoch_seconds || :
-        waited=$(( captured - started_at ))
-        [ "$waited" -lt "$max_wait" ] || break
-        if ! _capture loopback_curl -sf --max-time 5 "$drain_url"; then
-            warn "Could not read drain status"
-            cancel_failed_drain "$drain_url" "$operation_id" || :
-            return 1
-        fi
-        if ! _capture read_drain_status "$captured" "$operation_id"; then
+print(blocker)' "$operation_id" 2>/dev/null
+        ); then
             warn "Drain status was malformed"
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
         fi
-        local active="${captured%%$'\n'*}"
+        local active="${poll_status%%$'\n'*}"
         local blocker=""
-        if [[ "$captured" == *$'\n'* ]]; then
-            blocker="${captured#*$'\n'}"
+        if [[ "$poll_status" == *$'\n'* ]]; then
+            blocker="${poll_status#*$'\n'}"
         fi
         case "$active" in
             ended)
@@ -646,23 +624,23 @@ _wait_for_drain() {
                 ;;
         esac
         if [ "$active" = "0" ]; then
-            local ready_response ready_http_status
-            if ! _capture loopback_curl -s --max-time 5 \
+            local ready_output ready_response ready_http_status
+            if ! ready_output=$(loopback_curl -sS --max-time 5 \
                 --write-out $'\n%{http_code}' \
                 -X POST "$ready_url" \
                 -H "Content-Type: application/json" \
-                -d "{\"operation_id\":\"$operation_id\"}"; then
+                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null || exit $?); then
                 warn "Could not mark drain ready"
                 cancel_failed_drain "$drain_url" "$operation_id" || :
                 return 1
             fi
-            if [[ "$captured" != *$'\n'* ]]; then
+            if [[ "$ready_output" != *$'\n'* ]]; then
                 warn "Drain ready response was malformed"
                 cancel_failed_drain "$drain_url" "$operation_id" || :
                 return 1
             fi
-            ready_http_status="${captured##*$'\n'}"
-            ready_response="${captured%$'\n'*}"
+            ready_http_status="${ready_output##*$'\n'}"
+            ready_response="${ready_output%$'\n'*}"
             if [ "$ready_http_status" = "409" ] \
                 && printf '%s' "$ready_response" |
                     "$PYTHON" -I -B -c 'import json,sys
@@ -695,9 +673,7 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         if [ -n "$blocker" ]; then
             lifecycle_say "  Waiting... $blocker (${waited}s)"
         else
-            local plural=s
-            [ "$active" != "1" ] || plural=
-            lifecycle_say "  Waiting... $active blocking work item$plural (${waited}s)"
+            lifecycle_say "  Waiting... $active blocking work item$([ "$active" = "1" ] || printf 's') (${waited}s)"
         fi
         sleep 2
     done
