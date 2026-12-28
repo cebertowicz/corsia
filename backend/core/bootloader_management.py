@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -105,6 +106,20 @@ def normalize_bootloader_entries(
         normalized.append(stored)
 
     return normalized
+
+
+def without_bootloader_entry(entries: list[str], named: Any, target: BootloaderTarget) -> list[str]:
+    """The saved list with one entry taken off, named by its saved text or by the file it leads to.
+
+    Settings shows a link or a relative entry as the file it leads to, so that is the name it sends.
+    The entry isn't validated: one that could no longer be added can still be taken off.
+    """
+    if not isinstance(named, str) or not named.strip():
+        raise ValueError("`remove` must be a non-empty path")
+    if named in entries:
+        return [entry for entry in entries if entry != named]
+    file = os.path.realpath(target.root / named.strip())
+    return [entry for entry in entries if os.path.realpath(target.root / entry) != file]
 
 
 def create_bootloader_file(

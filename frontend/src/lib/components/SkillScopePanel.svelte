@@ -50,27 +50,26 @@
 		const key = `${scope}:${projectId ?? ''}:${threadId ?? ''}`;
 		if (key === loadedKey) return;
 		loadedKey = key;
+		rows = [];
+		error = '';
+		loading = false;
 		void load();
 	});
 
 	async function load() {
-		if (scope === 'project' && !projectId) {
-			rows = [];
-			return;
-		}
-		if (scope === 'thread' && !threadId) {
-			rows = [];
-			return;
-		}
+		if (scope === 'project' && !projectId) return;
+		if (scope === 'thread' && !threadId) return;
+		// An answer for a chat or project the panel has since left changes nothing here.
+		const key = loadedKey;
 		loading = true;
 		error = '';
 		try {
 			const data = await fetchSkills({ scope, projectId, threadId });
-			rows = Array.isArray(data.skills) ? data.skills : [];
+			if (key === loadedKey) rows = Array.isArray(data.skills) ? data.skills : [];
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
+			if (key === loadedKey) error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
 		} finally {
-			loading = false;
+			if (key === loadedKey) loading = false;
 		}
 	}
 
