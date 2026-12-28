@@ -1,7 +1,7 @@
 import type { DocComment } from '$lib/stores/docComments';
 import { loadComments } from '$lib/stores/docComments';
 import { authorsWithOpenSuggestions as groupOpenSuggestions } from '$lib/docCommentDrawer';
-import { decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
+import { ACCEPT_UNRECORDED_KEPT, decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
 import { versionRecorded } from '$lib/stores/recordedVersions';
 import { recordRefusal, clearRefusal, clearRefusals } from '$lib/stores/suggestionRefusals';
@@ -27,8 +27,8 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 		// card that moves groups remounts and would lose its own), the accept-all error, the skipped list and whose accept-all
 		// it shows as running. A new document or opening replaces it; a decision writes only through `settle`, to the outcome
 		// it started with, so nothing of it lands on what replaced it.
-		type Outcome = { errors: Record<string, string>; acceptAllError: string; skipped: { id: string; reason: string }[]; acceptAllShownBusy: string | null };
-		const fresh = (): Outcome => ({ errors: {}, acceptAllError: '', skipped: [], acceptAllShownBusy: null });
+		type Outcome = { errors: Record<string, string>; references: Record<string, string>; acceptAllError: string; skipped: { id: string; reason: string }[]; acceptAllShownBusy: string | null };
+		const fresh = (): Outcome => ({ errors: {}, references: {}, acceptAllError: '', skipped: [], acceptAllShownBusy: null });
 		let outcome = $state<Outcome>(fresh());
 		function settle(started: Outcome, change: (current: Outcome) => void) { if (started === outcome) change(outcome); }
 		// The reset ends this document's refusals too: reopening the comments offers Accept again. It follows the surface opening and
@@ -109,7 +109,11 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				const text = reason(error, `Couldn’t ${decision} this suggestion. Try again.`, { id, decision });
 				settle(started, (current) => {
 					if (kind && artifact) recordRefusal(artifact, id, text, kind);
-					else current.errors = { ...current.errors, [id]: text };
+					else {
+						current.errors = { ...current.errors, [id]: text };
+						// An accept whose text stayed in the document carries the reference its log line has.
+						if (error instanceof SuggestionRefused && error.reference) current.references = { ...current.references, [id]: error.reference };
+					}
 				});
 			}
 		}
@@ -130,7 +134,18 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				return true;
 			} catch (error) {
 				const text = reason(error, 'Couldn’t accept the suggestions. Try again.', { id, decision: 'accept', allFromAuthor: true });
-				settle(started, (current) => { current.acceptAllError = text; });
+				settle(started, (current) => {
+					// An accept whose text stayed in the document says so on each affected card, not one message beside the button.
+					if (error instanceof SuggestionRefused && error.kind === ACCEPT_UNRECORDED_KEPT) {
+						const errors = { ...current.errors }, references = { ...current.references };
+						for (const landedId of error.landed) {
+							errors[landedId] = text;
+							if (error.reference) references[landedId] = error.reference;
+						}
+						current.errors = errors;
+						current.references = references;
+					} else current.acceptAllError = text;
+				});
 				return false;
 			} finally {
 				acceptAllBusy = null;

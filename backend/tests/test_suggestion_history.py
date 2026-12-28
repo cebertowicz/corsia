@@ -295,7 +295,6 @@ async def test_failed_undo_preserves_outside_edit_before_restore(integration_cli
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason='Accept recording failure can leave applied text; see #3099')
 async def test_failed_accept_receipt_restores_text_and_allows_retry(integration_client, doc, _registrable_roots, monkeypatch):
     import sqlite3
     from doceditor import suggestion_history

@@ -17,21 +17,18 @@ from typing import Any
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
-    DECISIONS, DocumentWriter, _record_decision_row, accept_lock, accepting, insertion_position, landed_accepts,
-    splice_suggestion, suggestion_edit_span, suggestion_span, validate_decision_reason,
+    DECISIONS, DocumentWriter, _record_decision_row, accept_lock, accepting,
+    insertion_position, landed_accepts, splice_suggestion, suggestion_edit_span, suggestion_span,
+    validate_decision_reason,
 )
 from doceditor.comment_permissions import check_decider, owner_row
 from doceditor.doc_text import read_suggestion_text
 from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.suggestion_overlap import is_pending_suggestion, suggestions_overlap
+from doceditor.unrecorded_accept import UNDO_ACCEPTED_BATCH_MESSAGE, undo_factory
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
 from registry import models as registry_models
-
-UNRECORDED_BATCH_MESSAGE = (
-    "The edit was applied to the document, but the decision could not be recorded{cause}. "
-    "The suggestions now read as stale; reject them to close them."
-)
 
 
 def _open_author_suggestions(comment_id: str, user_id: str, actor_thread_id: str | None):
@@ -163,20 +160,29 @@ def _accepted_user_author(rows: list[dict[str, Any]], accepted_ids: list[str]) -
 async def _accept_batch(
     artifact: dict[str, Any], project_id: str | None, rows: list[dict[str, Any]],
     actor_thread_id: str | None, *, user_id: str, write: DocumentWriter, suggestion_accept: bool = False,
+    undo_state: dict[str, str] | None = None,
 ) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any] | None, tuple[str, str] | None]:
     """Apply a batch through the live lane, or write it to disk when none is open.
 
     With ``suggestion_accept`` the write is not the person's own edit, so no edit feedback of
     theirs is left behind: the live lane drops it as it publishes, a plain write drops it here.
+    ``undo_state`` receives the text just before the accept and the hash of what it left, so a
+    failed acceptance can be put back.
     """
     from doceditor.live_suggestions import accept_live
     receipt = await accept_live(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, suggestion_accept=suggestion_accept)
     if receipt is not None:
+        if undo_state is not None:
+            undo_state["before"] = receipt["before_text"]
+            undo_state["after"] = hashlib.sha256(receipt["text"].encode("utf-8")).hexdigest()
         return receipt["text"], receipt["accepted"], receipt["skipped"], receipt, None
     source = await run_off_db(read_suggestion_text, artifact["path"])
     text, accepted, skipped = _batch_text(rows, source)
     if accepted:
+        if undo_state is not None:
+            undo_state["before"] = source
+            undo_state["after"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
         authors = ", ".join(dict.fromkeys(row["author"] for row in rows))
         suggestion_author = _accepted_user_author(rows, accepted)
         receipt = await write(
@@ -256,10 +262,13 @@ async def _accept_and_record(
     if not rows:
         return {"accepted": [], "skipped": [], "text": None, "revision": None}
     event_id = None
-    with accepting([row["id"] for row in rows], UNRECORDED_BATCH_MESSAGE):
+    undo_state: dict[str, str] = {}
+    undo = undo_factory(artifact, project_id, user_id, actor_thread_id, write, undo_state)
+
+    async with accepting([row["id"] for row in rows], UNDO_ACCEPTED_BATCH_MESSAGE, undo=undo):
         text, accepted, skipped, receipt, hashes = await _accept_batch(
             artifact, project_id, rows, actor_thread_id, user_id=user_id, write=write,
-            suggestion_accept=suggestion_accept)
+            suggestion_accept=suggestion_accept, undo_state=undo_state)
         if accepted:
             event_id = await run_in_db(
                 _record_batch, accepted, decision,

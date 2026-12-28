@@ -717,6 +717,18 @@ describe('DocCommentSurface suggestions', () => {
 		expect(get(suggestionRefusals)).toEqual({});
 	});
 
+	it('shows an accept whose text stayed in the document with its reference, and reloads nothing', async () => {
+		mocks.flushDraft.mockResolvedValue(true);
+		mocks.decideSuggestion.mockRejectedValue(new SuggestionRefused('kept words', 409, 'unrecorded_kept', 'AB0123', ['comment-1']));
+		const onDocumentChanged = vi.fn();
+		render({ onDocumentChanged });
+		document.body.querySelector<HTMLButtonElement>('.ct-suggestion-accept')!.click();
+		await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('kept words'));
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Reference: AB0123');
+		expect(onDocumentChanged).not.toHaveBeenCalled();
+		expect(get(suggestionRefusals)).toEqual({});
+	});
+
 	it('clears a refusal when the next decision on that suggestion succeeds', async () => {
 		mocks.decideSuggestion.mockRejectedValueOnce(new Error('Only the owner can decide'));
 		mocks.loadComments.mockResolvedValue(undefined);
@@ -846,6 +858,17 @@ describe('DocCommentSurface suggestions', () => {
 		expect(mocks.loadComments).not.toHaveBeenCalled();
 		expect(acceptAll().textContent).toBe('Accept suggestions');
 		expect(acceptAll().disabled).toBe(false);
+	});
+
+	it('reports an accept-all whose text stayed in the document on each affected card, not beside the button', async () => {
+		mocks.flushDraft.mockResolvedValue(true);
+		mocks.decideSuggestion.mockRejectedValue(new SuggestionRefused('kept words', 409, 'unrecorded_kept', 'AB0123', ['comment-1', 'comment-2']));
+		mocks.loadComments.mockResolvedValue(undefined);
+		render({ state: { kind: 'list' }, comments: [suggestion, secondSuggestion] });
+		document.body.querySelector<HTMLButtonElement>('.list-accept-all .suggestion-status button')!.click();
+		await vi.waitFor(() => expect(document.body.querySelectorAll('.ct-decision-error')).toHaveLength(2));
+		expect(document.body.querySelector('.suggestion-error')?.textContent ?? '').not.toContain('kept words');
+		expect(document.body.textContent).toContain('Reference: AB0123');
 	});
 
 	it('keeps the sheet\'s Accept suggestions row in one place, scrolling with the footer while a reply has focus and pinned otherwise', async () => {

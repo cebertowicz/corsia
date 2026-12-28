@@ -384,10 +384,13 @@ async def test_accept_reports_an_applied_but_unrecorded_edit(integration_client,
     owner, _ = await _own(integration_client, doc)
     suggestion = await _suggest(owner, doc)
     user_id = _thread_facts(owner)[0]
+    before = doc.read_text(encoding="utf-8")
     writes = []
 
-    async def write(path, text, project, reason, expected_sha256=None, _suggestion_author=None, _accepted=()):
-        writes.append(text)
+    async def write(path, text, project, reason, expected_sha256=None, _suggestion_author=None, _accepted=(),
+                    *, suppress_feedback=False):
+        writes.append((text, suppress_feedback))
+        doc.write_text(text, encoding="utf-8")
         comment_actions.landed_accepts.update(_accepted)  # as the real writers do when the bytes land
 
     def fail(*_args, **_kwargs):
@@ -398,9 +401,11 @@ async def test_accept_reports_an_applied_but_unrecorded_edit(integration_client,
         await comment_actions.decide_suggestion(
             suggestion["id"], "accept", user_id=user_id, decided_by="u",
             actor_thread_id=None, write=write)
+    # The put-back write ran with the expected hash and no feedback, and the text is back.
     assert refused.value.kind == "unrecorded"
-    assert refused.value.message.startswith("The edit was applied to the document")
-    assert len(writes) == 1
+    assert refused.value.message == "Couldn’t accept this suggestion. Try again."
+    assert writes[0][1] is False and writes[1] == (before, True)
+    assert doc.read_text(encoding="utf-8") == before
 
 
 def test_anchoring_programming_errors_propagate(integration_client, doc, monkeypatch):

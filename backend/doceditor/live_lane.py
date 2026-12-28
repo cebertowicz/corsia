@@ -296,6 +296,8 @@ class DocumentLane:
         if expected_sha256 is not None and file_hash(self.live.text.encode("utf-8")) != expected_sha256:
             from doceditor.document_save import DocumentSaveError, STALE_MESSAGE
             raise DocumentSaveError("stale", STALE_MESSAGE)
+        # An accept carries the text just before it, so a failed acceptance can be put back.
+        before_text = self.live.text if operation.kind == "accept" else None
         fork, accepted, skipped, receipt, author = await build_candidate(self.live, operation)
         if accepted:
             operation = replace(operation, accepted=tuple(accepted))
@@ -343,7 +345,8 @@ class DocumentLane:
             self.published()
         if server_saved and self.promoted:
             await self.promoted()
-        return WriteResult(text, server_saved, merged, accepted=accepted, skipped=skipped, receipt=receipt)
+        return WriteResult(text, server_saved, merged, accepted=accepted, skipped=skipped, receipt=receipt,
+                           before_text=before_text)
 
     def _advance_author(self, operation: Operation, author: tuple[bytes, str], merged: bool) -> None:
         # Detached writes land through this same owner, before others' edits merge.

@@ -5,17 +5,15 @@
 
 <script lang="ts">
 	import { getContext, tick, type Snippet } from 'svelte';
-	import { get } from 'svelte/store';
-	import { cubicIn } from 'svelte/easing';
-	import { prefersReducedMotion } from '$lib/stores/viewport';
-	import { ms } from '$lib/popoverMotion';
 	import { Avatar } from '$lib/components/ui';
+	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import MiddleName from './MiddleName.svelte';
 	import { measureClearance } from './reviewBarClearance';
 	import ReviewBarChevron from './ReviewBarChevron.svelte';
 	import ReviewBarDetails from './ReviewBarDetails.svelte';
 	import { agentColor } from '$lib/docPresence';
 	import { TypingFold } from './reviewBarTyping';
+	import { capsuleExit, swap } from './reviewBarMotion';
 	import { isCut, watchSize } from './reviewBarSize';
 
 	/**
@@ -25,7 +23,7 @@
 	type Receipt = { icon: 'check' | 'changes' | 'dash'; label: string; segments: string[] };
 	let {
 		view, who, plus = 0, ask = '', lineLabel = '', full = '', others = [], askLabel, noting = false, busy = false,
-		status = '', suppressed = false, docked = false, detailsLabel = 'details', placement = 'dock', shortStatus = false, emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
+		status = '', statusReference = '', suppressed = false, docked = false, detailsLabel = 'details', placement = 'dock', shortStatus = false, emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
 	}: {
 		/** Docked only: longer text the question line collapses and opens above the bar (hidden until pressed; Escape closes it). */
 		details?: Snippet;
@@ -48,6 +46,8 @@
 		askLabel: string;
 		noting?: boolean; busy?: boolean;
 		status?: string;
+		/** The short error reference `status` carries when it has one, drawn under its line. */
+		statusReference?: string;
 		suppressed?: boolean;
 		/** Out: px the bar's container leaves at its bottom so the floating capsule never covers it; 0 while it does not float. */
 		capsuleClearance?: number;
@@ -89,18 +89,9 @@
 		else if (view === 'receipt' && askedHere) void tick().then(() => receiptEl?.focus());
 	});
 
-	/** A new state replaces the old in place: the old row fades out as the new fades in, stacked in one grid cell, so the slot keeps its height (motion.md, content swaps in place). `content` fades only the ask's in-flow text, never the floating capsule, which has its own slide. */
-	function swap(node: Element, { leaving, content = false }: { leaving: boolean; content?: boolean }) {
-		const duration = ms('--dur-tight') * (leaving ? 0.7 : 1);
-		if (content) return { duration, tick: (t: number) => (node as HTMLElement).style.setProperty('--rb-fade', String(t)) };
-		return { duration, css: (t: number) => `opacity: ${t}` };
-	}
-	/** The capsule leaves by sliding back below the screen edge, opaque all the way; its entrance is the CSS keyframes below. It slides only when an answer ends the ask: a global transition keeps the whole viewer in the DOM until it ends, so a bar torn down with its viewer leaves at once. */
+	/** A new state replaces the old in place, and the capsule leaves by sliding back below the screen edge: both live in ``reviewBarMotion``. */
 	function capsuleOut(node: Element) {
-		const capsule = node as HTMLElement;
-		if (get(prefersReducedMotion) || view === 'ask' || getComputedStyle(capsule).position !== 'fixed') return { duration: 0 };
-		const distance = window.innerHeight - capsule.getBoundingClientRect().top;
-		return { duration: ms('--dur-standard') * 0.7, easing: cubicIn, css: (_t: number, u: number) => `transform: translateY(${u * distance}px)` };
+		return capsuleExit(node, view === 'ask');
 	}
 	// The capsule's size (it grows with a status or the note) and the window's decide whether and how far it floats; `suppressed` tucks it away.
 	$effect(() => watchSize(capsuleEl, () => { capsuleClearance = measureClearance(capsuleEl, slotEl, { docked, suppressed: suppressed || placement === 'inline' }); }, true));
@@ -122,6 +113,7 @@
 			</ul>
 		{/if}
 		<span class="rb-status" class:busy role="status">{status}</span>
+		{#if statusReference}<ErrorReference reference={statusReference} />{/if}
 		<!-- On a narrow screen the asker moves from the line onto the answers' row, so the line has room for the question. The line's name already says who asks. -->
 		{#if details}<span class="rb-dock-asker" aria-hidden="true"><MiddleName name={who.name} /></span>{/if}
 		{@render actions()}
@@ -191,6 +183,7 @@
 			<div class="rb-capsule" class:suppressed class:noting bind:this={capsuleEl} out:capsuleOut|global>
 				<!-- At a fine pointer the status keeps its height when empty, so the buttons never move when a status appears. On a phone it shows above the buttons inside the floating capsule, which grows upward. -->
 				<span class="rb-status" class:busy={busy} role="status">{status}</span>
+				{#if statusReference}<ErrorReference reference={statusReference} />{/if}
 				{@render actions()}
 			</div>
 		</span>

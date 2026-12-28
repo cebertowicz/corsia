@@ -1,9 +1,10 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createReviewBarState, documentAskOf, resetReviewBarForTests } from './reviewBarState.svelte';
+import { createReviewBarState, documentAskOf, resetReviewBarForTests, ACCEPT_FAILED, ACCEPT_KEPT } from './reviewBarState.svelte';
 import { answerSubmitted, submittedAnswers } from './stores/cardAnswers';
 import { ReviewRefusal, type ReviewBarRead } from './api/reviewBar';
+import { SuggestionRefused } from './api/commentSuggestions';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn(), answerReview: vi.fn() }));
 vi.mock('./api/reviewBar', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
@@ -68,6 +69,38 @@ describe('review-bar submission outcomes', () => {
 		expect(state.noteRequired).toBe(false);
 	});
 
+});
+
+describe('the accept before an approval', () => {
+	async function barWithAsk() {
+		api.fetchReviewBar.mockResolvedValue(read);
+		const state = createReviewBarState();
+		state.setTarget('doc-1');
+		await state.load();
+		return state;
+	}
+
+	it('says an accept-all whose text stayed in the document with its own line and reference', async () => {
+		const state = await barWithAsk();
+		const ask = state.pressed()!;
+		expect(await state.acceptBefore(ask, async () => {
+			throw new SuggestionRefused('kept', 409, 'unrecorded_kept', 'AB0123', ['c1']);
+		})).toBeNull();
+		state.sayFailure();
+		expect(state.failure).toBe(ACCEPT_KEPT);
+		expect(state.failureReference).toBe('AB0123');
+	});
+
+	it('keeps its current line, with no reference, for any other accept failure', async () => {
+		const state = await barWithAsk();
+		const ask = state.pressed()!;
+		expect(await state.acceptBefore(ask, async () => {
+			throw new SuggestionRefused('no', 409, 'unrecorded');
+		})).toBeNull();
+		state.sayFailure();
+		expect(state.failure).toBe(ACCEPT_FAILED);
+		expect(state.failureReference).toBeNull();
+	});
 });
 
 describe('documentAskOf', () => {

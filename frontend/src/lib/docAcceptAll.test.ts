@@ -83,6 +83,14 @@ describe('acceptAllOpen', () => {
 		expect(h.onText).not.toHaveBeenCalled();
 	});
 
+	it('leaves the screen alone when the accepted text stayed in the document, and still fails', async () => {
+		mocks.acceptAllSuggestions.mockRejectedValue(new SuggestionRefused('kept', 409, 'unrecorded_kept', 'AB0123', ['c1']));
+		const h = hooks();
+		await expect(acceptAllOpen(() => target, 'art-1', h)).rejects.toBeInstanceOf(SuggestionRefused);
+		expect(h.onDocumentChanged).not.toHaveBeenCalled();
+		expect(h.onText).not.toHaveBeenCalled();
+	});
+
 	it('counts the accept as done when only reading the comments again fails, and reads the document again', async () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.acceptAllSuggestions.mockResolvedValue({ accepted: ['c1', 'c2'], text: 'new text', revision: 'r2' });

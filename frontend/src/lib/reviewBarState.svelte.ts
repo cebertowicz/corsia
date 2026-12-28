@@ -1,4 +1,5 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { ACCEPT_UNRECORDED_KEPT, SuggestionRefused } from '$lib/api/commentSuggestions';
 import {
 	answerReview, fetchReviewBar, ReviewRefusal,
 	type FeedbackCounts, type ReviewAnswer, type ReviewBarRead, type ReviewVerdict,
@@ -19,14 +20,16 @@ export interface PressedAsk { artifactId: string; holdIds: string[]; raisedAt: s
 
 export const SEND_FAILED = "Couldn’t send. Try again.";
 export const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
+/** Shown only when an accept-all left accepted text in the document while its acceptances went unrecorded; the comments say which. */
+export const ACCEPT_KEPT = 'Some suggestions couldn’t be marked as accepted. Open the comments to see which.';
 export const NOTE_NEEDED = 'Say what should change.';
 export const DRAFT_OPEN = 'Finish or discard your comment first';
 
 // Kept for the page, by document: an accept and the send after it run on when their bar is gone or shows another document.
 /** The documents whose Approve is still accepting suggestions. */
 const acceptingFor = new SvelteSet<string>();
-/** Each document's last failure and the asks it is said on, until a bar on screen shows an ask of that document. */
-const failedFor = new SvelteMap<string, { message: string; holdIds: string[] }>();
+/** Each document's last failure, the short error reference it carries when it has one, and the asks it is said on. */
+const failedFor = new SvelteMap<string, { message: string; reference: string | null; holdIds: string[] }>();
 export function resetReviewBarForTests(): void { acceptingFor.clear(); failedFor.clear(); }
 
 /**
@@ -50,6 +53,8 @@ export function createReviewBarState() {
 	let sendingFrom = $state<'ask' | 'noting'>('ask');
 	let note = $state('');
 	let failure = $state('');
+	/** The short error reference the shown failure carries, drawn under its line. */
+	let failureReference = $state<string | null>(null);
 	/** The server refused a verdict without a note: the note stays required for this ask whatever the local count says. */
 	let noteDemanded = $state(false);
 	let receipt = $state<ReviewReceipt | null>(null);
@@ -62,10 +67,10 @@ export function createReviewBarState() {
 	 * A failure belongs to its own document, whose bar says it: at once if it is on screen, and otherwise when it next is.
 	 * Someone who stayed on the bar is told on the ask it shows now; someone who left, only on an ask they pressed on.
 	 */
-	function fail(ask: PressedAsk, message: string, error: unknown) {
+	function fail(ask: PressedAsk, message: string, error: unknown, reference: string | null = null) {
 		console.error('[review bar] an answer or the accept before it failed', error);
 		const stayed = ask.visit === generation && !closed;
-		failedFor.set(ask.artifactId, { message, holdIds: stayed ? [...(read?.hold_ids ?? [])] : ask.holdIds });
+		failedFor.set(ask.artifactId, { message, reference, holdIds: stayed ? [...(read?.hold_ids ?? [])] : ask.holdIds });
 	}
 	/**
 	 * Says the shown document's failure, once, or drops it when none of its asks is open any more: "Try again" would be about
@@ -74,7 +79,10 @@ export function createReviewBarState() {
 	function sayFailure() {
 		const id = artifactId, kept = id === null ? undefined : failedFor.get(id);
 		if (id === null || kept === undefined) return;
-		if (read?.hold_ids.some((hold) => kept.holdIds.includes(hold))) failure = kept.message;
+		if (read?.hold_ids.some((hold) => kept.holdIds.includes(hold))) {
+			failure = kept.message;
+			failureReference = kept.reference;
+		}
 		failedFor.delete(id);
 	}
 	/** Whether a read shows an ask the settled answer did not end: a newer one, or, after a refusal, a different set still open. */
@@ -90,7 +98,7 @@ export function createReviewBarState() {
 		if (id === artifactId) return false;
 		retry.reset();
 		artifactId = id; generation += 1; loadSequence += 1; settled = null;
-		read = null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false; failure = '';
+		read = null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false; failure = ''; failureReference = null;
 		return true;
 	}
 	function pressed(): PressedAsk | null {
@@ -107,8 +115,8 @@ export function createReviewBarState() {
 			read = next;
 			if ((phase === 'answered' || phase === 'stale') && askLeft(next)) {
 				// A request this answer named is still open after the refusal, so the answer to it didn't count.
-				failure = '';
-				if (phase === 'stale' && next.hold_ids?.some((hold) => settled?.holdIds.includes(hold))) failedFor.set(id, { message: SEND_FAILED, holdIds: next.hold_ids });
+				failure = ''; failureReference = null;
+				if (phase === 'stale' && next.hold_ids?.some((hold) => settled?.holdIds.includes(hold))) failedFor.set(id, { message: SEND_FAILED, reference: null, holdIds: next.hold_ids });
 				phase = 'ask'; receipt = null; note = ''; settled = null; noteDemanded = false;
 			} else if (phase === 'noting' && !next.ask_raised) {
 				phase = 'ask'; note = '';
@@ -118,17 +126,19 @@ export function createReviewBarState() {
 			retry.schedule();
 		}
 	}
-	function openNote() { if (phase === 'ask') { failure = ''; phase = 'noting'; } }
-	function cancelNote() { if (phase === 'noting') { note = ''; failure = ''; phase = 'ask'; } }
+	function openNote() { if (phase === 'ask') { failure = ''; failureReference = null; phase = 'noting'; } }
+	function cancelNote() { if (phase === 'noting') { note = ''; failure = ''; failureReference = null; phase = 'ask'; } }
 
 	/** Run the accept that goes before an approval: how many it accepted, or null when it failed. Only its own document's bars show it. */
 	async function acceptBefore(ask: PressedAsk, accept: () => Promise<number | void>): Promise<number | null> {
 		const id = ask.artifactId;
-		acceptingFor.add(id); failure = '';
+		acceptingFor.add(id); failure = ''; failureReference = null;
 		try {
 			return (await accept()) ?? 0;
 		} catch (error) {
-			fail(ask, ACCEPT_FAILED, error);
+			// An accept-all that left accepted text in the document says so on its own line, with its reference.
+			const kept = error instanceof SuggestionRefused && error.kind === ACCEPT_UNRECORDED_KEPT;
+			fail(ask, kept ? ACCEPT_KEPT : ACCEPT_FAILED, error, kept ? error.reference : null);
 			return null;
 		} finally {
 			acceptingFor.delete(id);
@@ -150,13 +160,13 @@ export function createReviewBarState() {
 		if (ask.artifactId !== artifactId) return verdict === 'approved' ? approveElsewhere(ask, onSendStarted, onSendConfirmed) : 'ignored';
 		const id = ask.artifactId, stamp = generation;
 		if (phase !== 'ask' && phase !== 'noting') return 'ignored';
-		if (verdict !== 'approved' && noteRequired() && !note.trim()) { failure = NOTE_NEEDED; return 'ignored'; }
+		if (verdict !== 'approved' && noteRequired() && !note.trim()) { failure = NOTE_NEEDED; failureReference = null; return 'ignored'; }
 		// One of several asks may have ended since the press; the server takes an answer only to exactly the open ones.
 		const open = ask.holdIds.filter((hold) => read?.hold_ids?.includes(hold));
 		const answered: PressedAsk = open.length ? { ...ask, holdIds: open } : ask;
 		const from = phase;
 		sendingFrom = from;
-		phase = 'sending'; failure = '';
+		phase = 'sending'; failure = ''; failureReference = null;
 		onSendStarted?.(answered);
 		try {
 			const sent = await answerReview(id, verdict, verdict !== 'approved' ? note : '', answered.holdIds);
@@ -179,7 +189,7 @@ export function createReviewBarState() {
 				phase = 'stale';
 				await load();
 			} else if (error instanceof ReviewRefusal && error.code === 'note_required') {
-				noteDemanded = true; phase = 'noting'; failure = NOTE_NEEDED;
+				noteDemanded = true; phase = 'noting'; failure = NOTE_NEEDED; failureReference = null;
 			} else {
 				phase = from;
 				fail(answered, SEND_FAILED, error);
@@ -204,7 +214,8 @@ export function createReviewBarState() {
 		get read() { return read; }, get phase() { return phase; }, get sendingFrom() { return sendingFrom; }, get receipt() { return receipt; },
 		get note() { return note; }, set note(value: string) { note = value; },
 		get accepting() { return artifactId !== null && acceptingFor.has(artifactId); },
-		get failure() { return failure; }, set failure(value: string) { failure = value; },
+		get failure() { return failure; }, set failure(value: string) { failure = value; failureReference = null; },
+		get failureReference() { return failureReference; },
 		get visible() { return visible(); },
 		get noteRequired() { return noteRequired(); },
 		get artifactId() { return artifactId; },

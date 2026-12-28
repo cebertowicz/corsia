@@ -65,4 +65,5 @@ async def accept_live(artifact, project_id, rows, actor_thread_id, *, user_id=No
     except DurableWritePolicyError as exc:
         raise DocumentSaveError("durable_write_policy", str(exc)) from exc
     return {"accepted": list(result.accepted), "skipped": list(result.skipped), "text": result.text,
+            "before_text": result.before_text,
             "revision": revision(result.text.encode("utf-8")), "server_saved": result.server_saved}

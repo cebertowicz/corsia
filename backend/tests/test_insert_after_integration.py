@@ -209,25 +209,23 @@ async def test_an_accept_whose_decision_was_not_saved_never_edits_twice(
 
     _decision_writes(allowed=False)
     try:
-        assert "The edit was applied to the document, but the decision could not be recorded" in await decide("accept", first_bulk)
+        answer = await decide("accept", first_bulk)
     finally:
         _decision_writes(allowed=True)
-    assert moved.read_text(encoding="utf-8") == applied
+    # The text went back, so the error is the ordinary retry and the suggestion is still open.
+    assert ("Couldn’t accept the suggestions. Try again." if first_bulk
+            else "Couldn’t accept this suggestion. Try again.") in answer
+    assert moved.read_text(encoding="utf-8") == "Heading\n"
     assert [record for record in caplog.records if "acceptance was not recorded" in record.getMessage()
             and created["id"] in record.getMessage()]
 
     async def accept_again():
         answer = await decide("accept", again_bulk)
-        reason = json.loads(answer)["skipped"][0]["reason"] if again_bulk else answer
-        assert "The edit was applied to the document, but the decision could not be recorded." in reason
+        assert not answer.startswith("Error"), answer
         assert moved.read_text(encoding="utf-8") == applied
-        assert store.get_comment(created["id"])["decision"] is None
+        assert store.get_comment(created["id"])["decision"] == "accepted"
 
-    await accept_again()
-    assert not (await decide("reject")).startswith("Error")
-    assert store.get_comment(created["id"])["decision"] == "rejected"
-    assert not (await DocCommentUpdateTool().execute(
-        comment_id=created["id"], resolved=False, _thread_id=owner)).startswith("Error")
+    # Accepting again, single or bulk, puts the text in once.
     await accept_again()
 
 
@@ -249,9 +247,13 @@ async def test_an_agent_accept_that_fails_right_after_the_file_is_written_never_
 
     with monkeypatch.context() as broken:
         broken.setattr(service, "register_write_strict", _locked)
-        assert "The edit was applied to the document, but the decision could not be recorded (database is locked)" in await accept()
-    assert moved.read_text(encoding="utf-8") == "Heading one\n"
-    assert "The edit was applied to the document" in await accept()
+        answer = await accept()
+    # The registering failure also stops the put-back write's registration, but its bytes land and the
+    # read-back sees them: the text is back and the error is the ordinary retry.
+    assert ("Couldn’t accept the suggestions. Try again." if bulk
+            else "Couldn’t accept this suggestion. Try again.") in answer
+    assert moved.read_text(encoding="utf-8") == "Heading\n"
+    assert not (await accept()).startswith("Error")
     assert moved.read_text(encoding="utf-8") == "Heading one\n"
 
 
@@ -269,11 +271,11 @@ async def test_the_review_bars_accept_all_that_fails_before_its_decisions_never_
         broken.setattr(comment_batch_actions, "discard_new_edit_item", _locked)
         failed = accept_all()
     assert (failed.status_code, failed.json()["kind"]) == (409, "unrecorded")
-    assert moved.read_text(encoding="utf-8") == "Heading one\n"
+    assert failed.json()["detail"] == "Couldn’t accept the suggestions. Try again."
+    assert moved.read_text(encoding="utf-8") == "Heading\n"
     again = accept_all()
     assert again.status_code == 200, again.text
-    assert again.json()["accepted"] == []
-    assert [item["id"] for item in again.json()["skipped"]] == [created["id"]]
+    assert again.json()["accepted"] == [created["id"]]
     assert moved.read_text(encoding="utf-8") == "Heading one\n"
 
 
@@ -315,7 +317,9 @@ async def test_an_accept_cancelled_between_its_two_writes_never_edits_twice(
         with pytest.raises(asyncio.CancelledError):
             await first
         let_go.set()
-    assert "The edit was applied to the document" in await accept()
+    # A cancelled accept is never put back: the text stays and a second Accept is refused with the
+    # words that say the change is already in the document.
+    assert "This change is already in the document" in await accept()
     assert moved.read_text(encoding="utf-8") == "Heading one\n"
 
 

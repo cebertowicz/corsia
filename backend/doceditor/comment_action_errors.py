@@ -12,6 +12,20 @@ class CommentActionError(ValueError):
         self.message = message
 
 
+class UnrecordedKept(CommentActionError):
+    """An accept's text stayed in the document while its acceptance went unrecorded, and it could not be put back.
+
+    ``kind`` is ``unrecorded_kept``: a second Accept is refused until the suggestion is rejected.
+    ``reference`` ties the message to its log line, which carries the database error; ``landed`` names
+    the suggestions whose accepted text is in the document.
+    """
+
+    def __init__(self, message: str, *, reference: str, landed: tuple[str, ...]):
+        super().__init__("unrecorded_kept", message)
+        self.reference = reference
+        self.landed = landed
+
+
 class CommentSelectionChanged(ValueError):
     """A browser selection no longer matches the document; its draft is kept.
 

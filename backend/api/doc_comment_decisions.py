@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from doceditor.comment_actions import CommentActionError
-from doceditor.comment_action_errors import CommentSelectionChanged
+from doceditor.comment_action_errors import CommentSelectionChanged, UnrecordedKept
 
 
 COMMENT_ACTION_HTTP_STATUS = {
@@ -52,3 +52,11 @@ def decision_refusal(exc: CommentActionError) -> JSONResponse:
     """Render a stable JSON refusal for a document-comment action."""
     return JSONResponse(
         {"detail": exc.message, "kind": exc.kind}, status_code=comment_action_status(exc), headers=_agent_remedy(exc))
+
+
+def unrecorded_refusal(exc: UnrecordedKept) -> JSONResponse:
+    """Render the leftover-case refusal: the words each affected card says, the reference its log
+    line carries, and the ids whose accepted text stayed in the document."""
+    return JSONResponse(
+        {"detail": exc.message, "kind": exc.kind, "reference": exc.reference, "landed": list(exc.landed)},
+        status_code=comment_action_status(exc))

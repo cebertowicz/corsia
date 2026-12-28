@@ -43,11 +43,8 @@ async def test_a_live_accept_whose_decision_was_not_saved_never_inserts_twice(ow
     entry.live.track_range(row["id"], 2, 3)
 
     async def accept():
-        with pytest.raises(comment_actions.CommentActionError) as refused:
-            await comment_actions.decide_suggestion(row["id"], "accept", user_id=user_id(scope),
-                decided_by="user", actor_thread_id=None, write=legacy_writer)
-        assert refused.value.kind == "unrecorded"
-        assert entry.live.text == "a b one\nsecond\n"
+        return await comment_actions.decide_suggestion(row["id"], "accept", user_id=user_id(scope),
+            decided_by="user", actor_thread_id=None, write=legacy_writer)
 
     def fail(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
@@ -55,8 +52,16 @@ async def test_a_live_accept_whose_decision_was_not_saved_never_inserts_twice(ow
     try:
         with monkeypatch.context() as broken:
             broken.setattr(comment_actions, "record_decision", fail)
-            await accept()
+            with pytest.raises(comment_actions.CommentActionError) as refused:
+                await accept()
+        # The lane put the text back, so the error is the ordinary retry and nothing inserted twice.
+        assert refused.value.kind == "unrecorded"
+        assert refused.value.message == "Couldn’t accept this suggestion. Try again."
+        assert entry.live.text == "a b\nsecond\n"
+        assert entry.live.path.read_text() == "a b\nsecond\n"
         await accept()
+        assert entry.live.text == "a b one\nsecond\n"
+        assert entry.live.path.read_text() == "a b one\nsecond\n"
     finally:
         await manager.close()
 

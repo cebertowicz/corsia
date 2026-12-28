@@ -69,6 +69,8 @@ class WriteResult:
     receipt: str | None = None
     outcome: Literal["landed", "refused", "not_started", "pending"] = "landed"
     refusal: Exception | None = None
+    #: An accept's text just before it applied, after any pending typing was saved; nothing else carries it.
+    before_text: str | None = None
 
     def require_landed(self) -> WriteResult:
         """Transport boundaries retain their canonical refusal receipts."""

@@ -369,11 +369,12 @@ def agent_document_writer(thread_id: str, user_id: str) -> DocumentWriter:
     """Writer for a suggestion an agent accepts, preserving a person suggestion's author."""
     async def write(
         path: str, text: str, project_id: str | None, reason: str, expected_sha256: str | None,
-        suggestion_author: str | None, accepted: tuple[str, ...],
+        suggestion_author: str | None, accepted: tuple[str, ...], *, suppress_feedback: bool = False,
     ) -> dict:
         author = saver_author(user_id=suggestion_author) if suggestion_author else None
         return await save_document_text(
             DocumentSave(path=path, text=text, thread_id=thread_id, project_id=project_id),
             user_id, by_agent=True, reason=reason, expected_sha256=expected_sha256, author=author, accepted=accepted,
+            suppress_feedback=suppress_feedback,
         )
     return write
