@@ -382,6 +382,25 @@ describe('the composer growing is not a user scroll', () => {
 		expect(writes).toEqual([]);
 	});
 
+	it('leaves a reader just short of the end in place when the scroll arrow goes', () => {
+		attentionRail = installAttentionRail(36);
+		const arrow = document.createElement('button');
+		arrow.className = 'chat-scroll-control';
+		Object.defineProperty(arrow, 'offsetHeight', { configurable: true, value: 36 });
+		attentionRail.appendChild(arrow);
+		const { fire } = mountWithFloater();
+		const writes = recordScrollWrites(scroller());
+
+		arrow.remove();
+		Object.defineProperty(attentionRail, 'getBoundingClientRect', {
+			configurable: true, value: () => ({ height: 0 }) as DOMRect,
+		});
+		fire();
+		runFrames();
+
+		expect(writes).toEqual([]);
+	});
+
 	it('re-pins only a live transcript when the measured action rail grows', () => {
 		attentionRail = installAttentionRail(44);
 		const { fire } = mountWithFloater();
