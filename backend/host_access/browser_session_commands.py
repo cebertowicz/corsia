@@ -225,8 +225,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
-            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
-                                                                    partial(browser_pane_state.agent_acted, thread_id))
+            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id, partial(browser_pane_state.agent_acted, thread_id))
             return _noted(written, note)
         saved_sign_in = runtime.record.saved_sign_in
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
