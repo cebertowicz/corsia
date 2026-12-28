@@ -371,7 +371,7 @@ async def test_a_frame_whose_box_cant_be_read_for_another_reason_still_refuses_t
     del page.boxes[OWNER]
     with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
         await _click(monkeypatch, page, pane_open=True)
-    assert refused.value.reason == "page_error" and page.written == []
+    assert refused.value.reason == "page_error" and page.written == [] and not refused.value.may_have_run
 
 
 @pytest.mark.asyncio
@@ -506,7 +506,7 @@ async def test_a_cross_site_frame_that_cannot_be_opened_refuses_the_write(
     with pytest.raises(browser_dom_write.DomWriteRefused, match="page refused the change") as refused:
         await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
     assert str(refused.value.__cause__) == "This page couldn't be checked"
-    assert refused.value.reason == "page_error" and page.written == []
+    assert refused.value.reason == "page_error" and page.written == [] and not refused.value.may_have_run
 
 
 DEEP_URL = "ws://deep.test/devtools/page/deep"
@@ -702,7 +702,7 @@ async def test_a_frame_owner_that_never_stops_moving_is_refused_not_written(monk
     with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
         await browser_dom_write.shared_action(run, PAGE_URL, ("click", "@e2"))
     # Every hit lands, so the refusal is the frame-place comparison failing the page check, not a missed hit.
-    assert refused.value.reason == "page_error" and page.written == []
+    assert refused.value.reason == "page_error" and page.written == [] and not refused.value.may_have_run
 
 
 @pytest.mark.asyncio
@@ -779,7 +779,7 @@ async def test_attach_failure_refuses_even_with_a_same_process_match(monkeypatch
     _connect(monkeypatch, **{PAGE_URL: page})
     with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
         await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
-    assert refused.value.reason == "page_error" and page.written == []
+    assert refused.value.reason == "page_error" and page.written == [] and not refused.value.may_have_run
     assert str(refused.value.__cause__) == "This page couldn't be checked"
 
 
@@ -808,7 +808,7 @@ async def test_frame_arriving_after_the_walk_refuses_without_writing(monkeypatch
 
     with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
         await browser_dom_write.shared_action(run, PAGE_URL, ("click", "@e2"))
-    assert refused.value.reason == "page_error" and page.written == []
+    assert refused.value.reason == "page_error" and page.written == [] and not refused.value.may_have_run
 
 
 @pytest.mark.asyncio
@@ -818,7 +818,7 @@ async def test_more_than_the_frame_limit_refuses_without_writing(monkeypatch):
     _connect(monkeypatch, **{PAGE_URL: page})
     with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
         await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
-    assert refused.value.reason == "page_error" and page.written == []
+    assert refused.value.reason == "page_error" and page.written == [] and not refused.value.may_have_run
     assert str(refused.value.__cause__) == "This page couldn't be checked"
 
 
