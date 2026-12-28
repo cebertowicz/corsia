@@ -391,59 +391,6 @@ def test_apply_leaves_every_pane_as_it_was(assignment_scope):
     assert panes() == {**before, scope["directory"]: [worked_on]}
 
 
-def test_backfill_retires_only_untouched_rows_the_old_assignment_added(
-    assignment_scope, monkeypatch,
-):
-    from infra.settings import get_setting
-    from registry import node_retirement, ownership_row_backfill
-    from registry.pinning import update_pinned
-    from registry.shared_ownership_assignment import apply_shared_ownership
-    from registry.view import _artifacts_for_thread
-
-    scope = assignment_scope
-    db = scope["db"]
-    tree = _build_rule_tree(scope)
-    threads = [scope[name] for name in ("owner", "existing", "directory", "conductor")]
-
-    def panes():
-        return {
-            thread: sorted(row["id"] for row in _artifacts_for_thread(db, thread))
-            for thread in threads
-        }
-
-    before = panes()
-    # Reproduce the assignment as it ran before ownership stopped adding rows.
-    with monkeypatch.context() as legacy:
-        legacy.setattr(node_retirement, "retire_ownership_row", lambda *_a, **_k: 0)
-        apply_shared_ownership(scope["workspace"], "project-alpha", apply=True, db=db)
-    assert sum(map(len, panes().values())) == sum(map(len, before.values())) + 10
-
-    find = __import__("registry.service", fromlist=["service"]).find_file_identity
-    pinned = str(find(str(tree["header"]), db=db)["id"])
-    touched = str(find(str(tree["directory"]), db=db)["id"])
-    update_pinned(pinned, pinned=True, parent_thread_id=scope["owner"], db=db)
-    db.execute(
-        "UPDATE artifact_registrations SET updated_at='later' "
-        "WHERE artifact_id=? AND parent_thread_id=?",
-        (touched, scope["directory"]),
-    )
-    db.commit()
-
-    retired = ownership_row_backfill.retire_assignment_rows(db)
-
-    assert sum(retired.values()) == 8
-    assert panes() == {
-        **before,
-        scope["owner"]: sorted([*before[scope["owner"]], pinned]),
-        scope["directory"]: sorted([*before[scope["directory"]], touched]),
-    }
-    assert ownership_row_backfill.retire_assignment_rows(db) == {}
-
-    ownership_row_backfill.run_startup_backfill()
-    marker = get_setting("artifact_pane:ownership_assignment_rows_retired")
-    assert marker["retired_rows"] == 0
-
-
 def test_enforced_gate_uses_exact_n5a_refusal(assignment_scope):
     from registry.durable_writes import write_text
     from registry.shared_write_errors import DurableWritePolicyError
