@@ -1,12 +1,12 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import {
-	answerReview, fetchReviewBar, ReviewRefusal,
+	answerReview, ReviewRefusal,
 	type FeedbackCounts, type ReviewAnswer, type ReviewBarRead, type ReviewVerdict,
 } from '$lib/api/reviewBar';
 import type { DocumentAsk } from '$lib/stores/documentBar';
 import { personStepAsk } from '$lib/components/comments/commentTask';
 import { createReviewBarRetry } from '$lib/reviewBarRetry';
-import { forgetReviewRead, keepReviewRead, keptReviewRead } from '$lib/keptReviewRead';
+import { forgetReviewRead, keepReviewRead, keptReviewRead, readReviewBar } from '$lib/keptReviewRead';
 
 export const REVIEW_ANSWERED = Symbol('review-answered');
 /** Context key: Activity's place in a review's unread replies ("1 of 3 replies"), shown after the ask; empty when none. */
@@ -110,7 +110,7 @@ export function createReviewBarState() {
 		const id = artifactId, stamp = generation, sequence = ++loadSequence;
 		if (!id) return;
 		try {
-			const next = await fetchReviewBar(id);
+			const next = await readReviewBar(id);
 			if (!current(id, stamp) || sequence !== loadSequence) return;
 			retry.reset();
 			read = next; kept = false;

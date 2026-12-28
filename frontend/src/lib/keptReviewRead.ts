@@ -8,57 +8,78 @@ import { on } from '$lib/ws/events';
  * the server refuses one that ended meanwhile.
  */
 const kept = new Map<string, ReviewBarRead>();
-/** The newest re-read of each document still under way; anything kept or forgotten since makes its answer old. */
+/** The newest read of each document still under way, its bar's own included. */
 const reading = new Map<string, symbol>();
+/** Kept documents that changed since they were last read. */
+const changed = new Set<string>();
 
 function forgetAll(): void {
 	kept.clear();
-	reading.clear();
+	changed.clear();
 }
 // Another person's session never sees this one's asks.
 token.subscribe(forgetAll);
 
 export const keptReviewRead = (artifactId: string): ReviewBarRead | null => kept.get(artifactId) ?? null;
 
-export function keepReviewRead(artifactId: string, read: ReviewBarRead): void {
-	reading.delete(artifactId);
+function keep(artifactId: string, read: ReviewBarRead): void {
 	if (read.ask_raised || read.person_step) kept.set(artifactId, read);
 	else kept.delete(artifactId);
 }
 
+/** What the document's own bar read. That bar hears every change itself, so none it was told of is read again here. */
+export function keepReviewRead(artifactId: string, read: ReviewBarRead): void {
+	changed.delete(artifactId);
+	keep(artifactId, read);
+}
+
 export function forgetReviewRead(artifactId: string): void {
-	reading.delete(artifactId);
+	changed.delete(artifactId);
 	kept.delete(artifactId);
+}
+
+/** Every read of a document's bar starts here, so a kept one is never read again beside a read still under way. */
+export async function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
+	const mine = Symbol();
+	reading.set(artifactId, mine);
+	try {
+		return await fetchReviewBar(artifactId);
+	} finally {
+		if (reading.get(artifactId) === mine) reading.delete(artifactId);
+		if (changed.has(artifactId)) rereadSoon();
+	}
 }
 
 /**
  * An ask can end while its document is closed (withdrawn, or answered on another device). Its kept read is read again
  * when the asking agent's plan or the document changes, so the document never opens under a bar that then goes away.
- * A document on screen is re-read by its own bar first, and the wait leaves it time to.
+ * Counted from the last change, as a bar on screen counts its 150 ms (`ReviewBar`), and longer, so that bar reads first.
  */
 const REREAD_AFTER_MS = 400;
-const changed = new Map<string, ReviewBarRead>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 async function reread(artifactId: string): Promise<void> {
-	const mine = Symbol();
-	reading.set(artifactId, mine);
-	const next = await fetchReviewBar(artifactId).catch(() => null);
-	if (reading.get(artifactId) !== mine) return;
+	const was = kept.get(artifactId);
+	if (!was) return;
+	const next = await readReviewBar(artifactId).catch(() => null);
+	// Its own bar read it, or the person answered, meanwhile.
+	if (kept.get(artifactId) !== was) return;
 	// A read that failed can't say the ask is still open, so the document opens without its bar, as on a first open.
-	if (next) keepReviewRead(artifactId, next);
+	if (next) keep(artifactId, next);
 	else forgetReviewRead(artifactId);
 }
 
-function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
-	for (const [id, read] of kept) if (touched(id, read)) changed.set(id, read);
-	if (changed.size === 0) return;
-	timer ??= setTimeout(() => {
-		timer = undefined;
-		const due = [...changed];
-		changed.clear();
-		for (const [id, read] of due) if (kept.get(id) === read) void reread(id);
+function rereadSoon(): void {
+	clearTimeout(timer);
+	timer = setTimeout(() => {
+		// One still being read stays marked, and is read again once that read ends.
+		for (const id of [...changed]) if (!reading.has(id)) { changed.delete(id); void reread(id); }
 	}, REREAD_AFTER_MS);
+}
+
+function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
+	for (const [id, read] of kept) if (touched(id, read)) changed.add(id);
+	if (changed.size) rereadSoon();
 }
 
 interface ChangedPlan { plan_id?: string; owner?: { id?: string } }

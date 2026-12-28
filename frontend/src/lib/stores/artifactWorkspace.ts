@@ -133,7 +133,7 @@ export function settleLinkLoadingTab(threadId: string, instanceId: string, input
 export function openAgentDocumentTab(threadId: string, input: OpenArtifactInput): void {
 	mutate(threadId, (ws) => {
 		const opened = { ...openTab(ws, input), activeSurface: ws.activeSurface };
-		return openedByAgent(opened, opened.activeTabId!, { view: true, surface: false });
+		return openedByAgent(ws, opened, opened.activeTabId!, { view: true, surface: false });
 	});
 }
 
@@ -149,7 +149,7 @@ export function openBrowserPane(threadId: string, agentOpened = false, browserTh
 		const opened = openBrowserTab(ws, { threadId: browserThreadId }, newInstanceId, foreground);
 		if (!agentOpened) return openedByPerson(ws, opened);
 		const tab = opened.tabs.find((entry) => entry.kind === 'browser' && entry.threadId === browserThreadId)!;
-		return openedByAgent(opened, tab.instanceId, { view: foreground, surface: foreground });
+		return openedByAgent(ws, opened, tab.instanceId, { view: foreground, surface: foreground });
 	});
 }
 

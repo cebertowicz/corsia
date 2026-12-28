@@ -66,16 +66,21 @@ function keptByChat(ws: ThreadArtifactWorkspace, instanceId: string): ThreadArti
 	return { ...ws, tabs: ws.tabs.map((tab) => (tab.instanceId === instanceId ? marked(tab, undefined) : tab)) };
 }
 
-/** After an agent opened a tab: it is the chat's. When it took the view, that is the view the chat keeps. */
+/**
+ * After an agent opened a tab: it is the chat's, and a view it took is the one the chat keeps. During a visit the tab the
+ * person has in front stays there; the agent's opens beside it.
+ */
 export function openedByAgent(
-	ws: ThreadArtifactWorkspace,
+	before: ThreadArtifactWorkspace,
+	after: ThreadArtifactWorkspace,
 	instanceId: string,
 	took: { view: boolean; surface: boolean },
 ): ThreadArtifactWorkspace {
-	const kept = keptByChat(ws, instanceId);
+	const kept = keptByChat(after, instanceId);
 	if (!kept.visit || !took.view) return kept;
-	const activeSurface = took.surface ? 'artifact' : kept.visit.activeSurface;
-	return { ...kept, visit: { ...kept.visit, activeTabId: instanceId, visible: true, activeSurface } };
+	const { activeTabId, visible, activeSurface } = before.activeTabId ? before : after;
+	const chat = { ...kept.visit, activeTabId: instanceId, visible: true, activeSurface: took.surface ? 'artifact' as const : kept.visit.activeSurface };
+	return { ...kept, activeTabId, visible, activeSurface, visit: chat };
 }
 
 /**

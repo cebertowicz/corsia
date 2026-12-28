@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewBarRead } from '$lib/api/reviewBar';
 import { emit } from '$lib/ws/events';
-import { forgetReviewRead, keepReviewRead, keptReviewRead } from './keptReviewRead';
+import { forgetReviewRead, keepReviewRead, keptReviewRead, readReviewBar } from './keptReviewRead';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn() }));
 vi.mock('$lib/api/reviewBar', async (original) => ({ ...(await original<object>()), ...api }));
@@ -68,11 +68,47 @@ describe('a kept read whose document is closed', () => {
 		forgetReviewRead('doc'); answer(ask); await vi.advanceTimersByTimeAsync(0);
 		expect(keptReviewRead('doc')).toBeNull();
 	});
-	it('takes the newest of two reads, whichever answers first', async () => {
-		const answers: ((read: ReviewBarRead) => void)[] = [];
-		keepReviewRead('doc', ask); api.fetchReviewBar.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
-		planChanged('agent'); await later(); planChanged('agent'); await later();
-		answers[0](ask); await vi.advanceTimersByTimeAsync(0); answers[1](none); await vi.advanceTimersByTimeAsync(0);
-		expect(keptReviewRead('doc')).toBeNull();
+	describe('while one read is under way', () => {
+		let answers: { resolve: (read: ReviewBarRead) => void; reject: (error: Error) => void }[];
+		const settle = async (act: () => void) => { act(); await vi.advanceTimersByTimeAsync(0); };
+		beforeEach(() => {
+			answers = [];
+			api.fetchReviewBar.mockImplementation(() => new Promise((resolve, reject) => answers.push({ resolve, reject })));
+			keepReviewRead('doc', ask);
+		});
+		it('starts no second one however often its agent’s plan changes, then reads once more for what changed meanwhile', async () => {
+			planChanged('agent'); await later();
+			for (let n = 0; n < 5; n++) { planChanged('agent'); await later(); }
+			expect(answers).toHaveLength(1);
+			await settle(() => answers[0].resolve({ ...ask })); await later();
+			expect(answers).toHaveLength(2);
+			await settle(() => answers[1].resolve(none)); await later();
+			expect(keptReviewRead('doc')).toBeNull();
+			expect(answers).toHaveLength(2);
+		});
+		it('starts none beside its own bar’s read, nor after it', async () => {
+			const bar = readReviewBar('doc').then((read) => keepReviewRead('doc', read));
+			planChanged('agent'); await later(); await later();
+			expect(answers).toHaveLength(1);
+			await settle(() => answers[0].resolve({ ...ask })); await bar; await later();
+			expect(answers).toHaveLength(1);
+		});
+		it('leaves a run of changes to the bar on screen, which reads 150 ms after the last one', async () => {
+			for (let n = 0; n < 5; n++) { planChanged('agent'); await vi.advanceTimersByTimeAsync(140); }
+			await vi.advanceTimersByTimeAsync(10);
+			const bar = readReviewBar('doc').then((read) => keepReviewRead('doc', read));
+			await later();
+			expect(answers).toHaveLength(1);
+			await settle(() => answers[0].resolve({ ...ask })); await bar; await later();
+			expect(answers).toHaveLength(1);
+		});
+		it('reads for itself when the bar closed before its read was in', async () => {
+			void readReviewBar('doc').catch(() => null);
+			planChanged('agent'); await later();
+			await settle(() => answers[0].reject(new Error('offline'))); await later();
+			expect(answers).toHaveLength(2);
+			await settle(() => answers[1].resolve(none));
+			expect(keptReviewRead('doc')).toBeNull();
+		});
 	});
 });

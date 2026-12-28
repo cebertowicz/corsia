@@ -15,6 +15,7 @@ import {
 	resolveArtifactTab, setActiveSurface, setActiveTab, setLeafVisible, settleLinkLoadingTab, shownWorkspace, threadWorkspaces,
 } from '$lib/stores/artifactWorkspace';
 import { patchDraft } from '$lib/stores/docSaveDrafts';
+import { token } from '$lib/stores/sessionToken';
 import { toasts } from '$lib/stores/toast';
 import { clearDraft, existingDraft, flushDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 
@@ -214,6 +215,23 @@ describe('a visit from Activity to a chat’s tabs', () => {
 		endActivityVisit();
 		await new Promise((resolve) => setTimeout(resolve));
 		expect(ws().tabs.map((tab) => tab.kind)).toEqual(['browser']);
+	});
+
+	it.each([
+		['browser', () => openBrowserPane(CHAT, true), 'browser'],
+		['document', () => openAgentDocumentTab(CHAT, doc('agents')), 'document'],
+	] as const)('keeps the item’s document in front when the chat’s agent opens a %s, which is in front in the chat afterwards', (_name, agentOpens, kind) => {
+		// A new session: no agent has shown this chat's browser yet.
+		token.set(`session-${kind}`);
+		open('mine');
+		startActivityVisit(CHAT);
+		const item = open('item');
+		agentOpens();
+		expect(ws()).toMatchObject({ activeTabId: item, visible: true, activeSurface: 'artifact' });
+		expect(ws().tabs).toHaveLength(3);
+		endActivityVisit();
+		expect(front()).toMatchObject({ kind });
+		expect(front()?.path).not.toBe('/docs/item.md');
 	});
 
 	it('puts another of the chat’s tabs in front when its front tab was closed meanwhile', () => {
