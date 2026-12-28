@@ -1,11 +1,11 @@
-import { scrollControlRoom } from './attention/scrollControlRoom';
-
 /**
  * Keep the live edge when the composer's floater or the attention rail changes
  * height under a transcript the user was pinned to. Returns the observer's cleanup.
  * A shrink counts too: a sent draft collapses the composer, the browser moves the
  * view up to fit, and rows landing before that scroll event read as the reader leaving (#1973).
- * The plain scroll arrow holds no room, so its leaving moves nobody: a reader just short of the end stays there (#5503).
+ *
+ * The rail's room is the number `ChatAttentionStack` publishes on `container`, never measured again here:
+ * the plain scroll arrow holds none of it, so its leaving moves nobody just short of the end (#5503).
  */
 export function observeLayoutHeight(
 	container: HTMLElement | null | undefined,
@@ -15,30 +15,30 @@ export function observeLayoutHeight(
 	if (typeof ResizeObserver === 'undefined' || !container) return;
 	// This transcript's own reserved band: `container` is the panel holding its composer.
 	// Reading a sibling's floater would re-pin it from another panel (#1949).
-	const layoutOwners = [
-		container?.querySelector<HTMLElement>('.input-floater'),
-		container?.querySelector<HTMLElement>('.chat-attention-stack'),
-	].filter((element): element is HTMLElement => element !== null);
-	if (layoutOwners.length === 0) return;
-	const heightOf = (element: HTMLElement) => element.getBoundingClientRect().height - scrollControlRoom(element);
-	const heights = new Map(layoutOwners.map((element) => [element, heightOf(element)]));
-	// The attention slot publishes its reservation from its own ResizeObserver,
-	// which may run after this one; writing now would pin to the old bottom
-	// and leave the last row under the band. The follow writes once that frame has laid out.
-	const observer = new ResizeObserver((entries) => {
-		let changed = false;
-		for (const { target } of entries) {
-			const element = target as HTMLElement;
-			const height = heightOf(element);
-			const previous = heights.get(element) ?? height;
-			heights.set(element, height);
-			// Heights can be fractions, and taking the arrow's room off one leaves a rounding speck.
-			changed ||= Math.abs(height - previous) > 0.01;
-		}
-		if (changed && wasPinned()) followNextFrame();
-	});
-	for (const owner of layoutOwners) observer.observe(owner);
-	return () => observer.disconnect();
+	const floater = container.querySelector<HTMLElement>('.input-floater');
+	const heights = {
+		floater: () => floater?.getBoundingClientRect().height ?? 0,
+		rail: () => parseFloat(container.style.getPropertyValue('--chat-attention-occupied-height')),
+	};
+	const follower = (height: () => number) => {
+		let previous = height();
+		return () => {
+			const next = height();
+			// NaN until the rail has published: its first number is where it starts, not a change.
+			const changed = !Number.isNaN(previous) && !Number.isNaN(next) && next !== previous;
+			previous = next;
+			// The room may not have laid out yet, so the follow writes a frame later.
+			if (changed && wasPinned()) followNextFrame();
+		};
+	};
+	const composer = new ResizeObserver(follower(heights.floater));
+	if (floater) composer.observe(floater);
+	const rail = new MutationObserver(follower(heights.rail));
+	rail.observe(container, { attributes: true, attributeFilter: ['style'] });
+	return () => {
+		composer.disconnect();
+		rail.disconnect();
+	};
 }
 
 /** F7: what an open lands on, just under the header: the visit divider, else the block carrying `new`. */

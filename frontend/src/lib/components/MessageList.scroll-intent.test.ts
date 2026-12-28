@@ -311,25 +311,21 @@ describe('the composer growing is not a user scroll', () => {
 		};
 	}
 
-	function installAttentionRail(height: number): HTMLElement {
-		const rail = document.createElement('div');
-		rail.className = 'chat-attention-stack';
-		Object.defineProperty(rail, 'getBoundingClientRect', {
-			configurable: true, value: () => ({ height }) as DOMRect,
-		});
-		host.appendChild(rail);
-		return rail;
+	/** The room the action rail publishes on the panel; mutation observers report it a microtask later. */
+	async function railPublishes(height: number): Promise<void> {
+		host.style.setProperty('--chat-attention-occupied-height', `${height}px`);
+		await Promise.resolve();
+		runFrames();
 	}
 
 	let realRO: typeof ResizeObserver;
 	let floater: HTMLElement;
-	let attentionRail: HTMLElement;
 
 	beforeEach(() => { realRO = globalThis.ResizeObserver; });
 	afterEach(() => {
 		globalThis.ResizeObserver = realRO;
 		floater?.remove();
-		attentionRail?.remove();
+		host?.style.removeProperty('--chat-attention-occupied-height');
 	});
 
 	it('re-pins the live edge when the queued-chip region appears', async () => {
@@ -382,36 +378,34 @@ describe('the composer growing is not a user scroll', () => {
 		expect(writes).toEqual([]);
 	});
 
-	it('leaves a reader just short of the end in place when the scroll arrow goes', () => {
-		attentionRail = installAttentionRail(36);
-		const arrow = document.createElement('button');
-		arrow.className = 'chat-scroll-control';
-		Object.defineProperty(arrow, 'offsetHeight', { configurable: true, value: 36 });
-		attentionRail.appendChild(arrow);
-		const { fire } = mountWithFloater();
+	it('re-pins a live transcript when the action rail publishes more room', async () => {
+		await railPublishes(44);
+		mountWithFloater();
 		const writes = recordScrollWrites(scroller());
 
-		arrow.remove();
-		Object.defineProperty(attentionRail, 'getBoundingClientRect', {
-			configurable: true, value: () => ({ height: 0 }) as DOMRect,
-		});
-		fire();
-		runFrames();
+		await railPublishes(96);
+
+		expect(writes.at(-1)).toBe(CONTENT);
+	});
+
+	it('leaves a reader who scrolled up in place when the action rail publishes more room', async () => {
+		await railPublishes(44);
+		mountWithFloater();
+		userScrollsTo(scroller(), 0);
+		const writes = recordScrollWrites(scroller());
+
+		await railPublishes(96);
 
 		expect(writes).toEqual([]);
 	});
 
-	it('re-pins only a live transcript when the measured action rail grows', () => {
-		attentionRail = installAttentionRail(44);
-		const { fire } = mountWithFloater();
+	it('takes the rail\'s first number as where it starts, and the same number again as no change', async () => {
+		mountWithFloater();
 		const writes = recordScrollWrites(scroller());
 
-		Object.defineProperty(attentionRail, 'getBoundingClientRect', {
-			configurable: true, value: () => ({ height: 96 }) as DOMRect,
-		});
-		fire();
-		runFrames();
+		await railPublishes(44);
+		await railPublishes(44);
 
-		expect(writes.at(-1)).toBe(CONTENT);
+		expect(writes).toEqual([]);
 	});
 });
