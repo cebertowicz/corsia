@@ -10,6 +10,7 @@ import json
 import pytest
 
 import infra.local_only as local_only
+from llm.delegation_model import eligible_delegation_model
 from prompts.cloud_off import local_only_text
 from tests.test_artifact_tools_project_fence import _write, two_projects, workspace  # noqa: F401
 from tests.test_document_calls_project_fence import _call, _corsia_agent, _rows
@@ -198,6 +199,8 @@ async def test_an_agent_refused_a_model_is_told_which_limit_and_which_models_are
 ):
     ready = (LOCAL, "omlx@local/qw\u00e9n 100%\nline two")
     monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ready)
+    # The fixture's stand-in accepts every model, which would hide a refusal the real check gives first.
+    monkeypatch.setattr("llm.delegation_model.eligible_delegation_model", eligible_delegation_model)
     _write("UPDATE threads SET local_only=1, model=? WHERE id='corsia-agent'", CLOUD)
     _write("UPDATE threads SET local_only=1, model=? WHERE id='beta-agent'", LOCAL)
 
@@ -205,6 +208,19 @@ async def test_an_agent_refused_a_model_is_told_which_limit_and_which_models_are
 
     assert result == {"status": 409, "error": _GENERAL, "remedy": local_only_text(
         CLOUD, list(ready), cause="thread_local_only", spawn=spawn)}
+
+
+async def test_an_agent_moving_a_chat_is_told_its_project_refuses_the_model(root, monkeypatch):
+    monkeypatch.setattr("llm.delegation_model.eligible_delegation_model", eligible_delegation_model)
+    _limit("beta-lead", "its project")
+    _write("UPDATE threads SET model=? WHERE id='beta-agent'", LOCAL)
+
+    result = json.loads(await _call(
+        "corsia-agent", "POST", "/api/delegation/threads/beta-agent/set-model", body={"model": CLOUD}))
+
+    assert result == {"status": 409, "error": _GENERAL, "remedy": local_only_text(
+        CLOUD, [LOCAL], cause="project_cloud_off")}
+    assert _rows("SELECT model FROM threads WHERE id='beta-agent'") == [{"model": LOCAL}]
 
 
 async def test_an_agent_refused_for_another_reason_still_gets_only_the_general_line(root):
