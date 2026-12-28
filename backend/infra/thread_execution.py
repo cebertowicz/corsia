@@ -134,7 +134,7 @@ async def _dispatch_prepared(
             keep = keeps_unwritten_input(batch.turn_id)
             evidence.requeued = await run_in_db(lift_batch_fence, batch, attempt_id=attempt_id, keep=keep)
             if evidence.requeued:
-                return
+                return await _broadcast_batch(batch)
         detail = error
         if outcome == "completed" and detail is None:
             detail = "Native Turn completed without provider-write acceptance"

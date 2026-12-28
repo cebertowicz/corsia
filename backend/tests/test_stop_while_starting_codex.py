@@ -15,7 +15,14 @@ import pytest
 from codex_runtime_fixtures import _make_mock_app_session, _reset_runtime
 from test_feed_account_check_off_event_loop import HANG_GUARD, _until
 from test_stop_during_first_check_by_sender import NOT_DELIVERED, _send_as_agent
-from test_stop_while_starting import POINTS, _hello, _limit_stop, _person_stop, _turn_ended
+from test_stop_while_starting import (  # noqa: F401 - shared record of what the chat was told
+    POINTS,
+    _hello,
+    _limit_stop,
+    _person_stop,
+    _turn_ended,
+    shown,
+)
 
 
 @pytest.fixture
@@ -91,7 +98,7 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 @pytest.mark.parametrize("stop", [_person_stop, _limit_stop])
 @pytest.mark.parametrize("point", POINTS)
 async def test_the_stop_decides_what_happens_to_the_message_and_the_sender_is_told(
-    main_db, codex, monkeypatch, point, stop,
+    main_db, codex, shown, monkeypatch, point, stop,  # noqa: F811
 ):
     from subagents import live_registry
 
@@ -114,3 +121,4 @@ async def test_the_stop_decides_what_happens_to_the_message_and_the_sender_is_to
     else:  # no limit is in force here, so the message may already have run again
         assert not call.result().startswith("Error"), call.result()
         assert _hello(main_db)["delivery_state"] in {"queued", "delivered"}
+    await _until(lambda: shown(main_db))

@@ -7,6 +7,7 @@ import sqlite3
 from core.stop_causes import PLAN_LIMIT_REASON
 from infra.app_loop import shutting_down
 from infra.database import write_transaction
+from infra.delivery_retry import retried_inputs
 from infra.input_sequencing import sequence_attempt
 from infra.thread_input_types import ClaimedBatch
 from infra.vendor_login import without_login_sql
@@ -52,18 +53,20 @@ def settle_proved_unwritten(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> 
     cancelled. A shutdown's cancel stores no reason; a person's Stop does, and still cancels.
     It returns as if never tried, on the thread's current model: the Turn's end may have
     committed a model switch, and a queued input for the old one would block all after it.
+    An input the person has retried meanwhile stays as the Stop left it: its copy runs instead.
     """
     turn = db.execute("SELECT status,error FROM active_turns WHERE id=?", (rows[0]["active_turn_id"],)).fetchone()
     if turn is not None and (
         turn["error"] == PLAN_LIMIT_REASON or (tuple(turn) == ("cancelled", None) and shutting_down())
     ):
+        retried = retried_inputs(db, [str(row["id"]) for row in rows])
         db.executemany(
             f"UPDATE messages SET metadata={without_login_sql()},active_turn_id=NULL,delivery_attempt_id=NULL,"
             "write_started_at=NULL,write_outcome=NULL,delivery_state='queued',delivery_error=NULL,seq=NULL,"
             "(target_model,target_execution_epoch)="
             "(SELECT model,execution_epoch FROM threads WHERE id=messages.thread_id),"
             "delivery_revision=delivery_revision+1 WHERE id=?",
-            [(row["id"],) for row in rows],
+            [(row["id"],) for row in rows if row["id"] not in retried],
         )
         # The Turn that ended has already chosen what runs next, without this input.
         from events.delivery import start_idle_after_commit

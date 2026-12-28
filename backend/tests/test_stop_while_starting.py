@@ -89,10 +89,34 @@ def _turn_ended(db, turn_id: str) -> bool:
 
 
 @pytest.fixture
+def shown(monkeypatch):
+    """Whether an open chat was last told what is saved for its message."""
+    from infra import state
+
+    last: dict[str, dict] = {}
+    real = state.broadcast_to_thread
+
+    def record(thread_id, payload, **kwargs):
+        for message in payload.get("messages") or [payload.get("message")]:
+            if message and message.get("delivery_revision", 0) >= last.get(message["id"], {}).get("delivery_revision", 0):
+                last[message["id"]] = message
+        return real(thread_id, payload, **kwargs)
+
+    def as_saved(db) -> bool:
+        row = db.execute("SELECT id,delivery_state,write_outcome,delivery_revision FROM messages "
+                         "WHERE thread_id='main-1' AND content LIKE '%hello%'").fetchone()
+        return {key: last.get(row["id"], {}).get(key) for key in row.keys()} == dict(row)
+
+    monkeypatch.setattr(state, "broadcast_to_thread", record)
+    return as_saved
+
+
+@pytest.fixture
 def starting(main_db, first_check, monkeypatch):  # noqa: F811
     """Start a send, hold it at a point, stop its Turn, and let the start go on before or after the Stop saves."""
     async def run(
         point: str, *stops, first: str = FIRST[0], before_stop=lambda: None, before_release=lambda: True,
+        once_stopped=AsyncMock(),
     ) -> str:
         from core import stop_causes
         from infra import app_loop
@@ -114,6 +138,7 @@ def starting(main_db, first_check, monkeypatch):  # noqa: F811
             await _until(lambda: stop_causes.being_stopped(turn_id) or _turn_ended(main_db, turn_id))
         if first == FIRST[0]:
             await _until(lambda: _turn_ended(main_db, turn_id) and before_release())
+        await once_stopped()
         release.set()
         await asyncio.wait({call, *asked}, timeout=HANG_GUARD)
         assert call.done() and not call.cancelled()
@@ -126,12 +151,13 @@ def starting(main_db, first_check, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("first", FIRST)
 @pytest.mark.parametrize("point", POINTS)
 async def test_a_plan_limit_returns_the_message_to_the_queue_and_it_runs_once_the_limit_lifts(
-    main_db, starting, point, first,
+    main_db, starting, shown, point, first,
 ):
     answer = await starting(point, _limit_stop, first=first, before_stop=lambda: _account_used(100))
 
     assert not answer.startswith("Error"), answer
     assert _hello(main_db)["delivery_state"] == "queued"
+    await _until(lambda: shown(main_db))
     _account_used(10)
     await _until(lambda: _hello(main_db)["delivery_state"] == "delivered")
 
@@ -140,11 +166,50 @@ async def test_a_plan_limit_returns_the_message_to_the_queue_and_it_runs_once_th
 @pytest.mark.parametrize("stops", [(_person_stop,), (_limit_stop, _person_stop), (_person_stop, _limit_stop)])
 @pytest.mark.parametrize("first", FIRST)
 @pytest.mark.parametrize("point", POINTS)
-async def test_a_persons_stop_cancels_the_message_and_says_so(main_db, starting, point, first, stops):
+async def test_a_persons_stop_cancels_the_message_and_says_so(main_db, starting, shown, point, first, stops):
     answer = await starting(point, *stops, first=first)
 
     assert answer.startswith(NOT_DELIVERED), answer
     assert _hello(main_db)["delivery_state"] == "cancelled"
+    await _until(lambda: shown(main_db))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy_saved", ["before the start gives up", "after the message is back in the queue"])
+@pytest.mark.parametrize("point", POINTS[1:])  # before the write is fenced, the message never shows as uncertain
+async def test_a_message_retried_while_uncertain_is_delivered_once(main_db, starting, monkeypatch, point, copy_saved):
+    from api.thread_inbox_actions import retry_thread_delivery_now
+    from infra import send_service
+
+    real, pressed, go_on, presses = send_service.send_thread_input, asyncio.Event(), asyncio.Event(), []
+
+    async def held(*args, **kwargs):
+        pressed.set()
+        await go_on.wait()
+        return await real(*args, **kwargs)
+
+    async def press_retry():
+        sent = main_db.execute("SELECT id FROM messages WHERE thread_id='main-1' AND content LIKE '%hello%'").fetchone()
+        monkeypatch.setattr(send_service, "send_thread_input", held)
+        presses.append(asyncio.create_task(retry_thread_delivery_now("main-1", sent["id"], "steve")))
+        await asyncio.wait_for(pressed.wait(), HANG_GUARD)
+        if copy_saved.startswith("before"):
+            go_on.set()
+            await asyncio.wait_for(presses[0], HANG_GUARD)
+
+    def states():
+        return sorted(row[0] for row in main_db.execute(
+            "SELECT delivery_state FROM messages WHERE thread_id='main-1' AND content LIKE '%hello%'"))
+
+    await starting(point, _limit_stop, before_stop=lambda: _account_used(100), once_stopped=press_retry)
+    go_on.set()
+    assert (await asyncio.wait_for(presses[0], HANG_GUARD))["retried"] is True
+
+    waiting = states()
+    assert waiting.count("queued") == 1, waiting
+    _account_used(10)
+    await _until(lambda: "delivered" in states())
+    assert states().count("delivered") == 1 and "queued" not in states()
 
 
 @pytest.mark.asyncio
