@@ -12,6 +12,7 @@ import fcntl
 import os
 from pathlib import Path
 import sqlite3
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -161,9 +162,10 @@ def test_an_entry_that_must_return_never_overwrites_what_took_its_name(db, agent
     report = cleanup.run_cleanup(db, now=SOON)
 
     assert entry.read_text() == ("new" if taken else "old") and removals(db) == []
-    assert (report.held if taken else report.put_back) == [entry]
-    if taken:
-        assert (holding_folders(agent)[0] / entry.name).read_text() == "old"
+    if taken:  # Its own path names the new file now, so it is named where it is held.
+        assert report.held == [holding_folders(agent)[0] / entry.name] and report.held[0].read_text() == "old"
+    else:
+        assert report.put_back == [entry]
 
 
 def test_an_entry_that_is_already_gone_is_no_removal(db, agent, at):  # noqa: F811
@@ -243,6 +245,30 @@ def test_an_entry_in_a_read_only_folder_is_refused_and_stays(db, workspace, agen
     assert (entry / "top.txt").exists() and removals(db) == [str(other)]
 
 
+@pytest.mark.parametrize("mode", [0, stat.S_IWUSR | stat.S_IXUSR], ids=["closed", "open to who knows a name"])
+@pytest.mark.parametrize("which", ["scratch", "the agent's folder", "every agent's folder", "shared working"])
+def test_a_night_takes_nothing_from_a_work_area_it_cannot_list(db, workspace, agent, which, mode):  # noqa: F811
+    """In the second mode an entry could still be deleted by its name."""
+    shared = make_file(workspace / "working" / "old.md")
+    inside = {"scratch": (agent / "scratch", [agent / "scratch" / "old.md"]),
+              "the agent's folder": (agent, [agent / "old.md"]),
+              "every agent's folder": (agent.parent, [agent / "old.md", agent / "scratch" / "old.md"]),
+              "shared working": (shared.parent, [shared])}
+    locked, untouched = inside[which]
+    elsewhere = make_file(agent / "working" / "old.md") if locked == shared.parent else shared
+    for path in untouched:
+        make_file(path)
+    locked.chmod(mode)
+    try:
+        report = cleanup.run_cleanup(db, now=WHEN)
+    finally:
+        locked.chmod(0o755)
+    assert all(path.exists() for path in untouched) and not elsewhere.exists()
+    assert report.stopped is None and locked in report.unread and removals(db) == [str(elsewhere)]
+    cleanup.run_cleanup(db, now=WHEN)  # Listed again, they go: nothing else was holding them.
+    assert not any(path.exists() for path in untouched)
+
+
 def test_a_failed_record_returns_the_entry_and_keeps_its_registration(db, agent, monkeypatch):  # noqa: F811
     entry = make_file(agent / "working" / "draft.md")
     artifact = register(db, entry)
@@ -294,7 +320,7 @@ def test_a_recorded_entry_still_held_after_30_days_is_deleted_and_never_put_back
 
     stuck = settle_held(db, now=SOON)
 
-    assert stuck.held == [path] and stuck.put_back == [] and not path.exists()
+    assert stuck.undeleted == [path] and stuck.held == stuck.put_back == [] and not path.exists()
     assert is_recorded(db, path, expired) and removed_for_thread(db, AGENT, SOON) == []
     (held / "sub").chmod(0o755)
     settled = settle_held(db, now=SOON)
@@ -310,14 +336,14 @@ def test_bytes_the_disk_will_not_delete_stay_held_and_go_at_the_next_settling(db
     report = cleanup.run_cleanup(db, now=SOON)
 
     (holding,) = holding_folders(agent)
-    assert report.removed == report.held == [entry] and not entry.exists()
+    assert report.removed == report.undeleted == [entry] and report.held == [] and not entry.exists()
     assert removals(db) == [str(entry)] and state_of(db, artifact) == "tombstone"  # True: it has left.
 
-    assert settle_held(db).held == [entry]
+    assert settle_held(db).undeleted == [entry]
     (holding / entry.name / "sub").chmod(0o755)
     settled = settle_held(db)
 
-    assert settled.finished == [entry] and settled.held == [] and holding_folders(agent) == []
+    assert settled.finished == [entry] and settled.undeleted == [] and holding_folders(agent) == []
 
 
 def _mount(monkeypatch, folder: Path) -> None:
@@ -351,7 +377,7 @@ def test_a_volume_mounted_after_the_record_is_never_deleted_into(db, agent, at, 
     report = cleanup.run_cleanup(db, now=SOON)
 
     (holding,) = holding_folders(agent)
-    assert report.held == [entry] and (holding / entry.name / "sub" / "result.txt").read_text() == "work"
+    assert report.undeleted == [entry] and (holding / entry.name / "sub" / "result.txt").read_text() == "work"
 
 
 def test_a_real_volume_under_another_is_not_opened():
@@ -382,6 +408,7 @@ def test_a_removal_reads_the_registry_again_for_as_long_as_others_change_it(db, 
     report = cleanup.run_cleanup(db, now=SOON)
 
     assert report.removed == [entry] and len(reads) == 10 and removals(db) == [str(entry)]
+    assert report.record_passes == 10
 
 
 def test_a_folder_has_one_record_and_takes_what_was_registered_inside(db, agent):  # noqa: F811
@@ -408,7 +435,7 @@ def _hold(area: Path, *names: str, at=STARTED) -> Path:
     return holding
 
 
-def test_settling_reports_what_only_looks_like_a_holding_folder_and_leaves_it(db, workspace, agent):  # noqa: F811
+def test_settling_counts_what_only_looks_like_a_holding_folder_and_leaves_it(db, workspace, agent):  # noqa: F811
     area = agent / "working"
     link = area / holding_name(SOON)
     link.symlink_to(make_folder(workspace / "elsewhere"), target_is_directory=True)
@@ -417,7 +444,7 @@ def test_settling_reports_what_only_looks_like_a_holding_folder_and_leaves_it(db
 
     report = cleanup.run_cleanup(db, now=WHEN)
 
-    assert sorted(report.held) == sorted(odd) and all(path.exists() for path in odd)
+    assert sorted(report.lookalikes) == sorted(odd) and all(path.exists() for path in odd) and report.held == []
     assert report.removed == [] and report.put_back == []
 
 
