@@ -75,6 +75,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             purged_at TEXT,
             pinned INTEGER DEFAULT 0,
             agent_enabled INTEGER DEFAULT 0,
+            agent_responsibility TEXT,
+            agent_status TEXT DEFAULT 'active',
             spawned_by TEXT,
             confinement TEXT,
             confined_read_dirs TEXT,
