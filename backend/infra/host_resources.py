@@ -20,12 +20,13 @@ LOCAL_PROVIDER_TYPES = {"omlx"}
 
 # Peak process RSS while adapting one image tracks the pixels its header
 # declares, not the bytes on disk. Measured against this codebase one fixture
-# per process (Pillow 13.0.0, pillow-heif 1.9.0, ru_maxrss delta, 12 megapixels):
-# 2.7 bytes per declared pixel for LZW TIFF, and 12.2 to 15.4 for an ordinary
-# HEIF adapted for a provider, whose decoder hands Pillow a read-only frame the
-# encoder is then obliged to copy. The allowance rounds that up. It is an
-# estimate from the declared pixels, not a ceiling on one decode: the copies a
-# HEIF decode holds of the compressed data, and drawing marks, come on top.
+# per fresh process, with nothing decoded before it (Pillow 13.0.0, pillow-heif
+# 1.9.0, peak less the RSS at the start, 12 megapixels): 4.2 bytes per declared
+# pixel for a colour LZW TIFF, and 15.0 to 17.9 for an ordinary HEIF adapted for
+# a provider, whose decoder hands Pillow a read-only frame the encoder is then
+# obliged to copy. The allowance is an estimate from the declared pixels, not a
+# ceiling on one decode: the copies a HEIF decode holds of the compressed data,
+# and drawing marks, come on top.
 IMAGE_DECODE_BYTES_PER_PIXEL = 17
 
 # The share of total RAM that concurrent image decodes may commit. The rest of
