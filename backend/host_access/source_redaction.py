@@ -155,6 +155,8 @@ def _lexer_pieces(content: str, lexer_class: type[Lexer]) -> list[_Piece]:
             raise _Fallback("error_token")
         if content[start:offset] != value:
             raise _Fallback("roundtrip")
+        if lexer_class is YamlLexer and (kind in Name.Constant or kind in Name.Variable and value[:1] != "*"):
+            continue  # The lexer's kinds for a plain value in {...} or [...] and a block's lines; * opens an alias.
         if kind in Name or kind in Keyword or kind in Operator or kind in Punctuation:
             pieces.append(_Piece(start, offset, "code"))
         elif kind in String:
