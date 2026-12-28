@@ -18,8 +18,13 @@ def _refused(text: str) -> ToolResultText:
     return ToolResultText(text, failed=True)
 
 
-def _caller_owner_and_model(db, caller_thread_id: str | None) -> tuple[str, str] | str:
-    """Return the caller's (user_id, conductor model), or a refusal message."""
+def caller_owner_and_model(db, caller_thread_id: str | None) -> tuple[str, str] | str:
+    """Return the calling agent's (user_id, conductor model), or a refusal message.
+
+    ``project_create`` and an agent's ``POST /api/projects`` both ask here before anything is made.
+    Raises ``LocalityRefused`` when the caller is held to local models and its own model isn't one.
+    """
+    from infra.local_only import require_startable_model
     from llm.delegation_model import eligible_delegation_model
 
     if not caller_thread_id:
@@ -42,6 +47,7 @@ def _caller_owner_and_model(db, caller_thread_id: str | None) -> tuple[str, str]
             f"which cannot bind: {refusal} Switch to a ready model, "
             "then create the project."
         )
+    require_startable_model(conductor_model, project_id=None, started_by=(caller_thread_id,))
     return caller["user_id"], conductor_model
 
 
@@ -134,7 +140,7 @@ class CreateProjectTool(Tool):
                 existing = db.execute("SELECT id FROM projects WHERE name = ?", (name,)).fetchone()
                 if existing:
                     return _refused(f"❌ Project '{name}' already exists (id: {existing['id']})")
-                resolved = _caller_owner_and_model(db, caller_thread_id)
+                resolved = caller_owner_and_model(db, caller_thread_id)
                 if isinstance(resolved, str):
                     return resolved
                 caller_user_id, conductor_model = resolved
@@ -151,6 +157,7 @@ class CreateProjectTool(Tool):
                     repo_path_str=repo_path_str,
                     user_id=caller_user_id,
                     conductor_model=conductor_model,
+                    actor_thread_id=caller_thread_id,
                 )
                 notify_projects_changed(caller_user_id)
                 _project_name, workspace_path = resolve_project_paths(

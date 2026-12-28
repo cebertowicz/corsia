@@ -354,13 +354,15 @@ class _Kept:
 @pytest.fixture
 def project_db(monkeypatch):
     import infra.database
+    from infra.project_policy_schema import PROJECT_INFERENCE_POLICY_TABLE_SQL
 
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE projects (id TEXT, name TEXT)")
-    conn.execute("CREATE TABLE threads (id TEXT, user_id TEXT, model TEXT)")
+    conn.execute("CREATE TABLE threads (id TEXT, user_id TEXT, model TEXT, project_id TEXT, local_only INTEGER DEFAULT 0)")
+    conn.execute(PROJECT_INFERENCE_POLICY_TABLE_SQL)
     conn.execute("INSERT INTO projects VALUES ('aaaaaaaa', 'taken')")
-    conn.execute("INSERT INTO threads VALUES ('caller', 'u', 'claude-code/sonnet')")
+    conn.execute("INSERT INTO threads (id, user_id, model) VALUES ('caller', 'u', 'claude-code/sonnet')")
     conn.commit()
     monkeypatch.setattr(infra.database, "get_db", lambda: _Kept(conn))
     monkeypatch.setattr("llm.delegation_model.eligible_delegation_model", lambda selector: (selector, None))
