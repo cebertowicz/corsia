@@ -226,10 +226,15 @@ def shown_condition_from_facts(
     return condition
 
 
-def queued_reason(node: dict) -> str | None:
-    """Why a presented leaf that nothing blocks is not moving, or ``None``."""
+def queued_reason(node: dict, *, begun: bool = False) -> str | None:
+    """Why a presented leaf that nothing blocks is not moving, or ``None``.
+
+    A comment task is created ``active``, so its state can't say whether its agent has begun it: an
+    attempt does, or ``begun``, what a run that records none has done on it (``comment_task_facts``).
+    """
     if node["display"]["label_key"] != "waiting" or node["execution"]["condition"] != "ready":
         return None
     if node["child"] is not None:
         return "Worker idle"
-    return "Not started" if node["state"] == "pending" else "Set aside"
+    begun = node["state"] != "pending" and (begun or node["execution"]["attempt_count"] > 0)
+    return "Set aside" if begun else "Not started"
