@@ -132,6 +132,9 @@ class FrameWatch:
             method, params = message.get("method"), message.get("params") or {}
             if method == "Target.detachedFromTarget":
                 self._detached(params["sessionId"], message.get("sessionId"))
+                for frame in {asked.frame for asked in self._early if asked.moved}:
+                    if (shown := self._frames.get(frame)) and shown.changed:
+                        await self._again(frame)
             elif not self._domains:
                 return
             elif method == "Page.frameNavigated":
@@ -205,6 +208,8 @@ class FrameWatch:
         if domain is not None and domain in self._domains:
             self.tabs.shown(self._sessions.get(session, _Attached()).tab, domain)
             await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, site), changed))
+            if changed:
+                await self._again(frame["id"])  # what an ended session was asked
 
     async def _ask(self, asked: _Asked) -> None:
         if self._cdp is not None:
@@ -220,9 +225,10 @@ class FrameWatch:
             await self._ask(asked._replace(changed=True, twice=False))
 
     def _moved(self, frame: str, session: str, origin: str) -> None:
-        """The frame shows this address in this session, which asks for its key: no ended session's question is needed for it."""
+        """The frame shows this address in this session: what an ended session was asked about it is asked here."""
         self._give_up(lambda asked: asked.frame == frame and asked.origin != origin)
-        self._early = {asked for asked in self._early if asked.frame != frame or asked.session == session}
+        self._early = {asked._replace(session=session, moved=True) if asked.frame == frame and asked.session != session
+                       else asked for asked in self._early}
 
     def _give_up(self, gone: Callable[[_Asked], bool]) -> None:
         """The frame left an address whose key was never read."""
@@ -246,10 +252,12 @@ class FrameWatch:
         here = (shown := self._frames.get(asked.frame)) is not None and shown.origin == asked.origin
         if isinstance(key, str) and key.split("^")[0].rstrip("/") == asked.origin:
             self._notes.put_nowait((None, key))
+            self._early = {one for one in self._early if (one.frame, one.origin) != (asked.frame, asked.origin)}
         elif asked.by_address:
             self._notes.put_nowait((records.observe, asked.origin))
         elif here and none and asked.changed:
-            return
+            if asked.moved:  # the document the ended session was asked about may have had some
+                self._missed((asked.domain,))
         elif here and (none or isinstance(key, str)) and asked.session in self._sessions:
             self._early.add(asked)
         else:
@@ -307,12 +315,12 @@ class FrameWatch:
         self._give_up(lambda asked: asked.frame != kept and (asked.session == session or asked.frame == ended.frame))
         if kept and (shown := self._frames.get(kept)) and shown.session != session:
             self._moved(kept, shown.session, shown.origin)
-        if ended.frame and around is not None and not (steps and reported):
-            unread = any(asked.frame == ended.frame for asked in self._early)
-            if (steps or reported or unread) and all(one.frame != ended.frame for one in self._sessions.values()):
-                known = self._frames.get(ended.frame)
-                self._away[ended.frame] = _Away(around, (known and known.parent) or ended.inside,
-                                                steps[0].domain if steps else None, shown=not steps)
+        if kept and around:
+            unread = any(asked.frame == kept for asked in self._early)
+            if (steps or reported or unread) and all(one.frame != kept for one in self._sessions.values()):
+                known = self._frames.get(kept)
+                self._away[kept] = _Away(around, (known and known.parent) or ended.inside,
+                                         steps[0].domain if steps else None, shown=not steps)
         else:
             for step in steps:
                 self._unseen(step.domain)

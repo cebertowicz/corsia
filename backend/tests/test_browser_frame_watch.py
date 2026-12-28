@@ -440,6 +440,31 @@ async def test_a_frame_that_moves_on_to_another_address_before_its_key_is_read_c
     assert records.frames(world.profile, "example.com") == ((), False)
 
 
+@pytest.mark.parametrize("order", ["ended first", "attached first", "answered first", "loaded before it was attached"])
+async def test_no_saved_data_in_the_new_session_does_not_hide_a_key_the_ended_one_never_gave(world, order):
+    """The new session can show another document of the same address, one with no saved data of its own."""
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", f"{SITE}/x", parent="P")
+    world.answered = len(world.cdp.sent)  # never answered
+    loaded, ended = order == "loaded before it was attached", order in ("ended first", "loaded before it was attached")
+    if ended:
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    await world.frame("again", SITE, held=not loaded)
+    await world.answer(tree={"frame": {"id": "F", "parentId": "P", "url": f"{SITE}/sandboxed"}}, refused=NO_STORAGE)
+    if not loaded:
+        await world.shows("again", "F", f"{SITE}/sandboxed", parent="P")
+        await world.tells("Page.frameStoppedLoading", "again", frameId="F")
+    if order == "answered first":
+        await world.answer(refused=NO_STORAGE)
+    if not ended:
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    await world.answer(refused=NO_STORAGE)
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
 @pytest.mark.parametrize("ends", ["removed", "with its page", "into its page", "elsewhere in its page", "attached, with its page"])
 async def test_a_frame_that_moves_and_does_not_come_back_before_its_key_is_read(world, ends):
     await world.page()

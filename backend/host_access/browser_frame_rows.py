@@ -27,6 +27,7 @@ class Asked(NamedTuple):
     by_address: bool  # every page and frame around it is on its site, so its address finds its data
     changed: bool  # asked once Chrome had changed the frame over to the address
     twice: bool = False  # asked again after Chrome said the frame has no storage key
+    moved: bool = False  # an ended session was asked first: "no storage key" from this one doesn't speak for that document
 
 
 class Step(NamedTuple):
@@ -52,7 +53,7 @@ class Away(NamedTuple):
     around: str  # the session of the page or frame it can be attached under again
     inside: str | None  # the frame it is in, when it is not the page's own
     domain: str | None  # the site it showed, when known
-    shown: bool  # it had reported its address, so nothing is missed if it leaves
+    shown: bool  # no page events or frame tree were still asked for; a key still unread is among the questions
 
 
 def site_of(origin: str) -> tuple[str, str | None]:
