@@ -120,8 +120,11 @@ def write_verdicts(connection: sqlite3.Connection, evaluations: Iterable[Evaluat
 
 
 def wake_owners(connection: sqlite3.Connection) -> int:
-    """Wake each reached verdict's owner whose wake was never accepted; returns how many were accepted now."""
-    from events.delivery import enqueue_event_wake
+    """Wake each reached verdict's owner whose wake was never accepted; returns how many were accepted now.
+
+    An idle owner's Turn starts once the caller's ``write_transaction`` commits, one for all its verdicts.
+    """
+    from events.delivery import enqueue_event_wake, start_idle_after_commit
 
     woken = 0
     for subject, owner, attributes in connection.execute(_UNWOKEN_SQL, (REACHED_EVENT,)).fetchall():
@@ -135,8 +138,10 @@ def wake_owners(connection: sqlite3.Connection) -> int:
                 {"subject": subject, "verdict": recorded["verdict"], "reason": recorded["reason"]},
                 message_id=f"verdict:wake:{subject}", db=connection,
             )
-            woken += 1
         # A refusal rolls back only this wake's savepoint: every verdict stays recorded and the next run tries again.
         except (ValueError, SendRejected) as refused:
             logger.warning("verdict_wake: owner {} refused for {}: {}", owner, subject, refused)
+        else:
+            start_idle_after_commit(connection, owner)
+            woken += 1
     return woken

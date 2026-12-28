@@ -39,8 +39,10 @@ Each fact has one owner (no second mapping):
   partitions by thread and by whether the row is an access review. Review
   calls follow other reviews; checkpoint rows stay in the thread's own
   sequence.
-* **Installed checkpoint.** ``checkpoints.installed_at`` on the same thread,
-  as ``infra.checkpoints.install`` writes it, any trigger.
+* **Installed checkpoint.** A ``checkpoint_sizes`` row on the same thread, which
+  the install writes in its own transaction with its install time, any trigger.
+  Installs from before that table existed have no row, so a window that reaches
+  back before the first row is refused rather than read as holding no checkpoint.
 
 The break-even: with target calls the 5-to-60-minute gaps that hold no installed
 checkpoint,
@@ -89,12 +91,15 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 
+from api.audit_cache_gaps_agents import add_agent_counts
 from api.audit_cache_gaps_fold import _REPORT_KIND, _SHARE_LABELS, _fold
 from api.audit_kinds import KIND_CASE
+from api.audit_restart_holds import COUNTS_FROM_SQL
 from core.measurement_token_contract import (
     CHECKPOINT_SOURCE, CLAUDE_CODE_SOURCE, HOST_ACCESS_ACTION_REVIEW_SOURCE,
     HOST_ACCESS_APPLICATION_REVIEW_SOURCE, priceable_usage_predicate,
 )
+from infra.audit_reads import AuditReadError
 from infra.turn_usage_receipts import _receipt_id
 
 #: The sources a counted call can come from: the Claude Code harness, the
@@ -169,8 +174,8 @@ _BUCKET_COLUMNS = ", ".join(
 #: call (whole-turn rows already set apart, so never a previous call) -- the
 #: gap in minutes, the P term, the bin, whether an installed checkpoint fell
 #: inside the gap, and the hit-share bucket of target and control calls.
-#: Aggregated at the finest grain the report folds: kind, bin, checkpoint
-#: split and vendor account. Calls at the same instant are ordered by the
+#: Aggregated at the finest grain the report folds: kind, thread, bin,
+#: checkpoint split and vendor account. Calls at the same instant are ordered by the
 #: ledger's primary key, so the same rows always give the same previous call
 #: whatever order they were written or scanned in.
 #:
@@ -181,18 +186,15 @@ _BUCKET_COLUMNS = ", ".join(
 #: (35k ids over 240k rows) that never finishes (measured: >300 s unbounded,
 #: 2026-12-15).
 #:
-#: ``flagged`` is MATERIALIZED so the checkpoint test runs once per call. As a
-#: plain block it is merged into every block that names ``cp_inside`` and the
-#: correlated EXISTS is planned once per reference (14 copies on SQLite 3.53.1
-#: and 3.54.1), each probing ``checkpoints_listing`` for the call's thread. A
-#: checkpoint row keeps ``installed_at`` after four large text columns, so each
-#: probe walks the overflow pages of every checkpoint on the thread when those
-#: columns hold text (measured at 5 to 50 KB a column; a copy whose text is
-#: ``'{}'`` has no overflow). The test itself is unchanged and exact: any
-#: installed checkpoint on the thread counts, whenever it started. Bounding the
-#: probe by ``started_at`` would be cheaper and wrong for a checkpoint installed
-#: long after it started (``reconcile_startup`` publishing a captured row after
-#: the server was down), so no bound is used.
+#: ``flagged`` is MATERIALIZED so the checkpoint test runs once per call: as a
+#: plain block it is merged into every block that names ``cp_inside`` and planned
+#: once per reference (14 copies on SQLite 3.53.1 and 3.54.1). ``installs`` lists
+#: the window's installs once, by install time, and each call looks up its own
+#: thread's. A gap starts at or after the lookback and ends before the window
+#: does, so no install inside one is left out. They come from ``checkpoint_sizes``
+#: and never ``checkpoints``: a row there keeps ``installed_at`` after its large
+#: text, so finding it walks that text for every checkpoint of the thread. All
+#: these times are the same naive UTC text, so they compare as text.
 _MAIN_SQL = (
     "WITH scanned AS (\n"
     "  SELECT u.id, u.thread_id, u.created_at, u.prompt_tokens,\n"
@@ -208,17 +210,16 @@ _MAIN_SQL = (
     "with_lag AS (\n"
     "  SELECT s.kind, s.thread_id, s.created_at, s.prompt_tokens,\n"
     "         s.cache_creation_tokens, s.cache_read_tokens, s.vendor_account_id,\n"
-    "         LAG(julianday(s.created_at)) OVER w AS prev_jd,\n"
-    "         LAG(s.prompt_tokens+s.cache_creation_tokens+s.cache_read_tokens) OVER w AS prev_prompt,\n"
-    "         julianday(s.created_at) AS jd\n"
+    "         LAG(s.created_at) OVER w AS prev_at,\n"
+    "         LAG(s.prompt_tokens+s.cache_creation_tokens+s.cache_read_tokens) OVER w AS prev_prompt\n"
     "  FROM scanned s\n"
     "  WINDOW w AS (PARTITION BY s.thread_id, s.is_review ORDER BY s.created_at, s.id)\n"
     "),\n"
     "gapped AS (\n"
     "  SELECT c.kind, c.thread_id, c.prompt_tokens, c.cache_creation_tokens,\n"
-    "         c.cache_read_tokens, c.vendor_account_id, c.prev_jd, c.jd,\n"
-    "         (c.jd-c.prev_jd)*1440.0 AS gap_minutes,\n"
-    "         CASE WHEN c.prev_jd IS NOT NULL THEN\n"
+    "         c.cache_read_tokens, c.vendor_account_id, c.prev_at, c.created_at,\n"
+    "         (julianday(c.created_at)-julianday(c.prev_at))*1440.0 AS gap_minutes,\n"
+    "         CASE WHEN c.prev_at IS NOT NULL THEN\n"
     "           MIN(c.prompt_tokens+c.cache_creation_tokens+c.cache_read_tokens, c.prev_prompt)\n"
     "         END AS p_term\n"
     "  FROM with_lag c\n"
@@ -232,19 +233,22 @@ _MAIN_SQL = (
     "    ELSE 3 END AS bin\n"
     "  FROM gapped g\n"
     "),\n"
+    "installs AS MATERIALIZED (\n"
+    "  SELECT thread_id, installed_at FROM checkpoint_sizes\n"
+    "  WHERE installed_at>:lookback AND installed_at<:until\n"
+    "),\n"
     "flagged AS MATERIALIZED (\n"
-    "  SELECT b.kind, b.bin, b.vendor_account_id, b.prompt_tokens,\n"
+    "  SELECT b.kind, b.thread_id, b.bin, b.vendor_account_id, b.prompt_tokens,\n"
     "         b.cache_creation_tokens, b.cache_read_tokens, b.p_term,\n"
     "         CASE WHEN b.bin=2 AND EXISTS (\n"
-    "           SELECT 1 FROM checkpoints cp\n"
+    "           SELECT 1 FROM installs cp\n"
     "           WHERE cp.thread_id=b.thread_id\n"
-    "             AND julianday(cp.installed_at)>b.prev_jd\n"
-    "             AND julianday(cp.installed_at)<=b.jd\n"
+    "             AND cp.installed_at>b.prev_at AND cp.installed_at<=b.created_at\n"
     "         ) THEN 1 ELSE 0 END AS cp_inside\n"
     "  FROM binned b\n"
     "),\n"
     "scored AS (\n"
-    "  SELECT f.kind, f.bin, f.cp_inside, f.vendor_account_id, f.prompt_tokens,\n"
+    "  SELECT f.kind, f.thread_id, f.bin, f.cp_inside, f.vendor_account_id, f.prompt_tokens,\n"
     "         f.cache_creation_tokens, f.cache_read_tokens, f.p_term,\n"
     "         CASE WHEN f.bin=2 AND f.cp_inside=0 THEN 1 ELSE 0 END AS is_target,\n"
     "         CASE WHEN f.bin=1 THEN 1 ELSE 0 END AS is_control,\n"
@@ -254,7 +258,7 @@ _MAIN_SQL = (
     "  FROM flagged f\n"
     "),\n"
     "bucketed AS (\n"
-    "  SELECT s.kind, s.bin, s.cp_inside, s.vendor_account_id, s.prompt_tokens,\n"
+    "  SELECT s.kind, s.thread_id, s.bin, s.cp_inside, s.vendor_account_id, s.prompt_tokens,\n"
     "         s.cache_creation_tokens, s.cache_read_tokens, s.p_term,\n"
     "         s.is_target, s.is_control,\n"
     "         CASE WHEN s.share IS NULL THEN NULL\n"
@@ -264,7 +268,7 @@ _MAIN_SQL = (
     "              WHEN s.share<=1.0 THEN 5 ELSE 6 END AS share_idx\n"
     "  FROM scored s\n"
     ")\n"
-    "SELECT kind, bin, cp_inside, vendor_account_id,\n"
+    "SELECT kind, thread_id, bin, cp_inside, vendor_account_id,\n"
     "  count(*) AS calls,\n"
     "  sum(prompt_tokens) AS fresh_tokens,\n"
     "  sum(cache_creation_tokens) AS cache_write_tokens,\n"
@@ -280,13 +284,47 @@ _MAIN_SQL = (
     "  sum(CASE WHEN is_control=1 THEN cache_read_tokens ELSE 0 END) AS control_reads,\n"
     + _BUCKET_COLUMNS + "\n"
     "FROM bucketed\n"
-    "GROUP BY kind, bin, cp_inside, vendor_account_id\n"
-    "ORDER BY kind, bin, cp_inside, vendor_account_id"
+    "GROUP BY kind, thread_id, bin, cp_inside, vendor_account_id\n"
+    "ORDER BY kind, thread_id, bin, cp_inside, vendor_account_id"
 )
+
+#: Whether some checkpoint was installed before ``checkpoint_sizes`` existed, so
+#: has no row there. Such a checkpoint was installed, so started, before the first
+#: saved install. The walk goes in start order and ends at the first one without a
+#: row (1) or the first that started after that install (0), so it reads a few
+#: checkpoints however many there are. ``started_at`` lies past a row's large text.
+_UNSAVED_INSTALL_SQL = (
+    "SELECT unsaved FROM (SELECT c.generation_order, c.started_at, c.status='installed' AND NOT EXISTS "
+    "(SELECT 1 FROM checkpoint_sizes s WHERE s.generation_order=c.generation_order) AS unsaved "
+    "FROM checkpoints c) WHERE unsaved OR started_at>=:first ORDER BY generation_order LIMIT 1"
+)
+
 
 def _stored(text: str) -> str:
     """One window bound as the ledger's naive UTC text, so its index is used."""
     return datetime.fromisoformat(text).replace(tzinfo=None).isoformat()
+
+
+def _refuse_unknown_installs(db: sqlite3.Connection, lookback: str) -> None:
+    """Refuse a window whose gaps can hold an install that no row records.
+
+    Every install since the first saved one has a row, so only a window that
+    reaches back before it needs the walk over the oldest checkpoints.
+    """
+    first = db.execute(COUNTS_FROM_SQL).fetchone()
+    if first is not None and lookback >= first[0]:
+        return
+    oldest = db.execute(_UNSAVED_INSTALL_SQL, {"first": first and first[0]}).fetchone()
+    if oldest is None or not oldest[0]:
+        return
+    if first is None:
+        raise AuditReadError(
+            "invalid_window", "cache_gaps cannot answer yet: it needs saved checkpoint install times, "
+            "and no checkpoint has been installed since this install began saving them.")
+    start = datetime.fromisoformat(first[0]) + _LOOKBACK
+    raise AuditReadError(
+        "invalid_window", f"cache_gaps can answer for windows that start at {start.isoformat()}Z or "
+        "later: checkpoint install times were not saved before then.")
 
 
 def _claude_models(db: sqlite3.Connection) -> str:
@@ -332,6 +370,7 @@ def read_cache_gaps(db: sqlite3.Connection, user_id: str, since: str, until: str
         **_CANDIDATE_SOURCES,
         "claude_models": _claude_models(db),
     }
+    _refuse_unknown_installs(db, params["lookback"])
     params["terminal_ids"] = json.dumps(_terminal_ids(db, params))
     groups = [dict(row) for row in db.execute(_MAIN_SQL, params).fetchall()]
     # Two underlying kinds can map onto one report kind (access_review), so
@@ -340,4 +379,6 @@ def read_cache_gaps(db: sqlite3.Connection, user_id: str, since: str, until: str
     for row in db.execute(_WHOLE_TURN_SQL, params).fetchall():
         kind = _REPORT_KIND.get(str(row["kind"]), str(row["kind"]))
         whole[kind] = whole.get(kind, 0) + int(row["whole_turn_rows"])
-    return _fold(groups, whole)[:limit]
+    rows = _fold(groups, whole)
+    add_agent_counts(db, params, groups, rows, _LOOKBACK)
+    return rows[:limit]

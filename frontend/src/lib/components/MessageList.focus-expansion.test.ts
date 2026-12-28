@@ -244,7 +244,7 @@ describe('Focus run expansion through a send, in the order frames arrive', () =>
 		expect(toggles()[1].closest('.transcript-fold')?.classList.contains('live-work')).toBe(true);
 	});
 
-	// The split rule applies here too (Product Experience disposition, 2026-10-02): design 3.1 keeps an
+	// The split rule applies here too (design decision, 2026-10-02): design 3.1 keeps an
 	// empty open run's `after:` token "because the row before the run does not change", and a steer
 	// changes it. The opened run ends empty; the run after the steer is a different, closed one.
 	it('an empty open run opened before a steer does not carry past the steer', () => {

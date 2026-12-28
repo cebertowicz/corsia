@@ -122,12 +122,12 @@ def test_a_bot_author_login_is_kept_on_both_declaration_events(db, event_name, l
     attribution read goes looking for.
     """
     kept = _write(db, "k1", event_name=event_name, attributes={
-        "author_login": login, "declared_owner_id": "45c7d71c", "declaration_count": 1,
+        "author_login": login, "declared_owner_id": "68e2a94f", "declaration_count": 1,
     })
     assert kept.dropped_keys == ()
     assert _attributes(db) == {
         "k1": (
-            f'{{"author_login":"{login}","declared_owner_id":"45c7d71c",'
+            f'{{"author_login":"{login}","declared_owner_id":"68e2a94f",'
             '"declaration_count":1}'
         ),
     }
@@ -290,6 +290,7 @@ def test_only_registered_events_are_the_test_seed_and_the_github_intake():
         "document.writer_line.ended", "document.comment.reanchored", "document.save.refused",
         "document.comment.posted", "document.file.gone_while_open",
         "document.waiting_draft.file_missing", "document.file_cleanup.attempted",
+        "document.file_cleanup.started", "document.file_cleanup.start_stopped", "document.file_cleanup.needed",
         "activity.ask.placed", "activity.ask.left",
     }
 

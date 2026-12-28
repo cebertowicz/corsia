@@ -155,7 +155,7 @@ def append(
     delegated step's worker names that step and worker (``delegated_step_id``,
     ``delegated_worker``): it stays worth a Turn while the step is open, free
     of holds, and still delegated to that worker (``wake_currency``). A wake
-    naming ``open_node_id`` stays worth one while that task is open.
+    naming ``open_node_id`` stays worth one while that task is open; its delegated step, through a hold too.
     The duplicate check before the insert guarantees one input per identity,
     whatever text a repeat carries: an existing identity returns that input.
     Repeated observations cannot re-send even when their text changes. ``chip``

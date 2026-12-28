@@ -82,9 +82,19 @@ def test_archived_script_is_held_without_report(tmp_path):
     assert db.execute("SELECT count(*) FROM dead_letter_events").fetchone()[0] == 0
 
 
-def test_purged_script_cancels_and_reports_once(tmp_path):
+def test_purged_script_cancels_and_reports_once_to_a_parent_it_starts(tmp_path, monkeypatch):
+    import asyncio
+
+    from infra import app_loop, thread_execution
     from tests.test_script_schedules import _db as script_db
 
+    started = []
+
+    async def drive(thread_id):
+        started.append(thread_id)
+
+    monkeypatch.setattr(thread_execution, "drive_idle_thread", drive)
+    monkeypatch.setattr(app_loop, "submit", lambda coroutine: asyncio.run(coroutine))
     db = script_db()
     schedule = _register(db, tmp_path, now=T0)
     db.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('parent','user','t','t')")
@@ -96,6 +106,7 @@ def test_purged_script_cancels_and_reports_once(tmp_path):
     row = schedules.get(schedule.id, db=db)
     assert (row.state, row.last_status) == ("cancelled", "owner_gone")
     assert db.execute("SELECT count(*) FROM messages WHERE thread_id='parent' AND content LIKE '[EVENT: script.owner_gone%'").fetchone()[0] == 1
+    assert started == ["parent"]
 
 
 @pytest.mark.asyncio

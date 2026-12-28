@@ -17,7 +17,7 @@ from tools.attention_arrivals import read_arrivals
 from tools.attention_place import PLACES, place, split_version
 from tools.attention_review import read_review, set_refusal, unread
 from tools.base import Tool
-from tools.delegation import _require_context
+from tools.delegation import _require_context, read_context
 from tools.withheld_documents import document_words
 
 
@@ -167,7 +167,7 @@ class AttentionRankTool(Tool):
         }, 'required': ['operation']}
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         thread_id, actor = context

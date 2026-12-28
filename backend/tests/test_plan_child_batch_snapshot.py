@@ -6,7 +6,6 @@ import threading
 import time
 
 from infra import write_admission
-from infra.schema import SCHEMA_SQL
 from plans import boundary, child_state_batch, mutations, open_tree_many, projections, service
 from tests import test_plan_reconcile_release as helpers
 from tests.test_plan_reconcile_release import db  # noqa: F401 - shared fixture
@@ -82,8 +81,10 @@ def test_child_state_batch_preserves_nested_delegation(db):
 
 def test_concurrent_edit_cannot_change_add_reply_snapshot(tmp_path, monkeypatch):
     path = tmp_path / "plans.sqlite"
+    from tests.schema_template import new_database
+
+    new_database(path)
     db = _connection(path)
-    db.executescript(SCHEMA_SQL)
     helpers.seed_threads(db)
     plan = service.ensure_plan("thread", "owner", db=db)
     child = service.ensure_plan("thread", "worker", db=db)

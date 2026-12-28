@@ -22,11 +22,16 @@ worker as well once another connection attaches to all that opens under the page
 every page. So the filter takes all of those too and the keeper lets them go at once, with no details set: workers
 aren't covered. A shared worker runs without being attached, with or without that other connection.
 
-A shown window gets the same connection without the override, for ``FrameWatch`` (browser_frame_watch), which sees
+In a hidden browser the same connection keeps Chrome's own passkey dialog off on every page (browser_passkey_dialog).
+
+A shown window gets the same connection without either, for ``FrameWatch`` (browser_frame_watch), which sees
 everything this connection attaches to and reads. If a connection FrameWatch uses drops while the browser runs, the
 keeper connects again and attaches to every open page anew. It stops when it can't connect, as when the browser has
 gone, or when a connection drops before Chrome has answered all it was asked about what is still open: what ended that
 one could end each one after it too.
+
+Chrome attaches this connection to the page a site clear reads in Chrome's settings as well, because its filter goes by
+kind and not by address. The keeper lets go of that page at once, sends it nothing and keeps nothing about it.
 """
 from __future__ import annotations
 
@@ -40,6 +45,8 @@ from typing import TYPE_CHECKING
 import websockets
 
 from host_access.browser_cdp import BROWSER_CALL_TIMEOUT, PAGE_PROBE_MAX_MESSAGE, CdpClient
+from host_access.browser_cdp_targets import is_settings_page
+from host_access.browser_passkey_dialog import PasskeyDialogOff
 
 if TYPE_CHECKING:
     from host_access.browser_frame_watch import FrameWatch
@@ -96,32 +103,40 @@ class _Connection(CdpClient):
 class PageKeeper:
     """One browser-level connection, attached to every page and frame of one Chrome.
 
-    Given a user agent, it sets the version details on each. Given a FrameWatch, it hands over all it reads.
+    Given a user agent, it sets the version details on each. Given a FrameWatch, it hands over all it reads. In a hidden
+    browser it keeps the passkey dialog off.
     """
 
-    def __init__(self, cdp: _Connection, user_agent: str | None, details: dict, frames: FrameWatch | None = None) -> None:
-        self._cdp, self._user_agent, self._details, self._frames = cdp, user_agent, details, frames
+    def __init__(self, cdp: _Connection, user_agent: str | None, details: dict, frames: FrameWatch | None = None,
+                 dialog: PasskeyDialogOff | None = None) -> None:
+        self._cdp, self._user_agent, self._details, self._frames, self._dialog = cdp, user_agent, details, frames, dialog
         self._reader: asyncio.Task[None] | None = None
         self._releases: dict[int, str] = {}  # each unanswered frame release: the session that frame attached under
+        self._let_go: set[str] = set()  # the sessions on Chrome's settings page, whose messages are dropped
         self._caught_up = False  # Chrome has answered all this connection had asked of what is open, at least once
 
     @classmethod
-    async def start(cls, endpoint: str, user_agent: str | None, frames: FrameWatch | None = None) -> PageKeeper | None:
+    async def start(cls, endpoint: str, user_agent: str | None, frames: FrameWatch | None = None, *,
+                    hidden: bool = False) -> PageKeeper | None:
         """Connect and attach before any agent opens a page; None (and no change) if the browser can't be read."""
-        cdp = _Connection(endpoint)
+        cdp, dialog = _Connection(endpoint), PasskeyDialogOff(endpoint) if hidden else None
         try:
             await cdp.__aenter__()
             details = await asyncio.wait_for(_read_details(cdp), BROWSER_CALL_TIMEOUT) if user_agent else {}
-            keeper = cls(cdp, user_agent, details, frames)
+            keeper = cls(cdp, user_agent, details, frames, dialog)
+            if dialog is not None:
+                dialog.start()
             await keeper._attach()
         except BaseException as exc:
+            if dialog is not None:
+                await asyncio.shield(dialog.stop())
             with contextlib.suppress(Exception):
                 await asyncio.shield(cdp.__aexit__())
             if frames is not None:
                 frames.lost()
             if not isinstance(exc, Exception):
                 raise  # A cancelled launch: the socket is closed, the launch's own cleanup runs.
-            log.warning("browser page connection not made, so no %s (%s)", _uses(user_agent, frames), type(exc).__name__)
+            log.warning("browser page connection not made, so no %s (%s)", _uses(user_agent, frames, dialog), type(exc).__name__)
             return None
         keeper._reader = asyncio.create_task(keeper._run())
         return keeper
@@ -130,6 +145,8 @@ class PageKeeper:
         """Attach to every page, now and later; those already open are attached, not held."""
         if self._frames is not None:
             self._frames.connected(self._cdp)
+        if self._dialog is not None:
+            self._dialog.connected(self._cdp)
         seen = len(self._cdp.attached)  # the throwaway page's attach is not one to fill
         await asyncio.wait_for(self._cdp.call("Target.setAutoAttach", **_PAGES), BROWSER_CALL_TIMEOUT)
         self._cdp.unanswered.clear()  # each one so far was waited for
@@ -138,12 +155,19 @@ class PageKeeper:
             await self._fill(target)
 
     async def _run(self) -> None:
+        try:
+            await self._keep()
+        finally:
+            if self._dialog is not None:  # nothing is left to send the setting on, or to read its answers
+                await self._dialog.stop()
+
+    async def _keep(self) -> None:
         await self._read()
         while self._frames is not None:
             self._frames.lost()
             if not self._caught_up:
                 log.warning("browser page connection not made again, so no %s: it dropped before Chrome had answered all it asked",
-                            _uses(self._user_agent, self._frames))
+                            _uses(self._user_agent, self._frames, self._dialog))
                 return
             if not await self._reconnect():
                 return
@@ -166,6 +190,8 @@ class PageKeeper:
         return True
 
     async def stop(self) -> None:
+        if self._dialog is not None:
+            await self._dialog.stop()
         if self._reader is not None:
             self._reader.cancel()
             await asyncio.gather(self._reader, return_exceptions=True)
@@ -180,6 +206,10 @@ class PageKeeper:
         """
         if not isinstance(target, dict) or not isinstance(session := target.get("sessionId"), str):
             return
+        if is_settings_page(target.get("targetInfo") or {}):
+            self._let_go.add(session)
+            await self._cdp.send("Target.detachFromTarget", sessionId=session)
+            return
         if parent is not None and (target.get("targetInfo") or {}).get("type") != "iframe":
             if target.get("waitingForDebugger"):  # refused only when it has ended, so there is nothing to follow up
                 await self._cdp.send("Runtime.runIfWaitingForDebugger", session_id=session)
@@ -188,6 +218,8 @@ class PageKeeper:
             if self._user_agent:
                 await self._cdp.send("Emulation.setUserAgentOverride", session_id=session,
                                      userAgent=self._user_agent, userAgentMetadata=self._details)
+            if self._dialog is not None and parent is None:  # it holds for the page's frames too
+                await self._dialog.attached(session)
             await self._cdp.send("Target.setAutoAttach", session_id=session, **_INSIDE)
             if self._frames is not None:
                 await self._frames.attached(target, parent)
@@ -214,12 +246,16 @@ class PageKeeper:
         try:
             async for frame in self._cdp.socket:
                 message = json.loads(frame)
+                if message.get("sessionId") in self._let_go:
+                    continue
                 if message.get("method") == "Target.attachedToTarget":
                     await self._fill(message.get("params"), message.get("sessionId"))
                 elif (request := message.get("id")) is not None:
                     self._cdp.unanswered.pop(request, None)
                     await self._answered(request, message.get("error"))
-                if self._frames is not None:
+                elif message.get("method") == "Target.detachedFromTarget" and self._dialog is not None:
+                    self._dialog.detached((message.get("params") or {}).get("sessionId"))
+                if self._frames is not None and (message.get("params") or {}).get("sessionId") not in self._let_go:
                     await self._frames.message(message)
                     if message.get("method") == "Target.detachedFromTarget":
                         # What the page or frame, and each frame in it, was still asked won't be answered any more.
@@ -230,7 +266,8 @@ class PageKeeper:
         except (websockets.WebSocketException, OSError):
             log.info("browser page connection closed")  # The browser closed, or the socket dropped.
         except Exception as exc:  # noqa: BLE001 - logged by type; the finally below releases what was held
-            log.warning("browser page connection stopped, so no %s (%s)", _uses(self._user_agent, self._frames), type(exc).__name__)
+            log.warning("browser page connection stopped, so no %s (%s)", _uses(self._user_agent, self._frames, self._dialog),
+                        type(exc).__name__)
         finally:
             # Pages opened from now on aren't filled. Closing the connection releases any frame still held for it,
             # so a keeper that stopped reading never leaves a frame waiting.
@@ -238,9 +275,10 @@ class PageKeeper:
                 await asyncio.shield(self._cdp.__aexit__())
 
 
-def _uses(user_agent: str | None, frames: FrameWatch | None) -> str:
+def _uses(user_agent: str | None, frames: FrameWatch | None, dialog: PasskeyDialogOff | None) -> str:
     """What a browser goes without when it has no connection, for the log."""
-    return " or ".join([*(["version details"] if user_agent else []), *(["watch on recorded sites' frames"] if frames else [])])
+    return " or ".join([*(["version details"] if user_agent else []), *(["watch on recorded sites' frames"] if frames else []),
+                        *(["taps while a page waits for a passkey"] if dialog else [])])
 
 
 async def _read_details(cdp: CdpClient) -> dict:

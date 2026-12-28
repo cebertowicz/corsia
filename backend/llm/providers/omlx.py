@@ -4,7 +4,7 @@ This provider module speaks to oMLX directly (no CORSIA-built shell). The endpoi
 split is deliberate:
 
 - Public OpenAI-compat ``/v1/...`` — Bearer key once oMLX has one (none on a
-  fresh server, or once ``skip_api_key_verification`` is set on a loopback bind).
+  fresh server).
   ``GET /v1/models``, ``GET /v1/models/status``, ``POST /v1/models/{id}/unload``,
   ``POST /v1/chat/completions`` (warm pattern lives here).
 
@@ -51,6 +51,7 @@ from llm.providers.omlx_lifecycle import (
     _WARM_TIMEOUT,
     OmlxLoadedStateError,
     OmlxModelNotLoadedError,
+    OmlxNoAnswerError,
     _check_single,
     check_server,
     list_disk_models,
@@ -65,11 +66,15 @@ from llm.providers.omlx_lifecycle import (
     warm_cache,
 )
 from llm.providers.omlx_downloads import read_download_task, start_model_download
+from llm.providers.omlx_model_guard import person_only_model, pins
+from llm.providers.omlx_model_names import look_up_names, name_taken
 from llm.providers.omlx_settings import (
     get_model_config,
     get_model_runtime_info,
     get_model_settings,
     get_settings,
+    person_only_model_setting,
+    person_only_setting,
     refused_setting,
     save_global_settings,
     update_model_settings,
@@ -87,6 +92,7 @@ __all__ = [
     "_WARM_TIMEOUT",
     "OmlxLoadedStateError",
     "OmlxModelNotLoadedError",
+    "OmlxNoAnswerError",
     "_resolve_endpoint",
     "_api_base",
     "_admin_base",
@@ -112,6 +118,10 @@ __all__ = [
     "update_model_settings",
     "start_model_download",
     "read_download_task",
+    "person_only_model",
+    "person_only_model_setting",
+    "person_only_setting",
+    "pins",
     "refused_setting",
     "save_global_settings",
     "make_inference_extra_body",

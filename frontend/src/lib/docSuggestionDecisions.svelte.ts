@@ -3,6 +3,7 @@ import { loadComments } from '$lib/stores/docComments';
 import { authorsWithOpenSuggestions as groupOpenSuggestions } from '$lib/docCommentDrawer';
 import { decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
+import { versionRecorded } from '$lib/stores/recordedVersions';
 import { recordRefusal, clearRefusal, clearRefusals } from '$lib/stores/suggestionRefusals';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
@@ -71,6 +72,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 					if (decision === 'accept' && result.text !== undefined && result.revision !== undefined && doc) {
 						// The accepted text goes on screen only while that document's tab is still the one shown; closing the surface does not change that.
 						const current = inputs.target(), shown = current?.instanceId === doc.instanceId ? current : null;
+						if (result.version) versionRecorded(doc.path);
 						seedDraft(shown ?? doc, result.text, result.revision);
 						if (shown) {
 								const eventId = batch?.decision_event_id ?? result.decision_event_id ?? result.comment?.decision_event_id;

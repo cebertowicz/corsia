@@ -14,7 +14,7 @@ class Cdp:
             7: {"nodeName": "FORM" if form else "BODY", "nodeId": 7, "parentId": 8, "attributes": []},
             8: {"nodeName": "#document", "nodeId": 8},
         }
-        self.parents = {5: 6, 6: 7, 7: 8}
+        self.parents, self.found = {5: 6, 6: 7, 7: 8}, {}
         self.reveal, self.form, self.credentials, self.buttons = reveal, form, credentials, buttons
 
     async def call(self, method, **params):

@@ -22,11 +22,11 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 from urllib.parse import urlsplit
 
-from host_access import browser_login_capture_queue as _queue_state, browser_page_watch
-from host_access.browser_cdp import CdpClient, PasswordProbe
+from host_access import browser_cdp, browser_fill_marks, browser_login_capture_queue as _queue_state, browser_page_watch
+from host_access.browser_cdp import CdpClient, PasswordProbe, RunCommand
 from host_access.browser_login_capture_cdp import frame_tree as _frame_tree, read_account, read_login
 from host_access.browser_login_capture_policy import is_submit, switches_tab, writes_value
 from host_access.browser_login_capture_queue import QueueItem as _QueueItem, enqueue as _queue, tasks as _tasks
@@ -102,10 +102,33 @@ def _mark(thread_id: str, loader: str) -> None:
     _state(thread_id).marks[loader] = None
 
 
-async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str], profile: str | None = None) -> PageWatch:
+async def pages_before(runtime: Any, run: RunCommand, args: Sequence[str]) -> frozenset[str] | None:
+    """The pages open before an agent command picks its own, for the watch here or the fill marks'; None if neither follows it."""
+    if writes_value(args) or browser_fill_marks.runs_script(args):
+        return await browser_page_watch.pages_open(runtime, run)
+    return None
+
+
+async def pick_page(runtime: Any, run: RunCommand, args: Sequence[str], *, needed: bool) -> tuple[frozenset[str] | None, str, bool]:
+    """pages_before's list, always read first, then the page the command is for ("" when it needs none), and whether
+    a script command's page is at the address agent-browser gave (always True for any other command).
+
+    One page target per command: the probe, a read's target and a write all act on the same page.
+    """
+    before = await pages_before(runtime, run, args)
+    if not needed or not browser_fill_marks.runs_script(args):
+        return before, await browser_cdp.page_endpoint(run) if needed else "", True
+    missed: list[bool] = []
+    endpoint = await browser_cdp.page_endpoint(run, lambda: missed.append(True))
+    return before, endpoint, not missed
+
+
+async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str], profile: str | None = None,
+                       before: frozenset[str] | None = None) -> PageWatch:
     """Start rule 7's watch before an agent command runs; settle it before the pane gets the page back.
 
-    A command that can't type marks nothing. A batch that types and switches tabs marks every document.
+    A command that can't type marks nothing. A batch that types and switches tabs marks every document. ``before``
+    is browser_page_watch.pages_open's list.
     """
     if not writes_value(args):
         return NoWatch()
@@ -118,7 +141,7 @@ async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str], profi
     from host_access import browser_grant_records
     writes.on_url = lambda url: browser_grant_records.observe_session(profile, url)
     try:
-        await writes.start(endpoint)
+        await writes.start(endpoint, before)
     except BaseException:
         await writes.settle()
         raise

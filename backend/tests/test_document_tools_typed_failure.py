@@ -241,7 +241,8 @@ async def test_no_step_is_named_when_a_message_would_be_refused(db, monkeypatch,
     if why == "left":
         assert answer["result"] == f"Nothing was delivered. {_stopped_reply(reply['id'], why, '')}"
     elif "unread by" in answer["result"]:
-        assert answer["result"].endswith("It stays on the document, unread by other.")
+        assert answer["result"].endswith(
+            "It stays on the document, unread by other. A later send won't deliver it.")
 
 
 @pytest.mark.parametrize("why", ["left", "local_only"])
@@ -260,6 +261,7 @@ async def test_a_review_fork_is_not_told_to_use_a_tool_it_lacks(db, monkeypatch,
         artifact_id=artifact_id, _thread_id="author", _review_request_id=review["id"])
     answer = json.loads(sent)
     assert "delegate_send" not in REVIEW_TOOL_ALLOWLIST and "delegate_send" not in answer["result"]
+    assert answer["result"].endswith("won't deliver it.") is (why == "local_only")
     assert (answer["withheld_comments"], answer["nothing_delivered"]) == ([reply["id"]], True)
     _failed(sent)
 

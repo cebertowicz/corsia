@@ -31,7 +31,7 @@ async def handle(thread_id: str, connection: str, data: dict, report: Callable[[
         outcome = "failed"
         try:
             await browser_pane.clipboard_paste(thread_id, connection, data["text"])
-            browser_control.person_input(thread_id)
+            browser_control.person_input(thread_id, typed=True)
             outcome = "ok"
             report({"type": "pane_error", "source": "clipboard", "error": None})
         except (BrowserSessionError, OSError, WebSocketException, TimeoutError):

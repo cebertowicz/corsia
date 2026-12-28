@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from host_access import browser_cli
 from host_access.browser_cdp import RunCommand, protocol_int
 from host_access.browser_cdp_box import border_rect
-from host_access.browser_cdp_frames import PAGE_CHECK_FAILED, Session
+from host_access.browser_cdp_frames import PAGE_CHECK_FAILED, Session, world_name
 from host_access.browser_session_state import BrowserSessionError
 
 # A page that is still moving (a smooth scroll that scrollintoview started and did not wait for)
@@ -213,7 +213,8 @@ async def isolated_context(cdp: Session, frame_id: str | None = None) -> int:
         frame = tree.get("frameTree", {}).get("frame", {}).get("id")
     else:
         frame = frame_id
-    world = await cdp.call("Page.createIsolatedWorld", frameId=frame, worldName="corsia-shared-browser", grantUniveralAccess=False)
+    world = await cdp.call("Page.createIsolatedWorld", frameId=frame,
+                           worldName=world_name("corsia-shared-browser", frame), grantUniveralAccess=False)
     return protocol_int(world.get("executionContextId"))
 
 

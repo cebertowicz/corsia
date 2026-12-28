@@ -5,7 +5,8 @@ answer is a list with one answer each. ``remove`` runs the cleanup and exits har
 a killed process does: no ``finally``, no rollback, no close. ``look`` opens an
 agent's Files list through its real route twice, so its repair after the first
 answer is included, and reports what it showed. ``settle`` settles what is held.
-The workspace comes from the environment, as it does for the product.
+The workspace comes from the environment, as it does for the product. Every entry counts
+as listed by an earlier night, so one run can remove it.
 """
 
 from __future__ import annotations
@@ -27,9 +28,23 @@ def _stop(*_args, **_kwargs):
 
 
 def _stop_at(point: str) -> None:
-    from core import file_cleanup_remove as remover
+    from core import file_cleanup_remove as remover, file_cleanup_start as starter
 
-    if point == "holding folder made":
+    if point == "one document read":
+        read = starter._read
+
+        def one_read_then_stop(*args):
+            read(*args)
+            _stop()
+
+        starter._read = one_read_then_stop
+    elif point == "documents read":
+        starter.write_entry_keeps = _stop
+    elif point == "keeps written":
+        starter.activate = _stop
+    elif point == "start recorded":
+        starter.record_outcome_event = _stop
+    elif point == "holding folder made":
         remover.atomic_rename_noreplace_at = _stop
     elif point == "moved":
         remover._unchanged = _stop
@@ -37,6 +52,14 @@ def _stop_at(point: str) -> None:
         remover._record = _stop
     elif point == "recorded":
         remover._delete = _stop
+    elif point == "attempt claimed":
+        from jobs import file_cleanup_run
+
+        file_cleanup_run._attempt = _stop
+    elif point == "attempt recorded":
+        from jobs import file_cleanup_run
+
+        file_cleanup_run.find_warnings = _stop
     elif point == "half deleted":
         real = os.unlink
 
@@ -64,7 +87,7 @@ def _settle(_request: dict) -> dict:
 
     report = settle_held(get_db())
     return {name: [str(path) for path in getattr(report, name)]
-            for name in ("finished", "put_back", "held", "unread")}
+            for name in ("finished", "put_back", "held", "undeleted", "unread")}
 
 
 def _look(request: dict) -> dict:
@@ -119,7 +142,8 @@ def _night(request: dict) -> dict:
             return original(*args)
 
         run._attempt = wait_before_attempt
-    run.run_once(get_db(), datetime.fromisoformat(request["now"]), recovery_only=request.get("recover", False))
+    run.run_once(get_db(), datetime.fromisoformat(request["now"]), recovery_only=request.get("recover", False),
+                 everything=request.get("everything", False))
     return {}
 
 
@@ -144,6 +168,10 @@ def _message_then_stop(request: dict) -> None:
 def main() -> None:
     from infra import config, database
 
+    from core import file_cleanup_listed
+    from tests.file_cleanup_helpers import all_listed
+
+    file_cleanup_listed.first_listings = all_listed
     path = Path(sys.argv[1])
     config.DB_PATH = database.DB_PATH = path
     request = json.loads(sys.argv[2])

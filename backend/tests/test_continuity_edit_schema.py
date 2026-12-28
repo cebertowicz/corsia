@@ -213,7 +213,7 @@ _BOUND_ONLY = (True, False)
         ),
         ("verification", {"result": "r", "evidence": "e", "source_refs": [_REF]}, _BOTH),
         # The reported repro: source refs as bare strings.
-        ("facts", {"statement": "s", "source_refs": ["thread 0fd264e6"]}, _NEITHER),
+        ("facts", {"statement": "s", "source_refs": ["thread 0b83f5d7"]}, _NEITHER),
         ("facts", {"statement": "s", "source_refs": [_REF], "stray": 1}, _NEITHER),
         ("facts", {"statement": "s", "source_refs": [_REF], "rationale": "w"}, _NEITHER),
         (

@@ -45,7 +45,7 @@ import plans.service as service
 #: The only operations on a node that an owning lane leaves to the generic boundary:
 #: they place the node and claim nothing about its question. Every other one is
 #: refused, so an operation added to ``boundary_fields.OPERATION_FIELDS`` is too.
-STRUCTURE_OPERATIONS = frozenset({"reorder", "split", "add_dependency", "remove_dependency"})
+PLACEMENT_OPERATIONS = frozenset({"reorder", "split", "add_dependency", "remove_dependency"})
 
 DECISION = "decision"
 
@@ -108,7 +108,7 @@ def lane_refusing(
     (``plans.user_steering`` withdraws the decision rather than closing its
     node under it) and pause/resume, which hold the node without moving it.
     """
-    if operation in STRUCTURE_OPERATIONS:
+    if operation in PLACEMENT_OPERATIONS:
         return None
     lane = owning_lane(db, node_id)
     if lane == DECISION and by_user and operation in _USER_STEERING:

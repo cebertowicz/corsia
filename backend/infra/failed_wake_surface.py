@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Iterable
 
 from loguru import logger
@@ -168,18 +169,17 @@ async def drive_failed_wake_owners(message_ids: Iterable[str]) -> None:
     never raise into the frame that called it.
     """
     ids = tuple(message_ids)
-    if not ids:
+    if not ids or sys.exc_info()[0] is GeneratorExit:  # a discarded caller can't await
         return
     try:
         from infra.db_async import run_in_db
         from infra.plan_limit_continue import unanswered_rerun_notices
         from infra.send_broadcast import broadcast_message_rows
-        from infra.thread_execution import drive_thread
+        from plans import public
 
         for thread_id, notice_id in await run_in_db(unanswered_rerun_notices, ids):
             await broadcast_message_rows(thread_id, (notice_id,))
-        for owner in await run_in_db(_owners_holding_reports, ids):
-            await drive_thread(owner)
+        await public.drive_threads(await run_in_db(_owners_holding_reports, ids))
     except Exception:
         logger.exception("{}: driving the report owner failed", WAKE_FAILED_REASON)
 

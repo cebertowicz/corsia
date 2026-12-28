@@ -17,6 +17,11 @@ from infra.database_migrations import migrate_to_current
 from tests.test_sqlite_clone import _free_space, _supports_clone, _wal_database, ladder  # noqa: F401
 
 
+def _logged_errnos(caplog) -> list[int]:
+    """The error codes this module logged; caplog also holds whatever other loggers wrote meanwhile."""
+    return [record.exc_info[1].errno for record in caplog.records if record.name == sqlite_clone.__name__]
+
+
 def _checkpoint_then_commit(writer: sqlite3.Connection) -> None:
     """Push the pages into the database file, then leave one commit in the WAL.
 
@@ -177,7 +182,7 @@ def test_a_folder_check_that_failed_credits_nothing(tmp_path, monkeypatch, caplo
     monkeypatch.setattr(sqlite_clone, "_clone_file", full)
     with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
         assert sqlite_clone.bytes_freed_by_deleting(backup) == 0
-    assert [record.exc_info[1].errno for record in caplog.records] == [errno.ENOSPC]
+    assert _logged_errnos(caplog) == [errno.ENOSPC]
 
 
 @pytest.mark.parametrize("code, logged", [
@@ -192,7 +197,7 @@ def test_a_failed_private_size_read_is_logged_unless_the_volume_has_none(tmp_pat
     monkeypatch.setattr(sqlite_clone.ctypes, "CDLL", lambda *_args, **_kwargs: libc)
     with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
         assert sqlite_clone._darwin_private_size(tmp_path / "backup") is None
-    assert [record.exc_info[1].errno for record in caplog.records] == ([code] if logged else [])
+    assert _logged_errnos(caplog) == ([code] if logged else [])
 
 
 def test_making_room_keeps_a_backup_whose_deletion_frees_nothing(tmp_path, monkeypatch):

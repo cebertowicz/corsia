@@ -15,7 +15,8 @@ The same holds for the worker handed a rejected step's revision: it revises in
 its own plan, whatever the parent's executor slot holds. Either wake stays
 current while the step is open, carries no hold (a paused or blocked step is
 not worth a Turn), and still names that worker: a wake queued by a worker that
-was since replaced or released is not about the step any more.
+was since replaced or released is not about the step any more. One that names the
+step as its open task too outlives a hold on it, never the worker's replacement.
 
 The end of a step the system opened for the person (``plans.system_user_steps``)
 is news to the agent whatever else its plan holds: the agent was told to end its
@@ -141,16 +142,14 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
         return True
     step_id = details.get("delegated_step_id")
     worker = details.get("delegated_worker")
-    if (
-        isinstance(step_id, str) and isinstance(worker, str)
-        and _step_open(db, plan_id, step_id, worker)
-    ):
-        return True
+    node_id = details.get("open_node_id")
+    if isinstance(step_id, str) and isinstance(worker, str):
+        if _step_open(db, plan_id, step_id, worker, even_held=node_id == step_id):
+            return True
     # A wake about one task of this plan -- one blocked for good behind
     # another plan's failed task -- is the owner's to act on while that task
     # is open, even though a blocked task is not actionable work (#1552).
-    node_id = details.get("open_node_id")
-    if isinstance(node_id, str) and _node_open(db, plan_id, node_id):
+    elif isinstance(node_id, str) and _node_open(db, plan_id, node_id):
         return True
     actionable, _projected = projections.actionable_leaves(
         db, plan, executor=thread_id,
@@ -203,12 +202,12 @@ def _node_open(db, plan_id: str, node_id: str) -> bool:
     return row is not None and row["state"] not in _TERMINAL_STATES
 
 
-def _step_open(db, plan_id: str, step_id: str, worker: str) -> bool:
-    """Whether the step still awaits an outcome, unheld, from the worker the wake names."""
+def _step_open(db, plan_id: str, step_id: str, worker: str, *, even_held: bool) -> bool:
+    """Whether the step still awaits an outcome from the worker the wake names, unheld unless ``even_held``."""
     from plans import holds, projections
 
     step = projections.delegated_step(db, plan_id, worker)
     return (
         step is not None and step["id"] == step_id
-        and not holds.active_holds(step_id, db=db)
+        and (even_held or not holds.active_holds(step_id, db=db))
     )

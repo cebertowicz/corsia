@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from core.stop_causes import CONTEXT_OVERFLOW_REASON
+from core.stop_causes import CONTEXT_OVERFLOW_REASON, LOGIN_ENDED_REASON
 from infra.chat_comment_answers import chat_not_drawn_sql
 from infra.message_update_schema import not_replaced_sql
 
@@ -30,7 +30,7 @@ ACTIVITY_SYSTEM_TYPES = (
 NEVER_DRAWN_SYSTEM_TYPES = ("seed",)
 # Events the transcript never draws: the continue input that re-runs a Turn its
 # provider refused for size is the agent's, and the checkpoint row already shows it.
-NEVER_DRAWN_EVENT_TYPES = (CONTEXT_OVERFLOW_REASON, "vendor_usage_limit_refusal")
+NEVER_DRAWN_EVENT_TYPES = (CONTEXT_OVERFLOW_REASON, "vendor_usage_limit_refusal", LOGIN_ENDED_REASON)
 # Rows that end a turn with an error. One stays visible until the agent's next turn
 # starts with nothing to read in between; that start writes `recovered: true` on it.
 ERROR_SYSTEM_TYPES = (

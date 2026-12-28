@@ -174,6 +174,28 @@ def test_a_task_that_was_deleted_keeps_its_id_without_a_title(db):
     ]
 
 
+def test_finding_the_named_tasks_costs_the_same_however_many_tasks_there_are(db):
+    task, _step = _run(db, "agent")
+    seed.sort(db, seed.message(db, "m1", "agent"), about=[{"task_id": task}])
+
+    def steps() -> int:
+        """How many instructions the database ran for the page."""
+        ran: list[None] = []
+        db.set_progress_handler(lambda: ran.append(None), 1)
+        try:
+            (item,) = listed(db, "sorted")["items"]
+        finally:
+            db.set_progress_handler(None, 0)
+        assert item["about"][0]["title"] is not None
+        return len(ran)
+
+    before = steps()
+    plan = service.ensure_plan("thread", "other", db=db)
+    for number in range(30):
+        service.add_node(plan.id, kind="task", title=f"Unrelated {number}", acceptance_criteria="Done", db=db)
+    assert steps() == before
+
+
 def test_each_kind_of_source_says_what_opens_it(db, tmp_path):
     path = tmp_path / "projects" / "home" / "letter.md"
     letter = seed.document(db, "agent", path)

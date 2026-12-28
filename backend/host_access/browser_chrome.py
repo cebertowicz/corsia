@@ -96,6 +96,15 @@ def browser_endpoint(port: int) -> str:
     return endpoint
 
 
+async def _ended_while_starting(child: asyncio.subprocess.Process) -> RuntimeError:
+    """Log how a Chrome that has already ended did so; a negative status is the signal that ended it.
+
+    Its own output is discarded, so this is all that is left to tell a crash from a refusal to start.
+    """
+    logger.warning("managed Chrome ended while starting (exit status %s)", await child.wait())
+    return RuntimeError(CHROME_EXITED)
+
+
 @dataclass
 class ChromeProcess:
     """Own the child handle, group, reserved stream socket and temporary profile."""
@@ -107,7 +116,7 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
-    keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897).
+    keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897) and keeps the passkey dialog off.
     frames: FrameWatch | None = None  # Records the frames of sites recorded on the session's saved profile.
     saved_profile: str | None = None  # The saved profile it runs on; None for a throwaway one.
 
@@ -158,18 +167,18 @@ class ChromeProcess:
                 except asyncio.CancelledError:
                     await recording
                     raise
-            except BrowserPidAbsent as exc:
-                raise RuntimeError(CHROME_EXITED) from exc  # it exited before it could be recorded
+            except BrowserPidAbsent as exc:  # it exited before it could be recorded
+                raise await _ended_while_starting(child) from exc
             if copy_lock is not None:
                 os.close(copy_lock)
                 copy_lock = None
             for _ in range(100):
                 if child.returncode is not None:
-                    raise RuntimeError(CHROME_EXITED)
+                    raise await _ended_while_starting(child)
                 try:
                     await asyncio.to_thread(require_listener, child.pid, cdp_port)
                     owned.endpoint = await asyncio.to_thread(browser_endpoint, cdp_port)
-                    await owned._watch(ua if headless else None, site_profile)
+                    await owned._watch(ua if headless else None, site_profile, hidden=headless)
                     return owned
                 except (OSError, ValueError, RuntimeError, psutil.Error):
                     await asyncio.sleep(0.1)
@@ -188,15 +197,15 @@ class ChromeProcess:
             if copy_lock is not None:
                 os.close(copy_lock)
 
-    async def _watch(self, ua: str | None, site_profile: str | None) -> None:
+    async def _watch(self, ua: str | None, site_profile: str | None, *, hidden: bool) -> None:
         """Connect to every page before any agent does, so the first one is covered too."""
         if site_profile and self.frames is None:
             from host_access.browser_frame_watch import FrameWatch
             self.frames = FrameWatch(site_profile)
             await self.frames.start()
-        if ua or self.frames is not None:
+        if hidden or self.frames is not None:
             from host_access.browser_ua_hints import PageKeeper
-            self.keeper = await PageKeeper.start(self.endpoint, ua, self.frames)
+            self.keeper = await PageKeeper.start(self.endpoint, ua, self.frames, hidden=hidden)
 
     @property
     def exited(self) -> bool:

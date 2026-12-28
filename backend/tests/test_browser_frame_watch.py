@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -395,6 +395,129 @@ async def test_a_frame_whose_key_is_known_is_not_missed_when_it_goes(world, ends
     assert await world.recorded() == ((KEY,), True)
 
 
+async def _moves(world, url, *, attached_first=False, shown_first=False, early=False):
+    """Chrome moves the frame to another process while its key is asked for: its session ends, and a new one shows `url`."""
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", f"{SITE}/x", parent="P")
+    if early:
+        await world.answer(key=LAST)
+    if attached_first:
+        await world.frame("again", url, held=False)
+        if shown_first:
+            await world.shows("again", "F", url, parent="P")
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    await world.tells("Target.targetInfoChanged", targetInfo={"targetId": "F"})
+    assert not await world.watch.written("example.com")  # not read yet
+    if not attached_first:
+        await world.frame("again", url, held=False)
+    if not shown_first:
+        await world.shows("again", "F", url, parent="P")
+    for ident, (target, method, _) in list(enumerate(world.cdp.sent, 1))[world.answered:]:
+        world.answered = ident
+        if target == "again":  # Chrome never answers what the ended session was asked
+            tree = {"frame": {"id": "F", "parentId": "P", "url": url}}
+            result = {"Page.getFrameTree": {"frameTree": tree}, "Storage.getStorageKeyForFrame": {"storageKey": KEY}}.get(method, {})
+            await world.watch.message({"id": ident, "sessionId": target, "result": result})
+    await world.answer()
+
+
+ORDERS = [{}, {"attached_first": True}, {"attached_first": True, "shown_first": True}, {"early": True}]
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=["ended first", "attached first", "shown first", "answered too early"])
+async def test_a_frame_that_moves_to_another_process_before_its_key_is_read_is_read_there(world, order):
+    await _moves(world, f"{SITE}/x", **order)
+    assert await world.recorded() == ((KEY,), True)
+    assert ("frame", "Storage.getStorageKeyForFrame") not in [row[:2] for row in world.cdp.sent[4:]]  # its session has ended
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=["ended first", "attached first", "shown first", "answered too early"])
+async def test_a_frame_that_moves_on_to_another_address_before_its_key_is_read_counts_as_missed(world, order):
+    await _moves(world, "https://ads.net/", **order)
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
+@pytest.mark.parametrize("order", ["ended first", "attached first", "answered first", "loaded before it was attached"])
+async def test_no_saved_data_in_the_new_session_does_not_hide_a_key_the_ended_one_never_gave(world, order):
+    """The new session can show another document of the same address, one with no saved data of its own."""
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", f"{SITE}/x", parent="P")
+    world.answered = len(world.cdp.sent)  # never answered
+    loaded, ended = order == "loaded before it was attached", order in ("ended first", "loaded before it was attached")
+    if ended:
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    await world.frame("again", SITE, held=not loaded)
+    await world.answer(tree={"frame": {"id": "F", "parentId": "P", "url": f"{SITE}/sandboxed"}}, refused=NO_STORAGE)
+    if not loaded:
+        await world.shows("again", "F", f"{SITE}/sandboxed", parent="P")
+        await world.tells("Page.frameStoppedLoading", "again", frameId="F")
+    if order == "answered first":
+        await world.answer(refused=NO_STORAGE)
+    if not ended:
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    await world.answer(refused=NO_STORAGE)
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
+@pytest.mark.parametrize("ends", ["removed", "with its page", "into its page", "elsewhere in its page", "attached, with its page"])
+async def test_a_frame_that_moves_and_does_not_come_back_before_its_key_is_read(world, ends):
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", SITE, parent="P")
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    world.answered = len(world.cdp.sent)  # the ended session's request is never answered
+    if ends == "removed":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    elif ends in ("into its page", "elsewhere in its page"):
+        await world.shows("page", "F", SITE if ends == "into its page" else "https://outer.org/x", parent="P")
+        await world.answer()
+    else:
+        if ends.startswith("attached"):
+            await world.frame("again", SITE, held=False)
+        await world.tells("Target.detachedFromTarget", sessionId="page")
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == (((KEY,), True) if ends == "into its page" else ((), False))
+
+
+@pytest.mark.parametrize("ends", ["its page closes", "the frame is removed", "the browser stops"])
+@pytest.mark.parametrize("order", ["the new one shows nothing", "the new one ends first"])
+async def test_a_frame_whose_new_session_ends_too_before_a_key_is_read_counts_as_missed(world, order, ends):
+    """Neither session gave the key, so the record must not say the frame was read."""
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", SITE, parent="P")
+    world.answered = len(world.cdp.sent)  # never answered
+    if order == "the new one shows nothing":
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+        await world.frame("again", SITE)
+        await world.answer()  # its events are on
+        await world.tells("Target.detachedFromTarget", "page", sessionId="again")
+    else:
+        await world.frame("again", SITE)
+        await world.answer()
+        await world.shows("again", "F", SITE, parent="P")
+        await world.tells("Target.detachedFromTarget", "page", sessionId="again")
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    assert not await world.watch.written("example.com")  # Chrome can still attach it again
+    if ends == "the browser stops":
+        await world.watch.stop()
+    else:
+        if ends == "its page closes":
+            await world.tells("Target.detachedFromTarget", sessionId="page")
+        else:
+            await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+        assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
 async def test_a_page_that_never_stops_navigating_does_not_hold_up_the_wait(world):
     """What is seen while the wait writes is written too; what comes after that is for the next one."""
     await world.page()
@@ -473,7 +596,7 @@ async def test_a_clear_waits_for_the_write_under_way_and_for_the_keys_that_came_
     clear = AsyncMock()
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     runtime = SimpleNamespace(
-        record=SimpleNamespace(profile=world.profile, site_profile=world.profile, copy_of=None, thread_id="thread", binding=None),
+        record=SimpleNamespace(profile=world.profile, site_profile=world.profile, copy_of=None, thread_id="thread", binding=None, show_window=True),
         action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
         chrome=SimpleNamespace(endpoint="ws://test", closed=False, frames=world.watch))
     owner = SimpleNamespace(_owner_lock=asyncio.Lock(), _grant_cleanup_lock=asyncio.Lock(), _sessions={"thread": runtime})
@@ -495,7 +618,7 @@ async def test_a_clear_waits_for_the_write_under_way_and_for_the_keys_that_came_
     await asyncio.wait_for(clearing, 10)
 
     keys = tuple(sorted(f"{SITE}/^0https://{name}.org" for name in ("first", "second", "third")))
-    clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=keys)
+    clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=keys, tabs=ANY)
     assert records.pending(world.profile) == {}
 
 
@@ -608,7 +731,7 @@ async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_u
         async def stop(self):
             started.append("watch stopped")
 
-    async def start(endpoint, user_agent, frames):
+    async def start(endpoint, user_agent, frames, *, hidden):
         started.append((endpoint, user_agent, frames and frames.profile))
         return SimpleNamespace(stop=AsyncMock(side_effect=lambda: started.append("keeper stopped")))
     monkeypatch.setattr("host_access.browser_frame_watch.FrameWatch", Watch)
@@ -616,7 +739,7 @@ async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_u
     chrome = ChromeProcess(SimpleNamespace(returncode=0, wait=AsyncMock()), 1, 2, None, None, endpoint="ws://browser")
     monkeypatch.setattr(chrome, "_signal_group", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(chrome, "_group_present", lambda: False)
-    await chrome._watch(ua, "saved" if site_profile else None)
+    await chrome._watch(ua, "saved" if site_profile else None, hidden=bool(ua))
     await chrome.close()
     watched, kept = ["watch"] if site_profile else [], bool(ua or site_profile)
     assert started == [*watched, *([("ws://browser", ua, "saved" if site_profile else None), "keeper stopped"] if kept else []),

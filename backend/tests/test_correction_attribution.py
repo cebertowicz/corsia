@@ -95,7 +95,7 @@ def test_only_the_answered_turn_counts_by_the_source_time_never_the_fact_time(db
     assert found == {"m1": "earlier", "m2": None, "m3": None, "m4": None}
 
 
-def test_source_key_joins_use_message_and_comment_primary_keys(db) -> None:
+def test_source_key_joins_never_scan_messages_or_comments(db) -> None:
     """The source key is canonical without turning attribution into table scans."""
     plan = db.execute(
         f"EXPLAIN QUERY PLAN {correction_attribution._ATTRIBUTED_SQL}",

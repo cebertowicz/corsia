@@ -69,8 +69,8 @@ const agentName = (name: string) => shortenMiddle(name, 28).replace(/\s\S*…\S*
 
 /**
  * A Later row's reason, under its title: "Set aside by you", "Set aside by you until Monday", "Due Monday",
- * "Set aside by Ecosystem: waiting on the release", "Set aside by CORSIA Conductor: <the lead's reason>",
- * "Set aside by CORSIA Conductor until Monday: <the lead's reason>".
+ * "Set aside by Ecosystem: waiting on the release", "Set aside by Concert Curators: <the lead's reason>",
+ * "Set aside by Concert Curators until Monday: <the lead's reason>".
  * The lead is the one who leads the item's own project, whichever list shows it, so its name comes with the reason.
  * The reason is whole here, and the row clips it to two lines.
  */

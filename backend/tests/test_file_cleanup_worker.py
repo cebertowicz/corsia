@@ -106,7 +106,7 @@ def test_worker_lowers_disk_priority_for_walk_and_delete_but_not_writes(db, agen
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_dies_leaves_its_exit_status_in_the_log(tmp_path, monkeypatch):
+async def test_a_worker_that_dies_leaves_its_exit_status_in_the_log(db, tmp_path, monkeypatch):  # noqa: F811
     from loguru import logger
 
     from jobs import file_cleanup_job

@@ -22,6 +22,11 @@ def switch_takes_new_input(switch_status: str | None) -> bool:
     return switch_status != "failed"
 
 
+def switch_can_commit(thread: sqlite3.Row) -> bool:
+    """Whether ``thread`` has a model switch that can still take effect; a failed one cannot."""
+    return thread["switch_operation_id"] is not None and switch_takes_new_input(thread["switch_status"])
+
+
 def next_input_model(thread: dict) -> str | None:
     """The model an input accepted now runs on, by the rule admission routes with.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -62,6 +63,17 @@ def _admin_base(cfg: dict) -> str | None:
     return f"{http_origin(host, port)}/admin/api"
 
 
+def path_name(name: str) -> str:
+    """A model's or task's name as one part of an oMLX address, whatever it holds.
+
+    The oMLX routes CORSIA calls take a name as one part. A slash is escaped twice because the
+    server undoes one escape before it picks the route, and a name that is only
+    dots is escaped because the client would otherwise resolve it as a folder step.
+    """
+    part = quote(name, safe="").replace("%2F", "%252F")
+    return part.replace(".", "%2E") if part in {".", ".."} else part
+
+
 def health_url(host: str, port: int) -> str:
     """The oMLX health surface for one host -- the only place it is built."""
     return f"{http_origin(host, port)}/health"
@@ -81,6 +93,10 @@ _SESSION_COOKIE = "omlx_admin_session"
 
 class OmlxAdminError(RuntimeError):
     """An admin call could not be made; the message is fixed and safe to show."""
+
+
+class OmlxSignInError(OmlxAdminError):
+    """oMLX has no use for the saved key, or none is saved: asking again fails the same way."""
 
 
 # oMLX 0.4.1 admin routes (``require_admin``, omlx/admin/auth.py) accept only the
@@ -117,10 +133,10 @@ async def _login(admin: str, key: str) -> str:
     except Exception:
         raise OmlxAdminError("oMLX is unreachable") from None
     if response.status_code != 200:
-        raise OmlxAdminError(f"oMLX admin sign-in failed (oMLX HTTP {response.status_code})")
+        raise OmlxSignInError(f"oMLX admin sign-in failed (oMLX HTTP {response.status_code})")
     cookie = response.cookies.get(_SESSION_COOKIE)
     if not cookie:
-        raise OmlxAdminError("oMLX admin sign-in failed")
+        raise OmlxSignInError("oMLX admin sign-in failed")
     return cookie
 
 
@@ -139,7 +155,7 @@ async def _session(slot: tuple[str, str], admin: str, key: str, stale: str | Non
 
 
 async def admin_request(
-    cfg: dict, method: str, path: str, *, json: Any = None, timeout: float = _TIMEOUT,
+    cfg: dict, method: str, path: str, *, json: Any = None, timeout: float | httpx.Timeout = _TIMEOUT,
 ) -> httpx.Response:
     """Call one oMLX admin route as the signed-in admin; the one path for every admin call.
 
@@ -152,7 +168,7 @@ async def admin_request(
         raise OmlxAdminError(NO_ENDPOINT)
     key = await _admin_key(cfg)
     if not key:
-        raise OmlxAdminError(ADMIN_KEY_NEEDED)
+        raise OmlxSignInError(ADMIN_KEY_NEEDED)
     slot = (str(cfg.get("server_id") or admin), _key_digest(key))
     stale: str | None = None
     for _attempt in range(2):
@@ -205,7 +221,7 @@ async def post_model_route(
     omlx/admin/routes.py: "sub keys must not grant admin login"), so they are
     not used here: a refusal or a missing model is the public route's answer.
     """
-    url = f"{api_base}/models/{model_key}/{action}"
+    url = f"{api_base}/models/{path_name(model_key)}/{action}"
     headers = await public_headers(cfg, url=url)
     async with httpx.AsyncClient(timeout=timeout) as client:
         return await client.post(url, headers=headers)

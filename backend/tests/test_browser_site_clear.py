@@ -7,6 +7,11 @@ from host_access import browser_site_clear
 from host_access.browser_session_state import CdpCallError
 
 
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    monkeypatch.setattr(browser_site_clear, "DELETE_WAIT", 0)
+
+
 class FakeCdp:
     def __init__(self, *_args, **_kwargs):
         self.cookies = [
@@ -45,6 +50,8 @@ class FakeCdp:
         if method == "Page.getFrameTree":
             url = next(page["url"] for page in self.pages if page["targetId"] == session)
             return {"frameTree": {"frame": {"url": url}}}
+        if method == "Page.getNavigationHistory":  # a tab that has been nowhere else
+            return {"currentIndex": 0, "entries": [{"id": 1, "url": page["url"]} for page in self.pages if page["targetId"] == session]}
         if method == "Storage.getStorageKeyForFrame":  # a blank page no site opened
             raise CdpCallError("This page couldn't be checked", browser_site_clear.NO_STORAGE)
         if method == "Runtime.evaluate":  # a worker closing itself

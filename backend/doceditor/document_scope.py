@@ -9,9 +9,10 @@ from pathlib import Path
 from core.project_context import resolve_project_paths
 from infra import config
 from infra.project_repo_policy import get_project_repo_policies
+from registry.shared_principals import UI_PRINCIPAL
 
 MAX_TEXT_BYTES = 1_000_000
-UI_THREAD = "ui"
+UI_THREAD = UI_PRINCIPAL
 
 
 class ProjectNotFound(LookupError):

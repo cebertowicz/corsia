@@ -9,10 +9,10 @@ from typing import Any, Sequence
 from loguru import logger  # the server drops INFO lines from standard-library loggers
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cli, browser_dom_hit, browser_dom_write
+from host_access import browser_cli, browser_control, browser_dom_hit, browser_dom_write
 from host_access.browser_cdp import CdpClient, RunCommand
 from host_access.browser_dom_frames import FrameWalk, walk_frames
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed
 
 _CLICK_ERROR = ("The page gave an error or no answer while handling this click, so it may or may not have gone through. "
                 "Take a snapshot to see what the page shows now.")
@@ -37,7 +37,7 @@ async def click_or_run(owner: Any, runtime: Any, command: RunCommand, endpoint: 
             return browser_cli.CommandResult(0, json.dumps({"success": True, "data": clicked}), ""), False
         timeout -= time.monotonic() - started  # the command's one limit covers the look and the click
         if timeout <= 0:
-            raise BrowserSessionError(_NO_TIME)
+            raise _not_clicked(_NO_TIME)
     return await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
 
 
@@ -72,14 +72,23 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
             raise BrowserSessionError(_CLICK_ERROR) from exc
         if blank:
             _record(f"not clicked ({type(exc).__name__})")
-            raise BrowserSessionError(_MISSED) from exc
+        if isinstance(exc, PageCrashed):  # the middle may be blank, so the native click could miss and be reported as done
+            raise _not_clicked(browser_control.PAGE_CHECK_REFUSED) from exc
+        if blank:
+            raise _not_clicked(_MISSED) from exc
         logger.info("browser click left to the native click, page not looked at: {}", type(exc).__name__)
         return None
     if found is None:
         _record("not clicked (no line could be pressed)")
-        raise BrowserSessionError(_MISSED)
+        raise _not_clicked(_MISSED)
     _record("opened a box" if opened_box else "clicked")
     return {"clicked": args[1], **({"dialogOpened": True} if opened_box else {})}
+
+
+def _not_clicked(text: str) -> BrowserSessionError:
+    error = BrowserSessionError(text)
+    error.may_have_run = False
+    return error
 
 
 def _record(outcome: str) -> None:

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Collection
+
+from loguru import logger
 
 from core.workspace_layout import resolve_project_root
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
@@ -148,23 +150,58 @@ def document_project(path: Path | str, *, workspace: Path, db) -> tuple[Path, st
     )
 
 
-def project_roots(*, workspace: Path, db) -> list[tuple[Path, str]]:
-    """Every project's resolved root and id, read once for a caller that places many paths."""
+def project_folders(*, workspace: Path, db) -> tuple[list[tuple[Path, str]], dict[str, str]]:
+    """Every project's resolved root and id, and by id why any other folder doesn't resolve, from one read."""
     from core.project_context import resolve_project_row_paths
 
     root = workspace.expanduser().resolve(strict=False)
     roots: list[tuple[Path, str]] = []
+    unresolved: dict[str, str] = {}
     for row in db.execute("SELECT id, name, path FROM projects").fetchall():
-        with suppress(ValueError):
+        try:
             _name, project_root = resolve_project_row_paths(root, project_name=row["name"], raw_path=row["path"])
-            if project_root is not None:
-                roots.append((project_root, str(row["id"])))
-    return roots
+        except ValueError as exc:
+            unresolved[str(row["id"])] = str(exc)
+            continue
+        if project_root is not None:
+            roots.append((project_root, str(row["id"])))
+    return roots, unresolved
+
+
+def project_roots(*, workspace: Path, db) -> list[tuple[Path, str]]:
+    """Every project's resolved root and id, read once for a caller that places many paths."""
+    return project_folders(workspace=workspace, db=db)[0]
+
+
+def unresolved_reason(unresolved: dict[str, str]) -> str:
+    """Why a path no project holds may still be a project's, or "" when every folder resolves."""
+    if not unresolved:
+        return ""
+    return "A project's folder can't be resolved, so this may be its file: " + "; ".join(dict.fromkeys(unresolved.values()))
+
+
+def require_placed(path: Path, *, workspace: Path, db) -> None:
+    """Refuse a new record for a file that may be an unresolved project's.
+
+    That is one under ``projects/``, or where a link there leads. Its owner
+    depends on its project, and a record made now would keep the wrong owner
+    or place after the folder is put right.
+    """
+    resolved = Path(os.path.realpath(path))
+    projects = workspace.expanduser().resolve(strict=False) / "projects"
+    if not resolved.is_relative_to(projects) and not any(
+        resolved.is_relative_to(os.path.realpath(entry)) for entry in projects.glob("*") if entry.is_symlink()
+    ):
+        return
+    roots, unresolved = project_folders(workspace=workspace, db=db)
+    if unresolved and project_holding(resolved, roots) is None:
+        raise ValueError(f"{path} can't be registered yet. {unresolved_reason(unresolved)}")
 
 
 def project_holding(path: Path | str, roots: list[tuple[Path, str]]) -> tuple[Path, str] | None:
     """The innermost of ``project_roots`` that contains ``path``."""
-    resolved = Path(path).expanduser().resolve(strict=False)
+    # Path.resolve raises on a link that loops before Python 3.13; realpath answers the same on every version.
+    resolved = Path(os.path.realpath(Path(path).expanduser()))
     holding = [entry for entry in roots if resolved.is_relative_to(entry[0])]
     return max(holding, key=lambda entry: len(entry[0].parts), default=None)
 
@@ -184,7 +221,8 @@ def pickable_agents(project_id: str | None, user_id: str, *, db, name: str | Non
     """The agents one person may pick as an owner or supervisor in one scope, by title; with ``name``, those whose id or title match.
 
     The one home of that rule: this person's persistent agents in this scope
-    that are still available (not archived by the person, not purged).
+    that are still available (not archived by the person, not purged). The scope's
+    named lead is one of them whether or not it is also enabled as an agent.
     ``resolve_explicit_owner``, the document picker's choices and the ownership
     PUT all read it, so what is offered, accepted and resolved is one list.
     """
@@ -192,13 +230,14 @@ def pickable_agents(project_id: str | None, user_id: str, *, db, name: str | Non
     params: list[object] = [user_id]
     if project_id is not None:
         params.append(project_id)
+    params.append(scope_conductor(project_id, db=db))
     match_sql = ""
     if name is not None:
         match_sql = "AND (id=? OR title=?)"
         params.extend((name, name))
     return db.execute(
         f"""SELECT id,title,project_id,user_id,agent_enabled,lifecycle_state,archived_reason,agent_responsibility FROM threads
-            WHERE user_id=? AND {scope_sql} AND COALESCE(agent_enabled,0)=1 AND {thread_available_sql()} {match_sql}
+            WHERE user_id=? AND {scope_sql} AND (COALESCE(agent_enabled,0)=1 OR id=?) AND {thread_available_sql()} {match_sql}
             ORDER BY title COLLATE NOCASE, id""",
         params,
     ).fetchall()
@@ -270,14 +309,10 @@ def person_owner_label(owner: str | None, *, db, user_id: str | None = None, own
 
 def shared_roots(*, workspace: Path, db) -> list[Path]:
     """Return every workspace and project ``shared/`` root, resolved once, from one read of the projects."""
-    from core.project_context import resolve_project_row_paths
-
-    roots = [workspace.resolve(strict=False)]
-    for row in db.execute("SELECT name, path FROM projects").fetchall():
-        _name, root = resolve_project_row_paths(workspace, project_name=row["name"], raw_path=row["path"])
-        if root is not None:
-            roots.append(root.resolve(strict=False))
-    return [root / "shared" for root in roots]
+    projects, unresolved = project_folders(workspace=workspace, db=db)
+    for project_id, reason in unresolved.items():
+        logger.warning("shared documents leave out project_id={}: {}", project_id, reason)
+    return [root / "shared" for root in (workspace.resolve(strict=False), *(root for root, _id in projects))]
 
 
 def is_under_shared_roots(

@@ -39,10 +39,10 @@ describe('a row’s reason and due mark', () => {
 		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem' }), TODAY)).toBe('Set aside by Ecosystem');
 		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem: waits on the release' }), TODAY))
 			.toBe('Set aside by Ecosystem: waits on the release');
-		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.', name: 'CORSIA Conductor' }), TODAY))
-			.toBe('Set aside by CORSIA Conductor: Lower than the release items.');
-		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Waits on the logo', name: 'CORSIA Conductor', date: '2026-12-21' }), TODAY))
-			.toBe('Set aside by CORSIA Conductor until Monday: Waits on the logo');
+		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.', name: 'Concert Curators' }), TODAY))
+			.toBe('Set aside by Concert Curators: Lower than the release items.');
+		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Waits on the logo', name: 'Concert Curators', date: '2026-12-21' }), TODAY))
+			.toBe('Set aside by Concert Curators until Monday: Waits on the logo');
 		// A long name gives up its middle words, never the day or the reason.
 		const name = 'Harbor Bakery Operations and Wholesale Coordination Lead';
 		expect(reasonLine(row({ by: 'lead', reason: 'lead_later', name, date: '2026-12-21', note: 'Waits on the logo' }), TODAY))
@@ -52,10 +52,10 @@ describe('a row’s reason and due mark', () => {
 		expect(reasonLine(row(null), TODAY)).toBe('Set aside');
 	});
 	it('says on an open Today row who brought it forward, and otherwise why it is ranked there', () => {
-		const forward = row({ by: 'lead', reason: 'pulled_up', note: 'Holds up the release', name: 'CORSIA Conductor' }, null, false);
+		const forward = row({ by: 'lead', reason: 'pulled_up', note: 'Holds up the release', name: 'Concert Curators' }, null, false);
 		const rank = { position: 1, reason: 'Blocks the build' } as never;
-		expect(whyHere(forward)).toBe('Brought forward by CORSIA Conductor: Holds up the release');
-		expect(whyHere({ ...forward, rank })).toBe('Brought forward by CORSIA Conductor: Holds up the release');
+		expect(whyHere(forward)).toBe('Brought forward by Concert Curators: Holds up the release');
+		expect(whyHere({ ...forward, rank })).toBe('Brought forward by Concert Curators: Holds up the release');
 		expect(whyHere({ ...row(null, null, false), rank })).toBe('Why it’s here: Blocks the build');
 		expect(whyHere(row(null, null, false))).toBe('Not ranked yet');
 	});

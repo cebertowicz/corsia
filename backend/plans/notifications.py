@@ -305,12 +305,9 @@ async def drive_threads(threads: Iterable[str]) -> None:
                 thread_id,
                 exc.detail,
             )
-        except Exception as exc:  # noqa: BLE001 - durable FIFO owns recovery
-            logger.warning(
-                "Post-commit plan wake drive failed for thread %s: %s",
-                thread_id,
-                type(exc).__name__,
-            )
+        except Exception:  # noqa: BLE001 - durable FIFO owns recovery
+            # A failure before the claim is recorded nowhere else, so log its cause.
+            logger.warning("Post-commit plan wake drive failed for thread %s", thread_id, exc_info=True)
 
 
 async def drive_after(release, threads: Iterable[str]) -> None:

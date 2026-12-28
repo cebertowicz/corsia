@@ -13,6 +13,7 @@ def db():
         CREATE TABLE doc_comment_snapshots (id INTEGER PRIMARY KEY, digest BLOB NOT NULL, text BLOB NOT NULL);
         CREATE INDEX snapshots_digest ON doc_comment_snapshots(digest);
         CREATE TABLE doc_comments (id TEXT PRIMARY KEY, snapshot_id INTEGER REFERENCES doc_comment_snapshots(id));
+        CREATE TABLE doc_comment_typed_places (comment_id TEXT PRIMARY KEY, snapshot_id INTEGER);
     ''')
     yield connection
     connection.close()
@@ -31,9 +32,9 @@ def test_exact_bytes_share_and_digest_collision_does_not(db, monkeypatch):
     assert second != first
     assert comment_snapshots.intern(db, 'two') == second
     db.commit()
-    assert comment_snapshots.read(db, first) == 'one 🐈'
+    assert comment_snapshots.read_many(db, [first]) == {first: 'one 🐈'}
     with pytest.raises(LookupError, match='missing'):
-        comment_snapshots.read(db, second + 1)
+        comment_snapshots.read_many(db, [second + 1])
 
 
 def test_read_many_deduplicates_ids_and_rejects_a_broken_reference(db):

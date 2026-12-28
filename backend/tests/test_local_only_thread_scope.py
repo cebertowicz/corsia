@@ -79,17 +79,17 @@ def events(monkeypatch) -> list[tuple[str, str | None, dict]]:
     return recorded
 
 
-@pytest.mark.parametrize("policy, expected", [(1, True), (0, False), (None, False)])
+@pytest.mark.parametrize("policy, expected", [(1, "project_cloud_off"), (0, None), (None, None)])
 def test_parent_project_policy_inherits_local_only(policy, expected) -> None:
-    from infra.local_only import inherited_local_only
+    from infra.local_only import inherited_cause
 
     db = _db()
     db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('p','P','t','t')")
     if policy is not None:
         db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('p',?)", (policy,))
     _thread(db, "parent", project_id="p")
-    assert inherited_local_only(("parent",), project_id=None, db=db) is expected
-    assert inherited_local_only(("parent",), project_id="p", db=db) is False
+    assert inherited_cause(("parent",), project_id=None, db=db) == expected
+    assert inherited_cause(("parent",), project_id="p", db=db) is None
 
 
 def test_refusal_is_typed_and_not_a_value_error() -> None:
@@ -614,7 +614,7 @@ async def test_delegate_set_model_tool_returns_the_agent_text(monkeypatch) -> No
 
     monkeypatch.setattr(delegation, "_require_context", lambda _kwargs: ("caller", {"user_id": "steve"}))
     monkeypatch.setattr(delegation, "_delegation_target_exists", lambda *_args: True)
-    monkeypatch.setattr(delegation, "eligible_delegation_model", lambda model, **_kwargs: (model, None))
+    monkeypatch.setattr("llm.delegation_model.eligible_switch_model", lambda model, **_kwargs: (model, None))
     monkeypatch.setattr("tools.delegation_model.run_in_db", in_db)
     monkeypatch.setattr("thread.model.switch_model", refuse)
 

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import time
-from typing import Literal, Sequence
+from typing import Iterator, Literal, Sequence
 
 from host_access import browser_cli, browser_identity as identity
 from host_access.browser_chrome import ChromeProcess
@@ -63,9 +64,32 @@ class BrowserRuntime:
     # Set when a failed close's leftovers were not all confirmed gone; the site-clear fence then stays up.
     leftover: bool = False
 
+    @property
+    def close_acknowledged(self) -> bool:
+        """Whether the daemon answered this session's close; it may still be exiting."""
+        close = self.close_task
+        return close is not None and close.done() and not close.cancelled() and close.exception() is None
+
 
 class BrowserSessionError(RuntimeError):
     """A browser session could not be admitted or safely used."""
+
+    # Whether the command may have acted before this error. False only where the error is known to come before that.
+    may_have_run = True
+
+
+@contextmanager
+def nothing_sent() -> Iterator[None]:
+    """For the part of a command that comes before it acts: an error raised in it says the command can't have run."""
+    try:
+        yield
+    except BrowserSessionError as exc:
+        exc.may_have_run = False
+        raise
+
+
+class PageCrashed(BrowserSessionError):
+    """The page, or a frame of it, crashed. A question under way then has no answer, so what it asked for may have been done."""
 
 
 class CdpCallError(BrowserSessionError):
@@ -79,6 +103,8 @@ class CdpCallError(BrowserSessionError):
 
 class BrowserSetupError(BrowserSessionError):
     """Installation, version or mode refusal before any session effect."""
+
+    may_have_run = False
 
     @property
     def tool_message(self) -> str:

@@ -23,7 +23,7 @@ vi.mock('$lib/stores/deviceDocument', () => ({ DeviceDocument: class {
 vi.mock('$lib/stores/deviceRecovery', () => ({ readDeviceRecovery: async () => [] }));
 const target = { instanceId: 'reconnect-viewer', path: '/documents/doc.md', name: 'doc.md', projectId: 'project', threadId: 'thread', artifactId: 'artifact' };
 const TITLE = 'Live editing is unavailable for this document.';
-// Product Experience approved these existing-session bodies (store_damaged 08:22 PDT, reasonless 12:28 PDT).
+// The design owner approved these existing-session bodies (store_damaged 08:22 PDT, reasonless 12:28 PDT).
 const DAMAGED = 'Its saved editing history could not be read. Text in this tab is kept. Copy it to keep working.';
 const NOT_LIVE = 'Text in this tab is kept. Copy it to keep working.';
 const UNAVAILABLE = "Its saved editing history can't be opened right now. Text in this tab is kept. Retry, or copy it to keep working.";
@@ -121,14 +121,14 @@ describe('a live session whose reconnect is refused', () => {
 		expect(device.destroy).not.toHaveBeenCalled();
 	});
 
-	it('a reconnect refused by a typed doc_error keeps the text read-only, offers Copy and Retry, and sends nothing', async () => {
-		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', code: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+	it('a reconnect refused by a typed doc_error keeps the text editable, offers Copy and Retry, and sends nothing', async () => {
+		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0].querySelector('p')?.textContent).toBe(UNAVAILABLE);
 		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
 		expect(host.textContent).not.toContain('Disconnected');
 		expect(host.querySelector('.cm-content')?.textContent).toBe('offline server text');
-		expect(view.state.readOnly).toBe(true);
+		expect(view.state.readOnly).toBe(false);
 		await flushDraft(target);
 		expect(wire.frames.slice(reopen + 1)).toEqual([]);
 		expect(api.fetchContent).toHaveBeenCalledOnce();
@@ -136,38 +136,55 @@ describe('a live session whose reconnect is refused', () => {
 		expect(device.destroy).not.toHaveBeenCalled();
 	});
 
+	it('a reconnect the server answers with an error of no typed reason says so, and Retry asks again', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { view } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'cleanup_running', message: 'private fixture reason' });
+		expect(rows()[0].querySelector('p')?.textContent).toBe(NOT_LIVE);
+		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
+		expect(host.textContent).not.toContain('private fixture');
+		expect(host.textContent).not.toContain('Disconnected');
+		// It may clear by itself, so typing goes on, as it does while disconnected.
+		expect(view.state.readOnly).toBe(false);
+		rows()[0].querySelectorAll('button')[1].click();
+		await vi.waitFor(() => expect(opens()).toHaveLength(3));
+		answerLive(opens()[2]);
+		await vi.waitFor(() => expect(rows()).toHaveLength(0));
+		expect(view.state.readOnly).toBe(false);
+	});
+
 	it('renders only curated setup copy on typed reconnect refusal and keeps full text Copy and Retry', async () => {
-		const { copy, view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'setup_failed', code: 'setup_failed',
+		const { copy, view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'setup_failed',
 			title: TITLE, message: 'Document setup failed; open it again to retry (private fixture reason)' });
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0].querySelector('p')?.textContent).toBe("Live editing couldn't start for this document.");
 		expect(host.textContent).not.toContain('private fixture');
 		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
-		expect(view.state.readOnly).toBe(true);
+		expect(view.state.readOnly).toBe(false);
 		rows()[0].querySelector('button')!.click();
 		await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('offline server text'));
 		expect(wire.frames.slice(reopen + 1)).toEqual([]);
 		expect(device.destroy).not.toHaveBeenCalled();
 	});
 
-	it("Retry re-runs the session's own open once, and a live answer clears the refusal and restores writing", async () => {
-		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', code: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+	it("Retry re-runs the session's own open once, and a live answer clears the refusal", async () => {
+		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		[...rows()[0].querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		expect(wire.frames.slice(reopen + 1).map(frame => frame.type)).toEqual(['doc_open']);
 		expect(api.fetchContent).toHaveBeenCalledOnce();
-		// Reopening ends the refusal row (so Retry cannot ask twice) but writing waits for the live answer.
+		// Reopening ends the refusal row (so Retry cannot ask twice), and typing goes on, as it does while disconnected.
 		await vi.waitFor(() => expect(host.textContent).toContain('Reconnecting'));
 		expect(rows()).toHaveLength(0);
-		expect(view.state.readOnly).toBe(true);
+		expect(view.state.readOnly).toBe(false);
 		answerLive(opens()[2]);
 		await vi.waitFor(() => expect(view.state.readOnly).toBe(false));
 		expect(rows()).toHaveLength(0);
 		expect(host.querySelector('.cm-content')?.textContent).toBe('offline server text');
 	});
 
-	it('a Retry answered by a damaged store stays refused, with no Retry', async () => {
-		await reconnectAnsweredWith({ type: 'doc_error', code: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+	it('a Retry answered by a damaged store stays refused, with no Retry, and Copy gives what was typed meanwhile', async () => {
+		const { copy, view } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
+		view.dispatch({ changes: { from: 0, insert: 'later ' }, userEvent: 'input.type' });
 		[...rows()[0].querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		emit('doc_opened', { type: 'doc_opened', request_id: opens()[2].request_id, live: false, live_unavailable: 'store_damaged' });
@@ -175,6 +192,9 @@ describe('a live session whose reconnect is refused', () => {
 		expect(rows()).toHaveLength(1);
 		expect(buttons(rows()[0])).toEqual(['Copy']);
 		expect(EditorView.findFromDOM(host.querySelector<HTMLElement>('.cm-editor')!)!.state.readOnly).toBe(true);
+		expect(host.querySelector('.cm-content')?.textContent).toBe('later offline server text');
+		rows()[0].querySelector('button')!.click();
+		await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('later offline server text'));
 		expect(api.fetchContent).toHaveBeenCalledOnce();
 	});
 });

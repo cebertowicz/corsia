@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-import logging
 from pathlib import Path
 
-from core.workspace_layout import ABSENT_ERRNOS
+from loguru import logger
 
-logger = logging.getLogger(__name__)
+from core.workspace_layout import ABSENT_ERRNOS
 
 
 def _at_priorities_location(path: Path, root: Path, *, project: bool) -> bool:
@@ -66,7 +65,7 @@ def priorities_written_after(thread_id: str, moment: datetime, *, workspace: Pat
         except OSError as error:
             if error.errno not in ABSENT_ERRNOS:
                 logger.warning(
-                    "priorities file %s could not be read (%s); counted as unchanged, "
+                    "priorities file {} could not be read ({}); counted as unchanged, "
                     "the weekly review stays armed", path, type(error).__name__,
                 )
     return written
@@ -92,22 +91,20 @@ def register_new_person_owner(identity, existing, metadata, title, description, 
 def migrate_priorities_ownership(workspace: Path, *, db) -> int:
     """Give unregistered priorities files to the person at every start; hand registered ones over once.
 
-    Registered files are rehomed only on the first run, so a file the person later gives to an
-    agent stays with that agent.
+    Registered files are rehomed only on the first run that finds every project's folder, so a file
+    the person later gives to an agent stays with that agent.
     """
-    from core.workspace_layout import resolve_project_root
     from infra.settings import get_setting, set_setting
     from registry import service
     from registry.ownership import rehome_artifact
-    from registry.shared_principals import UI_PRINCIPAL, artifact_owner
+    from registry.shared_principals import UI_PRINCIPAL, artifact_owner, project_folders
 
     marker = "priorities_person_ownership_v1"
-    handed_over = bool(get_setting(marker, db=db))
-    roots = [(workspace.resolve(), False)]
-    for row in db.execute("SELECT id FROM projects").fetchall():
-        root = resolve_project_root(workspace, row["id"], db=db)
-        if root is not None:
-            roots.append((root.resolve(), True))
+    projects, unresolved = project_folders(workspace=workspace, db=db)
+    if unresolved:
+        logger.warning("priorities ownership: projects left out until the next start: {}", unresolved)
+    hand_over = not unresolved and not get_setting(marker, db=db)
+    roots = [(workspace.resolve(), False), *((root.resolve(), True) for root, _project_id in projects)]
     count = 0
     for root, project in roots:
         paths = list((root / ".threads").glob("*/context/PRIORITIES.md"))
@@ -121,12 +118,12 @@ def migrate_priorities_ownership(workspace: Path, *, db) -> int:
             if artifact is None:
                 service.register_write_strict(UI_PRINCIPAL, str(path), db=db)
                 count += 1
-            elif not handed_over and artifact_owner(str(artifact["id"]), db=db) != UI_PRINCIPAL:
+            elif hand_over and artifact_owner(str(artifact["id"]), db=db) != UI_PRINCIPAL:
                 rehome_artifact(integration=artifact["integration"], type=artifact["type"],
                                 external_id=artifact["external_id"], new_owner_thread_id=UI_PRINCIPAL,
                                 actor_thread_id=None, authority="migration", reason="priorities belong to the person",
                                 source_path="registry.priorities_ownership", db=db, show_to_new_owner=False)
                 count += 1
-    if not handed_over:
+    if hand_over:
         set_setting(marker, {"done": True}, db=db)
     return count

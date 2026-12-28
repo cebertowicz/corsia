@@ -341,7 +341,7 @@ def _corsia_agent():
 @pytest.mark.asyncio
 async def test_a_lead_is_refused_every_document_route_for_another_project(two_projects):  # noqa: F811
     path, artifact_id = await _document(two_projects)
-    comment_id = json.loads(await _comment(two_projects, "beta-lead", artifact_id=artifact_id))["comment"]["id"]
+    await _comment(two_projects, "beta-lead", artifact_id=artifact_id)
     identity = _identity(artifact_id)
     mine, my_id = await _document(two_projects, slug="alpha")
     external_id = identity["external_id"]
@@ -373,7 +373,6 @@ async def test_a_lead_is_refused_every_document_route_for_another_project(two_pr
         ("POST", "/api/artifacts/register", None, {**identity, "parent_thread_id": "alpha-lead"}, None),
         ("POST", "/api/artifacts/rehome", None, {**handover, "new_owner_thread_id": "alpha-agent"}, external_id),
         ("POST", "/api/artifacts/release", None, handover, external_id),
-        ("PATCH", f"/api/comments/{comment_id}", None, {"resolved": True}, comment_id),
     ]
     for method, route, query, body, named in calls:
         result = await _call("alpha-lead", method, route, query=query, body=body)

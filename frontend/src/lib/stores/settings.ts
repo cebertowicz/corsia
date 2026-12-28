@@ -36,25 +36,26 @@ export const settingsLoadError = writable(false);
 const settingsSnapshotGate = new SettingsSnapshotGate();
 const BASE = '';
 export async function loadSettings(): Promise<void> {
-	const ticket = settingsSnapshotGate.beginRead();
-	settingsLoading.set(true);
-	settingsLoadError.set(false);
+	const read = settingsSnapshotGate.beginRead();
+	settingsLoading.set(true); // an earlier failure stays shown until a read succeeds
 	try {
 		const res = await apiFetch(`${BASE}/api/settings`);
 		if (!res.ok) throw new Error(`settings read failed (${res.status})`);
 		const snapshot = await res.json();
-		if (settingsSnapshotGate.acceptsRead(ticket)) coreSettings.set({
+		if (!settingsSnapshotGate.acceptsRead(read)) return;
+		coreSettings.set({
 			...snapshot,
 			live_bulletins: snapshot.live_bulletins && typeof snapshot.live_bulletins === 'object' ? snapshot.live_bulletins : undefined,
 			features: snapshot.features && typeof snapshot.features === 'object' ? snapshot.features : undefined,
 		});
+		settingsSnapshotGate.showed(read);
+		settingsLoading.set(false);
+		settingsLoadError.set(false);
 	} catch (e) {
-		if (settingsSnapshotGate.acceptsRead(ticket)) {
-			settingsLoadError.set(true);
-			console.error('Failed to load settings:', e);
-		}
-	} finally {
-		if (settingsSnapshotGate.acceptsRead(ticket)) settingsLoading.set(false);
+		if (!settingsSnapshotGate.acceptsRead(read)) return;
+		settingsLoading.set(false);
+		settingsLoadError.set(true);
+		console.error('Failed to load settings:', e);
 	}
 }
 export function updateSettings(patch: SettingsPatch): Promise<{ ok: boolean; error?: string }> {
@@ -75,12 +76,13 @@ async function submitSettingsPatch(patch: SettingsPatch): Promise<{ ok: boolean;
 				if (!confirmsFeaturePatch(patch, updated)) {
 					return { ok: false, error: 'Settings did not confirm the saved feature value.' };
 				}
-				settingsSnapshotGate.acceptFeatureTruth();
+				settingsSnapshotGate.saved();
 				settingsLoading.set(false);
 				settingsLoadError.set(false);
 				coreSettings.update((current) => applyFeaturePatch(current, updated));
 				return { ok: true };
 			}
+			settingsSnapshotGate.saved();
 			// The PATCH reply is the stored value; show it even if the refresh below fails.
 			if (typeof updated?.live_bulletins?.enabled === 'boolean') {
 				coreSettings.update((current) => ({ ...current, live_bulletins: updated.live_bulletins }));

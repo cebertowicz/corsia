@@ -5,14 +5,19 @@ from __future__ import annotations
 import errno
 import os
 import stat
-from collections.abc import Iterable, Set
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Set
 from pathlib import Path
 from typing import NamedTuple
 
 _MARKER = ".corsia-keep"
 _REPOSITORY = ".git"
+#: What a repository's own folder holds; a bare clone is only that folder, under any name.
+_REPOSITORY_ITEMS = frozenset({"HEAD", "objects", "refs"})
 #: The file that marks a package cache: what is below its folder can be downloaded again.
 _CACHE_TAG = "CACHEDIR.TAG"
+#: What a Python environment's folder holds. Some tools tag that folder too, and it can hold a clone someone works in.
+_ENVIRONMENT = "pyvenv.cfg"
 
 
 def _raise(error: OSError) -> None:
@@ -25,6 +30,31 @@ class EntryFacts(NamedTuple):
     newest: float  # the newest addition or change anywhere in it
     marker: float | None  # its newest keep marker's time
     repository: bool | None = None  # whether it holds a Git repository outside any package cache; None when not walked
+    linked_copy: bool | None = None  # whether it holds a linked working copy, anywhere; None when not walked
+
+
+def _marks_linked_copy(name: str, info: os.stat_result) -> bool:
+    """Whether an item is the ``.git`` file Git puts at the top of a linked working copy.
+
+    A full clone has a folder there. Git's file names the repository, so an empty one, which some
+    package caches carry, is not Git's. A link counts, wherever it leads.
+    """
+    if name.casefold() != _REPOSITORY or stat.S_ISDIR(info.st_mode):
+        return False
+    return not (stat.S_ISREG(info.st_mode) and info.st_size == 0)
+
+
+def in_linked_copy(path: Path, seen: dict[Path, bool]) -> bool:
+    """Whether a folder above ``path`` is the top of a linked working copy; ``seen`` remembers each folder's answer."""
+    for folder in path.parents:
+        if folder not in seen:
+            try:
+                seen[folder] = _marks_linked_copy(_REPOSITORY, (folder / _REPOSITORY).lstat())
+            except (FileNotFoundError, NotADirectoryError):
+                seen[folder] = False
+        if seen[folder]:
+            return True
+    return False
 
 
 def _entry_time(entry: os.stat_result) -> float:
@@ -90,6 +120,11 @@ def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
     return found
 
 
+def is_repository_top(names: Collection[str]) -> bool:
+    """Whether a folder that holds items of these names is the top of a Git repository, a bare one included."""
+    return _REPOSITORY_ITEMS.issubset(names) or any(name.casefold() == _REPOSITORY for name in names)
+
+
 def _repository_outside_caches(repositories: Iterable[tuple[str, ...]], caches: Set[tuple[str, ...]]) -> bool:
     """Whether a folder in ``repositories`` has no folder of ``caches`` above it; both are parts below the entry.
 
@@ -109,11 +144,18 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> Ent
     markers = [times[parts] for parts, info in found.items()
                if (parts[-1] if parts else name).casefold() == _MARKER
                and (not parts or not stat.S_ISDIR(info.st_mode))]
-    repositories = [parts[:-1] for parts in found if (parts[-1] if parts else name).casefold() == _REPOSITORY]
+    inside: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for parts in filter(None, found):
+        inside[parts[:-1]].append(parts[-1])
+    repositories = [folder for folder, names in inside.items() if is_repository_top(names)]
+    if is_repository_top([name]):
+        repositories.append(())
     caches = {parts[:-1] for parts, info in found.items()
-              if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)}
+              if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)
+              and (*parts[:-1], _ENVIRONMENT) not in found}
+    linked = any(_marks_linked_copy(parts[-1] if parts else name, info) for parts, info in found.items())
     return EntryFacts(max(times.values()), max(markers, default=None),
-                      _repository_outside_caches(repositories, caches))
+                      _repository_outside_caches(repositories, caches), linked)
 
 
 def entry_facts(entry: Path) -> EntryFacts:
@@ -125,21 +167,23 @@ def entry_facts(entry: Path) -> EntryFacts:
     info = entry.lstat()
     newest = _entry_time(info)
     marker = newest if entry.name == _MARKER else None
-    repositories: list[tuple[str, ...]] = [()] if entry.name.casefold() == _REPOSITORY else []
+    repositories: list[tuple[str, ...]] = [()] if is_repository_top([entry.name]) else []
     caches: set[tuple[str, ...]] = set()
+    linked = _marks_linked_copy(entry.name, info)
     if stat.S_ISDIR(info.st_mode):
         for root, directories, files in os.walk(entry, followlinks=False, onerror=_raise):
+            if is_repository_top((*directories, *files)):
+                repositories.append(Path(root).relative_to(entry).parts)
             for name in (*directories, *files):
                 item = os.lstat(os.path.join(root, name))
                 changed = _entry_time(item)
                 newest = max(newest, changed)
                 if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
-                if name.casefold() == _REPOSITORY:
-                    repositories.append(Path(root).relative_to(entry).parts)
-                elif name == _CACHE_TAG and stat.S_ISREG(item.st_mode):
+                linked = linked or _marks_linked_copy(name, item)
+                if name == _CACHE_TAG and stat.S_ISREG(item.st_mode) and _ENVIRONMENT not in (*directories, *files):
                     caches.add(Path(root).relative_to(entry).parts)
-    return EntryFacts(newest, marker, _repository_outside_caches(repositories, caches))
+    return EntryFacts(newest, marker, _repository_outside_caches(repositories, caches), linked)
 
 
 def entry_estimate(entry: Path) -> EntryFacts:

@@ -4,7 +4,6 @@
 	import { EMAIL_DRAFT_SETTLED } from '$lib/emailDraft';
 	import ActivityFallback from './ActivityFallback.svelte';
 	import UnopenableDocument from './UnopenableDocument.svelte';
-	import { openActivityBrowser, openActivityDocument } from './activityDocumentOpen';
 	import { Button } from '$lib/components/ui';
 	import { keepInView } from '$lib/actions/keepInView';
 	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
@@ -15,32 +14,33 @@
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import { docComments, commentLoads } from '$lib/stores/docComments';
-	import { threadWorkspaces } from '$lib/stores/artifactWorkspace';
 	import { connectionState } from '$lib/stores/connection';
 	import { unreadReplyCount } from '$lib/docUnread';
 	import type { HeldVerb } from '$lib/api/heldReplies';
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
 	import {
-		agentsLabel, answerBody, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, replyLines,
-		replyPosition, reviewOf, taskOf, taskSteps, answerIsReady, type DecisionDraft, type DocumentLookup,
+		agentsLabel, answerBody, decisionOf, documentDetailOf, documentOf, heldOf, paneThread, recommendedOptionId, replyLines,
+		replyPosition, reviewOf, taskOf, taskSteps, answerIsReady, type DecisionDraft,
 	} from './activityItems';
+	import { createItemTab } from './activityItemTab.svelte';
 	import {
 		answerPressed, decideHeldPress, emitActed, keepingFocus, markDocumentsReadPress, markTaskDonePress,
 		wontDoTaskPress, SUCCEEDED, type PressAction, type Pressed,
 	} from './activityPress';
 
 	/**
-	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
-	 * chat's), read for the chat it came from; every other kind gets the same frame. Each control settles the item
+	 * The open item, in the pane the chat uses for documents. A document opens as a tab of the chat it came from, the
+	 * tab that chat itself shows; every other kind gets the same frame. Each control settles the item
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat }: {
+	let { item, phone = false, shown = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat, onOpenLightbox }: {
 		item: ActivityQueueItem;
-		workspaceKey: string;
 		phone?: boolean;
-		showBrowser?: boolean;
+		/** Off while a phone shows the list instead: an item not on screen opens nothing in its chat. */
+		shown?: boolean;
 		draft?: DecisionDraft;
 		onDraft: (draft: DecisionDraft, key: string) => void;
 		onClearDraft: (key: string) => void;
@@ -55,12 +55,15 @@
 		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
 		onKeep: () => void;
 		onOpenChat: (threadId: string) => void;
+		onOpenLightbox?: OpenLightbox;
 	} = $props();
 
 	// Every band here, the document's own review band included, names the agent asking at rest.
 	setContext(ASKER_AT_REST, true);
-	setContext(REVIEW_ANSWERED, () => void onActed());
-	setContext(EMAIL_DRAFT_SETTLED, untrack(() => item.kind === 'draft') ? () => void onActed() : undefined);
+	// The strip also holds the chat's other documents, so each bar says which one it answers for.
+	const answeredOn = (artifactId: string | null) => { if (own.owns(artifactId)) void onActed(); };
+	setContext(REVIEW_ANSWERED, answeredOn);
+	setContext(EMAIL_DRAFT_SETTLED, untrack(() => item.kind === 'draft') ? answeredOn : undefined);
 
 	const decision = $derived(decisionOf(item));
 	const held = $derived(heldOf(item));
@@ -69,13 +72,10 @@
 	const doc = $derived(documentOf(item));
 	const sourceThread = $derived(item.source.thread_id);
 	const browserThread = untrack(() => task?.browser_thread_id ?? null);
-	$effect(() => { if (browserThread && showBrowser) openActivityBrowser(workspaceKey, browserThread); });
-	// The browser shows while its tab is open here, even with no page in it yet, as in a chat; closing the tab
-	// (tab strip or phone sheet) returns to the task.
-	const browserShown = $derived(!!browserThread && showBrowser
-		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
+	/** The chat whose tabs this pane shows, fixed until the person moves on. */
+	const thread = untrack(() => paneThread(item));
 	// What this pane was opened on, read once: an answer can land after the person moved on, when the prop is another's.
-	const { key: ownKey, source: { thread_id: documentThread } } = untrack(() => item);
+	const ownKey = untrack(() => item.key);
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
@@ -92,24 +92,23 @@
 	let fieldFocused = $state(false);
 	const rationaleOptionId = $derived(recommendedOptionId(decision));
 	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
-	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
-	// A document item opens in Activity's workspace as its only tab; the item it replaces is closed through the
-	// ordinary close (which saves a pending edit and sends the open comment batch).
-	// Primitive inputs only: a re-read hands over new item objects, and the document must not reopen for that.
 	const docArtifactId = $derived(doc?.artifactId ?? null);
-	const docPath = $derived(doc?.path);
 	// A document row lands on its newest unread reply. Fixed when the pane opens: an approved review that stays open as
 	// its document must not land again.
 	const landsOnReplies = untrack(() => item.kind === 'document');
-	const replyThread = untrack(() => doc?.commentId);
-	$effect(() => {
-		if (browserThread) return;
-		return openActivityDocument(
-			workspaceKey, docArtifactId, documentThread, landsOnReplies, replyThread,
-			(value) => { lookup = value; }, docPath,
-		);
+	const own = createItemTab({
+		thread,
+		browserThread,
+		artifactId: () => docArtifactId,
+		path: () => doc?.path,
+		landing: landsOnReplies ? { commentId: untrack(() => doc?.commentId) } : null,
+		shown: () => shown,
 	});
+	/** Bring the item's own tab back in front: its row was pressed again. */
+	export function show() { own.show(); }
+	/** The tabs this pane lists now; null while it shows a panel of its own. */
+	export function leafTabs() { return own.leafShown ? own.row : null; }
 
 	/**
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
@@ -192,13 +191,13 @@
 	const repliesRead = $derived(allRead || liveUnread === 0);
 	const bar = $derived(replyLines(position.at, position.of, repliesRead));
 	// A review with unread replies says where the person is in them beside its ask.
-	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? bar.count : ''));
+	setContext(REVIEW_REPLIES, (artifactId: string | null) => (own.owns(artifactId) && total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? bar.count : ''));
 
 	/** The button whose press failed reads Try again; after a refusal or a final outcome, every button keeps its name. */
 	const RETRY = 'Try again', labelFor = (action: PressAction, label: string) => (failure?.retry === action ? RETRY : label);
 	/** An item the server has let go can't be acted on again. */
 	const settled = $derived(failure?.final ?? false);
-	const lookupFailed = $derived(lookup?.status === 'missing' || lookup?.status === 'failed');
+	const lookupFailed = $derived(own.lookup?.status === 'missing' || own.lookup?.status === 'failed');
 </script>
 
 {#snippet itemNotice()}
@@ -231,7 +230,7 @@
 
 <!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar, and its line names the task (nothing else on a phone does while the steps are folded); alone, it docks to the canvas's bottom edge under the task's own title. -->
 {#snippet taskBand(browser: boolean)}
-	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
+	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked shortStatus={!browser} placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			{#if offline}<p class="act-failure-row above offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}<div class="rb-actions closes">
 				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}><span class="close-label" data-widest={RETRY}><span>{labelFor('wont_do', 'Won’t do')}</span></span></Button>
@@ -248,20 +247,20 @@
 {/snippet}
 {#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
-{#if browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={noLonger || stale ? itemNotice : undefined} bottom={task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
+{#if own.browserShown}
+	<div class="doc-pane"><ArtifactLeaf threadId={own.row.leafThread} strip={own.row.strip} notice={own.inFront && (noLonger || stale) ? itemNotice : undefined} bottom={own.inFront && task ? taskBottom : undefined} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
 			{#snippet body()}
-				<UnopenableDocument failed={lookup?.status === 'failed'} thread={sourceThread} threadLabel={item.source.thread_label} {onOpenChat} />
+				<UnopenableDocument failed={own.lookup?.status === 'failed'} thread={sourceThread} threadLabel={item.source.thread_label} {onOpenChat} />
 			{/snippet}
 		</ActivityKindPanel>
-	{:else if lookup?.status !== 'found'}
+	{:else if own.lookup?.status !== 'found'}
 		<div class="doc-pane" aria-busy="true"></div>
 	{:else}
 		<div class="doc-pane">
-			<ArtifactLeaf threadId={workspaceKey} targetThreadId={documentThread} notice={document || noLonger || stale ? documentNotice : undefined} protectReplyLanding={landsOnReplies} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
+			<ArtifactLeaf threadId={own.row.leafThread} strip={own.row.strip} notice={own.inFront && (document || noLonger || stale) ? documentNotice : undefined} protectReplyLanding={landsOnReplies} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
 		</div>
 	{/if}
 {:else if decision}
@@ -300,7 +299,7 @@
 			</fieldset>
 		{/snippet}
 		{#snippet band()}
-			<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
+			<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked shortStatus busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
 						<Button size="sm" variant="primary" loading={sending} disabled={!answerReady || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
@@ -331,7 +330,7 @@
 			<blockquote class="pre">{held.text}</blockquote>
 		{/snippet}
 		{#snippet band()}
-			<ReviewBarShell view="ask" {who} full="Waiting for your yes before it’s sent" askLabel="Message waiting for your yes" docked busy={sending}>
+			<ReviewBarShell view="ask" {who} full="Waiting for your yes before it’s sent" askLabel="Message waiting for your yes" docked shortStatus busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
 						<Button size="sm" variant="ghost" disabled={sending || settled || offline} onclick={() => void decide('decline')}>{labelFor('dont_send', 'Don’t send')}</Button>

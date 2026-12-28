@@ -32,6 +32,7 @@ class ManagedRuntimeMixin:
 
     if TYPE_CHECKING:
         _runtimes: dict[str, _RuntimeProcess]
+        _transition_tasks: set[asyncio.Task[None]]
         _clock: Any
         long_running_poll_seconds: float
         long_running_tail_bytes: int
@@ -45,7 +46,7 @@ class ManagedRuntimeMixin:
             self, runtime: _RuntimeProcess, kind: Any,
         ) -> asyncio.Task[None] | None: ...
 
-        def _set_state(
+        async def _set_state(
             self, runtime: _RuntimeProcess, terminal_state: Any,
         ) -> ProcessRecord: ...
 
@@ -76,16 +77,12 @@ class ManagedRuntimeMixin:
         """Persist before exec; after go, return without another await."""
         from host_access.processes import BackgroundProcessResult, ProcessOwnerError
 
-        process = runtime.process
         record = runtime.record
         try:
             try:
                 persistence = self._start_transition(runtime, "spawned")
             except BaseException:
-                await discard_refused_launch(
-                    process, pid=record.pid, log_path=record.log_path,
-                )
-                self._runtimes.pop(record.handle, None)
+                await self._discard_unrecorded_launch(runtime)
                 raise
             try:
                 await asyncio.shield(persistence)
@@ -95,12 +92,7 @@ class ManagedRuntimeMixin:
                 try:
                     await self._shield_cleanup(self._join_awaitable(persistence))
                 except BaseException:
-                    await discard_refused_launch(
-                        process,
-                        pid=record.pid,
-                        log_path=record.log_path,
-                    )
-                    self._runtimes.pop(record.handle, None)
+                    await self._discard_unrecorded_launch(runtime)
                 else:
                     self._install_background_tasks(
                         runtime,
@@ -111,12 +103,7 @@ class ManagedRuntimeMixin:
             except BaseException:
                 close_fd(gate_write_fd)
                 gate_write_fd = -1
-                await discard_refused_launch(
-                    process,
-                    pid=record.pid,
-                    log_path=record.log_path,
-                )
-                self._runtimes.pop(record.handle, None)
+                await self._discard_unrecorded_launch(runtime)
                 raise
             self._install_background_tasks(
                 runtime,
@@ -137,6 +124,14 @@ class ManagedRuntimeMixin:
             return BackgroundProcessResult(handle=record.handle)
         finally:
             close_fd(gate_write_fd)
+
+    async def _discard_unrecorded_launch(self, runtime: _RuntimeProcess) -> None:
+        """End a launch whose first save failed; no later save will make that failure good, so it goes too."""
+        record = runtime.record
+        await discard_refused_launch(runtime.process, pid=record.pid, log_path=record.log_path)
+        self._runtimes.pop(record.handle, None)
+        if runtime.transition_task is not None:
+            self._transition_tasks.discard(runtime.transition_task)
 
     def _install_background_tasks(
         self,
@@ -187,7 +182,7 @@ class ManagedRuntimeMixin:
                 if runtime.record.terminal_state == "running":
                     if runtime.admitting:
                         runtime.pending_reason = "launch_gate_refused"
-                    self._set_state(runtime, "exited")
+                    await self._set_state(runtime, "exited")
         except asyncio.TimeoutError:
             reason = "max_lifetime" if runtime.record.long_running else "timeout"
             try:
@@ -217,7 +212,8 @@ class ManagedRuntimeMixin:
         except Exception as exc:
             if runtime.record.terminal_state == "running":
                 runtime.pending_reason = "watcher_failed"
-                self._set_state(runtime, "death_unverified")
+                # No cleanup_lock: this state deletes nothing, so the await never suspends after the check.
+                await self._set_state(runtime, "death_unverified")
             self._retain_failure(exc)
 
     @staticmethod

@@ -50,3 +50,27 @@ describe('unseen document arrivals', () => {
 		expect(unseen.pill(position)).toBeNull();
 	});
 });
+
+describe('locateDocumentActivity in a file with Windows line endings', () => {
+	/** An editor holding `raw` as the file stores it, drawing its line breaks as plain ones. */
+	async function open(raw: string) {
+		Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+		const { EditorState } = await import('@codemirror/state');
+		const { EditorView } = await import('@codemirror/view');
+		const { parseStored, storedTextExtension } = await import('$lib/cm/stored-text');
+		const parsed = parseStored(raw);
+		const view = new EditorView({ state: EditorState.create({ doc: parsed.text, extensions: storedTextExtension(raw) }), parent: document.body.appendChild(document.createElement('div')) });
+		view.scrollDOM.getBoundingClientRect = () => new DOMRect(0, 0, 400, 800);
+		return view;
+	}
+	it('locates the words the reader sees, held by the server one character further for every line break above them', async () => {
+		const { locateDocumentActivity } = await import('./docCanvasActivity');
+		const clip = new DOMRect(0, 0, 400, 60);
+		// The last line, '0123456789': held at 10..20 in the file, drawn at 8..18 on the page. A file of 200 such lines
+		// puts the held place of a late line past the end of what the editor draws, and the activity is dropped.
+		const crlf = await open('one\r\ntwo\r\n0123456789'), lf = await open('one\ntwo\n0123456789');
+		const found = locateDocumentActivity(crlf, clip, 10, 20);
+		expect(found).toEqual(locateDocumentActivity(lf, clip, 8, 18));
+		expect(found).not.toBeNull();
+	});
+});

@@ -54,6 +54,8 @@ export interface EmailDraftInfo {
 	state?: EmailDraftState;
 	id: string;
 	header: ServerHeader;
+	/** The addresses the mail service refused in a send from this page. Only that send's answer names them; no load does. */
+	notDeliveredTo?: string[];
 }
 
 /**

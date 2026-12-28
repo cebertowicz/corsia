@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import sys
+import threading
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -17,7 +19,8 @@ from tests.registry_helpers import artifact_rows_for_thread
 from tests.vendor_account_fixtures import point_default_home
 
 from tests.cc_main_mode_fixtures import (  # noqa: F401
-    RESUME_HOLD_SECONDS,
+    RESUME_FEED_SECONDS,
+    RESUME_STEP_SECONDS,
     fake_claude_crash,
     fake_claude_init_then_reject_resume,
     fake_claude_oneshot,
@@ -974,6 +977,15 @@ def _track_resume_verdict_wait(monkeypatch) -> asyncio.Event:
     return entered
 
 
+async def _set_or_ceiling(event: asyncio.Event) -> None:
+    """Hold a session's reader until ``event``, or 15 s if the launch failed before setting it.
+
+    Teardown waits for the reader, so an unbounded wait here would hang the whole run.
+    """
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(event.wait(), 15)
+
+
 class TestLoudFailure:
     @pytest.mark.parametrize(
         "fake_claude_fixture",
@@ -988,17 +1000,31 @@ class TestLoudFailure:
         self, main_db, fake_claude_fixture, tmp_path, request, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents.cc_stream import CCStreamSession
+
         fake_claude = request.getfixturevalue(fake_claude_fixture)
         _, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        # Claude refuses only once the first write is out. An exit any earlier can
+        # land in the replacement check, which resumes the same session (#5616):
+        # test_a_launch_that_dies_before_its_exit_is_observed_is_replaced.
+        hold_path = tmp_path / f"{fake_claude_fixture}.hold"
+        hold_path.touch()
+        original = CCStreamSession.feed
+
+        async def feed_then_release(session, *args, **kwargs):
+            await original(session, *args, **kwargs)
+            hold_path.unlink(missing_ok=True)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_then_release)
 
         casts: list[tuple[str, dict]] = []
-        await _feed_main(
+        await asyncio.wait_for(_feed_main(
             "main-1",
             "resume after rejection",
             binary=fake_claude,
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
-        )
+        ), timeout=RESUME_FEED_SECONDS)
 
         ok = await _wait(lambda: any(
             sid == "main-1"
@@ -1049,8 +1075,7 @@ class TestLoudFailure:
                 assert len(launches) == 1 and session.resume_session_id is not None
                 assert session._proc is not None
                 hold_path.unlink(missing_ok=True)
-                # Released fake: one process step, the same bound as the fake's hold.
-                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS))
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_STEP_SECONDS))
                 if failure == "broken_pipe":
                     raise BrokenPipeError("pipe closed before write")
             return await original(session, *args, **kwargs)
@@ -1063,7 +1088,7 @@ class TestLoudFailure:
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
             turn_id=turn_id, fenced_write=True,
-        ), timeout=2 * RESUME_HOLD_SECONDS)  # Covers the fake's hold plus the hook's wait.
+        ), timeout=RESUME_FEED_SECONDS)
         assert await _wait(lambda: any(
             sid == "main-1" and m.get("type") == "step_text"
             and (m.get("content") or "").startswith("echo:resume after exit")
@@ -1086,6 +1111,7 @@ class TestLoudFailure:
         import subagents.cc_runtime as rt
         from subagents import cc_startup_process
         from subagents.cc_stream import CCStreamSession
+        from subagents.cc_transcript_store import _transcript_path_for_cwd
 
         launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
         if exit_reason == "crash":
@@ -1100,10 +1126,10 @@ class TestLoudFailure:
             await start(session)
             if len(launches) == 1:
                 assert session._proc is not None
-                await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS)
+                await asyncio.wait_for(session._proc.wait(), timeout=RESUME_STEP_SECONDS)
 
         async def observe_exit_after_replacement(*args, **kwargs):
-            await asyncio.wait_for(replaced.wait(), timeout=RESUME_HOLD_SECONDS)
+            await asyncio.wait_for(replaced.wait(), timeout=RESUME_STEP_SECONDS)
             await observe_exit(*args, **kwargs)
 
         monkeypatch.setattr(CCStreamSession, "start", start_then_die)
@@ -1123,7 +1149,14 @@ class TestLoudFailure:
         )), "the turn did not go on after its launch died"
         assert launches == [1, 2]
         assert _write_outcome(main_db, turn_id) == "accepted"
-        assert rt._LIVE.get("main-1").session.session_id != cc_sid
+        live = rt._LIVE.get("main-1")
+        assert live.session.session_id != cc_sid
+        # The exit was unread, so this process resumes the transcript the first launch built.
+        resumed = _transcript_path_for_cwd(
+            claude_dir=str(tmp_path / "claude"), working_dir=live.session.working_dir,
+            cc_session_id=live.session.resume_session_id,
+        )
+        assert "prior anchor" in Path(resumed).read_text(encoding="utf-8")
         await rt.retire("main-1")
 
     @pytest.mark.asyncio
@@ -1136,13 +1169,19 @@ class TestLoudFailure:
 
         launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
         fake_claude = Path(fake_claude_reject_resume_once)
+        # An exit any earlier can land in the replacement check, which starts a
+        # second process (#5379), so the crash waits for the feed.
+        feeding = tmp_path / "feeding"
         fake_claude.write_text(
-            f"#!{sys.executable}\nimport sys\nsys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
+            f"#!{sys.executable}\nimport os, sys, time\n"
+            f"while not os.path.exists({str(feeding)!r}):\n    time.sleep(0.01)\n"
+            "sys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
         )
         original = CCStreamSession.feed
 
         async def feed_after_exit(session, *args, **kwargs):
             assert session._proc is not None
+            feeding.touch()
             await session._proc.wait()
             return await original(session, *args, **kwargs)
 
@@ -1202,7 +1241,7 @@ class TestLoudFailure:
                 assert writer is first_writer
                 hold_path.unlink(missing_ok=True)
                 with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                    await asyncio.wait_for(writer.wait_closed(), RESUME_HOLD_SECONDS)
+                    await asyncio.wait_for(writer.wait_closed(), RESUME_STEP_SECONDS)
             drains.append("drain")
             return await original(writer, on_accepted)
 
@@ -1212,14 +1251,14 @@ class TestLoudFailure:
         )
         casts: list[tuple[str, dict]] = []
         turn_id = str(uuid.uuid4())
-        await _feed_main(
+        await asyncio.wait_for(_feed_main(
             "main-1",
             "resume after a closed pipe",
             binary=fake_claude_reject_resume_once,
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
             turn_id=turn_id, fenced_write=True,
-        )
+        ), timeout=RESUME_FEED_SECONDS)
 
         assert await _wait(lambda: any(
             sid == "main-1"
@@ -1232,6 +1271,41 @@ class TestLoudFailure:
         assert _write_outcome(main_db, turn_id) == "accepted"
         live = rt._LIVE.get("main-1")
         assert live.session.session_id != cc_sid
+        await rt.retire("main-1")
+
+    @pytest.mark.asyncio
+    async def test_a_refused_resume_sends_the_attached_image_again(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+    ):
+        """The refused process read nothing, so the second write must carry the whole input."""
+        import subagents.cc_runtime as rt
+        from core.media_projection import ValidatedImage, ValidatedMediaProjection
+        from subagents.cc_stream import CCStreamSession
+
+        _seed_native_resume(main_db, tmp_path, monkeypatch)
+        data = b"image bytes"
+        digest = hashlib.sha256(data).hexdigest()
+        media = ValidatedMediaProjection(
+            (ValidatedImage("att-1", "image/png", data, digest, len(data)),), (digest,),
+        )
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()  # Claude refuses only once the first write is out.
+        original = CCStreamSession.feed
+        written = []
+
+        async def record(session, *args, **kwargs):
+            written.append(kwargs.get("media_projection"))
+            await original(session, *args, **kwargs)
+            hold_path.unlink(missing_ok=True)
+
+        monkeypatch.setattr(CCStreamSession, "feed", record)
+        await asyncio.wait_for(_feed_main(
+            "main-1", "what is in this picture", binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"), broadcast=lambda sid, m: None,
+            turn_id=str(uuid.uuid4()), media_projection=media,
+        ), timeout=RESUME_FEED_SECONDS)
+
+        assert written == [media, media]
         await rt.retire("main-1")
 
     @pytest.mark.asyncio
@@ -1741,14 +1815,25 @@ class TestLoudFailure:
         import subagents.cc_accept as cc_accept
         import subagents.cc_runtime as rt
         import subagents.cc_startup_process as startup
+        from subagents.cc_stream import CCStreamSession
 
-        exited = asyncio.Event()
+        exited, bound = asyncio.Event(), asyncio.Event()
         original_exit = startup._handle_process_exit
         original_frame = cc_accept._feed_frame
         original_bind = cc_accept.bind_preadmitted_turn
+        original_read = CCStreamSession._read_loop
+
+        async def read_once_bound(session):
+            # A refusal read any earlier can land in the replacement check, which
+            # starts a second process and leaves the Turn running (#5379).
+            await _set_or_ceiling(bound)
+            await original_read(session)
+
+        monkeypatch.setattr(CCStreamSession, "_read_loop", read_once_bound)
 
         async def bind_then_wait_for_exit(*args, **kwargs):
             await original_bind(*args, **kwargs)
+            bound.set()
             # Hang ceiling, as below: the exit follows init within milliseconds.
             await asyncio.wait_for(exited.wait(), 15)
 
@@ -1762,6 +1847,7 @@ class TestLoudFailure:
                 exited.set()
 
         async def frame_after_exit(*args, **kwargs):
+            bound.set()
             # Hang ceiling, not a speed bound: on 3.14t with the GIL off at host
             # load 22-45, this wait took at most 0.15 s (eight runs, Dec 3). 15 s
             # still fails a hang before CI's 60 s faulthandler dump.
@@ -1803,6 +1889,7 @@ class TestLoudFailure:
     async def test_toolless_refusal_before_feed_keeps_the_cause(
         self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
     ):
+        """The refusal lands between the replacement check and the write."""
         from subagents.cc_stream import CCStreamSession
 
         import subagents.cc_accept as cc_accept
@@ -1830,10 +1917,20 @@ class TestLoudFailure:
         monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
         monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
 
+        original_read = CCStreamSession._read_loop
+        feeding = asyncio.Event()
+
+        async def read_once_feeding(session):
+            # A refusal read any earlier can land in the replacement check: the test below.
+            await _set_or_ceiling(feeding)
+            await original_read(session)
+
         async def feed_after_exit(session, *args, **kwargs):
+            feeding.set()
             await session._proc.wait()
             return await original_feed(session, *args, **kwargs)
 
+        monkeypatch.setattr(CCStreamSession, "_read_loop", read_once_feeding)
         monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
         casts: list[tuple[str, dict]] = []
         with pytest.raises(RuntimeError, match="tool bridge is unavailable"):
@@ -1860,6 +1957,108 @@ class TestLoudFailure:
         assert len(turns) == 1
         assert turns[0]["id"]
         assert turns[0]["status"] == "error"
+
+    @pytest.mark.parametrize(
+        "exit_observed", [False, True], ids=["exit-unobserved", "exit-observed"],
+    )
+    @pytest.mark.asyncio
+    async def test_toolless_refusal_during_the_replacement_read_is_replaced(
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch, exit_observed
+    ):
+        """A refusal during the off-loop login read is replaced as one found on entry is.
+
+        The Turn goes on in a second process, and that one's own refusal ends it.
+        The first exit's observer runs after the read here, or finishes during it.
+        """
+        import subagents.cc_accept as cc_accept
+        import subagents.cc_feed_transition as transition
+        import subagents.cc_runtime as rt
+        import subagents.cc_startup_process as startup
+        from subagents.cc_stream import CCStreamSession
+
+        original_loop, original_feed = CCStreamSession._read_loop, CCStreamSession.feed
+        original_exit = startup._handle_process_exit
+        original_prewrite = cc_accept._report_prewrite_failure
+        original_read = transition._read_stale_reason
+        original_reason = transition._replacement_reason
+        loop = asyncio.get_running_loop()
+        reading, decided, feeding = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        prewrite_settled, second_exit_settled = asyncio.Event(), asyncio.Event()
+        refused = threading.Event()
+        launched: list[CCStreamSession] = []
+
+        async def read_in_order(session):
+            launched.append(session)
+            await _set_or_ceiling(reading if session is launched[0] else feeding)
+            await original_loop(session)
+
+        def read_until_refused(*args):
+            loop.call_soon_threadsafe(reading.set)
+            # Hang ceiling for this wait and the one on second_exit_settled, not a speed
+            # bound: the whole test took at most 0.46 s on Python 3.11 at host load
+            # about 50 (three runs, Dec 27). 15 s still fails a hang before CI's 60 s dump.
+            assert refused.wait(15), "the first process did not refuse during the read"
+            return original_read(*args)
+
+        async def decide(*args):
+            try:
+                return await original_reason(*args)
+            finally:
+                decided.set()
+
+        async def ordered_exit(*args, **kwargs):
+            if kwargs["live"].session is not launched[0]:
+                await prewrite_settled.wait()
+                try:
+                    return await original_exit(*args, **kwargs)
+                finally:
+                    second_exit_settled.set()
+            if exit_observed:
+                await original_exit(*args, **kwargs)
+                refused.set()
+            else:
+                refused.set()
+                await decided.wait()
+                await original_exit(*args, **kwargs)
+
+        async def settle_prewrite(*args, **kwargs):
+            try:
+                return await original_prewrite(*args, **kwargs)
+            finally:
+                prewrite_settled.set()
+
+        async def feed_after_exit(session, *args, **kwargs):
+            feeding.set()
+            await session._proc.wait()
+            return await original_feed(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "_read_loop", read_in_order)
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        monkeypatch.setattr(transition, "_read_stale_reason", read_until_refused)
+        monkeypatch.setattr(transition, "_replacement_reason", decide)
+        monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
+        monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
+        casts: list[tuple[str, dict]] = []
+        with pytest.raises(RuntimeError, match="tool bridge is unavailable"):
+            await _feed_main(
+                "main-1", "needs tools", binary=fake_claude_toolless_bridge,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        await asyncio.wait_for(second_exit_settled.wait(), 15)  # hang ceiling: basis at refused.wait above
+
+        errors = [(m.get("message", {}).get("metadata") or {}).get("type") for _, m in casts]
+        assert errors.count("tool_bridge_unavailable") == 2  # one for each process
+        assert "cc_error" not in errors
+        assert not any(
+            m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
+            for _, m in casts
+        )
+        turns = main_db.execute("SELECT status FROM active_turns WHERE thread_id=?", ("main-1",)).fetchall()
+        assert [turn["status"] for turn in turns] == ["error"]
+        assert len(launched) == 2
+        assert all(session.returncode is not None for session in launched)
+        assert rt._LIVE.get("main-1") is None
 
     @pytest.mark.parametrize("model", ["fable", "opus"])
     @pytest.mark.asyncio

@@ -46,7 +46,7 @@ def account_model_status(account: dict, row: dict, *, project_ids: list, db, mov
 
 
 @fact_memo.fact_reads()
-def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, db=None):
+def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, started_by=(), db=None):
     """Add ``runs_on`` to each harness row: whether its model runs on each permitted account.
 
     The row's own ``status`` stays what the model is, never what one account can
@@ -58,18 +58,17 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
     identity; its account-independent capabilities
     stay for display when the selected account does not offer the model. A scope
     whose policy permits no account for the turn reads ``account_project_denied``.
+    ``started_by`` names the threads that a thread which does not exist yet starts from.
     """
+    from infra.local_only import start_cause
+
     connection = db or get_db()
     try:
         scope = thread_scope(thread_id, db=connection) if thread_id else None
         project = scope["project_id"] if scope else project_id
         requested = get_account(account_id, db=connection) if account_id is not None else None
-        from llm.locality import locality_cause, project_cloud_models_off
-
-        cloud_refusal = locality_cause(
-            thread_local_only=bool(scope and scope["local_only"]),
-            cloud_off=project_cloud_models_off(project, db=connection),
-        )
+        cloud_refusal = start_cause(started_by, project_id=project, db=connection,
+                                    local_only=bool(scope and scope["local_only"]))
         result = []
         # What one account or thread says about every model is read once per scope, never per row.
         bindings: dict[str, Any] = {}
@@ -220,16 +219,24 @@ def turn_entry(row: dict) -> dict | None:
     return next((entry for entry in row.get("runs_on") or () if entry.get("selected")), None)
 
 
-def effective_status(row: dict) -> tuple[str | None, str | None]:
-    """A scoped row's ``(status, status_reason)`` on the account its next turn runs on.
+def answering_state(row: dict) -> dict:
+    """The part of a scoped row that says whether its next turn runs: its account's entry, or the row itself.
 
-    A row with no selected ``runs_on`` entry (not a harness model, or a scope
-    that denies it) is its own status.
+    A row with no selected ``runs_on`` entry (not a harness model, or a scope that denies it)
+    answers for itself. So does one the project's or chat's local-only policy refuses: the
+    entry describes only the account, which can still be ready.
     """
-    entry = turn_entry(row)
-    if entry is None:
-        return row.get("status"), row.get("status_reason")
-    return entry["status"], entry["status_reason"]
+    from llm.locality import LOCALITY_REFUSALS
+
+    if row.get("status_reason") in LOCALITY_REFUSALS:
+        return row
+    return turn_entry(row) or row
+
+
+def effective_status(row: dict) -> tuple[str | None, str | None]:
+    """A scoped row's ``(status, status_reason)`` for its next turn, from ``answering_state``."""
+    state = answering_state(row)
+    return state.get("status"), state.get("status_reason")
 
 
 def _canonical_capabilities(row: dict, own: dict, *, db) -> dict:

@@ -9,6 +9,7 @@ import logging
 import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 from collections.abc import Callable
@@ -40,6 +41,24 @@ def process_exited(pid: int, alive: Callable[[int], bool]) -> bool:
     except ChildProcessError:
         return not alive(pid)
     return waited_pid == pid or not alive(pid)
+
+
+_ending: set[int] = set()  # the processes ``ask_to_end`` signalled, less any found still running
+
+
+def ask_to_end(pid: int) -> None:
+    """Send SIGTERM and note the process: its exit is no crash, and a start still waiting on it has failed."""
+    os.kill(pid, signal.SIGTERM)
+    _ending.add(pid)
+
+
+def asked_to_end(pid: int) -> bool:
+    return pid in _ending
+
+
+def did_not_end(pid: int) -> None:
+    """The stop failed, or the number was recorded for a new process: a later exit is a crash again."""
+    _ending.discard(pid)
 
 
 def pid_path(runtime_dir: Path, server_id: str) -> Path:
@@ -100,6 +119,7 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
 
 def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
     """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
+    did_not_end(pid)
     try:
         proc = psutil.Process(pid)
         created, started = proc.create_time(), start_time(proc)
@@ -249,13 +269,20 @@ def port_is_free(port: int) -> bool:
         sock.close()
 
 
-def spawn_process(argv: list[str], log_path: Path) -> subprocess.Popen | dict[str, Any]:
-    """Spawn one supervised process, returning a logged failure if launch fails."""
+def spawn_process(argv: list[str], log_path: Path, api_key: str | None = None) -> subprocess.Popen | dict[str, Any]:
+    """Spawn one supervised process, returning a logged failure if launch fails.
+
+    The server's key goes in its environment, not in ``argv``, which other accounts on the
+    computer can list. oMLX reads the variable over the key in its own settings file.
+    """
+    env = {**os.environ, "OMLX_SUPERVISED": "corsia"}
+    if api_key:
+        env["OMLX_API_KEY"] = api_key
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         log_fh = log_path.open("ab", buffering=0)
         return subprocess.Popen(
-            argv, env={**os.environ, "OMLX_SUPERVISED": "corsia"},
+            argv, env=env,
             stdout=log_fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
@@ -305,16 +332,10 @@ def build_argv(
         ("hot_cache_max_size",       "--hot-cache-max-size"),
         ("initial_cache_blocks",     "--initial-cache-blocks"),
         ("base_path",                "--base-path"),
-        ("api_key",                  "--api-key"),
     ]
     for key, flag in flag_map:
         val = settings.get(key)
         if val is None or val == "":
-            continue
-        if key == "api_key":
-            # A generated key can start with '-', which argparse would read
-            # as an option; the joined form always binds it to the flag.
-            argv.append(f"{flag}={val}")
             continue
         argv.extend([flag, str(val)])
 
@@ -344,6 +365,13 @@ def logged_since(runtime_dir: Path, server_id: str, offset: int | None, text: st
             return text.encode() in file.read()
     except OSError:
         return None
+
+
+def duration_words(seconds: float) -> str:
+    whole = int(seconds)
+    if whole >= 120 and whole % 60 == 0:
+        return f"{whole // 60} minutes"
+    return f"{whole} seconds"
 
 
 def tail_log(runtime_dir: Path, server_id: str, lines: int = 20) -> str:

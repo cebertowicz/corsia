@@ -3,8 +3,7 @@
 The draft's text is a workspace document the person can open. This module records
 the revision (sha256 of the document's bytes) and server time of each save made
 through the draft tools; ``tools.action_gate`` refuses a send whose document no
-longer hashes to the recorded revision, or whose recorded time the person's
-newest message does not follow. Nothing else writes these columns.
+longer hashes to the recorded revision. Nothing else writes these columns.
 
 While a draft is ``open``, its ``recorded_revision`` is the version the agent last
 saved. Only the startup format conversion also moves it, and only while the file still
