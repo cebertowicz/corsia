@@ -107,7 +107,7 @@ def test_a_failed_switch_that_named_an_account_stays_a_failed_call(quiet_thread,
         return SwitchTransition("quiet", "op", False, _SOURCE, _TARGET, error=_CAUSE)
 
     monkeypatch.setattr("thread.model.switch_model", failed)
-    monkeypatch.setattr("tools.delegation.eligible_delegation_model", lambda model, **_kwargs: (model, None))
+    monkeypatch.setattr("llm.delegation_model.eligible_switch_model", lambda model, **_kwargs: (model, None))
     result = _tool(account_id="account-2")
 
     assert reported_failure(result) is True

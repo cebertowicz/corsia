@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from doc_feedback_helpers import add_comment, add_person_comment, batches, feedback_nodes, seed_document
+from doc_feedback_helpers import add_comment, add_person_comment, batches, deliver_person_comment, feedback_nodes, seed_document
 from doceditor import feedback_batches, page_breaks, page_claims, page_reviews, page_wakes, review_lifecycle
 from doceditor import review_requests as reviews
 from infra.database import write_transaction
@@ -495,7 +495,7 @@ def test_a_withdrawn_review_fork_wakes_a_free_main_with_an_edit_only_batch_that_
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/PRD.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [edit], aid)
+    deliver_person_comment(db, [edit], aid)
     row = db.execute("SELECT delivered_node_id, given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()
     assert tuple(row) == (page, None)
     assert db.execute("SELECT COUNT(*) FROM doc_feedback_batch_items WHERE batch_id=?", (edit,)).fetchone()[0] == 0

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from doc_feedback_helpers import add_comment, add_person_comment, batches, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, batches, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_batch_edits, feedback_batches, feedback_delivery
 from infra.database import get_db, write_transaction
 from plans import holds, mutations, service
@@ -23,7 +23,7 @@ def _person_reply(db, artifact_id: str, root_id: str, body: str = "Also the seco
     )
     db.execute("UPDATE doc_comments SET body=? WHERE id=?", (body, row["id"]))
     db.commit()
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return row
 
 
@@ -145,7 +145,7 @@ def test_tagged_reply_wake_keeps_action_after_bounded_context(isolated_db):
         with write_transaction(db, scope="tagged_wake") as connection:
             connection.execute("UPDATE doc_comments SET body='Actionable reply' WHERE id=?", (reply["id"],))
             comment_recipients.save_tags(connection, reply, ["owner"])
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
         wake = db.execute("SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'").fetchone()
         payload = json.loads(wake[0].split("\n", 1)[1])
         words = payload["intent_input"]["words"]
@@ -173,13 +173,13 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
             db.execute("UPDATE doc_comments SET body=? WHERE id=?", ("prior " * 140, root["id"]))
             db.commit()
             roots.append(root)
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
         for root in roots:
             reply, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None,
                                           author="Person", parent_id=root["id"])
             comment_recipients.save_tags(db, reply, ["owner"])
             db.commit()
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
         wake = db.execute("SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'").fetchone()
         context = json.loads(wake[0].split("\n", 1)[1])["thread_context"]
         assert len(context.encode("utf-8")) <= THREAD_CONTEXT_MAX_BYTES

@@ -188,7 +188,7 @@ class Driver:
 
         self.owner = Owner()
 
-        async def endpoint(_command):
+        async def endpoint(_command, _unmatched=None):
             return "ws://page"
 
         async def finished(*_args):

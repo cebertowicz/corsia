@@ -32,9 +32,9 @@ def test_exact_bytes_share_and_digest_collision_does_not(db, monkeypatch):
     assert second != first
     assert comment_snapshots.intern(db, 'two') == second
     db.commit()
-    assert comment_snapshots.read(db, first) == 'one 🐈'
+    assert comment_snapshots.read_many(db, [first]) == {first: 'one 🐈'}
     with pytest.raises(LookupError, match='missing'):
-        comment_snapshots.read(db, second + 1)
+        comment_snapshots.read_many(db, [second + 1])
 
 
 def test_read_many_deduplicates_ids_and_rejects_a_broken_reference(db):

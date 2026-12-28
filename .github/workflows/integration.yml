@@ -14,6 +14,9 @@ on:
         required: false
         default: false
 
+permissions:
+  contents: read
+
 concurrency:
   group: integration-${{ github.ref }}
   cancel-in-progress: true
@@ -35,7 +38,7 @@ jobs:
         with:
           event_name: ${{ github.event_name }}
           base_ref: ${{ github.base_ref }}
-          patterns: '^backend/|^requirements[^/]*\.txt$|^\.github/workflows/integration\.yml$|^\.github/actions/relevance/action\.yml$'
+          patterns: '^backend/|^\.github/workflows/integration\.yml$|^\.github/actions/relevance/action\.yml$'
 
   integration:
     needs: relevance
@@ -43,7 +46,8 @@ jobs:
     name: Integration tests (L3)
     # macOS: the L3 contract suite runs agent shells under Seatbelt
     # (sandbox-exec) and requires Safehouse, neither of which exists on Linux.
-    runs-on: macos-15
+    # A failed preflight only has to report itself, so it does not wait for a Mac.
+    runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}
     # A hang guard sized to slow runners. On 2026-11-04 most green jobs took 11
     # to 19 minutes (median 15), but on slow runners the tests alone took up to
     # 23.5 minutes after about 5 minutes of setup, and passing runs were
@@ -167,7 +171,8 @@ jobs:
     needs: relevance
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || (needs.relevance.outputs.relevant == 'true' && github.event_name == 'workflow_dispatch' && inputs.live_reviewer)) }}
     name: Live host reviewer proof (Haiku)
-    runs-on: macos-15
+    # A failed preflight only has to report itself, so it does not wait for a Mac.
+    runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 30
 
     env:

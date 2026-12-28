@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from doc_feedback_helpers import add_comment, add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
@@ -64,7 +64,7 @@ def _person_edit(db, artifact_id: str) -> str:
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 
@@ -1080,7 +1080,7 @@ def test_a_mixed_batch_that_landed_during_the_run_names_its_edit_in_main_s_wake(
         reply, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                                       parent_id=root["id"], body="And this line too.")
         assert feedback["batch_ids"] == [edit]
-        feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+        deliver_person_comment(db, [edit], artifact_id)
 
         holder, wakes = _release_to_free_main(db, fork_id, None)
 
