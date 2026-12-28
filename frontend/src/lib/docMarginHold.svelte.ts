@@ -1,6 +1,7 @@
 import { EditorView } from '@codemirror/view';
 import { drawnTableAt, tableRowAtHeight } from '$lib/cm/widget-blocks';
-import { holdPlace, placeTop } from '$lib/documentReadingPlace';
+import { placeTop } from '$lib/documentPlaceAnchor';
+import { holdPlace } from '$lib/documentReadingPlace';
 import { commentRanges } from '$lib/cm/comment-marks';
 
 /**

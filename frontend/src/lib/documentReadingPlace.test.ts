@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
-import { captureDocumentPlace, dispatchKeepingPlace, heldPlace, holdPlace, keepPlaceWhenEditorMoves, placeAnchorAt, releasePlace } from './documentReadingPlace';
+import { captureDocumentPlace, dispatchKeepingPlace, heldPlace, holdPlace, keepPlaceWhenEditorMoves, releasePlace } from './documentReadingPlace';
+import { placeAnchorAt } from './documentPlaceAnchor';
 import { documentRestorer, restoreDocumentPlace } from './documentImagePlace';
 import { NEAR_BOTTOM_PX } from './nearBottom';
 import readingSource from './documentReadingPlace.ts?raw';

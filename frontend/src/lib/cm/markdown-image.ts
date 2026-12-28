@@ -3,7 +3,7 @@ import { syntaxTree } from '@codemirror/language';
 import { Facet, Prec, RangeSet, StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 import { imageContentUrl } from '$lib/artifactImage';
-import { placeTop } from '$lib/documentReadingPlace';
+import { placeTop } from '$lib/documentPlaceAnchor';
 import { FAILED_IMAGE, imageFailureReason, MISSING_IMAGE, NOT_AN_IMAGE, UNAVAILABLE_IMAGE } from '$lib/imageFailure';
 import { imageSource } from './markdown-image-source';
 import { markPortraitOnLoad } from './markdown-image-portrait';

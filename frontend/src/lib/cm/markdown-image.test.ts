@@ -11,7 +11,7 @@ import { commentRail } from './comment-rail';
 import { parseStored, storedTextExtension } from './stored-text';
 import { markdownLivePreview } from './markdown-live';
 import { installLinkTargetResolver } from '$lib/linkTargetResolver';
-import { placeTop } from '$lib/documentReadingPlace';
+import { placeTop } from '$lib/documentPlaceAnchor';
 import {
 	drawImage, FAILED_IMAGE, imageContext, imageOpener, imageRequestAt, MISSING_IMAGE, NOT_AN_IMAGE, refreshMarkdownImages, UNAVAILABLE_IMAGE,
 	type ImageContext, type OpenImageRequest,
