@@ -18,6 +18,7 @@ def prepare(repo: Path) -> subprocess.CompletedProcess:
 fail() { printf '%s\\n' "$*" >&2; }
 source scripts/corsia.d/runtime.sh
 recover_stale_git_index_lock() { return 0; }
+redeploy_git_settings() { return 0; }
 redeploy_sync_python_dependencies() { return 0; }
 redeploy_build() { return 0; }
 prepare_redeploy_locked "$CHECKOUT" "$CHECKOUT/.git"

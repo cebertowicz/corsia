@@ -49,7 +49,7 @@ class NoEligibleHead:
 
 @dataclass(frozen=True, slots=True)
 class Held:
-    """Admission still holds the head, so its account is still limited."""
+    """Admission still holds the head: its account is still limited, or a restart holds new Turns."""
 
     thread_id: str
     reason: str | None
@@ -119,7 +119,7 @@ async def _drive_one_probe(probe: LimitProbe) -> ProbeOutcome:
     """
     from core.turn_core import BOOT_EPOCH
     from infra.thread_input_types import FailedInputBatch, HeldAdmission
-    from infra.thread_inputs import start_idle_turn
+    from infra.shutdown_claims import claim_idle_turn
     from infra.turn_admission_driver import drive_turn_admission
     from infra.time import utc_now_iso
 
@@ -131,9 +131,9 @@ async def _drive_one_probe(probe: LimitProbe) -> ProbeOutcome:
         for thread_id, _model, _head_key in page:
             try:
                 admission = await run_in_db(
-                    start_idle_turn, thread_id, turn_id=str(uuid.uuid4()),
+                    claim_idle_turn, thread_id, turn_id=str(uuid.uuid4()),
                     boot_epoch=BOOT_EPOCH, started_at=utc_now_iso(),
-                    connection_limit_probe=probe,
+                    connection_limit_probe=probe, held=Held(thread_id, "restart"),
                 )
             except Exception as error:
                 log.exception("connection-limit %s probe failed for thread %s", probe.source, thread_id)
@@ -141,6 +141,8 @@ async def _drive_one_probe(probe: LimitProbe) -> ProbeOutcome:
                 continue
             if admission is None:
                 continue
+            if isinstance(admission, Held):  # every other head waits for the same restart
+                return admission
             if isinstance(admission, HeldAdmission):
                 held = held or Held(thread_id, admission.reason)
             elif isinstance(admission, FailedInputBatch):
@@ -180,7 +182,7 @@ async def drive_scope_release(due: DueRelease, *, source: str = "sweep") -> Prob
     """Drive one due scope: probe it, or settle its heads once its release is exhausted.
 
     ``NoEligibleHead`` and ``Failed`` are recorded on the marker; ``Held``
-    writes nothing, because the refusal it proves records a fresh verdict. A
+    writes nothing: the refusal records a fresh verdict, or a later pass probes again. A
     probe whose Turn already ended was counted by that end, so it is not again.
     """
     if due.exhausted:

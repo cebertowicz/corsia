@@ -72,6 +72,48 @@ async def test_dead_session_retains_reader_error_across_feeds_but_new_session_do
         await fresh.feed("hello")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("closing", "told_to_stop", "expected"),
+    [
+        (True, True, "cancelled"),     # this process ended it, and nothing was written
+        (True, False, "exited"),       # closing for no shutdown's reason
+        (False, True, "exited"),       # dead, and not ended by this process
+    ],
+    ids=["shutdown", "closed-other-way", "dead-not-closing"],
+)
+async def test_a_dead_session_is_refused_as_a_cancellation_only_at_a_shutdown(
+    monkeypatch, closing, told_to_stop, expected,
+):
+    """The dead-process refusal a shutdown meets (#5359).
+
+    ``require_frame_write`` refuses a closing session before a feed reaches here, so this is the
+    process's own exit meeting a feed already past it. At a shutdown nothing was written and no
+    exit is coming to wait for, so the input is a cancellation; any other way it is the dead
+    process's failure, unchanged.
+    """
+    from types import SimpleNamespace
+
+    import infra.app_loop as app_loop
+    from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
+    from subagents.cc_stream import CCStreamSession
+    from subagents.cc_stream_control import require_running
+
+    monkeypatch.setattr(app_loop, "_ENDING", None)
+    if told_to_stop:
+        monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+        app_loop.begin_shutdown()
+        assert app_loop.shutting_down()
+
+    session = CCStreamSession(binary="claude", session_id="dead")
+    session._proc = SimpleNamespace(stdin=object(), returncode=-9)
+    session._closing = closing
+    with pytest.raises(
+        asyncio.CancelledError if expected == "cancelled" else CCProcessExitedBeforeWrite
+    ):
+        require_running(session)
+
+
 class TestBuildCmd:
     def _session(self, **kw):
         from subagents.cc_stream import CCStreamSession

@@ -14,7 +14,7 @@ from doceditor.comment_action_errors import CommentActionError
 
 NOT_SHOWN = '(not shown: this agent is Local only)'
 #: The tools that ask it, and so are told the model a side or review run names for itself.
-COMMENT_READER_TOOLS = frozenset({'doc_comments_list', 'doc_comment_create', 'doc_comment_update'})
+COMMENT_READER_TOOLS = frozenset({'doc_comments_list', 'doc_comment_create', 'doc_comment_update', 'corsia_api'})
 
 
 def run_reader(params: dict[str, Any]) -> dict | None:

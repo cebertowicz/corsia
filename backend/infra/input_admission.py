@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 
 from core.message_history import NON_HUMAN_MARKERS, REPLY_VIA_POST_UPDATE_KEY
@@ -176,6 +177,15 @@ def input_delivery(message_id: str, *, db: sqlite3.Connection | None = None) -> 
     finally:
         if db is None:
             connection.close()
+
+
+def stopped_with_its_turn(message_id: str) -> bool:
+    """Whether this input was cancelled with a Turn; one taken back while queued never had a Turn."""
+    with closing(get_db()) as connection:
+        return connection.execute(
+            "SELECT 1 FROM messages WHERE id=? AND delivery_state='cancelled' AND active_turn_id IS NOT NULL",
+            (message_id,),
+        ).fetchone() is not None
 
 
 def _accepted_duplicate(
