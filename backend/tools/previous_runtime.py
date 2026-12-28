@@ -37,7 +37,7 @@ def usable_runtime_path(kind: str, *, root: Path | None = None) -> Path | None:
     if current := managed_runtime.installed_runtime_path(kind, root=root):
         return current
     try:
-        selected, pin = managed_runtime._pin(kind, managed_runtime.machine_key())
+        selected, pin = managed_runtime._pin(kind)
     except ManagedRuntimeError:
         return None
     pinned = _version_key(pin.version)

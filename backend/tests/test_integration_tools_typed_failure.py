@@ -246,6 +246,7 @@ async def test_a_failed_install_reads_failed_and_a_good_one_done(agent, monkeypa
         raise managed_runtime.ManagedRuntimeError("download failed")
 
     monkeypatch.setattr(managed_runtime, "ensure_runtime", unavailable)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Darwin")
     result = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "install"})
     assert json.loads(result) == {"state": "failed", "reason": "download failed"}  # still JSON: no hint appended
     _failed(result)

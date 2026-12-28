@@ -119,11 +119,15 @@ def close_many(
 ) -> dict:
     """Close many nodes as no longer wanted, in the caller's order.
 
+    A workflow run that one listed node ends as failed and a later one closes tells
+    what waits on it only that it closed (``material_events.telling_run_ends_last``).
+    A bulk archive holds nothing back: archiving tells nobody in the run's own plan.
+
     Returns:
         ``{"closed": [{"node_id", "revision"}], "refused": [{"node_id", "reason"}]}``,
         each in the caller's order, plus ``next`` when the call freed a slot.
     """
-    from plans import boundary_after, run_end
+    from plans import boundary_after, material_events, run_end
     from plans.workflow_fields import refuse_required_skip
 
     held = _held_slots(db, node_ids)
@@ -141,7 +145,8 @@ def close_many(
         )
         return node
 
-    applied, reasons = _apply(db, node_ids, "close_node", close_one)
+    with material_events.telling_run_ends_last(db, actor_id=common["actor_id"], provenance=common["provenance"]):
+        applied, reasons = _apply(db, node_ids, "close_node", close_one)
     for entry in applied:
         entry.update(summaries[entry["node_id"]])
     return {
