@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from doceditor.feedback_batch_core import recount_and_close_if_empty
+from doceditor.feedback_batch_core import recount_or_delete_batch
 from doceditor.feedback_state import USER_AUTHOR_ID
 
 
@@ -21,4 +21,4 @@ def discard_open_item(db, comment_id: str, now: str) -> None:
             "DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=? AND event='reopened'",
             (batch_id, comment_id),
         )
-        recount_and_close_if_empty(db, batch_id, now)
+        recount_or_delete_batch(db, batch_id, now)

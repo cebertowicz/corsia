@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 
-from doceditor.feedback_batch_core import recount_and_close_if_empty, utc_now
+from doceditor.feedback_batch_core import recount_or_delete_batch, utc_now
 from doceditor.feedback_state import USER_AUTHOR_ID
 
 
@@ -27,5 +27,5 @@ def discard_new_edit_item(db, artifact_id: str, text: str) -> int:
     for row in rows:
         batch_id = str(row["id"])
         db.execute("DELETE FROM doc_feedback_edit_items WHERE batch_id=?", (batch_id,))
-        recount_and_close_if_empty(db, batch_id, utc_now())
+        recount_or_delete_batch(db, batch_id, utc_now())
     return len(rows)

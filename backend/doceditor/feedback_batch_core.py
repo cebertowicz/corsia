@@ -134,7 +134,7 @@ def add_comment_item(
     return True
 
 
-def recount_and_close_if_empty(db, batch_id: str, now: str) -> None:
+def recount_or_delete_batch(db, batch_id: str, now: str) -> None:
     """Recount one batch's comment and edit items after items were removed: stamp the count, or delete the empty batch."""
     remaining = db.execute(
         "SELECT COUNT(*) FROM doc_feedback_batch_items WHERE batch_id=?", (batch_id,)
