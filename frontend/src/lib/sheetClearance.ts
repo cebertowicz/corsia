@@ -78,21 +78,34 @@ export function liftSheetCap(panel: HTMLElement): void {
 	panel.style.removeProperty('--drawer-text-cap');
 }
 
-/** Sheets a reply was sent from, until the reader writes in them again. */
-const sent = new WeakSet<HTMLElement>();
+/** Sheets a reply was sent from, each with whether that reply's answer is drawn yet; gone once the reader goes on (`readerWentOn`). */
+const sent = new WeakMap<HTMLElement, { drawn: boolean }>();
 
 /**
  * The reader sent a reply from this sheet: the sheet changes size as the reply joins the thread and its field empties, and the page stays
- * where it is through that, even when the sheet then covers the text (`onSheetMoved`). Writing in the sheet again ends it.
+ * where it is through that, even when the sheet then covers the text (`onSheetMoved`). Call what it returns once the server has answered.
+ * Until that answer is drawn, a few frames later, nothing the reader does ends it: a reply can land while the next one is being typed.
+ * After that, writing in the sheet ends it.
  */
-export function sentFromSheet(panel: HTMLElement | null): void {
-	if (!panel || sent.has(panel)) return;
-	sent.add(panel);
-	panel.addEventListener('input', () => sent.delete(panel), { once: true });
+export function sentFromSheet(panel: HTMLElement | null): () => void {
+	if (!panel) return () => {};
+	const send = { drawn: false };
+	sent.set(panel, send);
+	const after = (frames: number, then: () => void): void => { if (frames) requestAnimationFrame(() => after(frames - 1, then)); else then(); };
+	// The thread redraws, the sheet's size is seen to change, and the watcher acts on it: one frame each.
+	return () => after(3, () => {
+		send.drawn = true;
+		panel.addEventListener('input', () => { if (sent.get(panel) === send) sent.delete(panel); }, { once: true });
+	});
 }
 
-/** Whether a reply was sent from this sheet and nothing has been written in it since. */
+/** Whether a reply sent from this sheet still keeps the page where it is. */
 export const sheetSent = (panel: HTMLElement): boolean => sent.has(panel);
+
+/** The reader did something of their own that moves the sheet (brought the keyboard up): a send whose answer is drawn no longer keeps the page still. */
+export function readerWentOn(panel: HTMLElement): void {
+	if (sent.get(panel)?.drawn) sent.delete(panel);
+}
 
 const roomAdded = new WeakMap<HTMLElement, string>();
 

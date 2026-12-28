@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { sheetSent } from '$lib/sheetClearance';
 import CommentThread from './CommentThread.svelte';
 import type { CommentThreadData } from './CommentThreadData';
 import CommentComposer from './CommentComposer.svelte';
@@ -123,19 +122,6 @@ describe('CommentThread', () => {
 		render(thread({ replies: [unread], newReplyIds: ['r1'] }), false, { inMargin: true, ...picked });
 		expect(host.textContent).toContain(reply.text);
 		expect(host.querySelector('.ct')!.classList.contains('preview')).toBe(false);
-	});
-
-	it('tells the sheet it is in that a reply was sent, until the next one is typed', async () => {
-		const { onReply } = render(thread(), false, { showReply: true });
-		host.classList.add('drawer-panel');
-		const input = host.querySelector<HTMLInputElement>('.ct-input')!;
-		type(input, 'first');
-		expect(sheetSent(host)).toBe(false);
-		button(SEND).click();
-		await vi.waitFor(() => expect(onReply).toHaveBeenCalledOnce());
-		expect(sheetSent(host)).toBe(true);
-		type(input, 'second');
-		expect(sheetSent(host)).toBe(false);
 	});
 
 	it('keeps a draft typed while the previous reply was still sending', async () => {

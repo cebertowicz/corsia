@@ -200,7 +200,7 @@
 		const t = submittedText.trim();
 		if (readOnly || !t || replyPosting || replyPending) return;
 		replyPosting = true;
-		sentFromSheet(el?.closest<HTMLElement>('.drawer-panel') ?? null);
+		const answered = sentFromSheet(el?.closest<HTMLElement>('.drawer-panel') ?? null);
 		try {
 			const mentions = replyField?.mentions() ?? [];
 			await onReply?.(comment.id, t, [...new Set(mentions.map(item => item.agent_id))], mentions);
@@ -209,6 +209,7 @@
 		} catch {
 			// The caller reports the refusal; keep the reply for retry.
 		} finally {
+			answered();
 			replyPosting = false;
 		}
 	}

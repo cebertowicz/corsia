@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickedOpener, listAnchorRect, onSheetMoved, openerFocus, presence, scrollListToCard, writingField } from './docCommentDrawer';
-import { sentFromSheet } from './sheetClearance';
+import { sentFromSheet, TRANSCRIPT_MOVED } from './sheetClearance';
 
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
@@ -120,30 +120,98 @@ describe('onSheetMoved', () => {
 		expect(reveal).toHaveBeenCalledTimes(3);
 	});
 
-	it('leaves the page still for a movement after a reply is sent, until the reader writes in the sheet again', async () => {
-		const viewport = new EventTarget();
-		vi.stubGlobal('visualViewport', viewport);
-		const panel = document.createElement('div'), field = document.createElement('textarea'), reveal = vi.fn();
-		panel.append(field);
+	describe('after a reply is sent from the sheet', () => {
 		const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-		const move = async () => { viewport.dispatchEvent(new Event('resize')); await frame(); await frame(); };
-		const stop = onSheetMoved(panel, reveal);
-		await frame(); await frame();
-		sentFromSheet(panel);
-		await move();
-		sentFromSheet(panel);
-		await move();
-		expect(reveal.mock.calls).toEqual([[true]]);
-		field.dispatchEvent(new Event('input', { bubbles: true }));
-		await move();
-		expect(reveal.mock.calls).toEqual([[true], [false]]);
-		stop();
-		// Another comment opened in the same sheet is still placed.
-		sentFromSheet(panel);
-		const next = onSheetMoved(panel, reveal);
-		await frame(); await frame();
-		expect(reveal.mock.calls).toEqual([[true], [false], [true]]);
-		next();
+		/** A watched sheet, already placed, whose reply field is on screen above a keyboard. `sizeTo` is the visible height; `grow`, the sheet changing size. */
+		async function watched() {
+			const viewport = Object.assign(new EventTarget(), { height: 500 });
+			vi.stubGlobal('visualViewport', viewport);
+			let grown = () => {};
+			vi.stubGlobal('ResizeObserver', class { constructor(seen: () => void) { grown = seen; } observe() {} disconnect() {} });
+			const panel = document.createElement('div'), field = document.createElement('textarea'), reveal = vi.fn();
+			panel.append(field);
+			const stop = onSheetMoved(panel, reveal);
+			await frame(); await frame();
+			reveal.mockClear();
+			const settle = async () => { await frame(); await frame(); };
+			return {
+				panel, reveal, stop,
+				grow: async () => { grown(); await settle(); },
+				sizeTo: async (height: number) => { viewport.height = height; viewport.dispatchEvent(new Event('resize')); await settle(); },
+				transcriptMoves: async () => { document.dispatchEvent(new Event(TRANSCRIPT_MOVED)); await settle(); },
+				write: () => field.dispatchEvent(new Event('input', { bubbles: true })),
+				drawn: async () => { for (let i = 0; i < 4; i += 1) await frame(); },
+			};
+		}
+
+		it('leaves the page still while the sheet changes size and the keyboard falls, until the reader writes again', async () => {
+			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
+			await sheet.grow();
+			answered();
+			await sheet.sizeTo(800);
+			await sheet.transcriptMoves();
+			await sheet.drawn();
+			await sheet.grow();
+			expect(sheet.reveal).not.toHaveBeenCalled();
+			sheet.write();
+			await sheet.grow();
+			expect(sheet.reveal.mock.calls).toEqual([[false]]);
+			sheet.stop();
+		});
+
+		it('leaves the page still when the reply lands while the next one is being typed', async () => {
+			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
+			sheet.write();
+			answered();
+			sheet.write();
+			await sheet.grow();
+			expect(sheet.reveal).not.toHaveBeenCalled();
+			sheet.stop();
+		});
+
+		it('keeps the text in view when the keyboard comes up again before anything is written', async () => {
+			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
+			answered();
+			await sheet.sizeTo(800);
+			await sheet.drawn();
+			expect(sheet.reveal).not.toHaveBeenCalled();
+			await sheet.sizeTo(500);
+			await sheet.transcriptMoves();
+			expect(sheet.reveal.mock.calls).toEqual([[false], [false]]);
+			sheet.stop();
+		});
+
+		it('keeps the text in view for a keyboard that comes up while the reply is on its way, and stays still as it lands', async () => {
+			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
+			await sheet.sizeTo(800);
+			await sheet.sizeTo(500);
+			expect(sheet.reveal.mock.calls).toEqual([[false]]);
+			answered();
+			await sheet.grow();
+			expect(sheet.reveal).toHaveBeenCalledOnce();
+			sheet.stop();
+		});
+
+		it('does not let an earlier reply end a later one', async () => {
+			const sheet = await watched();
+			sentFromSheet(sheet.panel)();
+			await sheet.drawn();
+			sentFromSheet(sheet.panel);
+			sheet.write();
+			await sheet.grow();
+			expect(sheet.reveal).not.toHaveBeenCalled();
+			sheet.stop();
+		});
+
+		it('still places another comment opened in the same sheet', async () => {
+			const sheet = await watched();
+			sentFromSheet(sheet.panel);
+			sheet.stop();
+			const next = onSheetMoved(sheet.panel, sheet.reveal);
+			await frame(); await frame();
+			expect(sheet.reveal.mock.calls).toEqual([[true]]);
+			next();
+		});
 	});
 
 	it('watches nothing without a sheet or something to call', async () => {

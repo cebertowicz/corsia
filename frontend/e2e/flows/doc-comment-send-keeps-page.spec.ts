@@ -1,5 +1,5 @@
 import { test } from '../support/test';
-import { expect, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { enterDocumentEdit } from '../support/documentReading';
 import { longPressThenSelect } from '../support/tableCells';
@@ -8,7 +8,7 @@ import { setDebugVersionOverlay } from '../support/heldComments';
 /**
  * Sending a comment leaves the page where the reader has it: on a word low in a table cell taller than the window, on a line the
  * pane's edge cuts, late in a paragraph that starts above the view, after the reader scrolled away from the text while writing, and
- * after a long comment. So does sending a reply from a phone's sheet.
+ * after a long comment. So does sending a reply from a phone's sheet, also while the next one is being typed.
  */
 const filler = (label: string) => Array.from({ length: 24 }, (_, i) => `Paragraph ${label}${i} with ordinary text in it.`).join('\n\n');
 const tallCell = Array.from({ length: 180 }, (_, i) => `word${i} and some more`).join(' ');
@@ -74,15 +74,43 @@ async function scrollWordTo(page: Page, word: string, down: number) {
 	}).toPass({ timeout: 20_000, intervals: [0] });
 }
 
-/** The most the page moves from `from`. A jump starts within a few frames and corrects itself for up to a few more: this watches well past that. */
-const farthestMove = async (page: Page, from: number) => (await canvasScroller(page)).evaluate((element, from) => new Promise<number>((done) => {
-	let moved = 0, frames = 0;
-	const look = () => {
-		moved = Math.max(moved, Math.abs(element.scrollTop - from));
-		if ((frames += 1) < 60) requestAnimationFrame(look); else done(moved);
-	};
-	look();
-}), from);
+/**
+ * Watches where `word` is on screen from now, every frame, and returns what ends the watch: the farthest it got from where it started, in
+ * pixels, after a second more of frames. Started before the press, so a jump that settles back while the answer is on its way counts.
+ * In a frame where the word's line isn't drawn, how far the page has scrolled stands in for it.
+ */
+async function watchWord(page: Page, word: string): Promise<() => Promise<number>> {
+	const watch = await (await canvasScroller(page)).evaluateHandle((pane, word) => {
+		const state = { farthest: 0, frames: 0, stop: false };
+		let node: Text | null = null;
+		const top = (): number | null => {
+			if (!node?.isConnected || !node.data.includes(word)) {
+				const walk = document.createTreeWalker(pane.querySelector('.cm-content')!, NodeFilter.SHOW_TEXT);
+				do node = walk.nextNode() as Text | null; while (node && !node.data.includes(word));
+			}
+			if (!node) return null;
+			const range = document.createRange(), index = node.data.indexOf(word);
+			range.setStart(node, index); range.setEnd(node, index + word.length);
+			const drawn = range.getBoundingClientRect();
+			return drawn.height ? drawn.top : null;
+		};
+		const started = { top: top(), scroll: pane.scrollTop };
+		const look = () => {
+			const now = top();
+			const moved = now !== null && started.top !== null ? now - started.top : pane.scrollTop - started.scroll;
+			state.farthest = Math.max(state.farthest, Math.abs(moved));
+			state.frames += 1;
+			if (!state.stop) requestAnimationFrame(look);
+		};
+		look();
+		return state;
+	}, word);
+	return () => watch.evaluate((state) => new Promise<number>((done) => {
+		const until = state.frames + 60;
+		const wait = () => { if (state.frames < until) requestAnimationFrame(wait); else { state.stop = true; done(state.farthest); } };
+		wait();
+	}));
+}
 
 for (const { name, word, at, to, width, note = 'A note.' } of CASES) {
 	const phone = width === 393;
@@ -107,18 +135,55 @@ for (const { name, word, at, to, width, note = 'A note.' } of CASES) {
 		await field.fill(note);
 		if (to !== at) await scrollWordTo(page, word, to);
 
-		const pane = await canvasScroller(page);
-		const before = await pane.evaluate((element) => element.scrollTop);
+		const farthestMove = await watchWord(page, word);
 		await page.locator('.composer').getByRole('button', { name: 'Comment', exact: true }).click();
 		await expect(field).toHaveCount(0);
 		await expect(page.getByPlaceholder('Reply…')).toBeVisible();
-		const farthest = await farthestMove(page, before);
+		const farthest = await farthestMove();
 		await page.screenshot({ path: info.outputPath(`sent-${width}.png`), animations: 'disabled' });
-		expect(farthest, 'pixels the page moved after Send').toBeLessThanOrEqual(1);
+		expect(farthest, 'pixels the word moved from Send on').toBeLessThanOrEqual(1);
 	});
 }
 
-/** In a thread opened by tapping its text. The sheet resizes as the reply joins the thread; at 320 the short reply's sheet ends up over the text. */
+/**
+ * Comments on `proseword`, closes the sheet and opens the thread again by tapping its text; returns its Reply field, pressed. `proseword`
+ * is `at` of the way down the pane when it is tapped.
+ */
+async function openThread(page: Page, request: APIRequestContext, size: { width: number; height: number }, at: number): Promise<Locator> {
+	await page.setViewportSize(size);
+	await setDebugVersionOverlay(request, false);
+	await openLiveDocument(page, await seedLiveDocument(request, `reply-keeps-${size.width}`, DOC), 'Paragraph a0 with ordinary text in it.');
+	await scrollWordTo(page, 'proseword', at);
+	const spot = (await placeOf(page, 'proseword'))!;
+	await page.mouse.dblclick(spot.x, spot.y);
+	await page.locator('.sel-comment').click();
+	await page.getByPlaceholder('Comment, or @ to tag an agent').fill('A note.');
+	await page.locator('.composer').getByRole('button', { name: 'Comment', exact: true }).click();
+	const field = page.getByPlaceholder('Reply…');
+	await expect(field).toBeVisible();
+	await page.getByRole('button', { name: 'Close', exact: true }).first().click();
+	await expect(field).toHaveCount(0);
+	await scrollWordTo(page, 'proseword', at);
+	const again = (await placeOf(page, 'proseword'))!;
+	await page.touchscreen.tap(again.x, again.y);
+	await field.click();
+	return field;
+}
+
+/** The sheet grows with the field and may lift the page while the reader writes: Send is judged from where that ends. */
+async function pageAtRest(page: Page) {
+	const pane = await canvasScroller(page);
+	let before = -1;
+	await expect.poll(async () => {
+		const last = before;
+		before = await pane.evaluate((element) => element.scrollTop);
+		return before === last;
+	}, { intervals: [400] }).toBe(true);
+}
+
+const LONG_REPLY = Array.from({ length: 12 }, (_, i) => `Reply line ${i}`).join('\n');
+
+/** The sheet resizes as the reply joins the thread; at 320 the short reply's sheet ends up over the text. */
 const REPLIES = [
 	{ size: { width: 393, height: 852 }, at: 0.25, reply: 'long' },
 	{ size: { width: 320, height: 640 }, at: 0.6, reply: 'short' },
@@ -129,36 +194,57 @@ for (const { size, at, reply: length } of REPLIES) {
 	test(`sending a ${length} reply leaves the page where it is, at ${size.width}`, async ({ page, request }, info) => {
 		test.skip(info.project.name !== 'chromium-mobile');
 		test.setTimeout(90_000);
-		await page.setViewportSize(size);
-		await setDebugVersionOverlay(request, false);
-		await openLiveDocument(page, await seedLiveDocument(request, `reply-keeps-${size.width}`, DOC), 'Paragraph a0 with ordinary text in it.');
-		await scrollWordTo(page, 'proseword', at);
-		const spot = (await placeOf(page, 'proseword'))!;
-		await page.mouse.dblclick(spot.x, spot.y);
-		await page.locator('.sel-comment').click();
-		await page.getByPlaceholder('Comment, or @ to tag an agent').fill('A note.');
-		await page.locator('.composer').getByRole('button', { name: 'Comment', exact: true }).click();
-		const field = page.getByPlaceholder('Reply…');
-		await expect(field).toBeVisible();
-		await page.getByRole('button', { name: 'Close', exact: true }).first().click();
-		await expect(field).toHaveCount(0);
-		await scrollWordTo(page, 'proseword', at);
-		const again = (await placeOf(page, 'proseword'))!;
-		await page.touchscreen.tap(again.x, again.y);
-		await field.click();
-		await field.fill(length === 'long' ? Array.from({ length: 12 }, (_, i) => `Reply line ${i}`).join('\n') : 'A reply.');
-		// The sheet grows with the field and may lift the page while the reader writes: Send is judged from where that ends.
-		const pane = await canvasScroller(page);
-		let before = -1;
-		await expect.poll(async () => {
-			const last = before;
-			before = await pane.evaluate((element) => element.scrollTop);
-			return before === last;
-		}, { intervals: [400] }).toBe(true);
+		const field = await openThread(page, request, size, at);
+		await field.fill(length === 'long' ? LONG_REPLY : 'A reply.');
+		await pageAtRest(page);
+		const farthestMove = await watchWord(page, 'proseword');
 		await page.getByRole('button', { name: 'Send reply' }).click();
 		await expect(field).toHaveValue('');
-		const farthest = await farthestMove(page, before);
+		const farthest = await farthestMove();
 		await page.screenshot({ path: info.outputPath(`replied-${size.width}-${length}.png`), animations: 'disabled' });
-		expect(farthest, 'pixels the page moved after Send').toBeLessThanOrEqual(1);
+		expect(farthest, 'pixels the word moved from Send on').toBeLessThanOrEqual(1);
 	});
 }
+
+test('a reply that lands while the next one is being typed leaves the page where it is', async ({ page, request }, info) => {
+	test.skip(info.project.name !== 'chromium-mobile');
+	test.setTimeout(90_000);
+	const field = await openThread(page, request, { width: 393, height: 852 }, 0.25);
+	let land = () => {};
+	const held = new Promise<void>((done) => { land = done; });
+	await page.route('**/api/artifacts/*/comments', async (route) => {
+		if (route.request().method() === 'POST') await held;
+		await route.continue();
+	});
+	await field.fill(LONG_REPLY);
+	await pageAtRest(page);
+	const farthestMove = await watchWord(page, 'proseword');
+	await page.getByRole('button', { name: 'Send reply' }).click();
+	await field.pressSequentially(' and the next', { delay: 30 });
+	land();
+	await field.pressSequentially(' one, still being typed', { delay: 30 });
+	await expect(page.locator('.ct-reply')).toHaveCount(1);
+	const farthest = await farthestMove();
+	await page.screenshot({ path: info.outputPath('typed-on.png'), animations: 'disabled' });
+	expect(farthest, 'pixels the word moved from Send on').toBeLessThanOrEqual(1);
+});
+
+test('bringing the keyboard up again after a reply lifts the text back above the sheet', async ({ page, request }, info) => {
+	test.skip(info.project.name !== 'chromium-mobile');
+	test.setTimeout(90_000);
+	const size = { width: 393, height: 852 };
+	const field = await openThread(page, request, size, 0.25);
+	await field.fill(LONG_REPLY);
+	await pageAtRest(page);
+	await page.getByRole('button', { name: 'Send reply' }).click();
+	await expect(field).toHaveValue('');
+	await expect(page.locator('.ct-reply')).toHaveCount(1);
+	await pageAtRest(page);
+	// The keyboard comes up over the lower part of the screen, with nothing typed.
+	await page.setViewportSize({ ...size, height: 500 });
+	await expect.poll(async () => {
+		const sheet = (await page.locator('.drawer-panel').last().boundingBox())!, word = (await placeOf(page, 'proseword'))!;
+		return Math.round(sheet.y - word.y);
+	}, { message: 'pixels the word is above the sheet' }).toBeGreaterThan(0);
+	await page.screenshot({ path: info.outputPath('keyboard-up.png'), animations: 'disabled' });
+});

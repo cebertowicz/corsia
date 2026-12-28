@@ -3,7 +3,7 @@ import { prefersReducedMotion } from '$lib/stores/viewport';
 import { ms } from '$lib/popoverMotion';
 import type { DocComment } from '$lib/stores/docCommentProjection';
 import { pendingSuggestion } from '$lib/docCanvasComments';
-import { sheetHeld, sheetSent, TRANSCRIPT_MOVED } from '$lib/sheetClearance';
+import { readerWentOn, sheetHeld, sheetSent, TRANSCRIPT_MOVED } from '$lib/sheetClearance';
 
 /** Anchor the list to the bottom of the row holding its entry, retaining the entry's horizontal position. */
 export function listAnchorRect(entry: HTMLElement | null): DOMRect | null {
@@ -96,15 +96,24 @@ export function presence(report: (shown: boolean) => void) {
  * Calls `reveal(true)` once a sheet has come up and `reveal(false)` whenever it then moves or changes size (the keyboard rising or
  * falling under a followKeyboard sheet, its content settling) or the transcript beneath it is moved by the keyboard (`TRANSCRIPT_MOVED`), in the next frame so the layout it reads is current. The caller decides
  * what a movement needs: it must not undo a scroll the reader chose. While the reader's drag on the grabber holds the sheet
- * (`sheetHeld`), nothing is called: the call waits until the sheet settles, then runs once against where it rests. After a reply is
- * sent from the sheet no movement calls it until the reader writes there again (`sheetSent`): Send leaves the page still. Returns the stop;
- * with no sheet or nothing to call, there is nothing to watch.
+ * (`sheetHeld`), nothing is called: the call waits until the sheet settles, then runs once against where it rests. What a sent
+ * reply does to the sheet doesn't call it either (`sheetSent`), the keyboard falling included: Send leaves the page still. The keyboard
+ * rising is the reader's own act, so that always does. Returns the stop; with no sheet or nothing to call, there is nothing to watch.
  */
 export function onSheetMoved(panel: HTMLElement | null, reveal?: (opening: boolean) => void): () => void {
 	if (!panel || !reveal) return () => {};
 	const viewport = panel.ownerDocument.defaultView?.visualViewport;
-	let frame = 0, opening = true;
-	const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => { if (sheetHeld(panel)) return schedule(); if (!opening && sheetSent(panel)) return; reveal(opening); opening = false; }); };
+	let frame = 0, opening = true, seen = viewport?.height ?? 0;
+	const place = () => {
+		if (sheetHeld(panel)) return schedule();
+		const height = viewport?.height ?? 0, risen = height < seen;
+		seen = height;
+		if (!opening && !risen && sheetSent(panel)) return;
+		if (risen) readerWentOn(panel);
+		reveal(opening);
+		opening = false;
+	};
+	const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place); };
 	const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule);
 	observer?.observe(panel);
 	viewport?.addEventListener('resize', schedule);

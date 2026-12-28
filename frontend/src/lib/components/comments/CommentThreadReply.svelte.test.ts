@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { sheetSent } from '$lib/sheetClearance';
 import CommentThread from './CommentThread.svelte';
 import type { CommentThreadData } from './CommentThreadData';
 
@@ -49,6 +50,24 @@ describe('CommentThread reply field', () => {
 		flushSync(); host.querySelector<HTMLButtonElement>('.ct-res-head')!.click(); flushSync();
 		expect(host.querySelector('.ct-input')).toBeNull();
 	});
+
+	it.each([['stored', () => Promise.resolve()], ['refused', () => Promise.reject(new Error('no'))]])(
+		'keeps its sheet marked as sent from until a reply that is %s is drawn and the next one is typed', async (_name, answer) => {
+			const { onReply } = render();
+			host.classList.add('drawer-panel');
+			let finish = () => {};
+			onReply.mockImplementation(() => new Promise<void>((resolve, reject) => { finish = () => answer().then(resolve, reject); }));
+			type(openReply(), 'first');
+			expect(sheetSent(host)).toBe(false);
+			press(openReply(), {});
+			type(openReply(), 'second');
+			expect(sheetSent(host)).toBe(true);
+			finish();
+			for (let i = 0; i < 5; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+			expect(sheetSent(host)).toBe(true);
+			type(openReply(), 'second one');
+			expect(sheetSent(host)).toBe(false);
+		});
 
 	it('is a textarea: a long reply wraps instead of scrolling sideways', () => {
 		render();
