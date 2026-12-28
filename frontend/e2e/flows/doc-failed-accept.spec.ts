@@ -173,6 +173,7 @@ for (const editing of ['live', 'plain'] as const) {
 			await closeComments(page);
 			await placeChange(page);
 			const name = changed ? 'all-leftover' : 'all-main';
+			await expect.soft(page.locator('.rb-status:empty'), 'a bar with nothing to say gives its message no room').toHaveCount(1);
 			await doc.shot(`${name}-1-before`);
 			try {
 				refuseAcceptance(true);
@@ -184,7 +185,11 @@ for (const editing of ['live', 'plain'] as const) {
 				const reference = await page.locator('.reference').filter({ hasText: /^Reference: / }).allInnerTexts();
 				report(`${name} ${editing} ${doc.width}`, { words, reference });
 				await doc.shot(`${name}-2-after`);
-				expect.soft(words).toBe(changed ? KEPT_ALL : RETRY_ALL);
+				expect.soft(words.split('\n')[0].trim()).toBe(changed ? KEPT_ALL : RETRY_ALL);
+				if (changed) {
+					const line = await status.locator('.reference').boundingBox(), also = await page.locator('.rb-derived').boundingBox();
+					expect.soft(line!.y + line!.height, 'the reference shares no row with what Approve also accepts').toBeLessThanOrEqual(also!.y);
+				}
 				if (!changed) {
 					await expect.configure({ soft: true }).poll(() => editorText(page), { message: 'the page is as it was' }).toBe(BODY);
 					expect.soft(await doc.storedText(), 'the file is as it was').toBe(BODY);

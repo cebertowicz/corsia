@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ReviewBar from './ReviewBar.svelte';
 import MessageArtifactCards from './MessageArtifactCards.svelte';
+import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import type { ReviewBarRead } from '$lib/api/reviewBar';
 import { submittedAnswers } from '$lib/stores/cardAnswers';
 
@@ -94,6 +95,13 @@ describe('ReviewBar accept all and approve', () => {
 		expect(host.querySelector('.review-bar')?.getAttribute('aria-busy')).toBe('false');
 		button('Approve')!.click();
 		await vi.waitFor(() => expect(api.answerReview).toHaveBeenCalledTimes(1));
+	});
+
+	it('keeps the reference inside the message it belongs to, and says nothing without one', async () => {
+		await render(2, vi.fn().mockRejectedValue(new SuggestionRefused('kept', 409, 'unrecorded_kept', 'AB0123', ['c1'])));
+		expect(host.querySelector('.rb-status')?.textContent).toBe('');
+		button('Approve')!.click();
+		await vi.waitFor(() => expect(host.querySelector('.rb-status .reference')?.textContent).toBe('Reference: AB0123'));
 	});
 
 	it('approves cleanly when the person has comments in the round', async () => {

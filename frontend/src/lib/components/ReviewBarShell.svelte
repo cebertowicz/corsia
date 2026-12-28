@@ -48,7 +48,7 @@
 		askLabel: string;
 		noting?: boolean; busy?: boolean;
 		status?: string;
-		/** The short error reference `status` carries when it has one, drawn under its line. */
+		/** The short error reference `status` carries when it has one, drawn inside it, so it stays under its words at every width. */
 		statusReference?: string;
 		suppressed?: boolean;
 		/** Out: px the bar's container leaves at its bottom so the floating capsule never covers it; 0 while it does not float. */
@@ -115,8 +115,7 @@
 				{#each others as other (other.name)}<li><strong>{other.name}</strong>: {other.reason}</li>{/each}
 			</ul>
 		{/if}
-		<span class="rb-status" class:busy role="status">{status}</span>
-		{#if statusReference}<ErrorReference reference={statusReference} />{/if}
+		<span class="rb-status" class:busy role="status">{status}{#if statusReference}<ErrorReference reference={statusReference} />{/if}</span>
 		<!-- On a narrow screen the asker moves from the line onto the answers' row, so the line has room for the question. The line's name already says who asks. -->
 		{#if details}<span class="rb-dock-asker" aria-hidden="true"><MiddleName name={who.name} /></span>{/if}
 		{@render actions()}
@@ -185,8 +184,7 @@
 		<span class="rb-row2">
 			<div class="rb-capsule" class:suppressed class:noting bind:this={capsuleEl} out:capsuleOut|global>
 				<!-- At a fine pointer the status keeps its height when empty, so the buttons never move when a status appears. On a phone it shows above the buttons inside the floating capsule, which grows upward. -->
-				<span class="rb-status" class:busy={busy} role="status">{status}</span>
-				{#if statusReference}<ErrorReference reference={statusReference} />{/if}
+				<span class="rb-status" class:busy={busy} role="status">{status}{#if statusReference}<ErrorReference reference={statusReference} />{/if}</span>
 				{@render actions()}
 			</div>
 		</span>

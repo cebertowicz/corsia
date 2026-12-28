@@ -81,7 +81,12 @@ export async function setup(page: Page, request: APIRequestContext, info: TestIn
 		} } : {}),
 	});
 	const width = page.viewportSize()!.width;
-	const shot = (name: string) => page.screenshot({ path: path.join(process.env.UPLOAD_OUT ?? info.outputDir, `${name}-${path_}-${width}.png`), scale: 'css' });
+	// A frame is taken once whatever is opening has opened: only motion that never ends (a spinner) is left running.
+	const opened = () => page.evaluate(() => Promise.race([
+		Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => null))).then(() => null),
+		new Promise<null>((done) => setTimeout(() => done(null), 2_000)),
+	]));
+	const shot = async (name: string) => { await opened(); return page.screenshot({ path: path.join(process.env.UPLOAD_OUT ?? info.outputDir, `${name}-${path_}-${width}.png`), scale: 'css' }); };
 	if (path_ === 'live') await expect.poll(() => frames.opened.has(doc.artifactId), { timeout: 20_000 }).toBe(true);
 	// A plain document draws only the lines in view, so read the editor's whole text.
 	else await expect.poll(() => editorText(page), { timeout: 20_000 }).toContain('The old gate');
