@@ -164,7 +164,7 @@ async def test_navigation_refused_under_every_name_for_this_machine(session):
     fixture, browser, page, page_endpoint = session
     names = ["127.0.0.1", "localhost", "LOCALHOST", "a.b.localhost", "[::1]", "0.0.0.0", "[::ffff:7f00:1]"]
     names += sorted(browser_own_address._machine_hosts() - set(names))
-    tailnet = browser_own_address.tailnet_hosts()
+    tailnet = browser_own_address.tailnet_addresses()
     names += sorted(tailnet - set(names))
     outcomes = {}
     for name in names:
