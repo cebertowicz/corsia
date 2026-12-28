@@ -76,9 +76,10 @@ class DelegateSetModelTool(Tool):
         if not new_model:
             return "Error: model is required; there is no silent default."
         exists = await run_in_db(delegation._delegation_target_exists, thread_id, current["user_id"])
-        new_model, refusal = await _eligible(new_model, thread_id if exists else None, kwargs.get("account_id"))
-        if refusal:
-            return f"Error: {refusal}"
+        selected, refusal = await _eligible(new_model, thread_id if exists else None, kwargs.get("account_id"))
+        if refusal or selected is None:
+            return f"Error: {refusal or f'model {new_model!r} cannot be selected.'}"
+        new_model = selected
         checkpoint_override = kwargs.get("checkpoint_model")
         if checkpoint_override is not None and checkpoint_override != "target":
             return "Error: checkpoint_model may be omitted (current) or set to target."
