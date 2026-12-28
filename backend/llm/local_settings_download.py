@@ -13,7 +13,6 @@ from typing import Callable
 from llm import local_downloads
 from llm.local_keep_loaded import keep_loaded
 from llm.local_model import LocalModel
-from llm.local_setup_download import StillDownloading
 from llm.local_setup_runtime import start_managed_omlx
 
 log = logging.getLogger(__name__)
@@ -58,8 +57,6 @@ async def _run_flight(model: LocalModel) -> dict:
     except asyncio.CancelledError:
         ls._release_operation_lock()
         raise
-    except StillDownloading:
-        result = ls._stopped_following(model, events)
     except DownloadedNotListed as exc:
         ls.log.exception("Settings model downloaded but not listed")
         ls._emit("failed", kind="settings", model=model.repository, error_type=type(exc.__cause__ or exc).__name__)
@@ -72,9 +69,9 @@ async def _run_flight(model: LocalModel) -> dict:
         ls._emit("failed", kind="settings", model=model.repository, error_type=type(exc).__name__)
         result = {"ok": False, "message": f"Couldn't download {model.display_name}. Try again.", "detail": str(exc), "progress": events}
     else:
-        if result.get("ok") and not result.get("downloading"):
+        if result.get("ok"):
             ls._emit("completed", kind="settings", model=model.repository)
-    if not result.get("ok") and not result.get("downloading"):
+    if not result.get("ok"):
         local_downloads.write(local_downloads.Download(
             model, status="failed", detail=str(result.get("detail") or result.get("message") or ""),
             downloaded=bool(result.get("downloaded")),

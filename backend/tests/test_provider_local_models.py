@@ -738,17 +738,25 @@ async def test_a_terminal_operation_blocks_neither_another_download_nor_its_own_
     assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
 
 
-@pytest.mark.parametrize("result", [None, {"ok": True, "downloading": True}])
+@pytest.mark.parametrize("result", [None, {"ok": True, "downloading": True}], ids=["unfinished", "earlier-version-stopped-following"])
 @pytest.mark.asyncio
-async def test_an_in_flight_operation_still_blocks_another_download_and_its_own_delete(monkeypatch, result) -> None:
+async def test_an_in_flight_operation_still_blocks_another_download_and_its_own_delete(monkeypatch, tmp_path, result) -> None:
+    monkeypatch.setattr(local_setup_operation, "_state_root", lambda: tmp_path)
+    read_record = local_setup_operation.read
+
+    def saved(model: LocalModel) -> local_setup_operation.Operation:
+        local_setup_operation.write(_operation_with(model, result))
+        return read_record()
+
     _route_a_download(monkeypatch)
-    other = LocalModel("Jundot/Other", 1_000_000, 32_768)
-    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: _operation_with(other, result))
+    other = saved(LocalModel("Jundot/Other", 1_000_000, 32_768))
+    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: other)
     with pytest.raises(HTTPException, match="Other is already downloading"):
         await provider_local_models.download_model({"repository": MODEL.repository}, {"token_kind": "session"})
 
     _route_with_known_model(monkeypatch)
-    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: _operation_with(MODEL, result))
+    own = saved(MODEL)
+    monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: own)
     with pytest.raises(HTTPException, match="while it is downloading"):
         await provider_local_models.delete_download(MODEL.repository, {})
 

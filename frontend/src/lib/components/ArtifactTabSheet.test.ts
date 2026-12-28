@@ -59,6 +59,12 @@ describe('ArtifactTabSheet', () => {
 		expect(host.querySelector('.sheet-row.active')?.textContent).toContain('alpha.md');
 	});
 
+	it('cuts a long name in the middle, as the strip does, so its ending stays readable', () => {
+		render();
+		const names = [...host.querySelectorAll('.sheet-title .name.fitted')].map((name) => name.getAttribute('title'));
+		expect(names).toEqual(['alpha.md', 'beta.md', 'gamma.md', 'delta.md']);
+	});
+
 	it('dots only the tab whose document changed since it loaded', () => {
 		render();
 		const dots = host.querySelectorAll('.sheet-dot');
