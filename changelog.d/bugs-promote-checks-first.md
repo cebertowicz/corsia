@@ -1,0 +1,1 @@
+- A document you have open now stays open when an agent tries to move it into a shared folder that can't take it, for example because a file with that name is already there. Before, the move was refused but your document had already been closed. Its text was saved either way.

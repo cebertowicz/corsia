@@ -11,7 +11,7 @@ from doceditor.live_runtime import get_documents
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from registry import service
-from registry.promotion_source import promotion_source
+from registry.promotion_source import checked_promotion
 from registry.registration_origin import origin_from_tool_context
 from registry.durable_writes import promote_file
 from tools.base import Tool
@@ -94,17 +94,17 @@ class PromoteArtifactTool(Tool):
         source = Path(path).expanduser()
         if not source.is_absolute():
             source = self._workspace / source
+        request: dict[str, Any] = {
+            "thread_id": thread_id, "project_id": actor.get("project_id"), "workspace": WORKSPACE,
+            "description": description, "owner": owner, "update_trigger": update_trigger,
+        }
+
         async def promote() -> dict:
             return await run_in_db(
                 promote_file,
                 source,
                 category,
-                thread_id=thread_id,
-                project_id=actor.get("project_id"),
-                workspace=WORKSPACE,
-                description=description,
-                owner=owner,
-                update_trigger=update_trigger,
+                **request,
                 origin=origin_from_tool_context(
                     thread_id, kwargs, "promote_artifact"
                 ),
@@ -114,10 +114,7 @@ class PromoteArtifactTool(Tool):
         def check() -> Path:
             db = get_db()
             try:
-                return promotion_source(
-                    source, category, thread_id=thread_id, project_id=actor.get("project_id"),
-                    workspace=WORKSPACE, db=db,
-                )[1]
+                return checked_promotion(source, category, **request, db=db)[0]
             finally:
                 db.close()
 
