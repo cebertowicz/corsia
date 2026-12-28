@@ -146,19 +146,20 @@ def test_the_once_only_owner_corrections_wait_for_every_folder(scope):
     assert get_setting(_MARKER, db=db)
 
 
-def _interrupted_write(root: Path, slug: str, name: str, *, db, created_parent: bool = False) -> Path:
-    """An interrupted save of ``projects/<slug>/shared/planning/<name>`` whose bytes are already in place."""
-    category = root / "projects" / slug / "shared" / "planning"
+def _interrupted_write(root: Path, slug: str | None, name: str, *, db, created_parent: bool = False) -> Path:
+    """An interrupted save of ``shared/planning/<name>``, its bytes already in place. No ``slug`` means the workspace's own."""
+    category = (root / "projects" / slug if slug else root) / "shared" / "planning"
     category.mkdir(parents=True, exist_ok=True)
     target = category / name
     target.write_text("# Planning\n", encoding="utf-8")
-    intent = f"intent-{slug}"
+    intent = f"intent-{slug or 'workspace'}"
+    scope_ref = project_ref(slug) if slug else project_ref("").removesuffix("/projects/")
     db.execute(
         "INSERT INTO durable_write_intents (id,operation,phase,actor_thread_id,artifact_type,external_id,target_path,"
         "stage_path,backup_path,source_path,description,content_sha256,created_parent,created_at,updated_at) "
         "VALUES (?,'write','file_applied',?,'document',?,?,?,NULL,NULL,'Planning',?,?,'t','t')",
         (
-            intent, f"{slug}-lead", f"{project_ref(slug)}/shared/planning/{name}", str(target),
+            intent, f"{slug or 'alpha'}-lead", f"{scope_ref}/shared/planning/{name}", str(target),
             str(category / f".corsia-write-{intent}.stage"), hashlib.sha256(target.read_bytes()).hexdigest(),
             int(created_parent),
         ),
@@ -177,6 +178,22 @@ def test_another_projects_interrupted_save_is_finished_under_that_project(scope,
     _replace_with_link(root)
     row = dict(db.execute("SELECT * FROM durable_write_intents").fetchone())
     assert recovery_shared_target(target, row, workspace=root, db=db).scope_id == "beta"
+
+    recover_write_intents(workspace=root)
+
+    assert db.execute("SELECT COUNT(*) FROM durable_write_intents").fetchone()[0] == 0
+    assert service.find_file_identity(str(target), db=db) is not None
+
+
+def test_the_workspaces_own_interrupted_save_is_finished_under_the_workspace(scope):
+    from registry.durable_write_recovery import recovery_shared_target
+    from registry.durable_writes import recover_write_intents
+
+    root, db = scope
+    target = _interrupted_write(root, None, "plan.md", db=db)
+    _replace_with_link(root)
+    row = dict(db.execute("SELECT * FROM durable_write_intents").fetchone())
+    assert recovery_shared_target(target, row, workspace=root, db=db).scope_id == "workspace"
 
     recover_write_intents(workspace=root)
 
