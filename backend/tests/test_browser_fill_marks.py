@@ -143,7 +143,7 @@ async def test_an_unreadable_frame_tree_gives_no_page(monkeypatch, tree):
             return None
 
         async def call(self, method):
-            assert method == "Page.getFrameTree"
+            assert method in {"Inspector.enable", "Page.getFrameTree"}
             return tree
 
     monkeypatch.setattr(browser_cdp, "CdpClient", Client)

@@ -11,7 +11,7 @@ import contextlib
 import logging
 from dataclasses import dataclass, field
 
-from host_access import browser_pane_state
+from host_access import browser_cdp_frames, browser_pane_state
 from host_access.browser_cdp import PAGE_PROBE_MAX_MESSAGE, CdpClient, PasswordProbe, loader_id
 
 log = logging.getLogger(__name__)
@@ -112,6 +112,7 @@ async def _look(thread_id: str, target: str | None, check: _Check) -> None:
 async def _visit(target: str) -> str:
     """Which document the tab shows: one question, in place of a whole page check."""
     async with CdpClient(target, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
         return loader_id(await cdp.call("Page.getFrameTree"))
 
 

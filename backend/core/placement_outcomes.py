@@ -217,6 +217,9 @@ _NOT_PUBLISHED = {
         "Not proposed: GitHub does not report the project's repository as private, "
         "so nothing was filed there."
     ),
+    "no-backlog-target": (
+        "Not proposed: this project has no backlog set up for lessons, so nothing was filed."
+    ),
 }
 
 
@@ -265,7 +268,7 @@ def propose(entry: dict[str, Any], place: ThreadPlace, decision: Decision) -> No
         settle(entry, "unplaced", "p3-verbatim")
         return
     if label is None or repo is None:
-        settle(entry, "unplaced", "no-backlog-target")
+        _keep_unpublished(entry, "no-backlog-target")
         return
     result = file_issue(
         repo=repo, label=label, thread_id=entry["thread_id"],

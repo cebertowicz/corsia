@@ -142,8 +142,12 @@ def start_cause(
 
 
 @names_ready_models
-def require_startable_model(model: str, *, project_id: str | None, started_by: tuple[str | None, ...]) -> None:
+def require_startable_model(
+    model: str, *, project_id: str | None, started_by: tuple[str | None, ...], spawn: bool = True,
+) -> None:
     """Raise ``LocalityRefused`` when an agent can't start a chat on ``model`` in ``project_id``.
+
+    With ``spawn`` off, the chat is ``started_by`` itself, moving to ``model`` in its own project.
 
     The agent route's check, with the answer the agent tools give. ``create_fresh_thread`` leaves out the
     new chat's own project: a person's chat may open on a cloud model there, and its turns are held.
@@ -155,7 +159,7 @@ def require_startable_model(model: str, *, project_id: str | None, started_by: t
         cause = start_cause(started_by, project_id=project_id, db=db)
         require_local_only_model(
             model, thread_local_only=cause == "thread_local_only", cloud_off=cause == "project_cloud_off",
-            db=db, spawn=True, thread_id=next(filter(None, started_by), None))
+            db=db, spawn=spawn, thread_id=next(filter(None, started_by), None))
     finally:
         db.close()
 

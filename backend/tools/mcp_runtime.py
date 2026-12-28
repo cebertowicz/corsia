@@ -118,8 +118,9 @@ async def apply_connected_app_runtime(action: str, app_id: str) -> dict[str, obj
     config is unchanged (startup, approve, a person's add). ``restart`` replaces the session at
     once and follows a write a person just committed: a saved config or key, or a completed
     sign-in. ``reconnect`` is the same replacement asked for with nothing saved (the Reconnect
-    button or an agent), so it alone is limited to one per ten seconds. An app that is not
-    approved never loads a config here: ``runtime_app_config`` refuses a waiting or expired one.
+    button or an agent), so it alone is limited to one per ten seconds. Only an approved config
+    loads here: ``runtime_app_config`` refuses a new app that is waiting or expired, and gives the
+    approved config of an app whose change is waiting.
     """
     if action == "remove":
         # Remove touches only this app's own state, so it never queues behind another app's connect,

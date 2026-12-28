@@ -211,7 +211,7 @@ def test_codex_refusal_holds_until_new_sign_in(accounts, monkeypatch):  # noqa: 
     current = get_account(account['id'], db=db)
     change_state(account['id'], 'signed_in', expected_revision=current['revision'], db=db)
     fresh = capture_receipt('codex', account_id=account['id'], db=db)
-    assert cleanup_stale(fresh, quiesced=True, db=db)
+    assert cleanup_stale(fresh, db=db)
     _ready(db, account)
     from infra.unavailable_model_recovery import held_head_kind_sql
     from connections.account_holds import model_account_hold

@@ -183,4 +183,12 @@ describe('MeasurementSizeHeadline', () => {
 		const future = render(coverage({ comparable_reason: 'method_retired' }), 10, false);
 		expect(future.querySelector('.comparability')?.textContent).toBe('Not comparable with other weeks.');
 	});
+
+	it('names the period under a headline without one when no week has a rate', () => {
+		const el = render(coverage({ outcomes: 12, sized: 0, unsized: 12, estimated_hours: 0, rate_reason: 'no_usable_ratings' }), null, true,
+			{ latest: win(null, 0, { outcomes: 12, excluded: 12 }), previous: win(null, 0) });
+		expect(el.querySelector('.stat')?.textContent).toBe('– h of work per hour you spend');
+		expect(el.querySelector('.nf.fine')?.textContent).toContain('12 of 12 accepted outcomes in Sep\u00a07 to Oct\u00a04 have no usable size rating');
+		expect(el.querySelector('.why h4')?.textContent).toBe('Why it moved, size-rated outcomes only, Sep\u00a07 to Oct\u00a04');
+	});
 });

@@ -104,6 +104,12 @@ describe('the drawer row of a diagram', () => {
 		expect(diagramAtAnchor(fenced, at(fenced))?.caption).toBe('Diagram');
 	});
 
+	it('is found at the place a Windows file holds it, with the source and caption its LF twin gives', () => {
+		const windows = doc.replace(/\n/g, '\r\n');
+		expect(diagramAtAnchor(windows, at(windows))).toEqual(diagramAtAnchor(doc, at(doc)));
+		expect(diagramAtAnchor(windows, at(doc))).toBeNull();
+	});
+
 	it('is nothing when no diagram opens at that offset', () => {
 		expect(diagramAtAnchor(doc, 0)).toBeNull();
 	});

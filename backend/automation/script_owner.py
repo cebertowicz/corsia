@@ -23,9 +23,9 @@ def owner_available(connection, schedule: Schedule, now: str) -> bool:
 
 
 def _report_owner_gone(connection, schedule: Schedule, row) -> None:
-    """Tell the nearest live parent; with none, park it for the workspace health sink."""
+    """Tell the nearest live parent and start it if idle; with none, park it for the workspace health sink."""
     from events import dead_letter
-    from events.delivery import enqueue_event_wake
+    from events.delivery import enqueue_event_wake, start_idle_after_commit
     from events.health_sink import is_health_sink, resolve_live_health_owner
 
     chain = [row["parent_thread_id"], row["spawned_by"]] if row is not None else []
@@ -44,9 +44,11 @@ def _report_owner_gone(connection, schedule: Schedule, row) -> None:
                 )),
                 db=connection,
             )
-            return
         except ValueError:
             pass
+        else:
+            start_idle_after_commit(connection, sink)
+            return
     dead_letter.park(
         OWNER_GONE_EVENT, {**details, "summary": summary},
         "owner_inactive", schedule.id, db=connection, code_named=True,
