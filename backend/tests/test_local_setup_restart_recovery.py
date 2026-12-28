@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from llm import local_setup, local_setup_operation, local_setup_flow
+from llm import local_setup, local_setup_download, local_setup_operation, local_setup_flow
 from llm.local_model import LocalModel
 
 MODEL = LocalModel("Jundot/Qwen3.8-27B-oQ4e-mtp", 16_971_681_558, 262_144)
@@ -291,3 +292,12 @@ def test_a_download_that_omlx_never_lists_is_asked_for_once(restart, monkeypatch
     assert restart("setup", omlx) == []
     assert local_setup._flight.result["ok"] is False
     assert omlx.calls.count(("POST", "/hf/download")) == 1
+
+
+@pytest.mark.parametrize("kind", ["setup", "settings"])
+def test_a_download_is_followed_to_its_end_however_long_it_takes(restart, monkeypatch, kind):
+    days = itertools.count()
+    monkeypatch.setattr(local_setup_download, "time", SimpleNamespace(monotonic=lambda: next(days) * 86_400.0))
+    monkeypatch.setattr(local_setup_download, "DOWNLOAD_BACKGROUND_POLL_SECONDS", 0)
+
+    assert restart(kind, _Omlx(_task("saved"))) == ["saved"]

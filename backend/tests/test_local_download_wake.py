@@ -121,7 +121,6 @@ async def test_one_terminal_outcome_feeds_status_rail_and_wake(monkeypatch, wake
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,onboarding,result", [
-    ("setup", True, {"ok": True, "downloading": True}),
     ("setup", True, {"ok": True, "cancelled": True}),
     ("setup", False, {"ok": True}),
     ("settings", True, {"ok": False}),

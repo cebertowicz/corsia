@@ -64,7 +64,8 @@ class Operation:
 
     @property
     def in_flight(self) -> bool:
-        """True until the flight has a terminal result; a download still running in oMLX stays in flight."""
+        """True until the flight has a terminal result. Earlier versions could stop following a download and record
+        ``downloading``; that one is still in flight."""
         return self.result is None or bool(self.result.get("downloading"))
 
     @property

@@ -15,12 +15,7 @@ from llm.local_setup_results import DownloadProgress, task_from_payload
 DOWNLOAD_WAIT_SECONDS = 60 * 60
 DOWNLOAD_POLL_SECONDS = 2.0
 DOWNLOAD_BACKGROUND_POLL_SECONDS = 30.0
-DOWNLOAD_FOLLOW_SECONDS = 24 * 60 * 60
 _ACTIVE = frozenset({"pending", "downloading"})
-
-
-class StillDownloading(Exception):
-    """The download outlived what CORSIA follows; oMLX is still running it."""
 
 
 async def wait_for_download(
@@ -33,9 +28,8 @@ async def wait_for_download(
     wait_seconds: float = DOWNLOAD_WAIT_SECONDS,
     poll_seconds: float = DOWNLOAD_POLL_SECONDS,
     background_poll_seconds: float = DOWNLOAD_BACKGROUND_POLL_SECONDS,
-    follow_seconds: float = DOWNLOAD_FOLLOW_SECONDS,
 ) -> None:
-    """Request one persisted HF task and follow it without duplicating requests."""
+    """Request one persisted HF task and follow it until oMLX ends it, without duplicating requests."""
     from llm.providers.omlx_endpoints import admin_request
 
     cfg = {"server_id": server_id}
@@ -76,10 +70,7 @@ async def wait_for_download(
             return
         if status in {"failed", "error", "cancelled", "canceled"}:
             raise RuntimeError(str(task.get("error") or "The oMLX download task failed."))
-        elapsed = time.monotonic() - started
-        if elapsed >= follow_seconds:
-            raise StillDownloading()
-        if elapsed >= wait_seconds and not following:
+        if time.monotonic() - started >= wait_seconds and not following:
             following = True
             progress(f"Still downloading {model.model}; it will finish in the background")
         await asyncio.sleep(
