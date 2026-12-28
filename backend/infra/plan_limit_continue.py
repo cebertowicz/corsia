@@ -2,8 +2,9 @@
 
 An error that leaves none withdraws the unread plan liveness reminder instead.
 
-Five causes share it: CORSIA's own plan-limit Stop (#2477 amendment 12), a
-vendor's usage-limit refusal, and three re-runs: a harness provider refusing the
+Six causes share it: CORSIA's own plan-limit Stop (#2477 amendment 12), a
+vendor's usage-limit refusal, a login that ended
+(``infra.ended_login_continue``), and three re-runs: a harness provider refusing the
 Turn for size, Claude Code reporting its login failed while it still
 answers, and a fault of CORSIA's own ending a Claude Code Turn (#1853).
 Written inside the terminal transaction, before the successor claim,
@@ -18,8 +19,8 @@ from __future__ import annotations
 import sqlite3
 
 from core.stop_causes import (
-    CLAUDE_LOGIN_RACE_REASON, CONTEXT_OVERFLOW_REASON, CORSIA_FAULT_REASON, PLAN_LIMIT_REASON,
-    VENDOR_LIMIT_REFUSAL_REASON, ClaudeLoginRaceEnd, ContextOverflowEnd, CorsiaFaultEnd, PlanLimitStop,
+    CLAUDE_LOGIN_RACE_REASON, CONTEXT_OVERFLOW_REASON, CORSIA_FAULT_REASON, LOGIN_ENDED_REASON,
+    PLAN_LIMIT_REASON, VENDOR_LIMIT_REFUSAL_REASON, ClaudeLoginRaceEnd, ContextOverflowEnd, CorsiaFaultEnd, PlanLimitStop,
 )
 
 #: The transcript chip line for the continue input (approved copy).
@@ -30,6 +31,10 @@ _CONTENT = (
 )
 _VENDOR_CONTENT = (
     "CORSIA stopped your previous turn because its account reached a usage limit. "
+    "Continue the work that turn was doing."
+)
+_LOGIN_ENDED_CONTENT = (
+    "Your previous turn ended because its account was signed out. "
     "Continue the work that turn was doing."
 )
 _OVERFLOW_CONTENT = (
@@ -47,6 +52,7 @@ _CORSIA_FAULT_CONTENT = (
 _CONTENT_BY_CAUSE = {
     PLAN_LIMIT_REASON: _CONTENT,
     VENDOR_LIMIT_REFUSAL_REASON: _VENDOR_CONTENT,
+    LOGIN_ENDED_REASON: _LOGIN_ENDED_CONTENT,
     CONTEXT_OVERFLOW_REASON: _OVERFLOW_CONTENT,
     CLAUDE_LOGIN_RACE_REASON: _LOGIN_RACE_CONTENT,
     CORSIA_FAULT_REASON: _CORSIA_FAULT_CONTENT,
@@ -326,5 +332,7 @@ def queue_continue_or_withdraw_wake(
         queue_rerun(db, turn_id, thread_id, error.cause)
     elif outcome == "error":
         from automation.plan_liveness_terminal import withdraw_unread_wake
+        from infra.ended_login_continue import queue_ended_login_continue
 
-        withdraw_unread_wake(db, thread_id, error=error)
+        if not queue_ended_login_continue(db, turn_id, thread_id):
+            withdraw_unread_wake(db, thread_id, error=error)
