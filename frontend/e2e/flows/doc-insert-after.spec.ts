@@ -68,10 +68,13 @@ for (const [width, height, project] of layouts) {
 			await expect(card).toBeVisible();
 			await expect(rows.locator('.cm-suggestion-focus')).toHaveCount(3);
 			await expect(drawn(ids[0]).first()).toBeInViewport({ ratio: 1 });
-			const uncovered = () => drawn(ids[0]).first().evaluate((el) => {
-				const box = el.getBoundingClientRect();
-				return el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
-			});
+			// Measured against the card's own panel: on a phone the sheet's scrim lies over the whole page, the row included.
+			const uncovered = async () => {
+				const panel = await page.locator('[data-popover], .drawer-panel').filter({ has: card }).boundingBox(), box = await drawn(ids[0]).first().boundingBox();
+				if (!panel || !box) return false;
+				const x = box.x + box.width / 2, y = box.y + box.height / 2;
+				return x < panel.x || x > panel.x + panel.width || y < panel.y || y > panel.y + panel.height;
+			};
 			await expect.poll(uncovered, 'the row is not under its card').toBe(true);
 			await frame('focused');
 			await page.keyboard.press('Escape');
