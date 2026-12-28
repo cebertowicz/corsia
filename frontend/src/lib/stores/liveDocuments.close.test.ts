@@ -104,7 +104,11 @@ describe('closing a document tab closes its live binding', () => {
 		expect(get(liveDocumentBindings)[tab.instanceId]).toBeUndefined();
 	});
 
-	it('holds the close while a reconnect fails for no stated reason, and saves the edits once it is live again', async () => {
+	it.each([
+		['no typed reason', { kind: 'cleanup_running', message: 'no' }],
+		['a store that cannot be opened now', { kind: 'store_unavailable', title: 'Live editing is unavailable for this document.', message: 'Not right now.' }],
+		['a failed setup', { kind: 'setup_failed', message: 'Document setup failed' }],
+	])('holds the close while a reconnect is refused for %s, and saves the edits once it is live again', async (_reason, error) => {
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 		connectionState.set('connected'); stop = startLiveDocuments();
 		const opened = await openTab();
@@ -113,7 +117,7 @@ describe('closing a document tab closes its live binding', () => {
 		edit(opened);
 		connectionState.set('connected');
 		const reopening = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-		emit('doc_error', { type: 'doc_error', kind: 'cleanup_running', request_id: reopening.request_id, message: 'no' });
+		emit('doc_error', { type: 'doc_error', ...error, request_id: reopening.request_id });
 		await vi.waitFor(() => expect(session.connection).toBe('refused'));
 		const onClose = vi.fn(), onBringIntoView = vi.fn();
 		expect(await closeTabWithSaveGate(target, { onClose, onBringIntoView })).toEqual({ closed: false });

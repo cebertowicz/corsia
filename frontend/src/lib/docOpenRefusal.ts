@@ -24,6 +24,11 @@ export function docOpenRefusal(value: unknown): DocOpenRefusal | null {
 	return { ...detail, message: openRefusalMessage(String(detail.code), detail.message) } as unknown as DocOpenRefusal;
 }
 
+/** Whether a refusal may clear by itself: its row then offers Retry, and a session it refuses stays editable. */
+export function mayClear(refusal: DocOpenRefusal): boolean {
+	return refusal.code !== 'store_damaged' && refusal.retryable !== false;
+}
+
 export const UNAVAILABLE_TITLE = 'Live editing is unavailable for this document.';
 
 /** Why a live open answered as a non-live file; the tab stays editable through the legacy save. */

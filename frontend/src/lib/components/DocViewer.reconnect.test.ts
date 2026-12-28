@@ -121,14 +121,14 @@ describe('a live session whose reconnect is refused', () => {
 		expect(device.destroy).not.toHaveBeenCalled();
 	});
 
-	it('a reconnect refused by a typed doc_error keeps the text read-only, offers Copy and Retry, and sends nothing', async () => {
+	it('a reconnect refused by a typed doc_error keeps the text editable, offers Copy and Retry, and sends nothing', async () => {
 		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0].querySelector('p')?.textContent).toBe(UNAVAILABLE);
 		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
 		expect(host.textContent).not.toContain('Disconnected');
 		expect(host.querySelector('.cm-content')?.textContent).toBe('offline server text');
-		expect(view.state.readOnly).toBe(true);
+		expect(view.state.readOnly).toBe(false);
 		await flushDraft(target);
 		expect(wire.frames.slice(reopen + 1)).toEqual([]);
 		expect(api.fetchContent).toHaveBeenCalledOnce();
@@ -159,23 +159,23 @@ describe('a live session whose reconnect is refused', () => {
 		expect(rows()[0].querySelector('p')?.textContent).toBe("Live editing couldn't start for this document.");
 		expect(host.textContent).not.toContain('private fixture');
 		expect(buttons(rows()[0])).toEqual(['Copy', 'Retry']);
-		expect(view.state.readOnly).toBe(true);
+		expect(view.state.readOnly).toBe(false);
 		rows()[0].querySelector('button')!.click();
 		await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('offline server text'));
 		expect(wire.frames.slice(reopen + 1)).toEqual([]);
 		expect(device.destroy).not.toHaveBeenCalled();
 	});
 
-	it("Retry re-runs the session's own open once, and a live answer clears the refusal and restores writing", async () => {
+	it("Retry re-runs the session's own open once, and a live answer clears the refusal", async () => {
 		const { view, reopen } = await reconnectAnsweredWith({ type: 'doc_error', kind: 'store_unavailable', title: TITLE, message: UNAVAILABLE });
 		[...rows()[0].querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(opens()).toHaveLength(3));
 		expect(wire.frames.slice(reopen + 1).map(frame => frame.type)).toEqual(['doc_open']);
 		expect(api.fetchContent).toHaveBeenCalledOnce();
-		// Reopening ends the refusal row (so Retry cannot ask twice) but writing waits for the live answer.
+		// Reopening ends the refusal row (so Retry cannot ask twice), and typing goes on, as it does while disconnected.
 		await vi.waitFor(() => expect(host.textContent).toContain('Reconnecting'));
 		expect(rows()).toHaveLength(0);
-		expect(view.state.readOnly).toBe(true);
+		expect(view.state.readOnly).toBe(false);
 		answerLive(opens()[2]);
 		await vi.waitFor(() => expect(view.state.readOnly).toBe(false));
 		expect(rows()).toHaveLength(0);

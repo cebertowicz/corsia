@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import { writable } from 'svelte/store';
-import type { DocOpenRefusal } from '$lib/docOpenRefusal';
+import { mayClear, type DocOpenRefusal } from '$lib/docOpenRefusal';
 import { isCallHeld } from './docCommentHolds';
 import { DocumentDurability } from './documentDurability';
 import type { DeviceDocument } from './deviceDocument';
@@ -148,10 +148,10 @@ export class LiveDocumentSession {
 	/** Reopening ends any refusal, so its Retry cannot ask twice; a session it made read-only stays so until a live answer. */
 	reconnecting(): void { this.connection = 'reconnecting'; this.refusal = null; this.changed(); }
 
-	/** A reopen that got no live answer: keep the text and device copy, and send nothing. Read-only, unless it may clear: then unsent edits still hold the tab open. */
-	refuse(refusal: DocOpenRefusal, mayClear = false): void {
+	/** A reopen that got no live answer: keep the text and device copy, and send nothing. Read-only, unless it may clear: then typing goes on and unsent edits hold the tab open. */
+	refuse(refusal: DocOpenRefusal): void {
 		this.refusal = refusal;
-		this.writable &&= mayClear;
+		this.writable &&= mayClear(refusal);
 		this.connection = 'refused';
 		for (const request of this.requests.values()) request.reject(new Error(refusal.message));
 		this.requests.clear();

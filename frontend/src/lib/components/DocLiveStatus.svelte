@@ -18,7 +18,7 @@
 	import { WRITE_STUCK_AFTER_MS } from '$lib/stores/deviceSaveWatch';
 	import { reopenLiveSession } from '$lib/stores/liveDocuments';
 	import { readsGoneRefusal } from '$lib/stores/docSaveGone';
-	import { LIVE_UNAVAILABLE_NOTICE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
+	import { LIVE_UNAVAILABLE_NOTICE, mayClear, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 	import type { HeldDocument } from '$lib/stores/documentWire';
 	import type { DeviceRecovery } from '$lib/stores/deviceRecovery';
 
@@ -139,7 +139,7 @@
 	<div class="live-block" role="alert">
 		<strong>{refusal.title}</strong><p>{refusal.message}</p>
 		<Button size="sm" variant="ghost" onclick={() => copy(openRefusal ? tabText : view!.text)}>Copy</Button>
-		{#if refusal.code !== 'store_damaged' && refusal.retryable !== false}<Button size="sm" variant="ghost" onclick={() => openRefusal ? onReopen?.() : session && reopenLiveSession(session)}>Retry</Button>{/if}
+		{#if mayClear(refusal)}<Button size="sm" variant="ghost" onclick={() => openRefusal ? onReopen?.() : session && reopenLiveSession(session)}>Retry</Button>{/if}
 	</div>
 {/if}
 {#if liveUnavailable}
