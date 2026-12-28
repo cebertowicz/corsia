@@ -22,6 +22,7 @@ const SKILL_TEXT = `---\nname: demo\ndescription: A test skill.\n---\n\n${TEXT}`
 
 async function expectFirstCardAtColumnOrLine(page: Page, ids: string[]) {
 	const [first] = await geometry(page, ids);
+	expect(first.line, 'the first card has a line to measure').not.toBeNull();
 	const { top, aboveBottom } = await page.locator('.drawer-comments.in-margin').evaluate((column) => ({
 		top: column.getBoundingClientRect().top,
 		aboveBottom: column.previousElementSibling!.getBoundingClientRect().bottom,
@@ -169,6 +170,7 @@ test('@flow:doc-margin-cards focusing a card below the visible column does not s
 	await expect(async () => {
 		await expectFirstCardAtColumnOrLine(page, doc.ids);
 		const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
+		expect(rows.map((row) => row.line), 'every card has a line to measure').not.toContain(null);
 		for (let i = 1; i < rows.length; i++) {
 			if (rows[i].line! >= rows[i - 1].card!.bottom + 8) {
 				expect(Math.abs(rows[i].card!.top - rows[i].line!), 'unblocked card stays beside its line').toBeLessThanOrEqual(12);
