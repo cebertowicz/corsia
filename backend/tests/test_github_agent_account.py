@@ -612,6 +612,26 @@ async def test_connect_does_not_send_a_linux_agent_to_an_install_that_cannot_wor
     )
 
 
+@pytest.mark.parametrize("signed_out_account", [False, True], ids=["no account", "signed-out account"])
+@pytest.mark.asyncio
+async def test_first_connect_names_the_persons_own_cli_where_corsia_has_none(agent, monkeypatch, signed_out_account):
+    """On Linux no gh is pinned, so a sign-in that can't start says what the person can do."""
+    from tools import managed_runtime
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    async def no_gh(_provider):
+        return None
+
+    if signed_out_account:
+        _add()
+    monkeypatch.setattr("connections.account_controls._binary", no_gh)
+    monkeypatch.setattr(github_agent, "_agent_binary", lambda config: None)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    signin = json.loads(await GitHubAgentAccountTool().execute(action="connect"))["signin"]
+    assert (signin["status"], signin["cause"]) == ("unavailable", "github_executable_missing")
+    assert signin["next"] == "ask the person to install GitHub CLI on this computer, then connect"
+
+
 @pytest.mark.parametrize("cause", ["person_account", "token_rejected", "credential_missing"])
 @pytest.mark.asyncio
 async def test_connect_signs_out_a_login_that_cannot_work(agent, monkeypatch, tmp_path, cause):
