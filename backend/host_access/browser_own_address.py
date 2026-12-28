@@ -25,6 +25,7 @@ import os
 import re
 import socket
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 import psutil
@@ -35,9 +36,7 @@ _WELL_KNOWN = frozenset({80, 443})  # a wildcard here would close the whole web;
 _SCHEME_PORT = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")  # Tailscale addresses
-_SCAN_TTL = 30.0
-_CLEAR_TIMEOUT = 5.0  # one origin
-_CLEAR_BUDGET = 15.0  # all of them, so a browser that stops answering delays launch by this at most
+_SCAN_TTL = 30.0  # how long a dev server started later can go unnoticed; the scan reads every process
 _STORED_DATA = "local_storage,indexeddb,service_workers,cache_storage,file_systems"  # never cookies: per host
 _frontend_scan: tuple[float, frozenset[int]] = (-_SCAN_TTL, frozenset())
 
@@ -163,36 +162,36 @@ def _serving_origins() -> list[str]:
     return origins
 
 
-async def _first_page(endpoint: str) -> str:
-    """The launch page's own endpoint; Chrome answers storage commands on a page, not on the browser itself."""
-    from host_access.browser_cdp import _page_endpoint
-    from host_access.browser_session_state import BrowserSessionError
-    for _ in range(20):
-        try:
-            return await asyncio.to_thread(_page_endpoint, endpoint)
-        except BrowserSessionError:
+async def _first_page(cdp: Any) -> str:
+    """A session on the launch's first page, which Chrome may open a moment after it starts answering.
+
+    Chrome takes the storage command on a page, not on the browser itself.
+    """
+    from host_access import browser_cdp, browser_site_clear as site_clear
+    async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
+        while not (pages := await site_clear._targets(cdp, ("page",))):
             await asyncio.sleep(0.1)
-    raise BrowserSessionError("the browser opened no page")
+    return await site_clear._attach(cdp, next(iter(pages)))
 
 
 async def clear_serving_storage(endpoint: str) -> None:
-    """At launch, drop whatever the saved profile holds for each serving origin, notably the CORSIA sign-in."""
-    from host_access.browser_cdp import CdpClient
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _CLEAR_BUDGET
+    """At launch, drop whatever the saved profile holds for each serving origin, notably the CORSIA sign-in.
+
+    Each call has the limit every browser-wide call has. The first one Chrome leaves unanswered ends the clearing, so
+    a browser that stopped answering holds the launch up once, not once for each origin. The address rules above
+    still keep this browser from opening what was left.
+    """
+    from host_access import browser_cdp, browser_site_clear as site_clear
     try:
-        async with CdpClient(await _first_page(endpoint)) as cdp:
-            origins = await asyncio.to_thread(_serving_origins)
-            for index, origin in enumerate(origins):
-                if (left := deadline - loop.time()) <= 0:
-                    logger.warning("stored data of %d serving origins was not cleared: the browser stopped answering "
-                                   "within %.0f s", len(origins) - index, _CLEAR_BUDGET)
-                    return
+        async with browser_cdp.CdpClient(endpoint, max_size=site_clear.SITE_CLEAR_MAX_MESSAGE) as cdp:
+            session = await _first_page(cdp)
+            for origin in await asyncio.to_thread(_serving_origins):
                 try:
-                    await asyncio.wait_for(cdp.call("Storage.clearDataForOrigin", origin=origin,
-                                                    storageTypes=_STORED_DATA), min(_CLEAR_TIMEOUT, left))
-                except Exception:
+                    await site_clear._call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin,
+                                           storageTypes=_STORED_DATA)
+                except browser_cdp.CdpCallError:
                     logger.warning("stored data of %s could not be cleared from the browser profile", origin,
                                    exc_info=True)
     except Exception:
-        logger.warning("stored data of the serving CORSIA could not be cleared from the browser profile", exc_info=True)
+        logger.warning("stored data of the serving CORSIA could not all be cleared from the browser profile",
+                       exc_info=True)

@@ -139,40 +139,55 @@ def test_only_page_ports_are_cleared_not_the_measure_receivers(monkeypatch, serv
     assert not any(origin.endswith(":47921") for origin in origins)
 
 
-def test_clearing_stops_at_its_budget_when_the_browser_stops_answering(monkeypatch, serving):
+class _Browser:
+    """A stand-in for the browser's own connection: one page, opened on the second look, and a chosen answer to clears."""
+
+    def __init__(self, answer):
+        self.answer, self.looks, self.cleared = answer, 0, []
+
+    def __call__(self, endpoint, **kwargs):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def call_in(self, session, method, **params):
+        if method == "Target.getTargets":
+            self.looks += 1
+            return {"targetInfos": [{"type": "page", "targetId": "first"}] if self.looks > 1 else []}
+        if method == "Target.attachToTarget":
+            return {"sessionId": f"on-{params['targetId']}"}
+        assert (session, method) == ("on-first", "Storage.clearDataForOrigin")
+        self.cleared.append(params["origin"])
+        return await self.answer()
+
+
+def _clear(monkeypatch, answer):
     from host_access import browser_cdp
+    browser = _Browser(answer)
+    monkeypatch.setattr(browser_cdp, "CdpClient", browser)
+    monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 0.5)
+    asyncio.run(own.clear_serving_storage("ws://127.0.0.1:1/browser"))
+    return browser
 
-    class Silent:
-        calls = 0
 
-        def __init__(self, endpoint):
-            pass
+def test_clearing_waits_for_the_first_page_then_covers_every_origin_though_one_is_refused(monkeypatch, serving):
+    from host_access.browser_cdp import CdpCallError
 
-        async def __aenter__(self):
-            return self
+    async def refuse():
+        raise CdpCallError("This page couldn't be checked", "no")
 
-        async def __aexit__(self, *exc):
-            return False
+    browser = _clear(monkeypatch, refuse)
+    assert browser.looks == 2
+    assert sorted(browser.cleared) == sorted(own._serving_origins()) and len(browser.cleared) > 1
 
-        async def call(self, method, **params):
-            Silent.calls += 1
-            await asyncio.sleep(3600)
 
-    async def first_page(endpoint):
-        return "ws://127.0.0.1:1/page"
-
-    monkeypatch.setattr(browser_cdp, "CdpClient", Silent)
-    monkeypatch.setattr(own, "_first_page", first_page)
-    monkeypatch.setattr(own, "_CLEAR_TIMEOUT", 0.05)
-    monkeypatch.setattr(own, "_CLEAR_BUDGET", 0.2)
-    loop = asyncio.new_event_loop()
-    try:
-        started = loop.time()
-        loop.run_until_complete(own.clear_serving_storage("ws://127.0.0.1:1/browser"))
-        assert loop.time() - started < 1.0
-    finally:
-        loop.close()
-    assert 0 < Silent.calls < len(own._serving_origins())
+def test_clearing_ends_at_the_first_clear_the_browser_leaves_unanswered(monkeypatch, serving):
+    browser = _clear(monkeypatch, lambda: asyncio.sleep(3600))
+    assert len(browser.cleared) == 1
 
 
 def test_typing_the_serving_address_gives_the_agent_one_plain_line(serving):
