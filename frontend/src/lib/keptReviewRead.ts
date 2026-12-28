@@ -1,0 +1,94 @@
+import { fetchReviewBar, type ReviewBarRead } from '$lib/api/reviewBar';
+import { token } from '$lib/stores/sessionToken';
+import { on } from '$lib/ws/events';
+
+/**
+ * The last read of each document whose ask is still open, so opening the document again draws its bar in the first
+ * frame and the text never moves down to make room. The next read replaces it; an answer sends the ask's own ids, so
+ * the server refuses one that ended meanwhile.
+ */
+const kept = new Map<string, ReviewBarRead>();
+/** The end of the newest read of each document still under way, its bar's own included. */
+const reading = new Map<string, Promise<void>>();
+/** Kept documents that changed since they were last read. */
+const changed = new Set<string>();
+
+function forgetAll(): void {
+	kept.clear();
+	changed.clear();
+}
+// Another person's session never sees this one's asks.
+token.subscribe(forgetAll);
+
+export const keptReviewRead = (artifactId: string): ReviewBarRead | null => kept.get(artifactId) ?? null;
+
+function keep(artifactId: string, read: ReviewBarRead): void {
+	if (read.ask_raised || read.person_step) kept.set(artifactId, read);
+	else kept.delete(artifactId);
+}
+
+/** What the document's own bar read. That bar hears every change itself, so none it was told of is read again here. */
+export function keepReviewRead(artifactId: string, read: ReviewBarRead): void {
+	changed.delete(artifactId);
+	keep(artifactId, read);
+}
+
+export function forgetReviewRead(artifactId: string): void {
+	changed.delete(artifactId);
+	kept.delete(artifactId);
+}
+
+/** Every read of a document's bar starts here, so a kept one is never read again beside a read still under way. */
+export function readReviewBar(artifactId: string): Promise<ReviewBarRead> {
+	const read = fetchReviewBar(artifactId);
+	const end = () => { if (reading.get(artifactId) === ended) reading.delete(artifactId); };
+	const ended: Promise<void> = read.then(end, end);
+	reading.set(artifactId, ended);
+	return read;
+}
+
+/**
+ * An ask can end while its document is closed (withdrawn, or answered on another device). Its kept read is read again
+ * when the asking agent's plan or the document changes, so the document never opens under a bar that then goes away.
+ * Counted from the last change, as a bar on screen counts its 150 ms (`ReviewBar`), and longer, so that bar reads first.
+ */
+const REREAD_AFTER_MS = 400;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** Documents whose re-read is under way: one at a time each, so a later change waits for it and then is read once. */
+const rereading = new Set<string>();
+
+async function reread(artifactId: string): Promise<void> {
+	if (rereading.has(artifactId)) return;
+	rereading.add(artifactId);
+	for (;;) {
+		while (reading.has(artifactId)) await reading.get(artifactId);
+		const was = kept.get(artifactId);
+		// Nothing changed since the last read, its own bar's included, or the ask has ended.
+		if (!changed.delete(artifactId) || !was) break;
+		const next = await readReviewBar(artifactId).catch(() => null);
+		// Its own bar read it, or the person answered, meanwhile.
+		if (kept.get(artifactId) !== was) continue;
+		// A read that failed can't say the ask is still open, so the document opens without its bar, as on a first open.
+		if (next) keep(artifactId, next);
+		else forgetReviewRead(artifactId);
+	}
+	rereading.delete(artifactId);
+}
+
+function rereadWhere(touched: (artifactId: string, read: ReviewBarRead) => boolean): void {
+	for (const [id, read] of kept) if (touched(id, read)) changed.add(id);
+	if (changed.size === 0) return;
+	clearTimeout(timer);
+	timer = setTimeout(() => { for (const id of changed) void reread(id); }, REREAD_AFTER_MS);
+}
+
+interface ChangedPlan { plan_id?: string; owner?: { id?: string } }
+on('plans_changed', (message: { plans?: ChangedPlan[] } | undefined) => {
+	const plans = message?.plans ?? [];
+	rereadWhere((_, read) => plans.some((plan) =>
+		(!!read.asker && plan.owner?.id === read.asker.id) || (!!read.person_step && plan.plan_id === read.person_step.plan_id)));
+});
+on('artifacts_changed', (message: { artifact_id?: string } | undefined) => rereadWhere((id) => id === message?.artifact_id));
+// Changes sent while the connection was down never arrive, so nothing kept from before it is trusted.
+on('connected', forgetAll);

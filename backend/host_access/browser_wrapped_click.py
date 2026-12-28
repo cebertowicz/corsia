@@ -37,7 +37,7 @@ async def click_or_run(owner: Any, runtime: Any, command: RunCommand, endpoint: 
             return browser_cli.CommandResult(0, json.dumps({"success": True, "data": clicked}), ""), False
         timeout -= time.monotonic() - started  # the command's one limit covers the look and the click
         if timeout <= 0:
-            raise BrowserSessionError(_NO_TIME)
+            raise _not_clicked(_NO_TIME)
     return await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
 
 
@@ -72,14 +72,20 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
             raise BrowserSessionError(_CLICK_ERROR) from exc
         if blank:
             _record(f"not clicked ({type(exc).__name__})")
-            raise BrowserSessionError(_MISSED) from exc
+            raise _not_clicked(_MISSED) from exc
         logger.info("browser click left to the native click, page not looked at: {}", type(exc).__name__)
         return None
     if found is None:
         _record("not clicked (no line could be pressed)")
-        raise BrowserSessionError(_MISSED)
+        raise _not_clicked(_MISSED)
     _record("opened a box" if opened_box else "clicked")
     return {"clicked": args[1], **({"dialogOpened": True} if opened_box else {})}
+
+
+def _not_clicked(text: str) -> BrowserSessionError:
+    error = BrowserSessionError(text)
+    error.may_have_run = False
+    return error
 
 
 def _record(outcome: str) -> None:

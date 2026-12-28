@@ -107,6 +107,17 @@ def normalize_bootloader_entries(
     return normalized
 
 
+def without_bootloader_entry(entries: list[str], named: Any) -> list[str]:
+    """The saved list with one entry taken off, named by its exact saved text.
+
+    Not by the file it leads to: a link and its target can both be saved, and only one was chosen.
+    The entry isn't validated: one that could no longer be added can still be taken off.
+    """
+    if not isinstance(named, str) or not named.strip():
+        raise ValueError("`remove` must be a non-empty path")
+    return [entry for entry in entries if entry != named]
+
+
 def create_bootloader_file(
     target: BootloaderTarget,
     relative_path: str,

@@ -26,6 +26,7 @@ from core.workflow_verdicts import (
     BUILTIN_WINDOW_DAYS, CORRECTIONS, COST, MINUTES, MIXED, CorrectionFact, KpiRow, MeasureCall, PlannedMeasure, Run, measure_call,
     parse_ts,
 )
+from infra.database import write_transaction
 from infra.outcome_events_schema import OUTCOME_EVENTS_SCHEMA_SQL
 from tests.verdict_calibration_helpers import calibration_script
 
@@ -602,6 +603,13 @@ def _accepting(wakes: list):
     return wake
 
 
+def _woken(db: sqlite3.Connection) -> int:
+    """How many wakes one night's run accepts, inside a write transaction of its own as the job calls it."""
+    db.commit()
+    with write_transaction(db, scope="test_verdict_wake") as connection:
+        return evaluator.wake_owners(connection)
+
+
 def test_a_reached_verdict_wakes_its_owner_once(monkeypatch) -> None:
     from events import delivery
 
@@ -613,15 +621,15 @@ def test_a_reached_verdict_wakes_its_owner_once(monkeypatch) -> None:
     reached = Evaluation(frozen.subject, "owner", frozen, decide(source, frozen, NOW), True)
 
     assert evaluator.write_verdicts(db, [reached]).recorded == 1
-    assert evaluator.wake_owners(db) == 1
+    assert _woken(db) == 1
     assert evaluator.write_verdicts(db, [reached]).recorded == 0
-    assert evaluator.wake_owners(db) == 0
+    assert _woken(db) == 0
     logged: list[str] = []
     sink = logger.add(logged.append, level="WARNING", format="{message}")
     orphan = history(runs("v1", 1, started=40, ended=30), runs("v3", 2))
     unowned = plan_for(orphan, "v3")
     assert evaluator.write_verdicts(db, [Evaluation(unowned.subject, None, unowned, decide(orphan, unowned, NOW), True)]).recorded == 1
-    assert evaluator.wake_owners(db) == 0
+    assert _woken(db) == 0
     logger.remove(sink)
     assert [line.strip() for line in logged] == [f"verdict_wake: no owner to wake for {unowned.subject}"]
     assert wakes == [("owner", "measurement.verdict.reached",
@@ -654,10 +662,10 @@ def test_a_refused_wake_keeps_every_verdict_and_reaches_the_owner_once_fixed(mon
     logged: list[str] = []
     sink = logger.add(logged.append, level="WARNING", format="{message}")
     assert evaluator.write_verdicts(db, batch).recorded == 4
-    assert evaluator.wake_owners(db) == 1
+    assert _woken(db) == 1
     capped.clear()  # the person raises the cap; the next night's run reaches that owner
-    assert evaluator.wake_owners(db) == 1
-    assert evaluator.wake_owners(db) == 0
+    assert _woken(db) == 1
+    assert _woken(db) == 0
     logger.remove(sink)
     assert [line.strip() for line in logged] == [
         f"verdict_wake: owner capped refused for {batch[0].subject}: model's cap can't fit a checkpoint"]

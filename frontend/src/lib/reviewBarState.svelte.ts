@@ -1,11 +1,12 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import {
-	answerReview, fetchReviewBar, ReviewRefusal,
+	answerReview, ReviewRefusal,
 	type FeedbackCounts, type ReviewAnswer, type ReviewBarRead, type ReviewVerdict,
 } from '$lib/api/reviewBar';
 import type { DocumentAsk } from '$lib/stores/documentBar';
 import { personStepAsk } from '$lib/components/comments/commentTask';
 import { createReviewBarRetry } from '$lib/reviewBarRetry';
+import { forgetReviewRead, keepReviewRead, keptReviewRead, readReviewBar } from '$lib/keptReviewRead';
 
 export const REVIEW_ANSWERED = Symbol('review-answered');
 /** Context key: Activity's place in a review's unread replies ("1 of 3 replies"), shown after the ask; empty when none. */
@@ -25,8 +26,13 @@ export const DRAFT_OPEN = 'Finish or discard your comment first';
 // Kept for the page, by document: an accept and the send after it run on when their bar is gone or shows another document.
 /** The documents whose Approve is still accepting suggestions. */
 const acceptingFor = new SvelteSet<string>();
-/** Each document's last failure and the asks it is said on, until a bar on screen shows an ask of that document. */
-const failedFor = new SvelteMap<string, { message: string; holdIds: string[] }>();
+/**
+ * Each document's last failure and the asks it is said on, until a bar on screen shows an ask of that document.
+ * `visit` is the stay it happened in, when the person was still there.
+ */
+const failedFor = new SvelteMap<string, { message: string; holdIds: string[]; visit?: number }>();
+/** Counts every bar's stays on a document, so no two share a number. */
+let visits = 0;
 export function resetReviewBarForTests(): void { acceptingFor.clear(); failedFor.clear(); }
 
 /**
@@ -45,6 +51,8 @@ export function createReviewBarState() {
 	/** The ask the receipt or the replaced notice belongs to. */
 	let settled: PressedAsk | null = null;
 	let read = $state<ReviewBarRead | null>(null);
+	/** `read` is what the document's last bar heard; this one's own read has not answered yet. */
+	let kept = $state(false);
 	let phase = $state<ReviewBarPhase>('ask');
 	/** The layout a send came from: the sending bar keeps it, so nothing remounts under the user's hands. */
 	let sendingFrom = $state<'ask' | 'noting'>('ask');
@@ -65,16 +73,17 @@ export function createReviewBarState() {
 	function fail(ask: PressedAsk, message: string, error: unknown) {
 		console.error('[review bar] an answer or the accept before it failed', error);
 		const stayed = ask.visit === generation && !closed;
-		failedFor.set(ask.artifactId, { message, holdIds: stayed ? [...(read?.hold_ids ?? [])] : ask.holdIds });
+		failedFor.set(ask.artifactId, stayed ? { message, holdIds: [...(read?.hold_ids ?? [])], visit: generation } : { message, holdIds: ask.holdIds });
 	}
 	/**
 	 * Says the shown document's failure, once, or drops it when none of its asks is open any more: "Try again" would be about
-	 * another ask. Only a bar whose status line is on screen calls this, so no other can use it up.
+	 * another ask. Only a bar whose status line is on screen calls this, so no other can use it up. A kept read can't tell
+	 * which asks are still open, so a failure from before this visit waits for this bar's own read.
 	 */
 	function sayFailure() {
-		const id = artifactId, kept = id === null ? undefined : failedFor.get(id);
-		if (id === null || kept === undefined) return;
-		if (read?.hold_ids.some((hold) => kept.holdIds.includes(hold))) failure = kept.message;
+		const id = artifactId, failed = id === null ? undefined : failedFor.get(id);
+		if (id === null || failed === undefined || (kept && failed.visit !== generation)) return;
+		if (read?.hold_ids.some((hold) => failed.holdIds.includes(hold))) failure = failed.message;
 		failedFor.delete(id);
 	}
 	/** Whether a read shows an ask the settled answer did not end: a newer one, or, after a refusal, a different set still open. */
@@ -89,8 +98,8 @@ export function createReviewBarState() {
 		closed = false;
 		if (id === artifactId) return false;
 		retry.reset();
-		artifactId = id; generation += 1; loadSequence += 1; settled = null;
-		read = null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false; failure = '';
+		artifactId = id; generation = ++visits; loadSequence += 1; settled = null;
+		read = id ? keptReviewRead(id) : null; kept = read !== null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false; failure = '';
 		return true;
 	}
 	function pressed(): PressedAsk | null {
@@ -101,10 +110,11 @@ export function createReviewBarState() {
 		const id = artifactId, stamp = generation, sequence = ++loadSequence;
 		if (!id) return;
 		try {
-			const next = await fetchReviewBar(id);
+			const next = await readReviewBar(id);
 			if (!current(id, stamp) || sequence !== loadSequence) return;
 			retry.reset();
-			read = next;
+			read = next; kept = false;
+			keepReviewRead(id, next);
 			if ((phase === 'answered' || phase === 'stale') && askLeft(next)) {
 				// A request this answer named is still open after the refusal, so the answer to it didn't count.
 				failure = '';
@@ -162,6 +172,7 @@ export function createReviewBarState() {
 			const sent = await answerReview(id, verdict, verdict !== 'approved' ? note : '', answered.holdIds);
 			// The hold-keyed card overlay must receive the canonical server response even if this bar moved on.
 			onSendConfirmed?.(sent);
+			forgetReviewRead(id);
 			if (!current(id, stamp)) return 'sent';
 			const counts = sent.feedback_counts;
 			settled = answered;
@@ -194,6 +205,7 @@ export function createReviewBarState() {
 		onSendStarted?.(ask);
 		try {
 			onSendConfirmed?.(await answerReview(ask.artifactId, 'approved', '', ask.holdIds));
+			forgetReviewRead(ask.artifactId);
 			return 'sent';
 		} catch (error) {
 			fail(ask, SEND_FAILED, error);
@@ -201,7 +213,7 @@ export function createReviewBarState() {
 		}
 	}
 	return {
-		get read() { return read; }, get phase() { return phase; }, get sendingFrom() { return sendingFrom; }, get receipt() { return receipt; },
+		get read() { return read; }, get kept() { return kept; }, get phase() { return phase; }, get sendingFrom() { return sendingFrom; }, get receipt() { return receipt; },
 		get note() { return note; }, set note(value: string) { note = value; },
 		get accepting() { return artifactId !== null && acceptingFor.has(artifactId); },
 		get failure() { return failure; }, set failure(value: string) { failure = value; },
