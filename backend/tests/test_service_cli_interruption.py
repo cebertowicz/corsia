@@ -56,6 +56,15 @@ def start_server():
         time.sleep(0.01)
 
 
+def finish_despite_ctrl_c():
+    """Exit normally on Ctrl-C, as a program does that is already on its way out."""
+    sys.stdout.flush()
+    os.close(1)
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    (root / "reached").touch()
+    time.sleep(60)
+
+
 def server_main():
     def stop(*_):
         if read("teardown") == "slow":
@@ -137,12 +146,14 @@ def curl():
             releases.write(held + "\n")
         (root / "held").unlink()
     elif method == "GET":
-        if held and read("active") != "0":
+        if held and read("active") != "0" and not read("finishing"):
             (root / "reached").touch()
         print(json.dumps({
             "active": bool(held), "activeProcesses": int(read("active")),
             "operation_id": held or None, "status": "in_flight" if held else None,
         }))
+        if held and read("finishing") == "status":
+            finish_despite_ctrl_c()
     else:
         operation = json.loads(args[args.index("-d") + 1])["operation_id"]
         if "/ready?" not in url:
@@ -152,6 +163,8 @@ def curl():
                 (root / "reached").touch()
                 time.sleep(3)
         print(json.dumps({"ok": True, "operation_id": operation}), end="\n200")
+        if read("finishing") == "start":
+            finish_despite_ctrl_c()
 
 
 def plutil():
@@ -172,15 +185,27 @@ def ps():
     print("python -m uvicorn main:app")
 
 
+def date():
+    print(int(time.time()) if args == ["+%s"] else time.strftime(args[-1][1:], time.gmtime()))
+    if read("held") and read("finishing") == "date":
+        finish_despite_ctrl_c()
+
+
+def sleep():
+    if read("finishing") == "sleep":
+        finish_despite_ctrl_c()
+    time.sleep(0.2)
+
+
 def uname():
     print(read("platform"))
 
 
 {"launchctl": launchctl, "systemctl": systemctl, "curl": curl, "plutil": plutil, "lsof": lsof,
- "ps": ps, "uname": uname, "sleep": lambda: time.sleep(0.2),
+ "ps": ps, "uname": uname, "date": date, "sleep": sleep,
  "server": server_main, "start-server": start_server}[name]()
 '''
-_STAND_INS = ("launchctl", "systemctl", "curl", "plutil", "lsof", "ps", "uname", "sleep")
+_STAND_INS = ("launchctl", "systemctl", "curl", "plutil", "lsof", "ps", "uname", "date", "sleep")
 
 
 class _Install:
@@ -367,6 +392,19 @@ def test_signal_before_the_server_answers_the_start_releases_the_hold(
 
     assert service.lines("releases") == service.lines("operation") != [], output
     assert service.server_runs()
+
+
+@pytest.mark.parametrize("finishing", ["start", "date", "status", "sleep"])
+@pytest.mark.parametrize(
+    _COMMAND, [_LAUNCHD_STOP, _LAUNCHD_RESTART, _DIRECT_STOP, _SYSTEMD_STOP, _SYSTEMD_RESTART]
+)
+def test_ctrl_c_is_not_lost_when_the_running_helper_finishes_normally(
+    install, platform: str, managed: bool, command: tuple[str, ...], finishing: str
+) -> None:
+    """Bash drops a Ctrl-C when the child it is waiting for exits instead of dying of it."""
+    service = install(platform, managed=managed)
+    service.put("finishing", finishing)
+    _assert_drain_interrupted(service, signal.SIGINT, command)
 
 
 @_SIGNALS

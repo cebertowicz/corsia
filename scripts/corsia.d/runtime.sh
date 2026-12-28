@@ -77,7 +77,12 @@ else:
 DRAIN_HEALTH_WINDOW_SECONDS=30
 # Every request to this machine's own backend goes direct: a proxy may not reach
 # this loopback, or may answer for a closed port.
-loopback_curl() { curl --noproxy '*' "$@"; }
+# `|| return $?` is not redundant, here and in runtime_epoch_seconds: Bash 5 runs
+# a function's only command in place of the $(...) shell, and a Ctrl-C that lands
+# as that command finishes is then lost. The `$?` is needed too: in an EXIT trap,
+# Bash 5's bare `return` gives the status from before the trap, so a failed
+# request would read as a success.
+loopback_curl() { curl --noproxy '*' "$@" || return $?; }
 
 probe_backend_health() {
     loopback_curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1
@@ -114,7 +119,7 @@ CORSIA_STARTUP_CEILING_SECONDS="${CORSIA_STARTUP_CEILING_SECONDS:-900}"
 CORSIA_STARTUP_SECONDS_PER_GIB="${CORSIA_STARTUP_SECONDS_PER_GIB:-60}"
 CORSIA_DRAIN_MAX_WAIT="${CORSIA_DRAIN_MAX_WAIT:-60}"
 
-runtime_epoch_seconds() { date +%s; }
+runtime_epoch_seconds() { date +%s || return $?; }
 
 startup_progress_file() { echo "${CORSIA_STATE_DIR:-}/runtime/startup-progress.json"; }
 
@@ -347,9 +352,12 @@ run_owned_restart_lifecycle() {
     trap '_corsia_manual_restart_cleanup "$?"' EXIT
     # A closed terminal signals twice: a command substitution that gets HUP sends
     # it to the whole process group again. Bash 5 dies on the second one without
-    # finishing the EXIT clean-up, so HUP needs a handler. INT and TERM are not
-    # sent again, and a handler would make TERM wait for the running command.
+    # finishing the EXIT clean-up, so HUP needs a handler. TERM is not sent
+    # again, and a handler would make it wait for the running command.
     trap 'trap "" HUP INT TERM; exit 129' HUP
+    # Without a handler, Bash drops a Ctrl-C when the command it is waiting for
+    # finishes normally instead of dying of it, and the drain wait goes on.
+    trap 'trap - INT; kill -INT $$' INT
     "$@"
     status=$?
     _corsia_manual_restart_cleanup "$status" || :
