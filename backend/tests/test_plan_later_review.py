@@ -196,9 +196,11 @@ def test_project_priorities_written_after_review_count_as_changed(db, tmp_path, 
     assert priorities_written_after("owner", reviewed, workspace=workspace, db=db)
 
 
-def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypatch, caplog):
+def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypatch):
     import errno
     from pathlib import Path
+
+    from loguru import logger
 
     path = tmp_path / "PRIORITIES.md"
     monkeypatch.setattr(
@@ -214,14 +216,17 @@ def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypa
 
     monkeypatch.setattr(Path, "stat", denied)
     now = datetime.fromisoformat(service._now())
-    with caplog.at_level("WARNING", logger="registry.priorities_ownership"):
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    try:
         assert priorities_written_after("owner", now, workspace=tmp_path, db=db) == []
-    assert any("PRIORITIES.md" in r.getMessage() for r in caplog.records)
-    caplog.clear()
-    with caplog.at_level("WARNING", logger="registry.priorities_ownership"):
+        assert any("PRIORITIES.md" in line for line in lines)
+        lines.clear()
         monkeypatch.setattr(Path, "stat", real_stat)
         assert priorities_written_after("owner", now, workspace=tmp_path, db=db) == []
-    assert caplog.records == []
+        assert lines == []
+    finally:
+        logger.remove(sink)
 
 
 def test_weekly_review_is_sent_on_an_unchanged_pile(db):
