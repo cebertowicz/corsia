@@ -47,6 +47,53 @@ class TestProjectDetailFreshDB:
         assert listed["status"] == "active"
         assert listed["accent_color"] == "#16a34a"
 
+    @pytest.mark.parametrize("fault", ["folder is a link", "reference leaves projects/"])
+    def test_list_keeps_a_project_whose_folder_does_not_resolve(
+        self, integration_client, tmp_path, fault
+    ):
+        """One such project is listed with no folder, and the others stay as they are."""
+        from infra.database import get_db
+        from loguru import logger
+
+        good, bad = (
+            integration_client.post(
+                f"/api/projects?token={_TOKEN}", json={"name": _unique_name(name)}
+            ).json()["project"]
+            for name in ("good-folder", "bad-folder")
+        )
+        warnings: list[str] = []
+        sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+        folder = Path(bad["path"])
+        db = get_db()
+        stored = db.execute("SELECT path FROM projects WHERE id = ?", (bad["id"],)).fetchone()["path"]
+        try:
+            if fault == "folder is a link":
+                folder.rename(tmp_path / "moved")
+                folder.symlink_to(tmp_path / "moved", target_is_directory=True)
+            else:
+                db.execute(
+                    "UPDATE projects SET path = replace(path, '/projects/', '/elsewhere/') WHERE id = ?",
+                    (bad["id"],),
+                )
+                db.commit()
+            resp = integration_client.get(f"/api/projects?token={_TOKEN}")
+        finally:
+            logger.remove(sink)
+            # The other tests share this workspace and database.
+            if folder.is_symlink():
+                folder.unlink()
+                (tmp_path / "moved").rename(folder)
+            db.execute("UPDATE projects SET path = ? WHERE id = ?", (stored, bad["id"]))
+            db.commit()
+            db.close()
+
+        assert resp.status_code == 200, resp.text
+        listed = {p["id"]: p for p in resp.json()["projects"]}
+        assert listed[good["id"]]["path"] == good["path"]
+        assert listed[bad["id"]]["path"] is None
+        assert listed[bad["id"]]["name"] == bad["name"]
+        assert [bad["id"] in line for line in warnings if "folder" in line] == [True]
+
     def test_detail_unknown_project_404(self, integration_client):
         resp = integration_client.get(f"/api/projects/does-not-exist-xyz?token={_TOKEN}")
         assert resp.status_code == 404

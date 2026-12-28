@@ -451,6 +451,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
     from infra.database import get_db
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
+    from infra.send_types import StoppedBeforeWrite
     from infra.thread_driver import admit_input
     from subagents import cc_accept, cc_runtime, cc_stop
     from subagents import cc_runtime_state
@@ -676,7 +677,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
             )
         )
         if expected_dispatch_error is None:
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(StoppedBeforeWrite):  # not a cancel of the task that sent it
                 await _within_guard(asyncio.shield(dispatch_task))
         else:
             with pytest.raises(RuntimeError, match=expected_dispatch_error):

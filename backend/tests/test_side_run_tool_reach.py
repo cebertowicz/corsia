@@ -64,7 +64,7 @@ class Reached:
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
 
-    async def execute(self, name, arguments):
+    async def execute(self, name, arguments, **_run):
         self.calls.append((name, arguments))
         return "ran"
 
@@ -83,7 +83,8 @@ def _call(registry, fork_id: str, name: str, arguments: dict) -> str:
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
     from core.fork_tools import execute_fork_tool
 
-    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None,
+                              target=SimpleNamespace(catalog_id="cloud/model"))
     return asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, registry, asyncio.Event(), name, arguments))
 
 
