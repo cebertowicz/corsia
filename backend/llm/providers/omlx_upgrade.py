@@ -52,14 +52,15 @@ def schedule_cache_restart(
 ) -> asyncio.Task | None:
     """Restart a server that lost its disk cache; one CORSIA doesn't run, or is stopping or replacing, is left alone.
 
-    ``again`` asks only for a process whose loss was found earlier and that was left running then.
+    ``again`` asks only for a process whose loss was found earlier and that was left running then. Its
+    caller has read the server idle for ``IDLE_GAP_SECONDS``.
     """
     from llm.network_discovery import get_loaded_model_ids
 
     if life is None or life.stopping or life.restart is not None or (again and not life.cache_lost):
         return None
     restart.prune_restart_window(life)
-    prepare = partial(_prepare_cache_restart, server_id, life, stop, timeout)
+    prepare = partial(_prepare_cache_restart, server_id, life, stop, timeout, 1 if again else 2)
     return restart.schedule(
         server_id, life,
         restart.recover(server_id, life, "cache_lost", sorted(get_loaded_model_ids(server_id)), life.exit_generation,
@@ -70,13 +71,16 @@ def schedule_cache_restart(
 
 async def _prepare_cache_restart(
     server_id: str, life: restart.Life, stop: Callable[[dict], Awaitable[dict[str, Any]]], timeout: float,
-    context: restart.Recovery,
+    reads: int, context: restart.Recovery,
 ) -> dict[str, Any] | None:
     """Stop the server once idle. One that was left alone still answers, so held calls go on to it."""
     from llm.providers.omlx_lifecycle import read_models_status
 
-    async def loading() -> str | None:
-        """A load has no request to wait for, and a model still loading isn't listed to be loaded again."""
+    async def in_use() -> str | None:
+        """A load has no request to wait for, and a model still loading isn't listed to be loaded again.
+
+        Requests are read once more after it, because only CORSIA's own are held during these checks.
+        """
         models = await read_models_status({"server_id": server_id})
         if models is None:
             restart.emit(server_id, "restart.skipped", status="cache_lost", reason="loaded_unknown")
@@ -84,10 +88,10 @@ async def _prepare_cache_restart(
         if any(isinstance(row, dict) and row.get("is_loading") for row in models):
             restart.emit(server_id, "restart.skipped", status="cache_lost", reason="busy")
             return "busy"
-        return None
+        return await _why_not_idle(server_id, life, "cache_lost", context, reads=1)
 
     life.cache_lost = False
-    kept = await _drain_and_stop(server_id, life, "cache_lost", stop, timeout, context, loading)
+    kept = await _drain_and_stop(server_id, life, "cache_lost", stop, timeout, context, in_use, reads=reads)
     if kept is None:
         return None
     # Only use by something else passes by itself. Any other reason could hold calls again on every try.
@@ -115,16 +119,29 @@ async def _prepare(
     return await _drain_and_stop(server_id, life, "upgrade", stop, timeout, context, replaced_meanwhile)
 
 
+async def _why_not_idle(
+    server_id: str, life: restart.Life, status: str, context: restart.Recovery, *, reads: int,
+) -> str | None:
+    """None when the server reads idle, or exited while it was asked; else why not, which is also reported."""
+    from infra.carry_in_capacity import BUSY, IDLE, omlx_state
+
+    state = await omlx_state(server_id, reads=reads)
+    if state == IDLE or context.exited(life):
+        return None
+    reason = "busy" if state == BUSY else "not_idle"
+    restart.emit(server_id, "restart.failed" if state == BUSY else "restart.skipped", status=status, reason=reason)
+    return reason
+
+
 async def _drain_and_stop(
     server_id: str, life: restart.Life, status: str,
     stop: Callable[[dict], Awaitable[dict[str, Any]]], timeout: float, context: restart.Recovery,
-    keep_reason: Callable[[], Awaitable[str | None]],
+    keep_reason: Callable[[], Awaitable[str | None]], *, reads: int = 2,
 ) -> dict[str, Any] | None:
     """Let admitted calls finish, record the loaded models and stop; None once stopped, else why not.
 
     ``keep_reason`` is asked last, just before the stop: a reason leaves the server as it is.
     """
-    from infra.carry_in_capacity import BUSY, IDLE, omlx_state
     from llm.providers.omlx_lifecycle import read_loaded
 
     if life.requests:
@@ -135,13 +152,11 @@ async def _drain_and_stop(
             restart.emit(server_id, "restart.failed", status=status, reason="drain_timeout")
             return {"restarted": False, "reason": "drain_timeout"}
     async with asyncio.timeout(timeout):
-        state = await omlx_state(server_id, reads=2)
+        in_use = await _why_not_idle(server_id, life, status, context, reads=reads)
     if context.exited(life):
         return None
-    if state != IDLE:
-        reason = "busy" if state == BUSY else "not_idle"
-        restart.emit(server_id, "restart.failed" if state == BUSY else "restart.skipped", status=status, reason=reason)
-        return {"restarted": False, "reason": reason}
+    if in_use:
+        return {"restarted": False, "reason": in_use}
     async with asyncio.timeout(timeout):
         rows = await read_loaded({"server_id": server_id})
     if rows is not None:

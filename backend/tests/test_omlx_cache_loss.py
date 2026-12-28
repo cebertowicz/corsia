@@ -19,7 +19,7 @@ GB = 10**9
 @pytest.fixture(autouse=True)
 def _no_earlier_window(monkeypatch):
     monkeypatch.setattr(omlx_cache_loss, "_window_start", {})
-    monkeypatch.setattr(omlx_cache_loss, "_idle_at", {})
+    monkeypatch.setattr(omlx_cache_loss, "_idle_since", {})
 
 
 def _totals(requests: int, prompt: int, cached: int) -> dict:
@@ -187,14 +187,21 @@ async def _turned_away(monkeypatch) -> list:
     return calls
 
 
-def _goes_quiet(monkeypatch) -> None:
-    async def idle(_server_id, *, reads):
-        return "idle"
+def _goes_quiet(monkeypatch, *then: str) -> list[int]:
+    """Idle from now on, or what ``then`` says for the first checks; returns how many reads each check asked for."""
+    asked: list[int] = []
 
-    monkeypatch.setattr("infra.carry_in_capacity.omlx_state", idle)
+    async def state(_server_id, *, reads):
+        asked.append(reads)
+        return then[len(asked) - 1] if len(asked) <= len(then) else "idle"
+
+    monkeypatch.setattr("infra.carry_in_capacity.omlx_state", state)
+    return asked
 
 
-async def _sweep(payload: dict) -> None:
+async def _sweep(payload: dict | None, *, seconds_later: float = 10) -> None:
+    omlx_cache_loss._idle_since = {
+        server: (answered, since - seconds_later) for server, (answered, since) in omlx_cache_loss._idle_since.items()}
     await omlx_cache_loss.check_after_sweep("seat", payload)
     if owner := omlx_supervisor._life["seat"].restart:
         await asyncio.wait_for(owner, 2)
@@ -202,17 +209,49 @@ async def _sweep(payload: dict) -> None:
 
 async def test_a_lost_cache_is_restarted_for_once_the_server_goes_quiet(isolated_db, monkeypatch):
     calls = await _turned_away(monkeypatch)
-    _goes_quiet(monkeypatch)
+    asked = _goes_quiet(monkeypatch)
     await _sweep(_idle(**_totals(20, 100_000, 0)))
     assert calls == []  # one idle reading can fall between two requests
     for _ in range(3):  # no request is answered in between
         await _sweep(_idle(**_totals(20, 100_000, 0)))
     assert [name for name, *_ in calls] == ["loaded", "stop", "start", "reload", "loaded"]
+    assert asked == [1, 1]  # the sweeps were the two spaced reads: calls aren't held for a second pair
+
+
+async def test_a_request_that_arrives_during_the_last_checks_is_not_cut_off(isolated_db, monkeypatch):
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch, "idle", "busy")
+    for _ in range(2):
+        await _sweep(_idle(**_totals(20, 100_000, 0)))
+    assert [name for name, *_ in calls] == ["loaded"]
+    for _ in range(2):  # the loss is still on record
+        await _sweep(_idle(**_totals(21, 105_000, 0)))
+    assert [name for name, *_ in calls] == ["loaded", "loaded", "stop", "start", "reload", "loaded"]
+
+
+async def test_a_reading_between_two_sweeps_does_not_count_as_the_second(isolated_db, monkeypatch):
+    """Checking a server from Settings reads it at once, whenever the last sweep was."""
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    for seconds in (10, 4, 4):
+        await _sweep(_idle(**_totals(20, 100_000, 0)), seconds_later=seconds)
+    assert calls == []
+    await _sweep(_idle(**_totals(20, 100_000, 0)), seconds_later=2)
+    assert [name for name, *_ in calls] == ["loaded", "stop", "start", "reload", "loaded"]
+
+
+async def test_a_sweep_that_got_no_answer_starts_the_two_idle_readings_again(isolated_db, monkeypatch):
+    calls = await _turned_away(monkeypatch)
+    _goes_quiet(monkeypatch)
+    for payload in (_idle(**_totals(20, 100_000, 0)), None, _idle(**_totals(20, 100_000, 0))):
+        await _sweep(payload)
+    assert calls == []
 
 
 @pytest.mark.parametrize("later", [
     {**_idle(), "active_requests": 1, **_totals(20, 100_000, 0)},
     {**_idle(), "waiting_requests": 1, **_totals(20, 100_000, 0)},
+    {**_idle(), "models_loading": 1, **_totals(20, 100_000, 0)},  # a load is no request
     _idle(**_totals(21, 105_000, 0)),  # idle at both readings, but it answered in between
     _totals(20, 100_000, 0),  # a server that doesn't say how busy it is
 ])
@@ -231,14 +270,19 @@ async def test_a_quiet_server_that_lost_nothing_is_left_alone(isolated_db, monke
     assert calls == []
 
 
-async def test_a_new_process_has_no_loss_to_restart_for(isolated_db, monkeypatch):
-    calls = await _turned_away(monkeypatch)
-    _goes_quiet(monkeypatch)
+@pytest.mark.parametrize(("pid", "restarted"), [(1, True), (2, False)])
+async def test_only_a_new_process_forgets_the_loss(isolated_db, monkeypatch, pid, restarted):
+    """Start on a server that is already running watches the same process again."""
     monkeypatch.setattr(omlx_restart.process, "watch_exit", lambda _pid, _on_exit: lambda: None)
-    omlx_supervisor._life["seat"].watch(2, lambda _status: None)
+    calls, _ = _seat(monkeypatch, recorded="same-build", quiet=False)
+    _models(monkeypatch)
+    omlx_supervisor._life["seat"].watch(1, lambda _status: None)
+    assert (await omlx_supervisor.schedule_cache_restart("seat"))["reason"] == "busy"
+    _goes_quiet(monkeypatch)
+    omlx_supervisor._life["seat"].watch(pid, lambda _status: None)
     for _ in range(3):
         await _sweep(_idle(**_totals(0, 0, 0)))
-    assert calls == []
+    assert bool(calls) is restarted
 
 
 async def test_a_server_that_cannot_say_what_is_loaded_is_not_asked_over_and_over(isolated_db, monkeypatch):
@@ -324,6 +368,20 @@ async def test_a_server_being_stopped_or_not_run_by_corsia_is_left_alone(isolate
     assert omlx_supervisor.schedule_cache_restart("someone-elses") is None
     omlx_supervisor._life["seat"] = omlx_restart.Life(stopping=True)
     assert omlx_supervisor.schedule_cache_restart("seat") is None
+
+
+async def test_a_sweep_without_an_answer_reaches_the_check(isolated_db, monkeypatch):
+    monkeypatch.setattr(omlx_supervisor, "_life", {})
+
+    async def nothing(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(network_discovery, "run_in_db", nothing)
+    monkeypatch.setattr(managed_sweep, "record_unreachable", nothing)
+    monkeypatch.setattr("llm.managed_omlx_binary.is_corsia_managed_server", lambda _server: True)
+    omlx_cache_loss._idle_since["seat"] = (20, 0.0)
+    await network_discovery._sweep_managed(None, {"id": "seat", "port": 1234, "status": "online"})
+    assert omlx_cache_loss._idle_since == {}
 
 
 @pytest.mark.parametrize(("managed", "restarts"), [(True, ["seat"]), (False, [])])
