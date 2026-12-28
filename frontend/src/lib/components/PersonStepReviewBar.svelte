@@ -17,6 +17,7 @@
 		receipt = $bindable<Receipt | null>(null),
 		suppressed = false,
 		docked = false,
+		grows = true,
 		capsuleClearance = $bindable(0),
 		onAnswered,
 		onConflict,
@@ -26,6 +27,7 @@
 		suppressed?: boolean;
 		/** Answered from the card docked to the document canvas's bottom edge (ReviewBarShell). */
 		docked?: boolean;
+		grows?: boolean;
 		capsuleClearance?: number;
 		onAnswered?: () => void;
 		onConflict?: () => void;
@@ -65,7 +67,7 @@
 <ReviewBarShell
 	view={receipt ? 'receipt' : 'ask'}
 	who={personStep ? { name: personStep.owner_name, id: personStep.owner_thread_id } : undefined}
-	full={asks} {docked}
+	full={asks} {docked} {grows}
 	askLabel="Task for you" {busy} status={busy ? 'Recording your answer…' : failure} {suppressed} bind:capsuleClearance
 	receipt={receipt ? { icon: receipt === 'done' ? 'check' : 'dash', label: 'Task answered', segments: [receipt === 'done' ? 'Done' : 'Won’t do'] } : null}
 >

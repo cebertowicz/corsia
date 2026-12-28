@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ReviewBar from './ReviewBar.svelte';
 import { ReviewRefusal, type ReviewBarRead } from '$lib/api/reviewBar';
+import { forgetReviewRead } from '$lib/keptReviewRead';
 import { resetReviewBarForTests } from '$lib/reviewBarState.svelte';
 import { submittedAnswers } from '$lib/stores/cardAnswers';
 
@@ -43,7 +44,7 @@ beforeEach(() => {
 	submittedAnswers.set({});
 	logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
-afterEach(() => { logged.mockRestore(); if (component) unmount(component); component = null; host.remove(); resetReviewBarForTests(); });
+afterEach(() => { logged.mockRestore(); if (component) unmount(component); component = null; host.remove(); resetReviewBarForTests(); forgetReviewRead('doc-a'); forgetReviewRead('doc-b'); });
 
 async function approveA(onAnswered = vi.fn()) {
 	const props = $state({
@@ -75,6 +76,18 @@ describe('ReviewBar when another document is shown while Approve accepts', () =>
 		expect(Object.keys(get(submittedAnswers))).toEqual(['hold-a']);
 		// B's feedback is not read again for an answer that was not B's.
 		expect(answered).not.toHaveBeenCalled();
+	});
+
+	it('does not draw the answered ask again on return, before the document has been read', async () => {
+		const { props, show } = await approveA();
+		await show('doc-b');
+		accept.answer(2);
+		await vi.waitFor(() => expect(api.answerReview).toHaveBeenCalled());
+		await settled();
+		api.fetchReviewBar.mockImplementation(() => new Promise(() => {}));
+		props.artifactId = 'doc-a';
+		flushSync();
+		expect(host.querySelector('.review-bar')).toBeNull();
 	});
 
 	it('shows nothing of it on the other document: not busy, no receipt, no accepted count', async () => {
@@ -229,7 +242,10 @@ describe('ReviewBar when another document is shown while Approve accepts', () =>
 	});
 });
 
-describe('ReviewBar when the person comes back to a failed approval before its bar can be drawn', () => {
+describe.each([
+	['its last bar is drawn meanwhile', true],
+	['nothing of it was kept, so no bar is drawn', false],
+])('ReviewBar when the person comes back to a failed approval before its ask can be read: %s', (_, keeps) => {
 	/** The approval of A fails while B is shown; A's ask then can't be read. */
 	async function failedAndUnreadable() {
 		api.answerReview.mockRejectedValue(new Error('network'));
@@ -239,10 +255,13 @@ describe('ReviewBar when the person comes back to a failed approval before its b
 		await vi.waitFor(() => expect(logged).toHaveBeenCalledTimes(1));
 		const readable = api.fetchReviewBar.getMockImplementation()!;
 		api.fetchReviewBar.mockImplementation(async (id: string) => { if (id === 'doc-a') throw new Error('network'); return readable(id); });
+		if (!keeps) forgetReviewRead('doc-a');
 		props.artifactId = 'doc-a';
 		flushSync();
 		await settled();
-		expect(host.querySelector('.review-bar')).toBeNull();
+		expect(host.querySelector('.review-bar') !== null).toBe(keeps);
+		// The ask it was about may have been replaced since, which only a read can tell.
+		expect(status()).toBe('');
 		return { props, show, readable };
 	}
 
@@ -290,6 +309,24 @@ describe('ReviewBar when the person comes back to a failed approval before its b
 		handlers.map.get('plans_changed')?.();
 		await vi.waitFor(() => expect(host.textContent).toContain('Agent A'));
 		expect(status()).toBe('');
+	});
+});
+
+describe('ReviewBar that shows the ask its document’s last bar heard, because its own read fails', () => {
+	it('says at once that an approval pressed on it could not be sent', async () => {
+		const { props, show } = await approveA();
+		accept.fail();
+		await vi.waitFor(() => expect(status()).toContain('Couldn’t accept the suggestions. Try again.'));
+		await show('doc-b');
+		api.fetchReviewBar.mockRejectedValue(new Error('network'));
+		api.answerReview.mockRejectedValue(new Error('network'));
+		props.artifactId = 'doc-a';
+		flushSync();
+		await settled();
+		expect(status()).toBe('');
+		button('Approve')!.click();
+		await vi.waitFor(() => expect(sent()).toEqual(['doc-a approved hold-a']));
+		await vi.waitFor(() => expect(status()).toContain('Couldn’t send. Try again.'));
 	});
 });
 
