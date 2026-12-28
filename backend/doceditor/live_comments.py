@@ -39,7 +39,13 @@ def candidate_ranges(live, fork) -> dict[str, tuple[int, int]]:
     return _projected(live, fork)[2]
 
 
-async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, dict[str, tuple[int, int]]] | None:
+def candidate_places(live, fork) -> dict[str, Any]:
+    """What a save records about its comments: their ranges in the candidate, and the last move each range shows."""
+    return {"ranges": candidate_ranges(live, fork), "moves": dict(live.moves)}
+
+
+async def outside_write_judgement(
+        live, fork, artifact_id: str) -> tuple[Any, dict[str, tuple[int, int]], dict[str, int]] | None:
     """Where the comments an outside write rewrote belong, judged by the closed-page path, as of the merged candidate.
 
     An outside write (a shell, an editor) reaches an open page as one diff, and live following alone can leave a
@@ -52,7 +58,8 @@ async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, di
 
     The places are in the text of the merged candidate (the returned document). A browser update is applied the
     moment it arrives and can land while the rows are read, so ``carried_places`` moves them to the text the page
-    holds when they are used.
+    holds when they are used. A comment can be moved in that time too: the moves held before the rows were read
+    come with the places, so a place judged for the old words is not used.
     """
     projection, text, ranges = _projected(live, fork)
     if text is None:
@@ -62,7 +69,8 @@ async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, di
                if start < end and utf16_slice(now, start, end) != utf16_slice(text, *ranges[identifier])}
     if not touched:
         return None
-    rows, versions, places = await run_in_db(_rows_and_versions, artifact_id)
+    held = dict(live.moves)
+    rows, _, versions, typed = await run_in_db(_rows_and_versions, artifact_id)
     # A decided suggestion is never text gone on the closed path; where it can't be placed there it keeps its stored
     # offsets, which belong to an older text. So it is not asked and follows the diff, as before.
     asked = [row for row in rows if row["id"] in touched and not row["parent_id"] and not row["review"]
@@ -70,18 +78,20 @@ async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, di
     if not asked:
         return None
     snapshot_reanchor.resolve_versioned(asked, text, versions=versions)
-    typed_places.stand_in(asked, places, text, versions)
-    return projection, {row["id"]: ((row["from_off"], row["to_off"]) if not row.get("orphaned") else (ranges[row["id"]][0],) * 2)
-                        for row in asked}
+    typed_places.stand_in(asked, typed, text, versions)
+    places = {row["id"]: ((row["from_off"], row["to_off"]) if not row.get("orphaned") else (ranges[row["id"]][0],) * 2)
+              for row in asked}
+    return projection, places, held
 
 
-def carried_places(live, judgement: tuple[Any, dict[str, tuple[int, int]]]) -> dict[str, tuple[int, int]]:
+def carried_places(
+        live, judgement: tuple[Any, dict[str, tuple[int, int]], dict[str, int]]) -> dict[str, tuple[int, int]] | None:
     """The judged places in the text the page holds now: the edits that reached it since the candidate was built move them.
 
     Synchronous, so nothing can change the text between this answer and its use. Nothing is returned when the page
-    does not hold the candidate and exactly those edits.
+    does not hold the candidate and exactly those edits. A comment moved since its place was judged is left out.
     """
-    projection, places = judgement
+    projection, places, held = judgement
     text = projection["text"]
     before = str(text)
     ids = list(places)
@@ -97,7 +107,8 @@ def carried_places(live, judgement: tuple[Any, dict[str, tuple[int, int]]]) -> d
     if str(text) != live.text:
         log.warning("The page changed differently while comments were judged against an outside write; they follow its diff")
         return None
-    return {identifier: span for identifier, span in zip(ids, spans) if identifier in live.ranges}
+    return {identifier: span for identifier, span in zip(ids, spans)
+            if identifier in live.ranges and live.moves.get(identifier, 0) == held.get(identifier, 0)}
 
 
 async def judge_outside_write(live, fork, artifact_id: str | None):
@@ -137,24 +148,51 @@ def settle_places(live, judgement) -> bool:
     return False
 
 
+async def follow_move(live, row: dict[str, Any], count: int) -> None:
+    """Follow a comment at the place its ``count``-th move gave it, not the one it was moved from.
+
+    Every read and save prefers the tracked range to the stored row, so the old range would undo the move. The
+    place is looked up in the text held now, which may have changed since the move was checked. Where it isn't
+    found, nothing is tracked and the comment reads as it would on a closed document. Two moves can arrive in the
+    other order, and a read can take the new place first; there is then nothing left to follow.
+    """
+    if live.moves.get(row["id"], 0) >= count:
+        return
+    live.forget_range(row["id"])
+    live.moves[row["id"]] = count
+    placed = dict(row)
+    resolve_threads([placed], live.text)
+    if placed.get("anchor_text") and not placed.get("orphaned") and live.fits(placed["from_off"], placed["to_off"]):
+        live.track_range(row["id"], placed["from_off"], placed["to_off"])
+
+
 def _rows_and_versions(artifact_id: str):
     """Read rows, typed places and the versions of both consistently under SQLite write admission."""
     from infra.database import write_transaction
     with write_transaction(None, scope='comment_versions_read') as db:
-        rows = comments.list_for_artifact(artifact_id, db=db)
+        rows, moves = comments.list_with_moves(artifact_id, db=db)
         places = typed_places.read(db, artifact_id)
         versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*rows, *places.values()]
                                                     if row.get('snapshot_id') is not None))
-        return rows, versions, places
+        return rows, moves, versions, places
 
 
 async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
-    """Resolve and capture ranges, digest and vector together without yielding."""
-    if reload:
-        rows, versions, places = await run_in_db(_rows_and_versions, artifact_id)
-    else:
-        rows = await run_in_db(comments.list_for_artifact, artifact_id)
+    """Resolve and capture ranges, digest and vector together without yielding.
+
+    The rows are read off the loop, and a comment can be moved meanwhile. A row older than the range followed here
+    leaves it alone; a row newer than it replaces it.
+    """
     live = entry.live
+    if reload:
+        rows, moves, versions, places = await run_in_db(_rows_and_versions, artifact_id)
+    else:
+        rows, moves = await run_in_db(comments.list_with_moves, artifact_id)
+    moved = {identifier for identifier, count in live.moves.items() if count > moves.get(identifier, 0)}
+    for identifier, count in moves.items():
+        if count > live.moves.get(identifier, 0):
+            live.forget_range(identifier)
+            live.moves[identifier] = count
     if reload:
         # These frames draw the cards, so a detached comment gets a nearby place for its
         # card. A list response leaves the stored offsets alone; that is what an agent reads.
@@ -168,16 +206,17 @@ async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
               if not row.get("orphaned") and row.get("anchor_text") and not row["parent_id"] and not row["review"]
               and (not row.get("decision") or live.fits(row["from_off"], row["to_off"]))]
     for row in placed:
-        live.track_range(row["id"], row["from_off"], row["to_off"])
+        if row["id"] not in moved:
+            live.track_range(row["id"], row["from_off"], row["to_off"])
     # An orphaned row keeps its collapsed live range for a later resolution; naming it would report a place.
     # A document opened afresh has no range for it, so its stored collapse point is tracked from here on, and
     # edits above it move it. Only a collapsed point is a place: a wider stale span would attach it to other text.
     for row in rows:
-        if (row.get("orphaned") and row["id"] not in live.ranges and row["from_off"] is not None
+        if (row.get("orphaned") and row["id"] not in live.ranges.keys() | moved and row["from_off"] is not None
                 and row["from_off"] == row["to_off"] and live.fits(row["from_off"], row["to_off"])):
             live.track_range(row["id"], row["from_off"], row["to_off"])
     return {"ranges": [{"id": row["id"], "from_off": live.ranges[row["id"]][0],
-                        "to_off": live.ranges[row["id"]][1]} for row in placed],
+                        "to_off": live.ranges[row["id"]][1]} for row in placed if row["id"] in live.ranges],
             "states": [{"id": row["id"], "orphaned": bool(row.get("orphaned")),
                         "text_changed": bool(row.get("text_changed"))} for row in rows],
             "digest": live.digest, "vector": live.doc.get_state()}

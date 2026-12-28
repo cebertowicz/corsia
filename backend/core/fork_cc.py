@@ -332,6 +332,7 @@ async def _invoke_fork(
             cancel_event,
             on_cold_input,
             on_tool_executor=on_tool_executor,
+            kind=kind,
             spawned_at=spawned_at,
         )
         from core.fork_cc_limit import record_fork_limit
