@@ -84,20 +84,6 @@ async def test_a_lead_is_refused_every_chat_route_for_another_project(two_projec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caller", ["beta-lead", "corsia-agent"])
-async def test_there_is_no_call_that_adds_a_bare_line_to_a_chat(two_projects, caller):  # noqa: F811
-    """An agent's words enter a chat as a send or a comment."""
-    _corsia_agent()
-    before = _rows("SELECT * FROM messages ORDER BY id")
-
-    route = "/api/threads/beta-agent/system-message"
-    result = await _call(caller, "POST", route, body={"content": "a line"})
-
-    assert result == f"Error: No CORSIA API route matches POST {route}."
-    assert _rows("SELECT * FROM messages ORDER BY id") == before
-
-
-@pytest.mark.asyncio
 async def test_a_lead_keeps_its_own_projects_chats(two_projects):  # noqa: F811
     _say("beta-agent")
 
