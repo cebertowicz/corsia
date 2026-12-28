@@ -8,12 +8,12 @@ import { openLiveDocument, reopenLiveSession, startLiveDocuments } from './liveD
 import type { LiveDocumentSession } from './liveDocumentSession';
 import { openArtifactTab, threadWorkspaces } from './artifactWorkspace';
 
-// The real DeviceDocument over a stand-in for y-indexeddb that stores each update when its transaction completes: no browser database is used.
-const disk = vi.hoisted(() => ({ stored: [] as Uint8Array[], destroyed: 0, cleared: 0 }));
+// The real DeviceDocument over a stand-in for y-indexeddb that stores each update, under its database's name, when its transaction completes: no browser database is used.
+const disk = vi.hoisted(() => ({ stored: [] as { name: string; update: Uint8Array }[], destroyed: 0, cleared: 0 }));
 vi.mock('y-indexeddb', () => ({ IndexeddbPersistence: class {
 	_db: Promise<EventTarget>;
 	whenSynced: Promise<void>;
-	constructor(_name: string, doc: Y.Doc) {
+	constructor(name: string, doc: Y.Doc) {
 		const db = Object.assign(new EventTarget(), { transaction: (_stores: string[], mode = 'readonly') => {
 			const tx = Object.assign(new EventTarget(), { mode, error: null });
 			setTimeout(() => tx.dispatchEvent(new Event('complete')));
@@ -22,7 +22,7 @@ vi.mock('y-indexeddb', () => ({ IndexeddbPersistence: class {
 		this._db = Promise.resolve(db);
 		this.whenSynced = Promise.resolve();
 		doc.on('update', (update: Uint8Array) => {
-			db.transaction(['updates'], 'readwrite').addEventListener('complete', () => disk.stored.push(update));
+			db.transaction(['updates'], 'readwrite').addEventListener('complete', () => disk.stored.push({ name, update }));
 		});
 	}
 	async destroy() { disk.destroyed++; }
@@ -44,9 +44,10 @@ afterEach(() => {
 });
 
 const lastOpen = () => wire.frames.findLast(frame => frame.type === 'doc_open')!;
+/** The text a later open of this document, in this store, would read back. */
 function onDisk(): string {
 	const doc = new Y.Doc();
-	for (const update of disk.stored) Y.applyUpdate(doc, update);
+	for (const { name, update } of disk.stored) if (name === 'corsia-document:artifact:store') Y.applyUpdate(doc, update);
 	const text = doc.getText('text').toString();
 	doc.destroy();
 	return text;
