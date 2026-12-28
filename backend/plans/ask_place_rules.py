@@ -237,8 +237,9 @@ def _lead_rules(
     until = row.get("lead_until")
     if until and date.fromisoformat(until) <= today:
         return None  # its day has come: rules 8 and 9 decide
-    if until and overdue is None and sides.due:
-        until = min(until, sides.due)  # its asker's day brings it back first (rule 4)
+    if overdue is None and sides.due:
+        # Its asker's day brings it back (rule 4), and holds it past the lead's while rule 8 counts it.
+        until = sides.due if not until or sides.future_due_counts else min(until, sides.due)
     return Placement(LATER, "lead", "set_aside", until, note=row.get("lead_reason"),
                      written_by=row.get("lead_id"), overdue_days=overdue)
 

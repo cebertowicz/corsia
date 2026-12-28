@@ -269,7 +269,7 @@ def test_a_draft_that_cannot_be_read_is_not_moved_from_the_plain_read(db, rank):
 
 
 def test_a_set_aside_ask_says_the_day_it_really_comes_back(db, rank):  # noqa: F811
-    """Its asker's own day brings an ask back even when its lead gave a later one."""
+    """Its asker's own day brings an ask back before its lead's, and holds it past an earlier one."""
     key = _task_ask(db)["key"]
     rank("place", key=_shown(rank, key), place="later", until=_day(20), reason=WHY)
     assert _views(rank, key)[0][1]["date"] == _day(20)
@@ -277,7 +277,28 @@ def test_a_set_aside_ask_says_the_day_it_really_comes_back(db, rank):  # noqa: F
     assert [(place, reason["by"], reason["date"]) for place, reason in _views(rank, key)] == [
         ("later", "lead", _day(5))] * 2
     _due(db, key, _day(30))
-    assert _views(rank, key)[0][1]["date"] == _day(20)
+    assert _views(rank, key)[0][1]["date"] == _day(30)
+
+
+@pytest.mark.parametrize("his_day", [None, -2])
+@pytest.mark.parametrize(("due", "dated"), [(None, None), *((due, dated) for due in (5, 20, 30) for dated in (-3, 0))])
+@pytest.mark.parametrize("until", [None, 5, 20])
+def test_the_day_shown_is_the_day_the_rules_bring_it_back(his_day, due, dated, until):
+    """The row's date and the day agents are told are one day, whoever gave it and whenever."""
+    from zoneinfo import ZoneInfo
+
+    from plans import ask_place_rules as rules
+
+    zone, today = ZoneInfo("UTC"), datetime.now(timezone.utc).date()
+    row = {"lead_place": "later", "lead_until": until and _day(until), "lead_set_at": f"{_day(0)}T00:00:00+00:00",
+           "lead_id": "lead", "lead_reason": WHY, "asker_due": due and _day(due),
+           "asker_set_at": None if dated is None else f"{_day(dated)}T00:00:00+00:00",
+           "person_place": his_day and "later", "person_until": his_day and _day(his_day),
+           "person_set_at": his_day and f"{_day(-4)}T00:00:00+00:00"}
+    lead = rules.LeadView(name="Project lead", current=True, marker_same=True)
+    placed = rules.place_ask(row, today, zone, lead=lead)
+    assert (placed.place, placed.by) == ("later", "lead")
+    assert placed.date == rules.later_ends(row, today, zone, lead)
 
 
 @pytest.mark.parametrize("reader,named", [("owner", False), ("lead", True)])
@@ -303,6 +324,31 @@ def test_an_edit_that_dates_a_set_aside_ask_answers_as_its_own_agent_may_read(db
     result = _plan_op(db, ask["plan"], "edit", {"node_id": ask["node"], "due": _day(12)}, AGENT)
     assert result.result["placement"] == (f"It waits in the person's Later until {_day(12)}: "
                                    "Withheld: this chat is Local only. set it aside.")
+
+
+@pytest.mark.parametrize("by,named", [("owner", False), ("lead", True)])
+def test_a_parent_dating_a_childs_decision_reads_only_what_it_may(db, rank, by, named):  # noqa: F811
+    """The line goes to the chat that made the call, not to the child whose decision it is."""
+    from tests.test_agent_later_asks import PlanActor, _draft_kwargs
+
+    db.execute("UPDATE threads SET spawned_by='owner' WHERE id='lead'")
+    child = PlanActor("lead", "user", "project")
+    plan_id = service.ensure_plan("thread", "lead", db=db).id
+    source = service.add_node(plan_id, kind="task", title="Pick a store", acceptance_criteria="Picked", db=db).id
+    db.commit()
+    common = dict(provenance="test.lead", db=db)
+    decision = decisions.draft(plan_id, source_node_id=source, mutation_id=_id(), actor=child, **common,
+                               **_draft_kwargs(title="Which store?")).result["decision"]
+    for step in (decisions.parent_review, decisions.raise_to_user):
+        decision = step(decision["id"], expected_revision=decision["revision"], mutation_id=_id(), actor=AGENT,
+                        **common).result["decision"]
+    db.commit()
+    rank("place", key=_shown(rank, f"decision:{decision['id']}"), place="later", reason=WHY)
+    db.execute("UPDATE threads SET local_only=1 WHERE id='lead'")
+    db.commit()
+    line = decisions.update(decision["id"], expected_revision=decision["revision"], mutation_id=_id(), due=_day(12),
+                            actor=child if by == "lead" else AGENT, **common).result["placement"]
+    assert ("Project lead" in line) is named and ("Withheld: this chat is Local only." in line) is not named
 
 
 @pytest.mark.parametrize("gone", ["replaced", "paused"])
