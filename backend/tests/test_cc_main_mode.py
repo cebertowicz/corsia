@@ -961,6 +961,22 @@ def _seed_native_resume(main_db, tmp_path, monkeypatch) -> tuple[list[int], str]
     return launches, cc_sid
 
 
+def _resumed_transcript(live, tmp_path) -> str:
+    """Read the transcript the live process resumes, whichever launch rebuilt it.
+
+    A refusal still unread at the replacement check starts the next process on the
+    session the first launch rebuilt, so that process has no rebuilt path (#5616).
+    """
+    from pathlib import Path
+    from subagents.cc_transcript_store import _transcript_path_for_cwd
+
+    return Path(_transcript_path_for_cwd(
+        claude_dir=str(tmp_path / "claude"),
+        working_dir=live.session.working_dir,
+        cc_session_id=live.session.resume_session_id,
+    )).read_text(encoding="utf-8")
+
+
 def _track_resume_verdict_wait(monkeypatch) -> asyncio.Event:
     """Signal once the feed is inside its wait for Claude's resume verdict."""
     from subagents import cc_feed
@@ -1024,9 +1040,7 @@ class TestLoudFailure:
             for _, m in casts
         )
         live = rt._LIVE.get("main-1")
-        rebuilt_path = live.session.reconstructed_transcript_path
-        rebuilt = open(rebuilt_path, encoding="utf-8").read()
-        assert "prior anchor" in rebuilt
+        assert "prior anchor" in _resumed_transcript(live, tmp_path)
         assert live.session.resume_session_id == live.session.session_id
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
@@ -1134,7 +1148,9 @@ class TestLoudFailure:
         )), "the turn did not go on after its launch died"
         assert launches == [1, 2]
         assert _write_outcome(main_db, turn_id) == "accepted"
-        assert rt._LIVE.get("main-1").session.session_id != cc_sid
+        live = rt._LIVE.get("main-1")
+        assert live.session.session_id != cc_sid
+        assert "prior anchor" in _resumed_transcript(live, tmp_path)
         await rt.retire("main-1")
 
     @pytest.mark.asyncio
