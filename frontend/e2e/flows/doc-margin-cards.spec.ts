@@ -126,20 +126,23 @@ test('@flow:doc-margin-cards where the cards above a picked card do not fit, it 
 	test.skip(info.project.name !== 'chromium-desktop', 'Desktop layout.');
 	test.setTimeout(120_000);
 	const doc = await open(page, request);
-	await card(page, doc, BRAVO).locator('.ct-head').click({ position: { x: 14, y: 10 } });
-	await expect(card(page, doc, BRAVO).locator('.ct.focused')).toHaveCount(1);
-	// The gap is placeCards' GAP. At rest there is slack in the stack above bravo, so a pick that moved nothing would not pass.
-	await expect.poll(async () => {
+	// The cards from the column's top down to bravo; `flush` when each touches the one above it, with placeCards' GAP between.
+	const stackToBravo = async () => {
 		const top = await page.locator('.drawer-comments.in-margin').evaluate((column) => column.getBoundingClientRect().top);
 		const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
 		const stack = rows.slice(0, rows.findIndex((row) => row.id === doc.ids[BRAVO]) + 1);
 		const bravo = stack[stack.length - 1];
 		return {
 			cards: stack.length,
-			fromColumnTop: stack.every((row, i) => Math.abs(row.card!.top - (i ? stack[i - 1].card!.bottom + 8 : top)) <= 0.5),
+			flush: stack.every((row, i) => Math.abs(row.card!.top - (i ? stack[i - 1].card!.bottom + 8 : top)) <= 0.5),
 			belowItsLine: bravo.card!.top > bravo.line!,
 		};
-	}, { message: 'the cards above bravo stack from the column top, and bravo follows them, below its own line' }).toEqual({ cards: 4, fromColumnTop: true, belowItsLine: true });
+	};
+	// While the text is still laying out the cards can stand flush with nothing picked, so the slack at rest is seen before the pick: only the pick can close it.
+	await expect.poll(stackToBravo, { message: 'at rest the cards above bravo stand at their lines, with room between them' }).toEqual({ cards: 4, flush: false, belowItsLine: true });
+	await card(page, doc, BRAVO).locator('.ct-head').click({ position: { x: 14, y: 10 } });
+	await expect(card(page, doc, BRAVO).locator('.ct.focused')).toHaveCount(1);
+	await expect.poll(stackToBravo, { message: 'the cards above bravo stack from the column top, and bravo follows them, below its own line' }).toEqual({ cards: 4, flush: true, belowItsLine: true });
 	// Whichever card is picked, none is lifted above the column's top, where nothing could scroll to it.
 	for (let i = 0; i < doc.ids.length; i++) {
 		await card(page, doc, i).locator('.ct-head').click({ position: { x: 14, y: 10 } });
