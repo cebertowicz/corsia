@@ -21,6 +21,14 @@ def refuse(message):
     return f"Error: Nothing was saved. {message}"
 
 
+def one_answer_each(cids):
+    """Refuse an answer that names several comments, and say how to send it."""
+    named = "".join(f"[{cid}]" for cid in cids)
+    return (f"An answer shows in one comment's thread, so it starts with one comment id; this one starts with {named}. "
+            "Send a post_update for each comment, starting with its id and holding only its own answer. "
+            "If two comments ask the same thing, answer in one and say so briefly in the other.")
+
+
 def local_time(stamp):
     """Render a stored timestamp in the install's local timezone."""
     from infra.presence_time import parse

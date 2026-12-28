@@ -135,7 +135,47 @@ def test_write_places_known_answers(isolated_db):
     try:
         _seed(db)
         _answer(db)
-        assert [r[0] for r in db.execute("SELECT cid FROM chat_comment_answers ORDER BY cid")] == ["c1.1", "c1.2"]
+        # The section opens with both ids; its answer goes to the first comment's thread only.
+        assert [r[0] for r in db.execute("SELECT cid FROM chat_comment_answers ORDER BY cid")] == ["c1.1"]
+        db.rollback()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(("text", "placed", "visible"), [
+    ("[c1.1][c1.2] shared", ["c1.1"], ""),
+    ("[c1.9][c1.2] shared", ["c1.2"], ""),
+    ("Intro\n\n[c1.2] [c1.1] shared", ["c1.2"], "Intro"),
+    ("[c1.1] one\n\n[c1.2] two", ["c1.1", "c1.2"], ""),
+    ("[c1.1] one\n\n[c1.1][c1.2] more", ["c1.1"], ""),
+])
+def test_each_answer_is_placed_in_one_comment_thread(isolated_db, text, placed, visible):
+    db = get_db()
+    try:
+        _seed(db)
+        _answer(db, text)
+        assert [r[0] for r in db.execute("SELECT cid FROM chat_comment_answers ORDER BY cid")] == placed
+        assert db.execute("SELECT content FROM chat_visible_content WHERE message_id='answer'").fetchone()[0] == visible
+        db.rollback()
+    finally:
+        db.close()
+
+
+def test_an_answer_saved_in_two_threads_before_still_shows_in_both(isolated_db):
+    from infra.chat_comment_index import attach_comments
+
+    db = get_db()
+    try:
+        _seed(db)
+        metadata = json.dumps({"reply_context": {"comments": [
+            {"cid": "c1.1", "seq": 0, "quote": "text", "note": "one", "from_off": 0}, {"cid": "c1.2", "seq": 0, "quote": "text", "note": "two", "from_off": 0}]}})
+        db.execute("UPDATE messages SET metadata=? WHERE id='question'", (metadata,))
+        _answer(db, "[c1.1][c1.2] shared")
+        db.execute("INSERT OR IGNORE INTO chat_comment_answers VALUES ('thread','question','c1.2','answer','2026-01-02')")
+        page = [{"id": "target", "role": "assistant"}]
+        attach_comments(db, "thread", OWNER_USER, page)
+        assert [[a["text"] for a in thread["answers"] if a["author_kind"] == "agent"] for thread in page[0]["chat_comments"]] == [
+            ["shared"], ["shared"]]
         db.rollback()
     finally:
         db.close()
@@ -276,7 +316,7 @@ def test_route_stamps_the_newest_seen_answer_and_checks_ownership(isolated_db):
     assert client.post(url, headers=headers, json={"assistant_message_id": "answer"}).status_code == 200
     db = get_db()
     try:
-        _answer(db)
+        _answer(db, "[c1.1] one\n\n[c1.2] two")
         db.commit()
     finally:
         db.close()

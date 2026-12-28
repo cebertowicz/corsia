@@ -1,0 +1,1 @@
+- When you comment on several parts of a chat message, each answer now shows only in the thread of the comment it answers.
