@@ -32,6 +32,12 @@ UNANSWERED = [
     httpx.RemoteProtocolError("Server disconnected without sending a response."),
 ]
 
+#: The whole message a person reads when the server is down or drops the connection.
+UNREACHABLE = (
+    "Error calling LLM: The provider endpoint is not running or not reachable. "
+    "Start the server and try again."
+)
+
 
 def _completion() -> object:
     message = SimpleNamespace(content="ok", tool_calls=None)
@@ -82,14 +88,15 @@ async def test_a_call_survives_one_unanswered_check(seat, missed):
 @pytest.mark.parametrize(("missed", "says"), [
     (UNANSWERED[0], "timed out"),
     (UNANSWERED[1], "timed out"),
-    (UNANSWERED[2], "no answer (ConnectError: All connection attempts failed)"),
-    (UNANSWERED[3], "no answer (RemoteProtocolError: Server disconnected"),
+    (UNANSWERED[2], UNREACHABLE),
+    (UNANSWERED[3], UNREACHABLE),
 ], ids=lambda value: type(value).__name__ if isinstance(value, Exception) else "")
 async def test_a_server_that_never_answers_ends_the_call_and_says_so(seat, missed, says):
     seat.outcomes = [missed]
     response = await _call()
     assert response.finish_reason == "error"
     assert says in response.content
+    assert type(missed).__name__ not in response.content
     assert response.error_kind == "provider_server_unreachable"
     assert (seat.checks, seat.model.await_count) == (3, 0)
 
