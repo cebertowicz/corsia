@@ -75,7 +75,9 @@ def _corsia_folder_rules(home: Path) -> list[str]:
     """Close CORSIA's own folders to a local app, as the live state folder is.
 
     In any letter case, because ``~/backups`` may already be there as ``~/Backups``.
-    Only moving or deleting is refused above them: that folder may be the person's own to fill.
+    A folder above them may be the person's own to fill, so only making, moving or deleting it
+    is refused. The rules name each place once, when the app starts, so the app may not decide
+    later where one of these paths leads.
     """
     app_dir = app_metadata_dir(home)
     folders = tuple(canonical(path) for path in (
@@ -90,7 +92,7 @@ def _corsia_folder_rules(home: Path) -> list[str]:
     above = ancestor_pins(folders, (Path("/"),), (Path("/"),))
     return [
         *(f'(deny file-read* file-write* (regex #"^{sandbox_any_case(path)}(/|$)"))' for path in folders),
-        *(f'(deny file-write-unlink (regex #"^{sandbox_any_case(path)}$"))' for path in above),
+        *(f'(deny file-write-create file-write-unlink (regex #"^{sandbox_any_case(path)}$"))' for path in above),
     ]
 
 
@@ -116,20 +118,19 @@ def mcp_private_state_profile(
 
     lexical_state_root = Path(os.path.abspath(str(state_root.expanduser())))
     denied_roots = tuple(dict.fromkeys((lexical_state_root, policy.state_root, *policy.private_roots)))
-    path_rules = [
-        f'(deny file-read* file-write* (subpath "{sbpl_path(path)}"))'
-        for path in denied_roots
-    ]
-    path_rules.extend(_corsia_folder_rules(policy.home))
-    path_rules.append(policy.hard_floor_sandbox_rules())
     # Local apps execute this cache but can never replace its verified runtime
     # siblings or parent. Reopen only the launched app's private cache directory.
+    # The last matching rule wins, so this grant comes before every private folder's
+    # refusal: a link that makes the two overlap closes the cache, never the reverse.
     from tools.managed_runtime import application_cache_root
 
-    path_rules.extend((
+    path_rules = [
         f'(deny file-write* (subpath "{sbpl_path(application_cache_root())}"))',
         f'(allow file-write* (subpath "{sbpl_path(cache_dir)}"))',
-    ))
+        *(f'(deny file-read* file-write* (subpath "{sbpl_path(path)}"))' for path in denied_roots),
+        *_corsia_folder_rules(policy.home),
+        policy.hard_floor_sandbox_rules(),
+    ]
     if policy.generated_profile is not None:
         path_rules.append(
             f'(deny file-read* file-write* (literal "{sbpl_path(policy.generated_profile)}"))'

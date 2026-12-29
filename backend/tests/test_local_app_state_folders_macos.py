@@ -71,6 +71,16 @@ def test_the_profile_closes_each_folder_in_any_letter_case(home, folder):
     assert not _closed(profile, (home / folder).parent)
 
 
+def test_the_apps_own_cache_is_opened_before_any_folder_is_closed(home):
+    # The last matching rule wins, so nothing after the one grant may open a path again.
+    rules = [line for line in _profile(home, home / APP / "state").splitlines() if line.startswith(("(allow", "(deny"))]
+    grants = [index for index, rule in enumerate(rules) if rule.startswith("(allow file-write*")]
+    refusals = [index for index, rule in enumerate(rules) if rule.startswith("(deny file-read* file-write*")]
+
+    assert len(grants) == 1
+    assert refusals and grants[0] < min(refusals)
+
+
 def test_the_profile_names_the_folders_the_code_that_fills_them_uses():
     from tools import safehouse_launch
 
@@ -80,6 +90,7 @@ def test_the_profile_names_the_folders_the_code_that_fills_them_uses():
     state_move = (source / "state_move.rs").read_text(encoding="utf-8")
     first_run = (source / "first_run.rs").read_text(encoding="utf-8")
     unfinished_setup = (source / "unfinished_setup.rs").read_text(encoding="utf-8")
+    app_paths = (source / "app_paths.rs").read_text(encoding="utf-8")
     script = (REPO / "scripts" / "corsia-backup-db").read_text(encoding="utf-8")
 
     assert re.findall(r'^pub const BACKUPS_FOLDER: &str = "([^"]*)";$', start_fresh, re.M) == [
@@ -99,6 +110,10 @@ def test_the_profile_names_the_folders_the_code_that_fills_them_uses():
         safehouse_launch.DISCARDED_STATE_FOLDER
     ]
     assert re.findall(r'^pub\(crate\) const LEGACY_STATE_FOLDER: &str = "([^"]*)";$', first_run, re.M) == [LEGACY_FOLDER]
+    assert re.findall(r'^pub\(crate\) const STATE_DIRECTORY: &str = "([^"]*)";$', app_paths, re.M) == [STATE_DIRECTORY]
+    assert re.findall(r'legacy: support\.join\(([\w:]+)\)\.join\(([\w:]+)\)', state_move) == [
+        ("first_run::LEGACY_STATE_FOLDER", "app_paths::STATE_DIRECTORY")
+    ]
     assert re.findall(r'"Application Support" / "CORSIA" / "([^"]*)"$', script, re.M) == [SOURCE_STATE_DIRECTORY]
     assert re.findall(r'^BACKUP_DIR="\$HOME/([^"]*)"$', script, re.M) == [safehouse_launch.DATABASE_BACKUPS_FOLDER]
 
@@ -131,11 +146,47 @@ def test_a_local_app_cannot_read_change_or_move_each_folder(home, folder):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
 def test_a_local_app_may_use_a_backups_folder_of_the_persons_own(home):
+    (home / "backups").mkdir()
     profile = _profile(home, home / APP / "state")
 
-    made = _run(profile, 'mkdir "$1" && printf ok > "$1/photos" && cat "$1/photos"', home / "backups")
+    used = _run(
+        profile, 'mkdir -p "$1/photos" && printf ok > "$1/photos/one" && cat "$1/photos/one"', home / "backups",
+    )
 
-    assert (made.returncode, made.stdout) == (0, "ok"), made.stderr
+    assert (used.returncode, used.stdout) == (0, "ok"), used.stderr
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
+@pytest.mark.parametrize("name", ("backups", "Backups"))
+def test_a_local_app_cannot_choose_where_a_missing_backups_folder_leads(home, name):
+    elsewhere = home / "elsewhere"
+    elsewhere.mkdir()
+    profile = _profile(home, home / APP / "state")
+
+    prepared = _run(profile, 'mkdir "$1" && ln -s "$2" "$1/corsia"', home / "prepared", elsewhere)
+    assert prepared.returncode == 0, prepared.stderr
+
+    for command in ('ln -s "$2" "$1"', 'mv "$3" "$1"', 'mkdir "$1"'):
+        refused = _run(profile, command, home / name, elsewhere, home / "prepared")
+        assert refused.returncode != 0, command
+        assert not os.path.lexists(home / name), command
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
+def test_a_backup_folder_that_leads_to_the_apps_cache_stays_closed(home):
+    from tools.mcp_local_transport import mcp_cache_root
+
+    cache = mcp_cache_root() / "app"
+    cache.mkdir(parents=True)
+    (home / "backups").mkdir()
+    (home / DATABASE_BACKUPS).symlink_to(cache, target_is_directory=True)
+    (cache / "kept").write_text("fixture", encoding="utf-8")
+    profile = _profile(home, home / APP / "state")
+
+    for command in ('cat "$1"', 'printf other > "$1"', 'rm "$1"'):
+        refused = _run(profile, command, cache / "kept")
+        assert refused.returncode != 0 and "fixture" not in refused.stdout, command
+    assert (cache / "kept").read_text(encoding="utf-8") == "fixture"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
