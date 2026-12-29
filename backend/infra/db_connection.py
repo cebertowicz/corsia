@@ -368,7 +368,8 @@ class ThreadConnectionLifetime:
     The pool tracks the raw connection, not this token. Clearing a thread's
     local dictionary therefore releases its slot even if raw handles or Thread
     objects are still referenced elsewhere. Explicit close and shutdown use the
-    same owner callback, which claims each slot only once.
+    same owner callback, which claims each slot only once. It can run at any point in any
+    thread, so it must never wait for a lock.
 
     Only the creating process may release. A fork clears the child's copies of
     other threads' locals before exec (uvloop spawns this way), and a child must
