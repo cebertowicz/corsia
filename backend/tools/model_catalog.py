@@ -130,20 +130,6 @@ def agent_model_view(payload: dict) -> dict[str, Any]:
     }
 
 
-def _running_local_threads() -> int:
-    """How many chats have a reply running on an oMLX model, whatever started it."""
-    from infra.database import get_db
-
-    db = get_db()
-    try:
-        return db.execute(
-            "SELECT COUNT(DISTINCT t.thread_id) FROM active_turns t LEFT JOIN models m ON m.id=t.model "
-            "WHERE t.status='running' AND (t.model LIKE 'omlx@%' OR m.litellm_model LIKE 'omlx@%')"
-        ).fetchone()[0]
-    finally:
-        db.close()
-
-
 class ModelCatalogTool(Tool):
     """Return a short view of the live projection behind ``GET /api/models``, and how many chats run locally."""
 
@@ -164,7 +150,7 @@ class ModelCatalogTool(Tool):
             "use and reset of each plan limit, and under except any model it treats differently. A model "
             "whose account is limited still starts now if you pass another account under the same connection "
             "that is ready for it as account_id. "
-            "active_local_threads: CORSIA chats with a reply running on an oMLX model, counting yours if it runs on one. "
+            "active_local_threads: CORSIA chats with a reply running on a listed oMLX model, counting yours if it runs on one. "
             "local_server_load: active and waiting requests on each oMLX server, keyed by the <server id> "
             "in omlx@<server id>/ selectors, as of read_at; state unreadable means the last read proved nothing. "
             "not_loaded: models on a server but not loaded, so no worker can start on them now."
@@ -176,7 +162,7 @@ class ModelCatalogTool(Tool):
 
     async def execute(self, **_kwargs: Any) -> str:
         from llm.delegation_model import caller_dispatch_scope
-        from llm.model_catalog_projection import model_catalog_projection
+        from llm.model_catalog_projection import model_catalog_projection, running_local_threads
 
         thread_id = _kwargs.get("_thread_id")
         if thread_id is None:
@@ -187,7 +173,7 @@ class ModelCatalogTool(Tool):
             # A child binds to the project's account, not to the caller's own binding.
             scope = await run_in_db(caller_dispatch_scope, thread_id)
             payload = await run_in_db(model_catalog_projection, **scope)
-        running = await run_in_db(_running_local_threads)
+        running = await run_in_db(running_local_threads)
         # Spaced, not minified: a long run without spaces counts as one token per character in
         # core.token_estimation, so minified JSON would be cut at a third of the size.
         return json.dumps({**agent_model_view(payload), "active_local_threads": running})

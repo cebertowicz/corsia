@@ -42,11 +42,12 @@ async def test_models_endpoint_schedules_the_stale_check_without_waiting(monkeyp
 
     monkeypatch.setattr(harness_refresh, "schedule_stale_refresh", _schedule)
     monkeypatch.setattr(model_status, "get_model_status_rows", lambda: [{"id": "row"}])
+    monkeypatch.setattr(api_models, "running_local_threads", lambda: 0)
 
     result = await api_models.list_models()
 
     assert calls == ["stale"]
-    assert result == {"models": [{"id": "row"}], "local_server_load": {}}
+    assert result == {"models": [{"id": "row"}], "active_local_threads": 0, "local_server_load": {}}
 
 
 @pytest.mark.asyncio

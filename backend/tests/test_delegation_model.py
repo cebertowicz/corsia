@@ -330,7 +330,7 @@ async def test_model_catalog_tool_returns_the_agent_view_of_the_shared_projectio
     from tools import model_catalog
 
     payload = {"models": [_row("m", "ready")], "local_server_load": {}}
-    monkeypatch.setattr(model_catalog, "_running_local_threads", lambda: 2)
+    monkeypatch.setattr(projection, "running_local_threads", lambda: 2)
     monkeypatch.setattr(projection, "model_catalog_projection", lambda: payload)
 
     assert json.loads(await model_catalog.ModelCatalogTool().execute()) == {

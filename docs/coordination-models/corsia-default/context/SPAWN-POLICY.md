@@ -24,8 +24,8 @@ curl --fail --silent --show-error --max-time 10 \
 Select the permitted local variant with `backend: "network"`,
 `provider: "omlx"`, and `status: "ready"`; pass its exact `litellm_model` value
 as `model` (shape: `omlx@<namespace>/<model-id>`). `available` means present
-but not loaded; it is not spawn-ready. Check `active_local_threads`, which only
-the `model_catalog` tool returns, and the local-admission rule below before dispatch. If discovery fails, no permitted
+but not loaded; it is not spawn-ready. Check `active_local_threads` and the
+local-admission rule below before dispatch. If discovery fails, no permitted
 variant is ready, or capacity is busy, use an appropriate allowed cloud worker
 and report the reason, or wait. Never guess an alias, quantization suffix or
 server identifier. Confirm the delegated assistant actually responds.

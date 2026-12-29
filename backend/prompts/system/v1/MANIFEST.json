@@ -82,10 +82,10 @@
       "sha256": "11c3dfc5f0945fb5ceb9af78ed8751e3c96adcf6f4b28d3e41d0feac66c5d0bf"
     },
     {
-      "bytes": 4630,
+      "bytes": 4584,
       "kind": "coordination-model",
       "path": "coordination-models/corsia-default/context/SPAWN-POLICY.md",
-      "sha256": "3489ea43b9c2cf69eea4744ca9d1863ba2b332c41ae931eda02007417a589240"
+      "sha256": "69758642a956d48b405ea60080825baa755bc7af31fc8a5c7b98953bb609551d"
     },
     {
       "bytes": 730,
@@ -103,7 +103,7 @@
       "bytes": 5877,
       "kind": "coordination-model",
       "path": "coordination-models/corsia-default/manifest.yaml",
-      "sha256": "e64a1da42624ec90e8d6d7574425d71ef8dfba4766bc260712dfdf789ba51360"
+      "sha256": "d1e4c36ca30183a4fb1248116151570f87432e246bdaf0d36b0da92cd8dbcee1"
     },
     {
       "bytes": 3474,

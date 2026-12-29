@@ -20,6 +20,7 @@ from llm.context_window import (
     saved_window_override,
     validate_profile_context_window,
 )
+from llm.model_catalog_projection import model_catalog_projection, running_local_threads
 
 router = APIRouter(prefix="/api", tags=["models"])
 
@@ -30,6 +31,11 @@ _RESOLVED_PROFILE_FIELDS = frozenset({"context_window", "max_tokens"})
 # API and agent tool intentionally share llm.model_catalog_projection.
 
 
+def _workspace_catalog() -> dict:
+    """The unscoped catalog, with the count that agents following a spawn policy read here."""
+    return {**model_catalog_projection(), "active_local_threads": running_local_threads()}
+
+
 @router.get("/models")
 # FastAPI always injects ``request``; None reaches only in-process callers of the
 # unscoped catalog, and authorize_scope refuses a scoped read without it.
@@ -38,7 +44,6 @@ async def list_models(refresh_usage: bool = False, request: Request = None,  # t
                       account_id: str | None = None):
     # Status truth is computed in one place (llm.model_status) so the switcher,
     # the catalog, and spawn-safety all read the same source (IP36).
-    from llm.model_catalog_projection import model_catalog_projection
     from api.model_account_scope import authorize_scope
 
     scoped = await run_read(authorize_scope, request, project_id=project_id,
@@ -51,7 +56,7 @@ async def list_models(refresh_usage: bool = False, request: Request = None,  # t
         from connections.harness_refresh import schedule_stale_refresh
 
         schedule_stale_refresh()
-        return await run_read(model_catalog_projection)
+        return await run_read(_workspace_catalog)
     return await run_read(model_catalog_projection, thread_id=thread_id,
                           project_id=project_id, account_id=account_id)
 

@@ -53,8 +53,8 @@ files:
     sha256: caaa0dc5c2b8b14eb9412538d1800c7deef7286e84c6ffd3324d4d1d1c5be020
   - kind: routing
     path: context/SPAWN-POLICY.md
-    bytes: 4630
-    sha256: 3489ea43b9c2cf69eea4744ca9d1863ba2b332c41ae931eda02007417a589240
+    bytes: 4584
+    sha256: 69758642a956d48b405ea60080825baa755bc7af31fc8a5c7b98953bb609551d
 starter_roster:  # default; max applies to the starter roster; later roles go through conductor-bootstrap roster design
   - {role: conductor, required: true}
   - {role: owner, required: false, max: 1, template: responsibility-template}

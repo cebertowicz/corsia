@@ -50,6 +50,25 @@ def _thread_model(thread_id: str | None) -> str | None:
     return row["model"] if row else None
 
 
+def running_local_threads() -> int:
+    """How many chats have a reply running on an oMLX model the catalog lists, whatever started it.
+
+    A chat names its model by selector or by row id. Both go through the row, so a model its
+    server stopped listing counts for neither.
+    """
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return db.execute(
+            "WITH listed AS (SELECT id, litellm_model FROM models WHERE litellm_model LIKE 'omlx@%') "
+            "SELECT COUNT(DISTINCT thread_id) FROM active_turns WHERE status='running' "
+            "AND model IN (SELECT id FROM listed UNION SELECT litellm_model FROM listed)"
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+
 def model_catalog_projection(*, thread_id: str | None = None,
                              project_id: str | None = None, account_id: str | None = None,
                              started_by: tuple[str | None, ...] = ()) -> dict:

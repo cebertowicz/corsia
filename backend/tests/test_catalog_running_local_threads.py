@@ -1,7 +1,8 @@
 """The catalog's ``active_local_threads`` follows running Turns, whatever started them.
 
 Agents read it before sending work to a local model, so an idle chat must not count and a
-helper's running reply must. The tests read it as an agent does, through ``model_catalog``.
+helper's running reply must. The tests read it both ways an agent can: the ``model_catalog``
+tool, and ``GET /api/models`` without a scope.
 """
 
 from __future__ import annotations
@@ -19,6 +20,11 @@ def db(isolated_db, monkeypatch):
 
     monkeypatch.setattr(model_status, "get_model_status_rows", lambda: [])
     connection = get_db()
+    connection.execute(
+        "INSERT INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,"
+        "created_at,updated_at) VALUES ('local-m1','native','omlx','m1','omlx@seat/m1','M1','t','t')"
+    )
+    connection.commit()
     yield connection
     connection.close()
 
@@ -38,9 +44,16 @@ def _turn(db, thread_id: str, model: str, status: str) -> None:
 
 
 def _count() -> int:
+    from api.models import list_models
     from tools.model_catalog import ModelCatalogTool
 
-    return json.loads(asyncio.run(ModelCatalogTool().execute()))["active_local_threads"]
+    async def read() -> tuple[int, int]:
+        tool = json.loads(await ModelCatalogTool().execute())
+        return tool["active_local_threads"], (await list_models())["active_local_threads"]
+
+    tool, route = asyncio.run(read())
+    assert tool == route
+    return tool
 
 
 def test_a_helpers_running_local_reply_counts_until_it_ends(db):
@@ -53,13 +66,23 @@ def test_a_helpers_running_local_reply_counts_until_it_ends(db):
     assert _count() == 0
 
 
-def test_a_local_model_chosen_by_its_catalog_id_counts(db):
-    db.execute(
-        "INSERT INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,"
-        "created_at,updated_at) VALUES ('local-m1','native','omlx','m1','omlx@seat/m1','M1','t','t')"
-    )
-    _turn(db, "chat", "local-m1", "running")
+@pytest.mark.parametrize("model", ["omlx@seat/m1", "local-m1"])
+def test_a_running_reply_counts_while_the_catalog_lists_its_model(db, model):
+    """A chat names its model by selector or by row id; both follow the same rule."""
+    _turn(db, "chat", model, "running")
     assert _count() == 1
+
+    db.execute("DELETE FROM models WHERE id='local-m1'")  # its server stopped listing it
+    db.commit()
+    assert _count() == 0
+
+
+def test_a_scoped_catalog_read_leaves_the_count_out(db):
+    """The app reads the catalog scoped and unscoped together; one of them counts."""
+    from llm.model_catalog_projection import model_catalog_projection
+
+    _turn(db, "chat", "omlx@seat/m1", "running")
+    assert "active_local_threads" not in model_catalog_projection(thread_id="chat")
 
 
 @pytest.mark.parametrize("model", ["claude-code/opus", "external@server/m1"])
