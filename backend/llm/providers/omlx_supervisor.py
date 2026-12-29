@@ -283,14 +283,12 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
     log_path = process.log_path(RUNTIME_DIR, sid)
     if await run_in_db(_is_removed_server, sid):  # last, so a removal while this start was getting ready is seen
         return {"ok": False, "message": "Server not found"}
-    spawned = _spawn_process(argv, log_path, settings.get("api_key"))
-    if isinstance(spawned, dict):
-        return spawned
-    proc = spawned
+    proc = _spawn_process(argv, log_path, settings.get("api_key"))
+    if isinstance(proc, dict):
+        return proc
 
     _write_pid(sid, proc.pid, omlx_version=OMLX_VERSION if managed else None)
-    log.info("start_server: spawned omlx pid=%s for server_id=%s on %s:%s",
-             proc.pid, sid, host, port)
+    log.info("start_server: spawned omlx pid=%s for server_id=%s on %s:%s", proc.pid, sid, host, port)
 
     timeout_s = MANAGED_HEALTH_STARTUP_CAP_S if managed else DEFAULT_HEALTH_TIMEOUT_S
     failure = await _confirm_ready(
@@ -341,6 +339,8 @@ async def _stop_server(cfg: dict, keep_reason: upgrade.KeepReason | None = None)
 
     if keep_reason and (kept := await keep_reason()):
         return {"ok": False, "kept": kept, "message": "Left running"}
+    if keep_reason and _read_pid(sid) != pid:  # it ended meanwhile; its number may be another program's by now
+        return {"ok": True, "already_stopped": True, "message": "Already stopped"}
     try:
         process.ask_to_end(pid)
     except ProcessLookupError:

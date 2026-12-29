@@ -131,7 +131,10 @@ async def _drain_and_stop(
     from llm.providers.omlx_lifecycle import read_loaded
 
     async def last_look() -> str | None:
+        now = asyncio.get_running_loop().time
+        limit.reschedule(now() + timeout)  # the question and the stop each get the full time
         keep = await keep_reason()
+        limit.reschedule(now() + timeout)
         if context.exited(life):  # a crash while it was asked is recovered as one
             return "exited"
         if keep is None:
@@ -164,7 +167,7 @@ async def _drain_and_stop(
         restart.emit(server_id, "restart.skipped", status=status, reason="loaded_unknown")
         return {"restarted": False, "reason": "loaded_unknown"}
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout) as limit:
             stopped = await stop({"server_id": server_id}, last_look)
     except Exception:
         life.stopping = False

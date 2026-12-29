@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -273,6 +274,83 @@ async def test_a_server_that_is_still_idle_after_the_lookups_is_stopped(_real_st
     result = await asyncio.wait_for(omlx_supervisor.schedule_cache_restart("seat"), 10)
     assert result["restarted"] is True
     assert _real_stop.process.poll() is not None
+
+
+def _restart_for(reason: str) -> asyncio.Task | None:
+    if reason == "update":
+        return omlx_supervisor.schedule_startup_upgrade("seat", "an older build")
+    return omlx_supervisor.schedule_cache_restart("seat")
+
+
+def _during_the_last_question(monkeypatch, step) -> None:
+    """Run ``step`` inside what a restart asks last: oMLX's status for a lost cache, the build for an update."""
+    status = _models(monkeypatch)
+
+    async def read(_server_id):
+        step()
+        await asyncio.sleep(0)
+        return status
+
+    def build(*_where):
+        step()
+        return "same-build"
+
+    monkeypatch.setattr("llm.providers.omlx_public_probe.read_status", read)
+    monkeypatch.setattr("llm.providers.omlx_process.recorded_omlx_version", build)
+
+
+@pytest.mark.parametrize("reason", ["lost cache", "update"])
+async def test_a_program_that_got_the_servers_number_during_the_last_question_is_not_signalled(
+        _real_stop, monkeypatch, tmp_path, reason):
+    stop, stopped = omlx_supervisor._stop_server, []
+    record = tmp_path / "omlx-seat.pid"
+
+    async def stop_server(cfg, keep_reason):
+        stopped.append(await stop(cfg, keep_reason))
+        return stopped[-1]
+
+    def number_is_reused():
+        record.write_text(json.dumps({**json.loads(record.read_text()), "started": "before this process"}))
+
+    monkeypatch.setattr(omlx_supervisor, "_stop_server", stop_server)
+    _during_the_last_question(monkeypatch, number_is_reused)
+    result = await asyncio.wait_for(_restart_for(reason), 10)
+    assert _real_stop.process.poll() is None
+    assert stopped == [{"ok": True, "already_stopped": True, "message": "Already stopped"}]
+    assert result == {"restarted": True, "loaded": ["A/first-oQ4e-mtp", "B/second-mtp"]}
+    assert [name for name, *_ in _real_stop.calls] == ["loaded", "start", "reload", "loaded"]
+
+
+@pytest.mark.parametrize("reason", ["lost cache", "update"])
+async def test_the_last_question_and_the_stop_each_get_the_full_time(isolated_db, monkeypatch, reason):
+    _seat(monkeypatch, recorded="same-build")
+    full, loop = omlx_supervisor.MANAGED_HEALTH_STARTUP_CAP_S, asyncio.get_running_loop()
+    timeout, limits, left = asyncio.timeout, [], {}
+
+    def recorded_timeout(delay):
+        limits.append(timeout(delay))
+        return limits[-1]
+
+    def use_up(limit):  # as a slow step does: 100 seconds are left
+        limit.reschedule(loop.time() + 100)
+
+    def ask():
+        limit = limits[-1]
+        left["question"] = limit.when() - loop.time()
+        loop.call_soon_threadsafe(use_up, limit)
+
+    async def stop_server(_cfg, keep_reason):
+        limit = limits[-1]
+        use_up(limit)
+        assert await keep_reason() is None
+        left["stop"] = limit.when() - loop.time()
+        return {"ok": True}
+
+    monkeypatch.setattr(asyncio, "timeout", recorded_timeout)
+    monkeypatch.setattr(omlx_supervisor, "_stop_server", stop_server)
+    _during_the_last_question(monkeypatch, ask)
+    assert (await asyncio.wait_for(_restart_for(reason), 10))["restarted"] is True
+    assert left == {"question": pytest.approx(full, abs=30), "stop": pytest.approx(full, abs=30)}
 
 
 async def test_a_crash_during_the_last_check_is_recovered(isolated_db, monkeypatch):
