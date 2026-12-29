@@ -16,11 +16,19 @@ import re
 
 from host_access.credential_value_patterns import (
     ANY_LINE_END_RE, AUTH_ASSIGNMENT_RE, BETWEEN_RE, BLOCK_HOLDERS, BLOCK_LEAD_RE, BLOCK_LINES, BLOCK_RE,
-    CLOSING_QUOTE, CODE_RE, COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, JSON_ENDS, LINE_END_RE,
-    LIST_LINE_RE, LIST_START_RE, LONG_OPENING_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE,
+    CLOSING_QUOTE, CODE_RE, COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, LINE_END_RE,
+    LIST_LINE_RE, LIST_START_RE, LONG_OPENING_RE, MARK_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE,
     STRING_CLOSED_RE, STRING_RE, TEMPLATE_RE, TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE,
-    YAML_MARK_RE, end_after_break, open_quotes, past_breaks, quote_form,
+    YAML_MARK_RE, end_after_break, past_breaks,
 )
+
+
+_LINE_BREAK_RE = re.compile(r"\r\n|\n|\r")
+
+
+def line_breaks(text: str) -> str:
+    """The text's own line breaks: hiding a value over several lines keeps the line count."""
+    return "".join(_LINE_BREAK_RE.findall(text))
 
 
 @dataclass(frozen=True)
@@ -43,6 +51,11 @@ class _String:
     long: bool = False
 
 
+def _form(quote: str, depth: int) -> int:
+    """One bit for a quote with ``depth`` backslashes before it."""
+    return 1 << "\"'`".index(quote) * 8 + min(depth, 7)
+
+
 class _Reader:
     """Reads values out of one text. Each answer depends only on the place asked about, so it is kept."""
 
@@ -52,14 +65,14 @@ class _Reader:
         self._ends: dict[tuple[object, ...], int] = {}
         self._closings: dict[tuple[bool, int, int], tuple[int, bool]] = {}
         self._places: dict[str, list[int]] = {}
-        self._marks: tuple[list[int], list[int]] | None = None
+        self._marks: tuple[list[int], list[int]] = ([], [])
 
     def _next(self, pattern: re.Pattern[str], at: int) -> int:
         """Where ``pattern`` is next found, or the end of the text."""
         asked, found = self._found.get(pattern, (0, -1))
         if not asked <= at <= found:
             match = pattern.search(self.text, at)
-            found = match.start() if match else len(self.text)
+            found = match.start("end" if "end" in pattern.groupindex else 0) if match else len(self.text)
             self._found[pattern] = (at, found)
         return found
 
@@ -83,10 +96,23 @@ class _Reader:
         return self._places[piece]
 
     def _open_marks(self, at: int) -> int:
-        """The quotes and backticks left open before ``at``, one bit for each form, and 24 bits up those of JSON strings."""
-        if self._marks is None:
-            self._marks = open_quotes(self.text)
+        """The quotes and backticks left open before ``at``, one bit for each form."""
         places, states = self._marks
+        if not places:
+            state = 0
+            for mark in MARK_RE.finditer(self.text):
+                if mark.group("mark") and mark.group("mark") not in "nr":
+                    state ^= _form(mark.group("mark"), len(mark.group("escape")))
+                elif mark.group("mark") and mark.group("escape"):  # A line end in a JSON string, which stays open.
+                    state &= sum(_form('"', depth) for depth in range(min(len(mark.group("escape")), 8)))
+                elif mark.group() in ("\r", "\n"):
+                    state = 0
+                else:
+                    continue
+                places.append(mark.end())
+                states.append(state)
+            places.append(len(self.text) + 1)
+            states.append(0)
         before = bisect_right(places, at)
         return states[before - 1] if before else 0
 
@@ -189,7 +215,7 @@ class _Reader:
         mark, escaped = opening.group()[-1], opening.group().count("\\")
         closes_holder = escaped != depth and (ord(mark) == quote or (escaped and depth))
         long = mark != "`" and self.text.startswith(("\\" * escaped + mark) * 2, opening.end())
-        if closes_holder or joined is None and (long or open_marks & quote_form(mark, escaped)):
+        if closes_holder or joined is None and (long or open_marks & _form(mark, escaped)):
             return None
         string = self._string(opening.start())
         return string.end if string and string.quote else None
@@ -322,33 +348,14 @@ class _Reader:
         if self.text[at] == "'" and STRING_CLOSED_RE.match(self.text, at + 1):
             return None
         end = self._next(CLOSING_QUOTE[in_string], at)
-        if not self._closes(CLOSING_QUOTE[in_string], STRING_CLOSED_RE, end):
+        if (key := ("closed", in_string, end)) not in self._ends:
+            quote = self.text.find('"', end)
+            self._ends[key] = bool(quote >= 0 and STRING_CLOSED_RE.match(self.text, quote + 1))
+        if not self._ends[key]:
             return value  # A quote that closes no string is the value's own, in text that isn't JSON.
         if value.start >= end:
             return self.words(label, at) if at < end else None
         return replace(value, end=min(value.end, end))
-
-    def _closes(self, closing: re.Pattern[str], after: re.Pattern[str], at: int) -> bool:
-        """Whether the quote that ``closing`` finds at ``at`` closes a string: ``after`` follows it."""
-        if (key := ("closed", closing, at)) not in self._ends:
-            quote = closing.match(self.text, at)
-            self._ends[key] = bool(quote and after.match(self.text, quote.end()))
-        return bool(self._ends[key])
-
-    def held_to(self, label: int, at: int) -> int:
-        """Where the first of the JSON strings open before ``label`` closes after ``at``."""
-        marks = self._open_marks(label) >> 24
-        ends = ((*form, self._next(form[0], at)) for depth, form in enumerate(JSON_ENDS) if marks >> depth & 1)
-        return min(
-            (end for closing, after, end in ends if self._closes(closing, after, end) and not self._spanned(at - 1, end)),
-            default=len(self.text),
-        )
-
-    def _spanned(self, start: int, at: int) -> bool:
-        """Whether a ' or ` string may open from ``start`` on and close past the quote at ``at``, which is then its own."""
-        line_end = self._next(LINE_END_RE, at)
-        opened = ((places := self._all(quote), bisect_left(places, start), bisect_left(places, at)) for quote in "'`")
-        return any(first < here < len(places) and places[here] < line_end for places, first, here in opened)
 
     def ends_inline_code(self, label: int, at: int) -> bool:
         """Whether the backtick at ``at`` closes the inline code that the label stands in, as in `name:`.
@@ -365,11 +372,8 @@ class _Reader:
         return (name - start) % 2 == 1 and start % 2 == 0 and (end - start) % 2 == 0
 
 
-def labelled_values(pattern: re.Pattern[str], text: str, hidden: list[tuple[int, int]]) -> Iterator[LabelledValue]:
-    """Each label's value, in order, also when the label stands inside the value before it.
-
-    ``hidden`` is what other rules hide. A value that starts there goes no further than the string around its label.
-    """
+def labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[LabelledValue]:
+    """Each label's value, in order, also when the label stands inside the value before it."""
     reader = _Reader(text)
     at = hidden_to = 0
     while label := pattern.search(text, at):
@@ -390,11 +394,6 @@ def labelled_values(pattern: re.Pattern[str], text: str, hidden: list[tuple[int,
         # Unquoted words after ``cookie:`` are a header's; after ``authorization`` they are as often a sentence's.
         if value.kind == "words" and (pattern is AUTH_ASSIGNMENT_RE or pattern is COOKIE_ASSIGNMENT_RE and colon):
             continue
-        before = bisect_right(hidden, (value.start, len(text))) - 1
-        if before >= 0 and value.start < hidden[before][1]:
-            value = replace(value, end=min(value.end, reader.held_to(label.start(), value.start)))
-            if value.end <= hidden[before][1]:
-                continue
         if value.kind == "words":
             hidden_to = value.end
         yield value

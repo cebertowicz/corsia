@@ -140,7 +140,9 @@ def test_sanitize_text_redacts_http_userinfo_without_password_separator():
     [
         ("_PEM_PRIVATE_KEY_RE", "_redact_private_key", "-----BEGIN PRIVATE KEY-----\nvalue\n-----END PRIVATE KEY-----"),
         ("_URL_USERINFO_RE", "_redact_url_userinfo", "https://user:password@example.test"),
-        ("_COOKIE_HEADER_RE", "_cookie_values", "Cookie: session=value"),
+        ("_COOKIE_AFTER_TAB_RE", "_redact_cookie_header", r"\tCookie: session=value"),
+        ("_TOKEN_PREFIX_RE", "_redact_token_prefix", "gh" "p_" + "a" * 24),
+        ("_COOKIE_HEADER_RE", "_redact_cookie_header", "Cookie: session=value"),
         ("_AUTH_SCHEME_RE", "_next_words", "Authorization: Bearer value"),
         ("_AUTH_SPACE_SCHEME_RE", "_next_words", "Authorization Bearer value"),
         ("_NETRC_PASSWORD_RE", "_next_words", "machine example.test password value"),
@@ -153,10 +155,10 @@ def test_sanitize_text_redacts_http_userinfo_without_password_separator():
 def test_text_regex_callbacks_match_their_group_contract(rule, callback, sample):
     # Drives the production rule table, so a broken production callback fails.
     regex = getattr(credential_sanitizer, rule)
-    whole = dict(credential_sanitizer._WHOLE_VALUE_RULES)
+    whole = dict((*credential_sanitizer._WHOLE_VALUE_RULES, *credential_sanitizer._LAST_RULES))
     used = whole.get(regex) or dict(credential_sanitizer._NAMED_VALUE_RULES)[regex]
     assert used.__name__ == callback
-    assert regex.sub(used, sample) != sample if regex in whole else list(used(regex, sample, []))
+    assert regex.sub(used, sample) != sample if regex in whole else list(used(regex, sample))
     assert credential_sanitizer.credential_spans(sample)
 
 
@@ -164,12 +166,14 @@ def test_rule_table_has_a_contract_sample_for_every_rule():
     covered = {
         getattr(credential_sanitizer, name)
         for name in (
-            "_PEM_PRIVATE_KEY_RE", "_URL_USERINFO_RE", "_COOKIE_HEADER_RE",
+            "_PEM_PRIVATE_KEY_RE", "_URL_USERINFO_RE", "_COOKIE_HEADER_RE", "_COOKIE_AFTER_TAB_RE", "_TOKEN_PREFIX_RE",
             "_AUTH_SCHEME_RE", "_AUTH_SPACE_SCHEME_RE", "_NETRC_PASSWORD_RE",
             "_OAUTH_TOKEN_RE", "ASSIGNMENT_RE", "COOKIE_ASSIGNMENT_RE", "AUTH_ASSIGNMENT_RE",
         )
     }
-    rules = (*credential_sanitizer._WHOLE_VALUE_RULES, *credential_sanitizer._NAMED_VALUE_RULES)
+    rules = (
+        *credential_sanitizer._WHOLE_VALUE_RULES, *credential_sanitizer._NAMED_VALUE_RULES, *credential_sanitizer._LAST_RULES,
+    )
     assert {regex for regex, _callback in rules} == covered
 
 

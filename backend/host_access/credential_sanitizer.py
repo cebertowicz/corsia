@@ -11,16 +11,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 import re
 from typing import Any
 
-from host_access.credential_value_forms import labelled_values
+from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
-    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, WORD_START,
-    end_after_break, past_breaks,
+    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, STRING_ON_NEXT_LINE,
+    WORD_START, end_after_break, past_breaks,
 )
 
 
 REDACTION_MARKER = "[REDACTED]"
-_Spans = list[tuple[int, int]]
-_LINE_BREAK_RE = re.compile(r"\r\n|\n|\r")
 
 _SENSITIVE_KEY_RE = re.compile(
     rf"^(?:{CREDENTIAL_KEY}|authorization|cookie)$",
@@ -54,13 +52,15 @@ _OAUTH_TOKEN_RE = re.compile(
 )
 _AUTH_VALUE_RE = re.compile(r"(?P<scheme>bearer|basic|token)(?:\s+(?P<value>[\s\S]*))?", re.IGNORECASE)
 # The backslashes before a quote are that quote's. After an escaped tab, the next escaped break with as many
-# backslashes ends the value.
-_COOKIE_CHARACTER = r"(?!(?<!\\)\\++[\"'])[^\r\n\"']"
+# backslashes ends the value. The next line's own name and string are never part of it.
+_COOKIE_CHARACTER = rf"(?!(?<!\\)\\++[\"']|{STRING_ON_NEXT_LINE})[^\r\n\"']"
+_COOKIE_NAME = r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
 _COOKIE_HEADER_RE = re.compile(
-    r"(?P<boundary>(?<!\\)(?P<escape>\\++)(?-i:t)|^|[^A-Za-z0-9_-]|\\[nr])"
-    r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
-    rf"(?P<value>(?(escape)(?:(?!(?<!\\)(?:(?P=escape){{2}})*+(?P=escape)(?-i:[nrt])){_COOKIE_CHARACTER})*+|(?:{_COOKIE_CHARACTER})*+))",
-    re.IGNORECASE,
+    rf"(?P<boundary>^|[^A-Za-z0-9_-]|\\[nr]){_COOKIE_NAME}(?P<value>(?:{_COOKIE_CHARACTER})*+)", re.IGNORECASE,
+)
+_COOKIE_AFTER_TAB_RE = re.compile(
+    rf"(?P<boundary>(?<!\\)(?P<escape>\\++)(?-i:t)){_COOKIE_NAME}"
+    rf"(?P<value>(?:(?!(?<!\\)(?:(?P=escape){{2}})*+(?P=escape)(?-i:[nrt])){_COOKIE_CHARACTER})*+)", re.IGNORECASE,
 )
 _URL_USERINFO_RE = re.compile(
     r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)"
@@ -147,9 +147,9 @@ def is_credential_name(name: object) -> bool:
     return isinstance(name, str) and _is_credential_key(name.strip().strip("\"'").casefold())
 
 
-def _assigned_values(pattern: re.Pattern[str], text: str, hidden: _Spans) -> Iterator[tuple[int, int]]:
+def _assigned_values(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
     """What to hide of each value given to a name; of a header's string, all but its scheme."""
-    for value in labelled_values(pattern, text, hidden):
+    for value in labelled_values(pattern, text):
         if value.before:
             yield value.before
         start = value.start
@@ -161,7 +161,7 @@ def _assigned_values(pattern: re.Pattern[str], text: str, hidden: _Spans) -> Ite
             yield start, value.end
 
 
-def _next_words(pattern: re.Pattern[str], text: str, _hidden: _Spans) -> Iterator[tuple[int, int]]:
+def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
     """The word after each match's prefix; it may itself open the next match."""
     at = 0
     while match := pattern.search(text, at):
@@ -170,22 +170,27 @@ def _next_words(pattern: re.Pattern[str], text: str, _hidden: _Spans) -> Iterato
         if in_string := end_after_break(text, match.start("prefix")):
             start = past_breaks(in_string, text, start, end)
             # The quote that ended the match counts too: the backslashes before it are the string's.
-            end = found.start() if (found := in_string.search(text, start, end + 1)) else end
+            end = found.start("end") if (found := in_string.search(text, start, end + 1)) else end
             if text[end:end + 1] in ('"', "'"):  # A quote inside the string: these backslashes are the quote's.
                 end = start + len(text[start:end].rstrip("\\"))
         if start < end and not _is_placeholder_at(text, start, end):
             yield start, end
 
 
-def _cookie_values(pattern: re.Pattern[str], text: str, _hidden: _Spans) -> Iterator[tuple[int, int]]:
-    """The value of each cookie in a header; a Set-Cookie header has one, and its attributes stay."""
-    for match in pattern.finditer(text):
-        at, segments = match.start("value"), match.group("value").split(";")
-        for segment in segments[:1] if match.group("kind").casefold() == "set-cookie" else segments:
-            key, separator, value = segment.partition("=")
-            if separator and not _is_placeholder(value):
-                yield at + len(key) + 1, at + len(segment)
-            at += len(segment) + 1
+def _redact_cookie_header(match: re.Match[str]) -> str:
+    segments = match.group("value").split(";")
+    limit = 1 if match.group("kind").casefold() == "set-cookie" else len(segments)
+    rendered: list[str] = []
+    for index, segment in enumerate(segments):
+        key, separator, value = segment.partition("=")
+        if (
+            index < limit
+            and separator
+            and not _is_placeholder(value)
+        ):
+            segment = f"{key}={REDACTION_MARKER}"
+        rendered.append(segment)
+    return match.group("boundary") + match.group("prefix") + ";".join(rendered)
 
 
 def _redact_url_userinfo(match: re.Match[str]) -> str:
@@ -221,17 +226,17 @@ _TOKEN_PREFIX_RE = re.compile(
 # Detect embedded shapes even where a preceding word character hides their boundary.
 _TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(WORD_START, "").replace(r"\b", ""))
 
-_Finder = Callable[[re.Pattern[str], str, _Spans], Iterator[tuple[int, int]]]
+_Finder = Callable[[re.Pattern[str], str], Iterator[tuple[int, int]]]
 _Rewriter = Callable[[re.Match[str]], str]
 # Applied in this order; sanitize_credential_text and credential_spans share them.
 _WHOLE_VALUE_RULES: tuple[tuple[re.Pattern[str], _Rewriter], ...] = (
     (_PEM_PRIVATE_KEY_RE, _redact_private_key),
     (_URL_USERINFO_RE, _redact_url_userinfo),
+    (_COOKIE_HEADER_RE, _redact_cookie_header),
 )
 # These find what follows a name, which may itself be a name. Each reads the text as it was
 # before the others changed it, so a name one of them hides still hides its own value.
 _NAMED_VALUE_RULES: tuple[tuple[re.Pattern[str], _Finder], ...] = (
-    (_COOKIE_HEADER_RE, _cookie_values),
     (_AUTH_SCHEME_RE, _next_words),
     (_AUTH_SPACE_SCHEME_RE, _next_words),
     (_NETRC_PASSWORD_RE, _next_words),
@@ -240,14 +245,18 @@ _NAMED_VALUE_RULES: tuple[tuple[re.Pattern[str], _Finder], ...] = (
     (COOKIE_ASSIGNMENT_RE, _assigned_values),
     (AUTH_ASSIGNMENT_RE, _assigned_values),
 )
-_TOKEN_SHAPE_RULE = (_TOKEN_PREFIX_RE, _redact_token_prefix)
+# These run last, on what the rules above left.
+_LAST_RULES: tuple[tuple[re.Pattern[str], _Rewriter], ...] = (
+    (_COOKIE_AFTER_TAB_RE, _redact_cookie_header),
+    (_TOKEN_PREFIX_RE, _redact_token_prefix),
+)
 # Rules that recognize a credential by its own text, not by a key or header
 # around it. Their matches stay secret whatever the text parses as.
 _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
 # Rules whose matches are never code or prose, whatever the text lexes as: a
 # credential's own shape, URL userinfo, and cookie values.
 _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
-    _URL_USERINFO_RE, _COOKIE_HEADER_RE, COOKIE_ASSIGNMENT_RE,
+    _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_AFTER_TAB_RE, COOKIE_ASSIGNMENT_RE,
 }
 
 
@@ -258,11 +267,13 @@ def sanitize_credential_text(value: str) -> str:
     for pattern, callback in _WHOLE_VALUE_RULES:
         value = pattern.sub(callback, value)
     kept, end = [], 0
-    for start, stop in _named_values(value):
-        # Hiding a value over several lines keeps the line count.
-        kept += [value[end:start], REDACTION_MARKER, *_LINE_BREAK_RE.findall(value[start:stop])]
+    for start, stop in _merged(span for pattern, find in _NAMED_VALUE_RULES for span in find(pattern, value)):
+        kept += [value[end:start], REDACTION_MARKER, line_breaks(value[start:stop])]
         end = stop
-    return _TOKEN_PREFIX_RE.sub(_redact_token_prefix, "".join(kept) + value[end:])
+    value = "".join(kept) + value[end:]
+    for pattern, callback in _LAST_RULES:
+        value = pattern.sub(callback, value)
+    return value
 
 
 def credential_spans(
@@ -277,19 +288,13 @@ def credential_spans(
     """
     selected = _SHAPE_PATTERNS if shape_only else _NEVER_CODE_PATTERNS if never_code else None
     spans = [
-        span for pattern, rewrite in (*_WHOLE_VALUE_RULES, _TOKEN_SHAPE_RULE) if selected is None or pattern in selected
+        span for pattern, rewrite in (*_WHOLE_VALUE_RULES, *_LAST_RULES) if selected is None or pattern in selected
         for match in pattern.finditer(value) if (span := _changed_span(match, rewrite(match)))
     ]
-    return _merged(spans + _named_values(value, selected))
-
-
-def _named_values(text: str, selected: frozenset[re.Pattern[str]] | None = None) -> _Spans:
-    """What the rules that go by a name hide. Each is told what those before it hide."""
-    hidden: _Spans = []
     for pattern, find in _NAMED_VALUE_RULES:
         if selected is None or pattern in selected:
-            hidden = _merged([*hidden, *find(pattern, text, hidden)])
-    return hidden
+            spans += find(pattern, value)
+    return _merged(spans)
 
 
 def _changed_span(match: re.Match[str], new: str) -> tuple[int, int] | None:
@@ -313,8 +318,8 @@ def _changed_span(match: re.Match[str], new: str) -> tuple[int, int] | None:
     return (match.start() + head, match.end() - tail) if head + tail < len(old) else None
 
 
-def _merged(spans: Iterable[tuple[int, int]]) -> _Spans:
-    merged: _Spans = []
+def _merged(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))

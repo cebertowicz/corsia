@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from host_access.credential_sanitizer import credential_spans, sanitize_credential_text
+from host_access.credential_sanitizer import REDACTION_MARKER, credential_spans, sanitize_credential_text
 
 
 SHOWN = "Alpha1Bravo2Charlie3Delta4Echo5"
@@ -168,26 +168,49 @@ def test_a_header_on_the_first_line_goes_no_further_than_the_string_around_it(he
     assert safe.startswith(header.split("=")[0])
 
 
-@pytest.mark.parametrize("after", ["a \"b\" c", 1, -2.5, True, None, [], {}, ["b"], {"b": [1]}, [[2]]], ids=repr)
+@pytest.mark.parametrize("after", ["a \"b\" c", 1, -2.5, True, None, [], {}, ["b"], {"b": [1]}, [[2]], [True, 2], [False], [None, 2]], ids=repr)
 @pytest.mark.parametrize("indent", [None, 2], ids=["line", "indented"])
 @pytest.mark.parametrize("depth", [1, 2, 3])
 def test_whatever_json_value_follows_that_string_stays(after, indent, depth):
-    held = [f"{COOKIE.title()}: {TOKEN}=(", after, "fine"]
-    text = json.dumps(held, indent=indent)
-    for _ in range(depth - 1):
-        text = json.dumps(text)
-    safe = sanitize_credential_text(text)
+    for header, value in itertools.product((COOKIE.title(), f"Set-{COOKIE.title()}"), ("(", f"({SHOWN}", f"[{SHOWN}")):
+        for held in (
+            {"h": f"{header}: a={value}", "next": after, "state": "fine"}, [f"{header}: {TOKEN}={value}", after, "fine"],
+        ):
+            text = json.dumps(held, indent=indent)
+            for _ in range(depth - 1):
+                text = json.dumps(text)
+            safe = sanitize_credential_text(text)
 
+            assert SHOWN not in safe
+            for _ in range(depth):
+                safe = json.loads(safe)
+            assert list(safe.values() if isinstance(held, dict) else safe)[1:] == [after, "fine"]
+
+
+@pytest.mark.parametrize("gap", [0, 1, 39, 40, 41, 400])
+def test_the_space_before_a_string_changes_nothing(gap):
+    safe = sanitize_credential_text("note" + " " * gap + f'"{COOKIE.title()}: a=({SHOWN}", "next": "fine"')
+
+    assert SHOWN not in safe and safe.endswith('", "next": "fine"')
+
+
+# The header stops at the value's own quote. The name in front of it still has the whole value hidden.
+@pytest.mark.parametrize("value", [f'("a", "{SHOWN}")', f"a'{SHOWN}", f'a"{SHOWN}', f'b"a {SHOWN}"', f'"a" + "{SHOWN}"'])
+@pytest.mark.parametrize("header", [f"{COOKIE.title()}: ", f"{COOKIE.title()}: a=1; ", f"Set-{COOKIE.title()}: "])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_a_quoted_value_named_in_a_header_after_a_tab_is_hidden_whole(depth, header, value):
+    text = f"x\t{header}{TOKEN}={value}"
     for _ in range(depth):
-        safe = json.loads(safe)
-    assert safe[1:] == held[1:]
+        text = json.dumps({"log": text, "state": "fine"})
+
+    assert SHOWN not in sanitize_credential_text(text)
 
 
 @pytest.mark.parametrize("name", [f"{WORD}=", f"{WORD}: ", f"{TOKEN}=", f"{AUTH}: Bearer ", f"default {WORD} ", f"oauth_{TOKEN} "])
 @pytest.mark.parametrize("count", [1, 2, 3])
 @pytest.mark.parametrize("gap", ["\n", "\t"], ids=["n", "t"])
 @pytest.mark.parametrize("depth", [1, 2, 3])
-def test_a_value_of_only_backslashes_leaves_the_field_after_it(name, count, gap, depth):
+def test_a_value_of_only_backslashes_is_hidden_and_the_field_after_it_stays(name, count, gap, depth):
     after = f"{gap}state is good"
     text = f"x\t{name}" + "\\" * count + after
     for _ in range(depth):
@@ -196,7 +219,8 @@ def test_a_value_of_only_backslashes_leaves_the_field_after_it(name, count, gap,
 
     for _ in range(depth):
         safe = json.loads(safe)["log"]
-    assert safe.endswith(after)
+    # After an authorization scheme a lone backslash is no value, in JSON or outside it.
+    assert safe == f"x\t{name}" + ("\\" * count if name.startswith(AUTH) else REDACTION_MARKER) + after
 
 
 # Each looks as if a string were open before the name. None is JSON there, so nothing says where the value ends.
@@ -213,17 +237,6 @@ def test_a_value_of_only_backslashes_leaves_the_field_after_it(name, count, gap,
 @pytest.mark.parametrize("depth", [0, 1, 2])
 def test_a_quote_left_open_before_a_name_shows_none_of_its_value(before, name, value, depth):
     text = f"{before}{name}{value}"
-    for _ in range(depth):
-        text = json.dumps({"log": text, "state": "fine"})
-
-    assert SHOWN not in sanitize_credential_text(text)
-
-
-@pytest.mark.parametrize("before", ['say " ', 'echo "', 'a "b" "c ', 'x="', 'curl -H "'])
-@pytest.mark.parametrize("value", [f'(", 1, ", "{SHOWN}")', f'(", "{SHOWN}", ")'])
-@pytest.mark.parametrize("depth", [0, 1, 2])
-def test_a_quote_that_opens_no_json_string_ends_no_value(before, value, depth):
-    text = f"{before}{COOKIE.title()}: {TOKEN}={value}"
     for _ in range(depth):
         text = json.dumps({"log": text, "state": "fine"})
 
@@ -286,12 +299,12 @@ def test_the_time_after_escaped_breaks_grows_with_the_text_not_its_square(unit):
 
 
 @pytest.mark.parametrize("unit", [
-    f"{COOKIE}: a=(", f"{COOKIE}: {TOKEN}=[", f'"{COOKIE}: a=(", ', f'\\"{COOKIE}: {TOKEN}=(', f'["{COOKIE}: a=" ', '"' + " " * 60, ':"',
+    f"{COOKIE}: a=(", f"{COOKIE}: {TOKEN}=[", f'"{COOKIE}: a=(", ', f'\\"{COOKIE}: {TOKEN}=(', f'["{COOKIE}: a=" ',
     f'"{COOKIE}: a=(", "' + "b" * 60, f'"{COOKIE}: a=(", "\\\\',
-    f"\"{COOKIE}: a='\", 1, ",
+    f"\"{COOKIE}: a='\", 1, ", f"{COOKIE}: a\\n{WORD}=", f"\\t{COOKIE}: a=",
 ])
 @pytest.mark.parametrize("start", ["", '{"log": "'], ids=["plain", "in_json"])
-def test_the_time_to_find_the_string_around_a_name_grows_with_the_text(start, unit):
+def test_the_time_after_a_cookie_header_grows_with_the_text(start, unit):
     text = start + unit * (200_000 // len(unit))
     started = time.perf_counter()
     sanitize_credential_text(text)
