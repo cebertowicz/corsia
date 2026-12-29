@@ -6,6 +6,7 @@ The notes are written by the runner's own sweep and the asks by their real produ
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,16 @@ from tests.test_conductor_api_words import USER, scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
 from tests.test_later_pile_lead import WHY, _day, _draft, _due, _shown, rank, unreadable_drafts  # noqa: F401
 from tests.test_later_pile_places import db, person  # noqa: F401
+
+
+@pytest.fixture
+def log_warnings():
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    yield lines
+    logger.remove(sink)
 
 
 def _arrivals(rank, page=None) -> str:  # noqa: F811
@@ -128,6 +139,49 @@ def test_a_draft_is_never_on_the_new_items_page(db, sweep, rank, unreadable_draf
     assert draft in _notes(db)[0][1]["new_keys"]
     pages = _read_all(rank)
     assert _asks(pages) == [key] and draft not in "\n".join(pages)
+
+
+def test_a_draft_in_a_closed_folder_costs_nobody_their_list(db, sweep, rank, log_warnings):  # noqa: F811
+    """A really closed folder, and a draft no document stands for, whose file is checked on every read."""
+    from infra import config
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    [key], draft = _tasks(db, 1), _draft(db)
+    folder = Path(config.WORKSPACE) / "drafts"
+    folder.chmod(0)
+    try:
+        assert sweep() == ["lead"]
+        assert _asks(_read_all(rank)) == [key]
+        priorities, asks = rank("read", review=True), rank("read", review=True)
+        assert "1. Ship the release" in priorities and _asks([asks]) == [key] and asks.endswith(text.PAGE_LAST)
+        assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
+        answer = rank.client.get("/api/attention/queue?view=activity")
+        assert answer.status_code == 200 and [item["key"] for item in answer.json()["items"]] == [key]
+    finally:
+        folder.chmod(0o700)
+    said = f"activity draft {draft.split(':')[1]}: its file could not be checked (PermissionError)"
+    assert {line for line in log_warnings if "draft" in line} == {said}
+    assert draft in [item["key"] for item in rank.client.get("/api/attention/queue?view=activity").json()["items"]]
+
+
+def test_new_items_are_noted_when_the_priorities_folder_is_closed(db, sweep, rank, monkeypatch):  # noqa: F811
+    from automation.continuation.sources import activity_ranking
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    failed: list[tuple] = []
+    monkeypatch.setattr(activity_ranking.logger, "exception", lambda *args: failed.append(args))
+    [key] = _tasks(db, 1)
+    folder = sweep.priorities.parent
+    folder.chmod(0)
+    try:
+        assert sweep() == [] and sweep(minutes=1) == []
+    finally:
+        folder.chmod(0o700)
+    [(summary, details)] = _notes(db)
+    assert details["new_keys"] == [key] and text.ARRIVALS_NOTE not in summary
+    assert [args[1] for args in failed] == ["project"]  # the review's own check, logged once
 
 
 def test_notes_that_name_only_drafts_are_read_once(db, sweep, rank):  # noqa: F811

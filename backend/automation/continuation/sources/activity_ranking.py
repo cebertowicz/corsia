@@ -83,6 +83,14 @@ def _sweep_scope(read_db, db, user_id: str, project_id: str | None, thread_id: s
                             documents=document_words(thread_id, db=read_db), now=now)
 
 
+def _has_priorities(db, thread_id: str) -> bool:
+    """False too when the file can't be checked: the note goes out without its judging line."""
+    try:
+        return ask_review.has_priorities(db, thread_id)
+    except OSError:  # the review check right after the note meets the same error, and logs it
+        return False
+
+
 # Compare queue keys before writing so the note and its deduplication stamp commit together.
 def _note_new_items(read_db, db, user_id: str, project_id: str | None, thread_id: str, now: str,
                     rows: list[dict], last_note: tuple[str | None, frozenset[str]]) -> None:
@@ -95,7 +103,7 @@ def _note_new_items(read_db, db, user_id: str, project_id: str | None, thread_id
         return
     # Stamp the whole queue, so a key that leaves and returns is new again.
     keys = json.dumps(sorted(row['key'] for row in rows))
-    judged = any(map(ask_review.lead_places, new_keys)) and ask_review.has_priorities(read_db, thread_id)
+    judged = any(map(ask_review.lead_places, new_keys)) and _has_priorities(read_db, thread_id)
     judge = f' {ARRIVALS_NOTE}' if judged else ''
     with write_transaction(db, scope='activity_rank_nudge') as tx:
         # Another sweep may have nudged this scope while the queue was read.
