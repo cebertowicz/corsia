@@ -29,7 +29,7 @@ def _end_in_string(depth: int) -> re.Pattern[str]:
     backslashes. An apostrophe may be the value's own too, so it counts only where the value ends anyway.
     """
     closing = rf"(?P<closing>\"(?=\\|{_OUTER_CLOSINGS}(?:[\s,;:)}}\]]|\Z))|'(?=[\s,;}}\]]|\Z))"
-    return re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+(?:\\{{{depth}}}[nrt]|\\{{0,{depth - 1}}}{closing})")
+    return re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+(?:(?P<break>\\{{{depth}}}[nrt])|\\{{0,{depth - 1}}}{closing})")
 
 
 _ENDS_IN_STRING = tuple(_end_in_string(depth) for depth in range(1, 8))
@@ -39,6 +39,16 @@ def end_after_break(text: str, name: int) -> re.Pattern[str] | None:
     """When the bare name at ``name`` touches an escaped break: what ends an unquoted value of the name there."""
     found = _BREAK_BEFORE_RE.search(text, max(0, name - 9), name) if text[name].isalnum() else None
     return _ENDS_IN_STRING[len(found.group(1)) - 1] if found else None
+
+
+SPACE_RE = re.compile(r"\s++")
+
+
+def past_breaks(in_string: re.Pattern[str], text: str, at: int, end: int) -> int:
+    """Past the breaks and spaces before a value. Backslashes that stand before a break are the value itself."""
+    while ((gap := in_string.match(text, at, end)) and gap.start("break") == at) or (gap := SPACE_RE.match(text, at, end)):
+        at = gap.end()
+    return at
 
 
 # Text that is itself in a JSON string has its quotes escaped: \" one string deep, \\\" two, and
@@ -79,6 +89,37 @@ CLOSING_QUOTE = {
     in_string: re.compile(rf"(?<!\\)(?:\\{{{2 * depth}}})*+\\{{0,{depth - 1}}}\"")
     for depth, in_string in enumerate(_ENDS_IN_STRING, 1)
 }
+
+
+def quote_form(quote: str, depth: int) -> int:
+    """One bit for a quote with ``depth`` backslashes before it."""
+    return 1 << "\"'`".index(quote) * 8 + min(depth, 7)
+
+
+# What closes a JSON string, by the backslashes before the quote that opened it, and what JSON writes after that: the
+# closing quotes of the strings around it, which have fewer, then a bracket, or a comma or colon and a whole next value.
+_JSON_NEXT = (
+    rf"{_GAP}(?:\Z|[}}\]](?=[\s,}}\]\"\\]|\Z)|[,:]{_GAP}(?:[\[{{](?={_GAP}[\[{{\]}}\"\\\d-])"
+    rf"|(?:(?P<next>\\{{0,7}})\"(?:(?!(?<!\\)(?P=next)\")[^\r\n])*+(?P=next)\"|-?\d[\d.eE+-]*+|true|false|null)"
+    rf"(?={_GAP}[,:}}\]])))"
+)
+JSON_ENDS = tuple(
+    (
+        re.compile(rf"(?<!\\)(?:\\{{{2 * depth + 2}}})*+\\{{{depth}}}\""),
+        re.compile((rf"(?:\\{{0,{depth - 1}}}\")*+" if depth else "") + _JSON_NEXT),
+    )
+    for depth in range(8)
+)
+_JSON_BEFORE_RE = re.compile(rf"(?:\A|[\[{{,:]){_GAP}\Z")
+
+
+def _opens_json_string(text: str, at: int) -> bool:
+    """Whether the quote at ``at``, its backslashes included, stands where JSON opens a string. In prose or a shell it may not."""
+    if text[at] == "\\" and text[at - 1:at] == '"':  # A string held directly in another.
+        return True
+    return _JSON_BEFORE_RE.search(text[max(0, at - 40):at]) is not None
+
+
 # In a shell, 'abc'def and 'it'\''s' are one value.
 GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*|\\{1,8}'(?=')")
 
@@ -107,9 +148,36 @@ BETWEEN_RE = re.compile(rf"[^\s,;&}}\]=:\"'`\\]++(?={_ESCAPE}[\"'`])")
 MARK_RE = re.compile(
     r"[\r\n]|(?<=[a-z]{2})'(?=[a-z])|(?P<escape>\\*+)(?:(?P<long>([\"'])(?:(?P=escape)\3){2})|(?P<mark>[\"'`nr]))|\\++"
 )
+
+
+def open_quotes(text: str) -> tuple[list[int], list[int]]:
+    """Each place where the quotes left open change, and which are open from there.
+
+    One bit for each form, and 24 bits up those that JSON opened a string with.
+    """
+    places: list[int] = []
+    states: list[int] = []
+    state = 0
+    for mark in MARK_RE.finditer(text):
+        character, depth = mark.group("mark"), len(mark.group("escape") or "")
+        if character and character not in "nr":
+            form = quote_form(character, depth)
+            state = (state ^ form) & ~(form << 24)
+            if state & form and character == '"' and _opens_json_string(text, mark.start()):
+                state |= form << 24
+        elif character and depth:  # A line end in a JSON string, which stays open.
+            state &= sum(quote_form('"', less) * (1 + (1 << 24)) for less in range(min(depth, 8)))
+        elif mark.group() in ("\r", "\n"):
+            state = 0
+        else:
+            continue
+        places.append(mark.end())
+        states.append(state)
+    return places, states
+
+
 UNBROKEN_END_RE = re.compile(r"[\s,;&}\]]")
 WORD_RE = re.compile(r"\w")
-SPACE_RE = re.compile(r"\s++")
 LINE_END_RE = re.compile(r"[\r\n]")
 ANY_LINE_END_RE = re.compile(r"[\r\n]|\\{1,7}[nr]")
 

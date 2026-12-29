@@ -156,7 +156,7 @@ def test_text_regex_callbacks_match_their_group_contract(rule, callback, sample)
     whole = dict(credential_sanitizer._WHOLE_VALUE_RULES)
     used = whole.get(regex) or dict(credential_sanitizer._NAMED_VALUE_RULES)[regex]
     assert used.__name__ == callback
-    assert regex.sub(used, sample) != sample if regex in whole else list(used(regex, sample))
+    assert regex.sub(used, sample) != sample if regex in whole else list(used(regex, sample, []))
     assert credential_sanitizer.credential_spans(sample)
 
 
