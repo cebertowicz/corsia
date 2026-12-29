@@ -169,6 +169,8 @@ def test_strings_joined_with_other_quotes_are_hidden_together(value, name, depth
 @pytest.mark.parametrize("rest", [
     *(f"{between}{Q}{TWO}{Q}" for between in ("+get(k=1)+", "+f(a==b)+", "+(a?b:c)+", "+a::b()+", "+p->f()+")),
     *(f"{mark}{TWO}" for mark in "-/.@#:+%~^*!?=|"),
+    *(f"{mark}\\{quote}{TWO}" for mark in ("", "-", "+", "x", "\\\\", f"{Q}x{Q}") for quote in (Q, S, B)),
+    *(f"\\\\{quote}{TWO}{quote}" for quote in (Q, S, B)), f"\\{Q}{TWO}\\{Q}", f"{S}{S}{S}{TWO}{S}", f"{Q}{Q}{Q}{TWO}{Q}",
 ])
 @pytest.mark.parametrize("name", [KEYS[0], COOKIE])
 @pytest.mark.parametrize("depth", [1, 2, 3])
