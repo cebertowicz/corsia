@@ -25,6 +25,7 @@
 		resultState?: 'absent' | 'deferred' | 'loading' | 'failed' | 'loaded';
 		resultError?: string;
 		callId?: string;
+		messageId?: string;
 		status?: 'running' | 'done';
 	}
 

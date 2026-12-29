@@ -13,7 +13,8 @@ from typing import Any
 
 from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
-    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY,
+    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, STRING_ON_NEXT_LINE,
+    WORD_START, before_quote, end_after_break, past_breaks,
 )
 
 
@@ -28,33 +29,38 @@ _SENSITIVE_KEY_RE = re.compile(
 _TOKEN_SCHEME = r"token\s+(?=[A-Za-z0-9_.-]{20,})"
 # The header name and value may each be quoted, as in a headers dict or a JSON object.
 _AUTH_SCHEME_RE = re.compile(
-    r"(?P<prefix>\b(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
+    rf"(?P<prefix>{WORD_START}(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
     rf"(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]\\]+)",
     re.IGNORECASE,
 )
 _AUTH_SPACE_SCHEME_RE = re.compile(
-    rf"(?P<prefix>\bauthorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
+    rf"(?P<prefix>{WORD_START}authorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _NETRC_PASSWORD_RE = re.compile(
-    r"(?P<prefix>\b(?:machine\s+\S+|default)\s+"
+    rf"(?P<prefix>{WORD_START}(?:machine\s+\S+|default)\s+"
     r"(?:login\s+\S+\s+)?password\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _OAUTH_TOKEN_RE = re.compile(
-    r"(?P<prefix>(?<![A-Za-z0-9_-])oauth[-_]?token\s+)"
+    rf"(?P<prefix>{NAME_START}oauth[-_]?token\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _AUTH_VALUE_RE = re.compile(r"(?P<scheme>bearer|basic|token)(?:\s+(?P<value>[\s\S]*))?", re.IGNORECASE)
+# The backslashes before a quote are that quote's. After an escaped tab, the next escaped break with as many
+# backslashes ends the value. The next line's own name and string are never part of it.
+_COOKIE_CHARACTER = rf"(?!(?<!\\)\\++[\"']|{STRING_ON_NEXT_LINE})[^\r\n\"']"
+_COOKIE_NAME = r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
 _COOKIE_HEADER_RE = re.compile(
-    r"(?P<boundary>^|[^A-Za-z0-9_-]|\\[rn])"
-    r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
-    r"(?P<value>[^\r\n\"']*)",
-    re.IGNORECASE,
+    rf"(?P<boundary>^|[^A-Za-z0-9_-]|\\[nr]){_COOKIE_NAME}(?P<value>(?:{_COOKIE_CHARACTER})*+)", re.IGNORECASE,
+)
+_COOKIE_AFTER_TAB_RE = re.compile(
+    rf"(?P<boundary>(?<!\\)(?P<escape>\\++)(?-i:t)){_COOKIE_NAME}"
+    rf"(?P<value>(?:(?!(?<!\\)(?:(?P=escape){{2}})*+(?P=escape)(?-i:[nrt])){_COOKIE_CHARACTER})*+)", re.IGNORECASE,
 )
 _URL_USERINFO_RE = re.compile(
     r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)"
@@ -160,8 +166,15 @@ def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]
     at = 0
     while match := pattern.search(text, at):
         at = match.end("prefix")
-        if not _is_placeholder_at(text, *match.span("value")):
-            yield match.span("value")
+        start, end = match.span("value")
+        if in_string := end_after_break(text, match.start("prefix")):
+            start = past_breaks(in_string, text, start, end)
+            # The quote that ended the match counts too: the backslashes before it are the string's.
+            end = found.start("end") if (found := in_string.search(text, start, end + 1)) else end
+            if text[end:end + 1] in ('"', "'"):
+                end = before_quote(in_string, text, start, end)
+        if start < end and not _is_placeholder_at(text, start, end):
+            yield start, end
 
 
 def _redact_cookie_header(match: re.Match[str]) -> str:
@@ -204,14 +217,14 @@ def _redact_token_prefix(_match: re.Match[str]) -> str:
 
 
 _TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xoxe\.xox[a-z]-|xapp-|AIza|ya29\.|dop_v1_)"
-    r"[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
+    rf"{WORD_START}(?:(?:sk-(?:ant-)?|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xoxe\.xox[a-z]-|xapp-|AIza|ya29\.|dop_v1_)"
+    r"[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
     # A signed JWT, made of a base64url JSON header and payload (both open with eyJ) and a signature.
-    r"|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,})"
 )
 
 # Detect embedded shapes even where a preceding word character hides their boundary.
-_TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(r"\b", ""))
+_TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(WORD_START, "").replace(r"\b", ""))
 
 _Finder = Callable[[re.Pattern[str], str], Iterator[tuple[int, int]]]
 _Rewriter = Callable[[re.Match[str]], str]
@@ -232,14 +245,18 @@ _NAMED_VALUE_RULES: tuple[tuple[re.Pattern[str], _Finder], ...] = (
     (COOKIE_ASSIGNMENT_RE, _assigned_values),
     (AUTH_ASSIGNMENT_RE, _assigned_values),
 )
-_TOKEN_SHAPE_RULE = (_TOKEN_PREFIX_RE, _redact_token_prefix)
+# These run last, on what the rules above left.
+_LAST_RULES: tuple[tuple[re.Pattern[str], _Rewriter], ...] = (
+    (_COOKIE_AFTER_TAB_RE, _redact_cookie_header),
+    (_TOKEN_PREFIX_RE, _redact_token_prefix),
+)
 # Rules that recognize a credential by its own text, not by a key or header
 # around it. Their matches stay secret whatever the text parses as.
 _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
 # Rules whose matches are never code or prose, whatever the text lexes as: a
 # credential's own shape, URL userinfo, and cookie values.
 _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
-    _URL_USERINFO_RE, _COOKIE_HEADER_RE, COOKIE_ASSIGNMENT_RE,
+    _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_AFTER_TAB_RE, COOKIE_ASSIGNMENT_RE,
 }
 
 
@@ -253,7 +270,10 @@ def sanitize_credential_text(value: str) -> str:
     for start, stop in _merged(span for pattern, find in _NAMED_VALUE_RULES for span in find(pattern, value)):
         kept += [value[end:start], REDACTION_MARKER, line_breaks(value[start:stop])]
         end = stop
-    return _TOKEN_PREFIX_RE.sub(_redact_token_prefix, "".join(kept) + value[end:])
+    value = "".join(kept) + value[end:]
+    for pattern, callback in _LAST_RULES:
+        value = pattern.sub(callback, value)
+    return value
 
 
 def credential_spans(
@@ -268,7 +288,7 @@ def credential_spans(
     """
     selected = _SHAPE_PATTERNS if shape_only else _NEVER_CODE_PATTERNS if never_code else None
     spans = [
-        span for pattern, rewrite in (*_WHOLE_VALUE_RULES, _TOKEN_SHAPE_RULE) if selected is None or pattern in selected
+        span for pattern, rewrite in (*_WHOLE_VALUE_RULES, *_LAST_RULES) if selected is None or pattern in selected
         for match in pattern.finditer(value) if (span := _changed_span(match, rewrite(match)))
     ]
     for pattern, find in _NAMED_VALUE_RULES:

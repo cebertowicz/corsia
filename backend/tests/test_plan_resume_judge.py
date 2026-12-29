@@ -87,12 +87,12 @@ def _parent_turn_ends(db, turn_id: str, outcome: str = "completed", error: str |
         (turn_id,),
     )
     if outcome == "cancelled":  # A person's Stop marks the Turn before it ends.
-        stop_causes.mark_user_stop(turn_id)
+        stop_causes.mark_stop(turn_id)
     finish_turn(
         turn_id, outcome=outcome, error=error, ended_at="2026-08-01T00:01:00",
         successor_turn_id=f"after-{turn_id}", boot_epoch="boot-1", db=db,
     )
-    stop_causes.clear_user_stop(turn_id)
+    stop_causes.clear_stop(turn_id)
     if outcome != "cancelled":  # A stopped Turn never reaches the plan's own turn end.
         plan_liveness_terminal.on_thread_turn_complete(
             "parent", outcome=outcome, error=error, turn_id=turn_id, db=db,
