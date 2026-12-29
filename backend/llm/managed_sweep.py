@@ -63,7 +63,7 @@ async def sweep_managed(client: httpx.AsyncClient, server: dict) -> None:
             gpu_info=latest_data.get("device"),
             machine_id=latest_data.get("machine_id"),
         )
+        if is_corsia_managed_server(server):
+            await check_after_sweep(sid, latest_data)
     else:
         await record_unreachable(server, generation=generation)
-    if is_corsia_managed_server(server):
-        await check_after_sweep(sid, latest_data if any_ok else None)

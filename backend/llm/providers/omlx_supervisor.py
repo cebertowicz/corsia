@@ -115,10 +115,7 @@ async def _wait_for_healthy(
     require_preload: bool = False,
 ) -> str:
     """Return whether oMLX became healthy, its child exited, or the timeout elapsed."""
-    if require_preload:
-        url = health_url(host, port)
-    else:
-        url = models_probe_url(lan_base(host, port))
+    url = health_url(host, port) if require_preload else models_probe_url(lan_base(host, port))
     started = time.monotonic()
     async with httpx.AsyncClient(timeout=2.0) as client:
         while time.monotonic() - started < timeout_s:
@@ -327,7 +324,8 @@ async def stop_confirmed(server_id: str) -> bool:
     return not _pid_path(server_id).exists()
 
 
-async def _stop_server(cfg: dict) -> dict[str, Any]:
+async def _stop_server(cfg: dict, keep_reason: upgrade.KeepReason | None = None) -> dict[str, Any]:
+    """End the recorded process, unless ``keep_reason``, awaited last before the signal, gives a reason (``kept``)."""
     sid = cfg["server_id"]
     host, port = await run_in_db(_resolve_endpoint, cfg)
     managed = await run_in_db(_is_managed_omlx_server, sid)
@@ -341,6 +339,8 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
         _clear_pid(sid)
         return {"ok": True, "already_stopped": True, "message": "Already stopped (stale pid cleared)"}
 
+    if keep_reason and (kept := await keep_reason()):
+        return {"ok": False, "kept": kept, "message": "Left running"}
     try:
         process.ask_to_end(pid)
     except ProcessLookupError:

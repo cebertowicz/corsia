@@ -17,9 +17,8 @@ The walk happens inside oMLX's settings read and holds up its other answers whil
 why step 1 comes first and nothing polls it.
 
 A server that something else is using is left running, and its ``Life`` remembers the loss until a new
-process starts. Once the sweeps have read it idle for ``IDLE_GAP_SECONDS`` they ask for the restart again,
-so a server that goes quiet needs no further requests. Those are the two spaced readings that any restart
-needs, taken by the sweep, so CORSIA's own calls are not held between them.
+process starts. A sweep that reads that server idle asks for the restart again, so one that goes quiet
+needs no further requests. The restart itself proves that stopping is safe, the same way every time.
 
 One restart per loss needs no counter: a new process builds its list from the folder, so one that
 still can't see the folder lists nothing and is never found to have lost it again. For the same
@@ -31,7 +30,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-import time
 
 log = logging.getLogger("llm.providers.omlx.cache_loss")
 
@@ -41,7 +39,6 @@ WINDOW_REQUESTS = 20
 
 _TOTALS = ("total_requests", "total_prompt_tokens", "total_cached_tokens")
 _window_start: dict[str, tuple[int, ...]] = {}
-_idle_since: dict[str, tuple[int, float]] = {}  # requests answered by then, and when it was first read idle since
 
 
 def reuse_looks_lost(server_id: str, payload: dict) -> bool:
@@ -58,19 +55,6 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
         return False
     _window_start[server_id] = totals
     return prompt > 0 and cached * 2 < prompt
-
-
-def stayed_idle(server_id: str, payload: dict) -> bool:
-    """Whether every reading for ``IDLE_GAP_SECONDS`` found the server idle, with nothing answered in between."""
-    from infra.carry_in_capacity import IDLE_GAP_SECONDS
-    from llm.providers.omlx_public_probe import status_queue_counts
-
-    answered, now = payload.get("total_requests"), time.monotonic()
-    before, since = _idle_since.pop(server_id, (None, now))
-    if status_queue_counts(payload) != (0, 0) or payload.get("models_loading") or answered is None:
-        return False
-    _idle_since[server_id] = answered, since if answered == before else now
-    return now - _idle_since[server_id][1] >= IDLE_GAP_SECONDS
 
 
 async def cache_out_of_reach(server_id: str) -> bool:
@@ -115,18 +99,14 @@ async def cache_out_of_reach(server_id: str) -> bool:
 
 
 async def check_after_sweep(server_id: str, payload: dict | None) -> None:
-    """Restart CORSIA's own server when this sweep's reading shows that it lost its cache.
-
-    ``payload`` is None when the server didn't answer.
-    """
+    """Restart CORSIA's own server when a sweep shows that it lost its cache, or that it can be asked again."""
+    from llm.providers.omlx_public_probe import status_in_use
     from llm.providers.omlx_supervisor import is_restarting, schedule_cache_restart
 
     if payload is None or is_restarting(server_id):
-        _idle_since.pop(server_id, None)
         return
-    idle = stayed_idle(server_id, payload)
     if reuse_looks_lost(server_id, payload):
         if await cache_out_of_reach(server_id):
             schedule_cache_restart(server_id)
-    elif idle:
+    elif status_in_use(payload) is False:
         schedule_cache_restart(server_id, again=True)
