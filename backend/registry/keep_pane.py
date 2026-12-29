@@ -8,6 +8,7 @@ from registry.keep_areas import WorkAreas, is_purge_only
 from registry.keep_facts import cached_states
 from registry.keep_state import collect_marks, first_wait, keep_state, leave_date
 from registry.keep_walk import _entry_time, entry_estimate, folder_may_hide_marker
+from registry.nearby_registrations import NearbyRegistrations
 
 log = logging.getLogger(__name__)
 
@@ -39,11 +40,12 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     missing = [path for path, resolved in resolved_paths.items() if resolved not in states]
     if missing:
         areas = WorkAreas(db, policies=policies, policy_invalid=policy_invalid)
-        locations = areas.entries_for(missing, resolved=resolved_paths)
+        near = NearbyRegistrations({path: resolved_paths[path] for path in missing})
+        locations = areas.entries_for(missing, resolved=resolved_paths, near=near)
         if not areas.valid:
             unknown.update(missing)
             missing = []
-        marks = collect_marks(db, list(locations.values()), areas=areas) if areas.valid else {}
+        marks = collect_marks(db, list(locations.values()), areas=areas, near=near) if areas.valid else {}
         per_entry = {}
         for path in missing:
             location = locations.get(path)

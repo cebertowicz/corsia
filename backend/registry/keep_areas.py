@@ -12,10 +12,11 @@ from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
-from registry.entry_index import EntryIndex
+from registry.entry_index import EntryIndex, Location
 from registry.holding import has_holding_prefix
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_walk import EntryFacts, entry_facts, in_linked_copy
+from registry.nearby_registrations import EVERY_REGISTRATION, NearbyRegistrations
 from registry.shared_principals import UI_PRINCIPAL
 
 log = logging.getLogger(__name__)
@@ -144,14 +145,17 @@ def _has_no_folder(workspace: Path, row) -> bool:
     return False
 
 
-def person_owned_paths(db) -> list[str]:
+def person_owned_paths(db, near: NearbyRegistrations | None = None, locations: list[Location] | None = None,
+                       ) -> list[str]:
+    """Every path the person owns; with ``near``, those that can hold one of ``locations``."""
+    source, asked = near.source(locations or []) if near else (EVERY_REGISTRATION, ())
     states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
     return [row[0] for row in db.execute(
-        f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
+        f"""SELECT i.path FROM {source}
             WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
               AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
               AND i.path != '' AND instr(i.path, '://')=0""",
-        (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
+        (*asked, UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
     )]
 
 
@@ -248,8 +252,8 @@ class WorkAreas:
         return None
 
     def entries_for(self, paths: list[str | Path], *, resolved: dict[str, Path] | None = None,
-                    protected: set[str] | None = None,
-                    index: EntryIndex | None = None) -> dict[str, tuple[Path, Path]]:
+                    protected: set[str] | None = None, index: EntryIndex | None = None,
+                    near: NearbyRegistrations | None = None) -> dict[str, tuple[Path, Path]]:
         """Resolve rows once and check person-owned paths in batches of entries.
 
         A path left out of the answer is one cleanup cannot reach, which is not the
@@ -260,7 +264,8 @@ class WorkAreas:
         in a holding folder, which only the removal that made it may touch.
 
         A caller that compares other spellings, or reads again for the same entries,
-        passes its ``index``.
+        passes its ``index``. Only a list passes ``near``, which can miss what the
+        person owns behind a link.
         """
         if not self.valid:
             return {}
@@ -269,7 +274,7 @@ class WorkAreas:
             resolved = {str(path): resolve_with_memo(path, index.memo) for path in paths}
         locations, unreached, never = self._sorted_out(paths, resolved, platform=protected is not None)
         asked = {**locations, **unreached}
-        owned = self._person_owned(list(dict.fromkeys(asked.values())), index)
+        owned = self._person_owned(list(dict.fromkeys(asked.values())), index, near)
         if owned is None:
             return {}
         never.update(path for path, location in asked.items() if location[1] in owned)
@@ -312,12 +317,13 @@ class WorkAreas:
         if location is not None:
             unreached[key] = location
 
-    def _person_owned(self, unique: list[tuple[Path, Path]], index: EntryIndex) -> set[Path] | None:
+    def _person_owned(self, unique: list[Location], index: EntryIndex,
+                      near: NearbyRegistrations | None) -> set[Path] | None:
         """The entries holding something the person owns, or inside it; None when that cannot be read."""
         if not unique:
             return set()
         try:
-            paths = person_owned_paths(self.db)
+            paths = person_owned_paths(self.db, near, unique)
         except sqlite3.Error as error:
             self.error = error
             log.warning('WorkAreas ownership lookup failed: %r', error)
