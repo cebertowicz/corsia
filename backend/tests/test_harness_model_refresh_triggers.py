@@ -33,7 +33,6 @@ async def test_startup_re_asks_harness_catalogs_whatever_their_age(monkeypatch):
 async def test_models_endpoint_schedules_the_stale_check_without_waiting(monkeypatch):
     import api.models as api_models
     import connections.harness_refresh as harness_refresh
-    import llm.model_catalog_projection as model_catalog_projection
     import llm.model_status as model_status
 
     calls: list[str] = []
@@ -43,12 +42,11 @@ async def test_models_endpoint_schedules_the_stale_check_without_waiting(monkeyp
 
     monkeypatch.setattr(harness_refresh, "schedule_stale_refresh", _schedule)
     monkeypatch.setattr(model_status, "get_model_status_rows", lambda: [{"id": "row"}])
-    monkeypatch.setattr(model_catalog_projection, "_running_local_threads", lambda: 0)
 
     result = await api_models.list_models()
 
     assert calls == ["stale"]
-    assert result == {"models": [{"id": "row"}], "active_local_threads": 0, "local_server_load": {}}
+    assert result == {"models": [{"id": "row"}], "local_server_load": {}}
 
 
 @pytest.mark.asyncio

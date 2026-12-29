@@ -126,13 +126,26 @@ def agent_model_view(payload: dict) -> dict[str, Any]:
         "models": [_model_line(row) for row in rows if row["status"] != "available"],
         "not_loaded": [row["selector"] for row in rows if row["status"] == "available"],
         "accounts": _account_lines(rows),
-        "active_local_threads": payload.get("active_local_threads", 0),
         "local_server_load": payload.get("local_server_load") or {},
     }
 
 
+def _running_local_threads() -> int:
+    """How many chats have a reply running on an oMLX model, whatever started it."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return db.execute(
+            "SELECT COUNT(DISTINCT t.thread_id) FROM active_turns t LEFT JOIN models m ON m.id=t.model "
+            "WHERE t.status='running' AND (t.model LIKE 'omlx@%' OR m.litellm_model LIKE 'omlx@%')"
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+
 class ModelCatalogTool(Tool):
-    """Return a short view of the live projection behind ``GET /api/models``."""
+    """Return a short view of the live projection behind ``GET /api/models``, and how many chats run locally."""
 
     @property
     def name(self) -> str:
@@ -174,6 +187,7 @@ class ModelCatalogTool(Tool):
             # A child binds to the project's account, not to the caller's own binding.
             scope = await run_in_db(caller_dispatch_scope, thread_id)
             payload = await run_in_db(model_catalog_projection, **scope)
+        running = await run_in_db(_running_local_threads)
         # Spaced, not minified: a long run without spaces counts as one token per character in
         # core.token_estimation, so minified JSON would be cut at a third of the size.
-        return json.dumps(agent_model_view(payload))
+        return json.dumps({**agent_model_view(payload), "active_local_threads": running})

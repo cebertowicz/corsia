@@ -50,20 +50,6 @@ def _thread_model(thread_id: str | None) -> str | None:
     return row["model"] if row else None
 
 
-def _running_local_threads() -> int:
-    """How many chats have a reply running on an oMLX model, whatever started it."""
-    from infra.database import get_db
-
-    db = get_db()
-    try:
-        return db.execute(
-            "SELECT COUNT(DISTINCT t.thread_id) FROM active_turns t LEFT JOIN models m ON m.id=t.model "
-            "WHERE t.status='running' AND (t.model LIKE 'omlx@%' OR m.litellm_model LIKE 'omlx@%')"
-        ).fetchone()[0]
-    finally:
-        db.close()
-
-
 def model_catalog_projection(*, thread_id: str | None = None,
                              project_id: str | None = None, account_id: str | None = None,
                              started_by: tuple[str | None, ...] = ()) -> dict:
@@ -88,6 +74,5 @@ def model_catalog_projection(*, thread_id: str | None = None,
             if scoped else get_model_status_rows())
     return {
         "models": rows,
-        "active_local_threads": _running_local_threads(),
         "local_server_load": _local_server_load(rows),
     }

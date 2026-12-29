@@ -45,7 +45,6 @@ async def test_models_catalog_read_never_blocks_the_event_loop(monkeypatch):
     import api.models as api_models
     import connections.harness_models as harness_models
     import connections.harness_refresh as harness_refresh
-    import llm.model_catalog_projection as model_catalog_projection
     import llm.model_status as model_status
 
     def _slow_connection(*_args, **_kwargs):
@@ -56,16 +55,9 @@ async def test_models_catalog_read_never_blocks_the_event_loop(monkeypatch):
         time.sleep(0.2)
         return [{"id": "model-1"}]
 
-    event_loop_thread = threading.get_ident()
-
-    def _running_threads():
-        assert threading.get_ident() != event_loop_thread
-        return 0
-
     monkeypatch.setattr(harness_refresh, "schedule_stale_refresh", lambda: None)
     monkeypatch.setattr(harness_models, "get_connection", _slow_connection)
     monkeypatch.setattr(model_status, "get_model_status_rows", _slow_rows)
-    monkeypatch.setattr(model_catalog_projection, "_running_local_threads", _running_threads)
 
     delay, result = await asyncio.gather(
         _heartbeat_delay(),
