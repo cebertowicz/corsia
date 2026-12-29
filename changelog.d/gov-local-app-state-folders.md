@@ -1,0 +1,1 @@
+- A connected app that runs on your Mac, and the built-in Google Workspace tool, start in a sandbox that refuses `~/CORSIA backups`, `~/backups/corsia` and the folders that hold an earlier install's files, as it refuses CORSIA's own data folder.
