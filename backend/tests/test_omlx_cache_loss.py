@@ -20,7 +20,7 @@ GB = 10**9
 
 @pytest.fixture(autouse=True)
 def _no_earlier_window(monkeypatch):
-    monkeypatch.setattr(omlx_cache_loss, "_window_start", {})
+    monkeypatch.setattr(omlx_cache_loss, "_windows", {})
 
 
 def _totals(requests: int, prompt: int, cached: int) -> dict:
@@ -36,6 +36,7 @@ def _totals(requests: int, prompt: int, cached: int) -> dict:
     ({"status": "ok"}, False),  # a server that reports no totals
 ])
 def test_low_reuse_is_read_from_the_change_in_totals(later, suspected):
+    assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(99, 990_000, 990_000))
     assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(100, 1_000_000, 1_000_000))
     assert omlx_cache_loss.reuse_looks_lost("seat", later) is suspected
 
@@ -46,6 +47,51 @@ def test_each_window_is_read_once():
     assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(20, 100_000, 0))
     assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(39, 200_000, 0))
     assert omlx_cache_loss.reuse_looks_lost("seat", _totals(40, 200_000, 0))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = SimpleNamespace(seconds=1000.0)
+    monkeypatch.setattr(omlx_cache_loss, "time", SimpleNamespace(monotonic=lambda: now.seconds))
+    return now
+
+
+def _reading(requests: int, prompt: int, cached: int, *, running: int = 0) -> dict:
+    return {**_totals(requests, prompt, cached), **_idle(active_requests=running)}
+
+
+def test_the_first_request_after_an_idle_stretch_is_judged_by_itself(clock):
+    read = omlx_cache_loss.reuse_looks_lost
+    assert not read("seat", _reading(100, 1_000_000, 900_000))
+    assert not read("seat", _reading(101, 1_040_000, 936_000))  # settled: CORSIA has seen it answer
+    clock.seconds += omlx_cache_loss.IDLE_SECONDS
+    assert not read("seat", _reading(101, 1_040_000, 936_000, running=1))  # still being answered
+    clock.seconds += 10
+    assert read("seat", _reading(102, 1_080_000, 936_000))
+    clock.seconds += 10
+    assert not read("seat", _reading(103, 1_120_000, 936_000))  # once for each idle stretch
+
+
+def test_the_first_request_corsia_sees_answered_is_judged_by_itself(clock):
+    """CORSIA's own restart forgets when the server was last used, and an app update is such a restart."""
+    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(100, 1_000_000, 900_000))
+    assert omlx_cache_loss.reuse_looks_lost("seat", _reading(101, 1_040_000, 900_000))
+
+
+def test_a_first_request_that_reused_the_cache_raises_nothing(clock):
+    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(100, 1_000_000, 900_000))
+    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(101, 1_040_000, 936_000))
+
+
+def test_one_long_reply_is_not_an_idle_stretch(clock):
+    read = omlx_cache_loss.reuse_looks_lost
+    read("seat", _reading(100, 1_000_000, 900_000))
+    read("seat", _reading(101, 1_040_000, 936_000))
+    for _sweep in range(3):
+        clock.seconds += omlx_cache_loss.IDLE_SECONDS / 2
+        assert not read("seat", _reading(101, 1_040_000, 936_000, running=1))
+    clock.seconds += 10
+    assert not read("seat", _reading(102, 1_080_000, 936_000))
 
 
 def _server_says(monkeypatch, *, found: int, free: list[int], listed: int = 0, models: list[dict] | None = None,
