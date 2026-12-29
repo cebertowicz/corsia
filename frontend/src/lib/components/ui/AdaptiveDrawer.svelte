@@ -243,7 +243,7 @@
 		height: var(--doc-visual-viewport-height, 100dvh);
 	}
 	.follow-keyboard .drawer-panel {
-		max-height: min(82dvh, calc(var(--doc-visual-viewport-height, 100dvh) - max(16px, var(--safe-top))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
+		max-height: min(max(min(82dvh, calc(var(--doc-visual-viewport-height, 100dvh) - max(16px, var(--safe-top)))), min(var(--drawer-least), calc(var(--doc-visual-viewport-height, 100dvh) - var(--space-2)))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
 	}
 	.drawer-motion {
 		width: 100%;
@@ -255,8 +255,8 @@
 		--drawer-drag-y: 0px;
 		/* How far the grabber is pulled up while the sheet can grow: the sheet grows with it, up to its full height. */
 		--drawer-pull: 0px;
-		/* The room a phone sheet leaves for the text it was opened from; capSheetAboveText sets it inline on the panel. */
-		--drawer-text-cap: 100dvh;
+		/* Set inline on the panel: the room a phone sheet leaves for the text it was opened from (capSheetAboveText), and the height it needs in a window too short for its usual share (keepAboveSheet). */
+		--drawer-text-cap: 100dvh; --drawer-least: 0px;
 		width: 100%;
 		max-height: min(82dvh, calc(100dvh - max(16px, var(--safe-top))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
 		display: flex;

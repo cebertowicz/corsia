@@ -308,6 +308,25 @@ describe('Popover', () => {
 			await vi.waitFor(() => expect(surface.style.clipPath).toBe('inset(100%)'));
 			expect(surface.inert).toBe(true);
 		});
+		it('stays hidden when it is placed again before the browser has taken the focus out of it', async () => {
+			let reading = new DOMRect(520, 100, 20, 20);
+			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);
+			await vi.waitFor(() => expect(surface.style.top).toBe('100px'));
+			const box = surface.appendChild(document.createElement('textarea'));
+			box.focus();
+			reading = new DOMRect(520, 2000, 20, 20);
+			window.dispatchEvent(new Event('wheel'));
+			window.dispatchEvent(new Event('scroll'));
+			expect(document.activeElement).toBe(box);
+			window.dispatchEvent(new Event(ANCHOR_MOVED));
+			await vi.waitFor(() => expect(surface.inert).toBe(true));
+			window.dispatchEvent(new Event(ANCHOR_MOVED));
+			await Promise.resolve();
+			expect(surface.inert).toBe(true);
+			reading = new DOMRect(520, 100, 20, 20);
+			window.dispatchEvent(new Event('scroll'));
+			await vi.waitFor(() => expect(surface.inert).toBe(false));
+		});
 		it('keeps the focused editor visible when a viewport resize moves its anchor out of view', async () => {
 			let reading = new DOMRect(520, 100, 20, 20);
 			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);
@@ -358,6 +377,70 @@ describe('Popover', () => {
 				expect(parseFloat(surface.style.top) + 170).toBeLessThanOrEqual(300);
 			});
 			expect(document.activeElement).toBe(box);
+		});
+		describe('a new comment\'s box, whose field scrolls inside it', () => {
+			/** The box in a 520-wide canvas: 170 tall with a field `field` tall that may shrink to 32. Focus stays outside it. */
+			async function boxIn(canvas: DOMRect, passage: DOMRect, field: number, avoidRect?: () => DOMRect | null) {
+				measure(canvas);
+				const sized = HTMLElement.prototype.getBoundingClientRect;
+				HTMLElement.prototype.getBoundingClientRect = function () { return this.hasAttribute('data-composer-field') ? new DOMRect(0, 0, 300, field) : sized.call(this); };
+				host = document.createElement('div'); document.body.appendChild(host);
+				const bounds = document.createElement('div'); bounds.setAttribute('data-canvas', ''); host.appendChild(bounds);
+				const children = createRawSnippet(() => ({ render: () => '<div data-composer-field style="min-height: 32px"></div>' }));
+				component = mount(Popover, { target: host, props: { anchor: () => passage, bounds, open: true, takeFocus: false, onClose: vi.fn(), placement: 'bottom', clearAnchor: true, avoidRect, children } });
+				flushSync();
+				const surface = document.body.querySelector<HTMLElement>('.popover')!;
+				await vi.waitFor(() => expect(surface.style.clipPath).toBe(''));
+				expect(surface.contains(document.activeElement)).toBe(false);
+				return { top: parseFloat(surface.style.top), cap: parseFloat(surface.style.maxHeight.match(/([\d.]+)px\)$/)![1]) };
+			}
+			it('opens whole at the foot of the canvas when the passage fills it, before it has focus', async () => {
+				const { top, cap } = await boxIn(new DOMRect(500, 0, 520, 600), new DOMRect(520, 10, 300, 580), 32);
+				expect(cap).toBeGreaterThanOrEqual(170);
+				expect(top + 170).toBe(600 - 8);
+			});
+			it('keeps the height it needs in a canvas shorter than that, reaching down past its foot and never up over what is above it', async () => {
+				const { top, cap } = await boxIn(new DOMRect(500, 200, 520, 120), new DOMRect(520, 205, 300, 110), 32);
+				expect(cap).toBe(170);
+				expect(top).toBe(200 + 8);
+			});
+			it('gives up its own padding, then the space around it, before it would leave the window or cover the header', async () => {
+				const padded = document.head.appendChild(document.createElement('style'));
+				padded.textContent = '.popover { padding: 12px !important; }';
+				try {
+					// 170 with its padding, 154 with the least: 160 of window under the header leaves 3 above and below.
+					const { top, cap } = await boxIn(new DOMRect(500, window.innerHeight - 160, 520, 120), new DOMRect(520, window.innerHeight - 155, 300, 110), 32);
+					expect(cap).toBe(154);
+					expect(top).toBe(window.innerHeight - 160 + 3);
+					expect(document.body.querySelector<HTMLElement>('.popover')!.style.paddingBlock).toBe('4px');
+				} finally { padded.remove(); }
+			});
+			it('scrolls inside the room under the header when even its least height does not fit there', async () => {
+				const { top, cap } = await boxIn(new DOMRect(500, window.innerHeight - 130, 520, 120), new DOMRect(520, window.innerHeight - 125, 300, 110), 32);
+				expect(cap).toBe(130);
+				expect(top).toBe(window.innerHeight - 130);
+			});
+			it('sits above a control at the foot of the canvas while it fits there, and stays there when the control goes', async () => {
+				let control: DOMRect | null = new DOMRect(740, 556, 36, 36);
+				const { top, cap } = await boxIn(new DOMRect(500, 0, 520, 600), new DOMRect(520, 10, 300, 580), 32, () => control);
+				expect(top + 170).toBe(556 - 8);
+				expect(cap).toBe(556 - 16);
+				control = null;
+				window.dispatchEvent(new Event(ANCHOR_MOVED));
+				await Promise.resolve(); flushSync();
+				expect(document.body.querySelector<HTMLElement>('.popover')!.style.top).toBe(`${556 - 8 - 170}px`);
+			});
+			it('covers that control only when there is no room for the box above it', async () => {
+				const { top, cap } = await boxIn(new DOMRect(500, 0, 520, 200), new DOMRect(520, 5, 300, 190), 32, () => new DOMRect(740, 156, 36, 36));
+				expect(top + 170).toBe(200 - 8);
+				expect(cap).toBe(200 - 16);
+			});
+			it('stays by the passage while its field can still scroll in the room there', async () => {
+				// 170 tall with a 100-tall field: 102 is the least it needs, and 114 is left under the passage.
+				const { top, cap } = await boxIn(new DOMRect(500, 0, 520, 600), new DOMRect(520, 10, 300, 460), 100);
+				expect(top).toBe(478);
+				expect(cap).toBe(114);
+			});
 		});
 		it('still follows a scroll the document caused when focus is on a button in the card, as a jump or step does', async () => {
 			let reading: DOMRect | null = new DOMRect(520, 100, 20, 20);
