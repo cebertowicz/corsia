@@ -1,6 +1,7 @@
 import { tick } from 'svelte';
 import { EditorView } from '@codemirror/view';
 import type { OpenImageRequest } from '$lib/cm/markdown-image';
+import { spanToShown } from '$lib/cm/stored-text';
 import { applyPlace, captureDocumentPlace, heldPlace, holdPlace, type TextDocumentPlace } from '$lib/documentReadingPlace';
 
 export type { TextDocumentPlace };
@@ -57,8 +58,10 @@ const MAX_FRAMES = 240;
  */
 function restoredPlace(view: EditorView, place: OpenImageRequest | TextDocumentPlace): TextDocumentPlace {
 	if (!('src' in place)) return place;
-	const moved = place.to > view.state.doc.length || !view.state.sliceDoc(place.from, place.to).startsWith('![');
-	return moved ? captureDocumentPlace(view, place.scrollTop) : { from: place.from, top: place.top, scrollTop: place.scrollTop };
+	// An image is held by the place its markdown is in the document; the editor draws that text with plain line breaks.
+	const { from, to } = spanToShown(view.state, { from: place.from, to: place.to });
+	const moved = to > view.state.doc.length || !view.state.sliceDoc(from, to).startsWith('![');
+	return moved ? captureDocumentPlace(view, place.scrollTop) : { from, top: place.top, scrollTop: place.scrollTop };
 }
 
 /**

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 from doceditor import comment_acks, comment_closure, comment_notifications, comment_recipients, feedback_reopens, feedback_settlement, live_events
+from doceditor.feedback_batch_core import utc_now
 from infra.database import get_db, write_transaction
 from registry.keep_store import keep_person_comment
 
@@ -43,10 +43,6 @@ class CrossArtifactIdError(ValueError):
     client can re-mint a fresh id and retry."""
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _rows_to_threads(rows: list[dict]) -> list[dict]:
     """Group flat rows into top-level threads with nested replies."""
     tops: dict[str, dict] = {}
@@ -75,6 +71,13 @@ def thread_root_on(connection, comment_id: str, artifact_id: str) -> str | None:
     return None if row is None else (row["parent_id"] or row["id"])
 
 
+def _row(stored) -> dict:
+    """A stored comment as callers and clients see it: without the count of its moves, which only orders places."""
+    row = dict(stored)
+    del row["anchor_moves"]
+    return row
+
+
 def get_comment(comment_id: str, *, db=None) -> dict | None:
     """Return one comment row by id."""
     _db = db or get_db()
@@ -84,7 +87,7 @@ def get_comment(comment_id: str, *, db=None) -> dict | None:
         ).fetchone()
         if row is None:
             return None
-        comment = dict(row)
+        comment = _row(row)
         comment_recipients.tags_for_comments(_db, [comment])
         comment_acks.attach(_db, [comment])
         return comment
@@ -108,17 +111,21 @@ def get_artifact_id_for_comment(comment_id: str, *, db=None) -> str | None:
 
 def list_for_artifact(artifact_id: str, *, db=None) -> list[dict]:
     """All comment threads on an artifact, oldest-first within each level."""
+    return list_with_moves(artifact_id, db=db)[0]
+
+
+def list_with_moves(artifact_id: str, *, db=None) -> tuple[list[dict], dict[str, int]]:
+    """``list_for_artifact``, and how many moves the places in those rows show, for each comment ever moved."""
     _db = db or get_db()
     try:
-        rows = [
-            dict(r) for r in _db.execute(
-                "SELECT * FROM doc_comments WHERE artifact_id=? ORDER BY created_at",
-                (artifact_id,),
-            ).fetchall()
-        ]
+        stored = _db.execute(
+            "SELECT * FROM doc_comments WHERE artifact_id=? ORDER BY created_at",
+            (artifact_id,),
+        ).fetchall()
+        rows = [_row(r) for r in stored]
         comment_recipients.tags_for_comments(_db, rows)
         comment_acks.attach(_db, rows)
-        return _rows_to_threads(rows)
+        return _rows_to_threads(rows), {r["id"]: r["anchor_moves"] for r in stored if r["anchor_moves"]}
     finally:
         if not db:
             _db.close()
@@ -154,7 +161,7 @@ def accepted_insertions(artifact_id: str, anchor_texts: list[str], *, db) -> dic
         + predicate + " ORDER BY created_at, id",
         (artifact_id, *found, *_ACCEPTED_INSERTION.values()),
     ).fetchall():
-        found[row["anchor_text"]].append(dict(row))
+        found[row["anchor_text"]].append(_row(row))
     return found
 
 
@@ -217,7 +224,7 @@ def create_with_status(
     on its image, counting resolved comments too, so a number is never reused.
     """
     cid = client_id or str(uuid.uuid4())[:12]
-    now = _now()
+    now = utc_now()
     x, y, w, h = region if region is not None else (None, None, None, None)
     with write_transaction(db, scope="create_doc_comment") as connection:
         root_id = thread_root_on(connection, parent_id, artifact_id) if parent_id else parent_id
@@ -243,7 +250,7 @@ def create_with_status(
         row = connection.execute(
             "SELECT * FROM doc_comments WHERE id=?", (cid,)
         ).fetchone()
-        r = dict(row)
+        r = _row(row)
         _check_existing_identity(r, artifact_id, author, cid)
         created = inserted.rowcount == 1
         if created and parent_id and comment_closure.closed_by_decision(connection, r["parent_id"]):
@@ -272,8 +279,10 @@ def create(*args: Any, **kwargs: Any) -> dict[str, Any]:
     return create_with_status(*args, **kwargs)[0]
 
 
-def update(comment_id: str, fields: dict[str, Any], *, db=None) -> dict | None:
+def update(comment_id: str, fields: dict[str, Any], *, moved: bool = False, db=None) -> dict | None:
     """Patch a comment (resolved / body / offsets). Returns the row.
+
+    ``moved`` says someone moved the comment to other words; the same write counts it.
 
     Resolving drops any unsent re-opened item for the comment, whichever route resolved it;
     resolving or deciding settles the delivered feedback that holds it. Re-opening a resolved
@@ -292,7 +301,9 @@ def update(comment_id: str, fields: dict[str, Any], *, db=None) -> dict | None:
         params.append(int(v) if k in ("resolved", "decided_in_bulk", "closed_by_decision", "closed_by_agreement") and isinstance(v, bool) else v)
     if not sets:
         return None
-    now = _now()
+    if moved:
+        sets.append("anchor_moves=anchor_moves+1")
+    now = utc_now()
     sets.append("updated_at=?")
     params.extend([now, comment_id])
     with write_transaction(db, scope="update_doc_comment") as connection:
@@ -308,7 +319,7 @@ def update(comment_id: str, fields: dict[str, Any], *, db=None) -> dict | None:
         # A decision settles its feedback item even while the thread stays open for its replies.
         if fields.get("resolved") or fields.get("decision"):
             feedback_settlement.settle_batches_of(connection, comment_id)
-        row = dict(connection.execute("SELECT * FROM doc_comments WHERE id=?", (comment_id,)).fetchone())
+        row = _row(connection.execute("SELECT * FROM doc_comments WHERE id=?", (comment_id,)).fetchone())
         if "decision" in fields:  # deciding or re-opening a suggestion moves the person's count
             from plans.public import comment_tasks_changed
             comment_tasks_changed(connection, [row["artifact_id"]])
@@ -331,7 +342,7 @@ def set_stranded_notice(comment_id: str, at: str | None, *, db=None) -> None:
 
 def update_positions(artifact_id: str, updates: list[dict], *, db=None) -> int:
     """Batch-persist remapped anchor offsets and optionally refreshed context and quote."""
-    now = _now()
+    now = utc_now()
     with write_transaction(db, scope="update_doc_comment_positions") as connection:
         n = 0
         for u in updates:

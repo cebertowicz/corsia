@@ -2,6 +2,7 @@ import { EditorView } from '@codemirror/view';
 import { openCellText, textlessCellSelection } from './widget-cell-comment';
 import { widgetCommentLabel } from './widget-cells';
 import { offerPlace } from './offer-place';
+import { storedText, toStored } from './stored-text';
 import type { SelectionOffer } from './widget-selection-types';
 
 export type { SelectionOffer };
@@ -39,4 +40,17 @@ export function footOffer(v: EditorView): SelectionOffer {
 	const box = v.scrollDOM.getBoundingClientRect();
 	const top = Math.min(box.bottom, window.innerHeight) - 24, left = box.left + box.width / 2;
 	return { from: 0, to: 0, text: '', top, left, exact: true, anchor: () => new DOMRect(left, top, 0, 0) };
+}
+
+/**
+ * An offer as the document holds it: the Comment control posts a comment on the file's own text, so the offer's range
+ * and its words are the stored ones, while its place on the screen stays where the reader sees the words.
+ */
+export function offerInStoredText(v: EditorView, offer: SelectionOffer): SelectionOffer {
+	return {
+		...offer,
+		from: toStored(v.state, offer.from),
+		to: toStored(v.state, offer.to),
+		text: offer.text === v.state.sliceDoc(offer.from, offer.to) ? storedText(v.state, offer.from, offer.to) : offer.text,
+	};
 }

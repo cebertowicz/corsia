@@ -444,7 +444,7 @@ async def test_a_page_with_no_website_is_refused_before_any_field_is_marked(monk
     with pytest.raises(browser_upload.BrowserSessionError) as refused:
         await browser_upload.attach(run, "ws://checked", "@e1", ["/copies/a.txt"], 5, THREAD)
     assert f"Error: {refused.value}" == browser_upload.NO_WEBSITE
-    assert page.calls == ["Page.getFrameTree"]
+    assert page.calls == ["Inspector.enable", "Page.getFrameTree"]
     assert refusals == [("agent_upload_refused", {"reason": "no_website"})]
 
 
@@ -458,7 +458,7 @@ async def test_the_files_go_to_the_marked_field_on_the_checked_connection_after_
     # The field the agent's target carries the mark of is taken on the checked page's own connection, and the files
     # are attached to it there, never by agent-browser, which follows a popup (#3849).
     assert page.attached == {"files": ["/copies/a.txt"], "objectId": "field-1"}
-    assert page.calls == ["Page.getFrameTree", "mark", "field", "unmark", "DOM.setFileInputFiles", "Page.getFrameTree"]
+    assert page.calls == ["Inspector.enable", "Page.getFrameTree", "mark", "field", "unmark", "DOM.setFileInputFiles", "Page.getFrameTree"]
 
 
 @pytest.mark.asyncio

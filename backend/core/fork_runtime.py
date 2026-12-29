@@ -51,6 +51,9 @@ class ForkKind:
     usage_binder: ForkUsageBinder
     shutdown_handler: ForkHandler
     provider_failure: ForkProviderFailure
+    #: Claude Code and Codex hold back a result over the room, as Native does for every kind. False for a
+    #: kind whose reply could make it repeat a write that was saved: its results are sent until the window ends.
+    holds_vendor_results: bool = False
 
     def __post_init__(self) -> None:
         missing = FORK_HARNESSES - self.step_limits.keys()
@@ -63,6 +66,12 @@ class ForkKind:
             raise ForkKindDefinitionError(f"fork kind {self.name!r} has no allowed tools")
         if not self.tool_refusal.strip():
             raise ForkKindDefinitionError(f"fork kind {self.name!r} has no tool refusal text")
+
+    def over_room_reply(self, result: str, excess: int) -> str:
+        """The reply sent in place of a result that would not fit the remaining room."""
+        # ``tokens`` is unused by the kinds whose text predates it, so theirs stay byte-identical.
+        tail = self.over_room_text.format(excess=excess, tokens="token" if excess == 1 else "tokens")
+        return f"Error: this result ({len(result)} characters) is {tail}"
 
     def step_limit(self, harness: str, context: Any = None) -> int | None:
         if harness not in FORK_HARNESSES:

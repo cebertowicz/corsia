@@ -97,6 +97,27 @@ def _site():
 
 
 @contextmanager
+def _served(page: str):
+    """One page on localhost, which Chrome counts as secure, so the page may ask for a passkey."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://localhost:{server.server_port}/'
+    finally:
+        server.shutdown()
+
+
+@contextmanager
 def _worker_site():
     """One loopback server with the WORKERS page and its cross-site frame, and the set of kinds that have run."""
     ran: set[str] = set()
@@ -131,7 +152,7 @@ def _worker_site():
 
 
 async def _launch(tmp_path: Path, *, details: bool = True, site_profile: str | None = None) -> ChromeProcess:
-    """A headless Chrome; without ``details`` its keeper connects as it does for a shown window, only for the frame watch."""
+    """A headless Chrome; without ``details`` its keeper sets no version details."""
     executable = str(Path(os.environ['CORSIA_NATIVE_CHROME_BINARY']).resolve(strict=True))
     ua = browser_launch.user_agent(await asyncio.to_thread(browser_launch.chrome_major, executable)) if details else None
     assert ua is not None or not details
@@ -184,6 +205,55 @@ async def test_every_kind_of_worker_a_page_starts_runs(tmp_path, details, watche
                 await agent.call_in(session, 'Page.navigate', url=f'{origin}/workers')
                 await _until(lambda: ran >= KINDS)
         assert ran == KINDS, sorted(KINDS - ran)
+    finally:
+        await chrome.close()
+
+
+PASSKEY = """<!doctype html><button style="position:fixed;left:0;top:0;width:200px;height:200px" onclick="taps++">tap</button>
+<button style="position:fixed;left:220px;top:0;width:200px;height:200px" onclick="ask()">passkey</button><script>
+let taps = 0, passkey = 'not asked';
+const ask = () => { passkey = 'waiting'; navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), rpId: 'localhost',
+  timeout: 10000}}).then(() => { passkey = 'used' }, error => { passkey = error.name }) };
+</script>"""
+
+
+async def test_taps_reach_a_page_that_waits_for_a_passkey_and_its_request_ends(tmp_path):
+    """Chrome's own passkey dialog, which nobody sees here, would take every tap until the request ends.
+
+    Each tap goes as the pane sends it: every part on a connection of its own, before the page asks and while it waits.
+    """
+    async def says(expression: str) -> object:
+        async with browser_cdp.CdpClient(page) as cdp:
+            return (await cdp.call('Runtime.evaluate', expression=expression, returnByValue=True))['result']['value']
+
+    async def tap(x: int) -> None:
+        for kind in ('mouseMoved', 'mousePressed', 'mouseReleased'):
+            pressed = {} if kind == 'mouseMoved' else {'button': 'left', 'clickCount': 1}
+            await browser_cdp.dispatch_mouse_event(page, {'eventType': kind, 'x': x, 'y': 100, **pressed})
+
+    async def until(expression: str, value: object, seconds: float) -> object:
+        for _ in range(int(seconds * 5)):
+            if (said := await says(expression)) == value:
+                break
+            await asyncio.sleep(0.2)
+        return said
+
+    chrome = await _launch(tmp_path)
+    try:
+        with _served(PASSKEY) as origin:
+            async with browser_cdp.CdpClient(chrome.endpoint) as agent:
+                target = (await agent.call('Target.createTarget', url=origin))['targetId']
+                address = urlsplit(chrome.endpoint)
+                page = f'{address.scheme}://{address.netloc}/devtools/page/{target}'
+                assert await until('document.readyState + typeof ask', 'completefunction', 15) == 'completefunction'
+                await tap(100)
+                assert await until('taps', 1, 5) == 1
+                await tap(320)
+                assert await until('passkey', 'waiting', 5) == 'waiting'
+                await tap(100)
+                assert await until('taps', 2, 5) == 2 and await says('passkey') == 'waiting'
+                # Chrome ends it at the page's own limit, so the site can offer another way in.
+                assert await until('passkey', 'NotAllowedError', 20) == 'NotAllowedError'
     finally:
         await chrome.close()
 

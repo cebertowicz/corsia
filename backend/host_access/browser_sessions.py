@@ -167,6 +167,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         while True:
             if session != "existing" and thread_id not in self._sessions:
                 opening = await launch.session_profiles(self, thread_id)
+                await browser_session_reap.free_profile(self, opening[0])
             async with self._owner_lock:
                 if self._shutting_down or lease_id in self._closed_leases:
                     raise BrowserSessionError("browser session admission is closed")
@@ -317,9 +318,8 @@ class BrowserSessionOwner(BrowserSessionIO):
     async def _record_failure(self, runtime: BrowserRuntime, exc: BaseException) -> BrowserSessionCleanupError:
         settlement = runtime.attempt.settlement if runtime.attempt else None
         close = runtime.close_task
-        acknowledged = close is not None and close.done() and not close.cancelled() and close.exception() is None
-        draining = acknowledged and (isinstance(exc, asyncio.TimeoutError) or
-                                    isinstance(exc, BrowserSessionCleanupError) and exc.recovery == "pending")
+        draining = runtime.close_acknowledged and (isinstance(exc, asyncio.TimeoutError) or
+                                                   isinstance(exc, BrowserSessionCleanupError) and exc.recovery == "pending")
         pending = draining or any(task is not None and not task.done() for task in (settlement, close))
         runtime.record = replace(runtime.record, terminal_state="resetting" if pending else "death_unverified")
         if not pending:

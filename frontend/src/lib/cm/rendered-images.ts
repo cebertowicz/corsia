@@ -1,5 +1,6 @@
 import { imageContentUrl } from '$lib/artifactImage';
-import { drawImage, resolveImagePath, type ImageContext } from './markdown-image';
+import { drawImage, type ImageContext } from './markdown-image';
+import { resolveImagePath } from './markdown-image-source';
 import { documentLinkTarget } from './markdown-link';
 
 /**

@@ -10,6 +10,134 @@ thing it repaired, or left out.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+## v0.5.6 — Security fixes for Send now and Google Drive uploads, a nightly cleanup of finished helpers' files, and approvals that stay on their document
+
+Released 2026-12-29.
+
+### Highlights
+
+- Security: Send now on an email draft always sends the draft that was on screen when you pressed it. If you send email drafts from CORSIA, update.
+- Security: an agent using your connected Google account can no longer upload a file from outside your workspace to Google Drive.
+- Approving a document that has open suggestions now always approves the document you pressed Approve on, even if you switch to another one while its suggestions are being accepted.
+- A document with Windows line endings keeps them, and what you type in it lands where you see it.
+- Files a helper agent leaves behind when it has finished now start to be cleaned up each night. A file leaves no sooner than 7 days after it last changed. Files says what stays, and for how long.
+- A chat on Claude Code whose account's sign-in ends while it is working goes on by itself on another ready account, when account rollover is on.
+- A document you open from Activity now opens in the tabs of the chat it came from.
+
+### Upgrading
+
+- On a Mac, a mail or calendar account, or a Git server CORSIA itself fetches from, stops connecting if its server's certificate comes from an authority that isn't on Mozilla's current list of trusted ones. It connects again once the server has a new certificate. If the authority is your own, save its certificate in PEM format in `/etc/ssl/certs`, with a name ending in `.pem`, and run `sudo /usr/bin/openssl certhash /etc/ssl/certs` in Terminal. For Git, a certificate list you chose in its settings still applies, and so does the keychain if you chose that there (`http.sslBackend`).
+- Each night, CORSIA now cleans up the files a helper agent left behind when it finished. A file can leave 7 days after it last changed, and nothing leaves before this cleanup has been running for 7 days. What stays, and for how long, is under Files. What has left can't be brought back.
+
+### Security
+
+- Send now on an email draft now always sends the draft that was on screen when you pressed it. In versions 0.5.1 to 0.5.5, if you pressed Send now and opened another email draft before the first one had gone out, the other draft could be sent instead, without your approval, or be marked as sent when it wasn't. If you may have done that, check the Sent folder of your mail account. If you send email drafts from CORSIA, update to 0.5.6.
+- An agent using your connected Google account can no longer upload a file from outside your workspace to Google Drive. In versions 0.5.1 to 0.5.5, an agent that misbehaved, or was steered by text it read from outside, could do that, even with a file its own tools can't open. If you've connected a Google account, update to 0.5.6.
+- The uv and the two Pythons that come with the Mac app have the published fixes for two flaws in how certificates are checked, CVE-2026-119327 and CVE-2026-115557. They got them in 0.5.5. From this version, CORSIA's own Git commands on a Mac also check servers against the certificate list CORSIA ships, unless you chose another certificate list or the keychain yourself.
+- Only you, signed in to CORSIA, can now turn an account's "Spend past usage limit" switch on or off. A script that changes it with an API token is told to open CORSIA and make the change there.
+- In what an agent reads, a password or key is hidden whole also when it is written in triple quotes, as a template string, as several strings joined together or in a list, or as a block of indented lines in YAML.
+
+### Chat
+
+- When you stop a chat before a message has reached its model, the agent that sent the message is now told it wasn't delivered, and carries on with its own work. Before, that agent's turn ended too, although you hadn't stopped it.
+- Switching a chat's model and then sending another message no longer changes which model an earlier, still waiting message runs on. Before, the earlier message could fail or run on the new model, and the new one could be reported as failed because the earlier one had. A message that is stuck because its model is unavailable or its account is at a limit still moves to the new model when you switch.
+- A checkpoint on Claude Code or Codex no longer fails because the agent writing it looked up more than the space left could hold, such as a long list of its saved notes. CORSIA now holds that answer back and tells the agent to finish. Before, CORSIA stopped the agent, and the checkpoint failed or was cut short.
+- A message you send to an agent on Codex just as it finishes no longer leaves the chat stuck as working with your message waiting. Before, if your message was joining the agent's work while the end of that work, or the last thing it wrote, was still being saved, CORSIA could throw that away. The next turn now starts and takes your message, and what the agent wrote is kept.
+- A chat on Claude Code whose working folder has a very long path can start again from its saved messages. Before, CORSIA gave the rebuilt chat's folder a name longer than the disk allows, so the chat couldn't be saved and the message failed.
+- The last messages in a chat now stay still when you scroll to the end. Before, they dropped a little as the scroll-to-bottom arrow went, so a press at that moment could miss. If you stopped just short of the end, the chat moved you the rest of the way.
+- A first message to an agent on Claude Code that its session refuses because CORSIA is shutting down is now kept for the next start, since nothing of it was sent. Before, it ended as failed. This was checked by tests, not on a running app.
+
+### Activity
+
+- A document you open from Activity now opens in the tabs of the chat it came from, as it does in that chat. A link in it opens beside it, and a change made to the file outside CORSIA is marked. When you move on, what you opened there closes and the chat is as you left it. Before, Activity kept its own separate tabs, and a link pressed there could fail with "Open a chat before opening a linked document".
+
+### Models and providers
+
+- A chat on Claude Code whose account's sign-in ends while it is working now goes on with that work by itself on another ready account, when Roll over when an account hits its limit is on, as it does for a usage limit. Before, the work stayed stopped until the chat got a new message.
+- A chat whose switch to another model failed now still moves to another account when its account hits its limit and account rollover is on, and an account you pick for it is used from its next message. Before, its messages waited for the limit to reset, or until you switched its model again.
+- A local model on oMLX no longer stops in the middle of its work because its server missed one check. Before each reply, CORSIA asks the server whether the model is loaded. If no answer comes, CORSIA now tries again, up to three times in all, as it already did for the reply itself. Before, the first missed answer ended the task, often with an error that didn't say why. If the server never answers, the error now says so.
+- Signing a Codex account in again now lets the chats waiting on that account continue. Before, they could stay waiting after you signed in, and CORSIA kept asking you to sign in again. A chat already waiting this way continues after this update, with no new sign-in.
+- A local model server run by CORSIA that can no longer read the prompts it saved on disk now restarts by itself, once, after the replies it is writing finish. Before, replies were slow to start until someone restarted it.
+
+### The shared browser
+
+- A saved login for CORSIA's address on this computer, or for the outside address you set under "Let other devices connect" in Settings › System, isn't filled in for an agent or used by a script, and a saved item isn't filled into a page at either one. The agent is told that only you sign in to CORSIA and enter saved items there.
+- In the shared browser, a site that asks for a passkey no longer leaves the page dead. Your taps and clicks keep working while it waits, and when its request ends the site can offer another way to sign in. Before, the page ignored every tap for as long as it waited. Passkeys and security keys aren't supported in the shared browser.
+- An agent's browser setup steps, such as connecting Google, now show as a failed call when they stop at a step they couldn't finish, at a sign-in page where the agent can use a login you saved, at a step you declined, or on an error. A step handed to you to finish still shows as done. Before, every stop showed as done, so the agent could believe the setup had worked. A step that waits for something to appear on the page also no longer counts as finished when its time runs out. If the browser itself fails partway, the agent is told which steps ran and which one to go on from.
+- When part of a page in the shared browser has crashed, such as a sign-in form that comes from another site, an agent is told that the page couldn't be checked, and can close the browser and open the page again.
+- After an agent's browser takes a long time to close, the agent can use a new one as soon as the old one is gone. Before, every step it tried in the browser was refused until it asked to close the browser again.
+- When the shared browser can't open the address you typed, the message now gives only the reason. Before, the reason came wrapped in code, such as `{"detail":"Browser URL must be http or https"}`. If the failure was CORSIA's own, a short reference you can quote is shown below it.
+
+### Files
+
+- Files a helper agent leaves behind when it has finished are now cleaned up each night. A file or folder in its folder leaves 7 days after it last changed, and not before this cleanup has been running for 7 days, unless it is kept; a kept one leaves 90 days after it was last changed or kept. An active agent that can keep the file is told that it is about to leave, normally on each of the two nights before and always at least once two or more days before; while there is no such agent, the file stays. So does a folder that holds a Git repository, unless the repository is inside a package cache, which can be downloaded again. When a helper's folder, or the working or scratch folder in it, is itself a Git repository, everything in it stays. What a shared document, a skill or an agent's instructions points to is kept from the first day, and a helper's context and skills folders are never cleaned up. The files of agents that haven't finished, shared folders and your own files are not part of this cleanup. What has left can't be brought back.
+- A picture you sent in a chat now opens as a picture when you click it, even with ".pdf" in its name. Before, one with a name such as `photo.pdf.gif` opened in the PDF viewer.
+- Opening a chat attachment in a browser tab of its own now shows it only if it is a picture, a PDF or a common type of video. Any other file is downloaded instead.
+- A very large HEIC photo stored as one piece, such as one saved with almost no compression, now opens. Before, CORSIA said it was corrupt or unreadable. The library that opens HEIC photos is updated to pillow-heif 1.9.0.
+
+### Documents
+
+- Approving a document that has open suggestions now always approves the document you pressed Approve on, even if you switch to another document while its suggestions are being accepted. Before, the approval could go to the other document, and the accepted text could replace the other document's own text.
+- A document with Windows line endings now keeps them, and what you type, delete, undo or comment on in it lands where you see it. Before, opening one could rewrite the whole file with nobody typing, and with live editing your changes were saved a little earlier in the text than where you made them.
+- When live editing can’t start again after the connection drops, the document now says so and lets you copy its text or try again. It does the same when setting up live editing fails as you open a document. Before, it showed only “Disconnected”, or an error page.
+
+### Comments and suggestions
+
+- When an agent moves a comment or a suggestion to other words in a document you have open, it now stays there. Before, the next look at the comments or the next save put it back on the old words, and a moved suggestion couldn't be accepted.
+
+### Email drafts
+
+- An email draft whose send couldn't be confirmed keeps saying so when you come back to it. Before, it could offer Send now again.
+
+### Agents and connected tools
+
+- A connected app you approved now keeps working after a restart while a change to it waits for your approval. Before, it stayed off.
+- A knowledge entry an agent saves with a tag such as `#decision` or `re: launch` now keeps its ID, tags and dates. Before, such a tag could make them unreadable, so the entry was listed without them and got a new ID and creation date the next time it was saved. Entries already saved that way get theirs back when CORSIA next starts, unless they were saved again since. Where the knowledge folder is itself a link, or an entry or category folder is a link that leads out of it, they are left as they are.
+- An update to an installed skill that fails while its files are being saved, such as on a full disk, now leaves every file of the skill as it was. Before, some files could already be new, and one could be cut short. The same now holds when CORSIA saves a lesson into an agent's instructions.
+- A command an agent left running in the background is now recorded as finished even when CORSIA couldn't save an earlier change to it, such as that it had gone quiet. Before, its agent was never told that it had finished, and you couldn't delete its chat until you restarted CORSIA.
+- An agent with nothing running no longer starts new work while CORSIA is waiting to restart or update. Before, news for that agent, or a usage limit resetting, could start it at that moment. The work now starts once CORSIA is running again, or as soon as the restart is cancelled. After CORSIA stops unexpectedly, an agent that wrote a comment still waiting to be posted now carries on by itself at the next start. Before, after some of these stops, it could sit idle until something else reached it.
+- When an agent finishes and that starts several other agents, one that can't start, for example because its program isn't installed, no longer keeps the rest from starting. Before, the others waited until something else started them, and if the agent that had finished was on Claude Code, its Claude Code process was closed too.
+- On Linux, when the agents' GitHub account needs GitHub CLI and it isn't installed, the agent is now told to ask you to install it. Before, CORSIA downloaded the Mac version, which can't run there, and said it was installed.
+- A lesson an agent proposes for its whole project or the workspace now comes back to the agent with the reason when no issue tracker is set up to put it in. Before, it came back with no reason, so the agent couldn't tell what was missing.
+- An agent that another agent started for one job, and that later became a persistent agent, now goes over what it has noted whenever CORSIA summarizes its chat, as other agents do. Before, it never did, so lessons it had noted weren't written down where they would be used.
+- Removing a context file in Settings or in a chat's settings now takes only that file off the list. Before, it also dropped files that had been added elsewhere, such as in another window, since the page was opened.
+- The skills list in a chat's settings no longer shows another chat's skills. Before, after you switched chats, the first chat's skills stayed until the new list arrived, and for good if it couldn't be loaded.
+- A blueprint pack an agent fetched from the skill library no longer counts as changed because its folder was opened in Finder. Before, the next fetch told the agent to remove the folder.
+- An agent's search of the skill library no longer fails when the library's list was fetched but CORSIA couldn't save its copy for offline use, such as on a full disk. Before, the agent got an error instead of the results.
+- An agent that moves another agent to a different model is now told at once when the move fails, and why, unless the reason could quote messages it isn't allowed to read. A script of yours that runs `corsia delegate set-model` gets a failed exit then. Before, the reply said the move was accepted and to check on it later, although it had already ended.
+- A webhook delivery with a malformed signature is now always refused and logged. Before, some caused a server error instead.
+
+### Plans and priorities
+
+- An agent you stop is no longer started again by reminders to continue its own plan. Before, with a task still open, it could start again by itself a few minutes after you stopped it, or 1, 2 and 4 hours after it began the task. Once someone writes to it again, the reminders work as before.
+- When a check script passes or fails a workflow's review step, or gives no result, the agent that asked for the review now starts on that right away. Before, an agent that wasn't busy waited until something else reached it. The agent is now also told when the review doesn't count because the work changed after the reviewer read it, and how to restart it. Before, it was told nothing. If the review step was paused or blocked while the script ran, the agent is told that the pass was refused and why. Before, it was told the script had stopped, or nothing at all.
+- An agent told overnight whether to keep or undo a change to one of its workflows or lessons now starts on it right away. So does an agent told that a script schedule was cancelled because the agent it belonged to is gone. Before, if the agent wasn't working, the message waited until something else started it.
+- A new task made from your comments on a document now reads "Not started" in its agent's plan until the agent picks it up. Before, it read "Set aside" from the moment it was made, although nobody had set it aside.
+
+### Projects
+
+- **One project with a broken folder no longer stops the rest.** A project whose folder CORSIA can't use, for example because a link was put in its place, no longer stops the whole project list from loading, you from creating other projects, or agents from saving versions of the other projects' files. That project is in the list too, but its settings still don't open until its folder is put right. Before, the app said it couldn't load projects and showed none of them, and creating projects and saving versions failed until that folder was put right.
+- The Repositories list in a project's settings now shows the branch of a linked worktree or a submodule. Before, it showed none.
+
+### Setup and updates
+
+- A local model that is still downloading when CORSIA restarts now goes on downloading, and you see its progress. Before, setup said the download had failed although it was still running, and so could Settings. CORSIA also follows a download however long it takes. Before, it stopped after 24 hours, and a model that finished later wasn't ready until CORSIA restarted; the installer gave up after 4 hours.
+- Stopping the local model download during setup now deletes the files it had downloaded, and tells you when the download didn't stop. The files stay if the model's folder already held something, such as part of an earlier download, or if they can't be deleted. Before, files that had finished downloading stayed on the disk, and when a stop failed the download carried on and setup said nothing.
+- Interrupting `corsia restart`, `corsia stop` or a `corsia service` command while it waits for agents' running turns no longer leaves CORSIA running but taking no new work. Before, it stayed that way until another restart or stop. On a Mac, an interrupted restart could also make every later stop, start, restart and update refuse to run, until you removed the background service by hand.
+- When CORSIA can't read its own record of which folder your data is in, it now stops right away and opens no other folder. Before, the app waited and then said the CORSIA service did not become ready in time, while the service kept running in the background. If your data was in a folder other than the usual one, that service was using a new, empty folder.
+
+### Measurement
+
+- Measurement's Mistakes you corrected now works out which project a file belongs to the way the rest of CORSIA does, linked repositories included.
+- The daily learning report now counts how many of the lessons recorded that day were also given to an agent that day, at the start of a task. Before, it never counted any, so you could be told that none of the day's lessons had reached an agent when some had.
+- Measurement's Work per hour of your attention panel no longer leaves a gap where the dates belong when it has finished work to count but no rate to show, for example because none of that work has a size rating. Before, two of its sentences were missing their dates.
+- If the disk fills while CORSIA downloads the check that counts your corrections, the download now goes on from where it stopped once there is room. Before, it could end and not start again.
+- In Measurement's Mistakes you corrected, the rows you are reading now stay where they are when a deleted chat's row or the line of corrections still waiting leaves the page, and a scroll you make after coming back from a link is kept.
+
+### Interface
+
+- In a narrow side panel with several files open, the open file's tab keeps a readable name, and the other tabs shrink, then scroll. Before, every tab shrank alike, so the open file's name could be cut to a letter or two. On a phone, the list of open files now shortens a long name in the middle, so its ending still shows.
+
 ## v0.5.5 — A security fix for attached files, a list of the mistakes you corrected, and faster search by agents
 
 Released 2026-12-28.

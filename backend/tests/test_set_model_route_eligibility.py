@@ -66,8 +66,11 @@ def _by_route(client, model: str) -> str | None:  # noqa: F811
         params={"token": _TOKEN},
         json={"model": model, "from_thread_id": "sender-self"},
     )
-    assert response.status_code in (200, 422), response.text
-    return response.json()["detail"] if response.status_code == 422 else None
+    if response.status_code == 200:
+        return None
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "local_only_requires_local_model"
+    return response.json()["message"]
 
 
 def _by_tool(_client, model: str) -> str | None:

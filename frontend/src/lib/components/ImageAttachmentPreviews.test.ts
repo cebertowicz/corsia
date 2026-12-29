@@ -98,4 +98,16 @@ describe('image attachment previews', () => {
 		expect(host.querySelector('.bubble-image[aria-label="Image attachment"]')).not.toBeNull();
 		expect(host.textContent).toContain('photo.heic');
 	});
+
+	it.each([
+		['a picture named like a PDF', { ...image, filename: 'photo.pdf.gif', mime_type: 'image/gif' }, '.bubble-img-link', 'image'],
+		['a PDF', { ...image, filename: 'report.pdf', mime_type: 'application/pdf', is_image: false }, '.bubble-pdf', 'pdf'],
+		['a file recorded as a PDF, without .pdf in its name', { ...image, filename: 'report', mime_type: 'application/pdf', is_image: false }, '.bubble-pdf', 'pdf'],
+	])('tells the viewer the kind of %s', (_name, attachment, target, kind) => {
+		const onOpenLightbox = vi.fn();
+		components.push(mount(UserBubbleAttachments, { target: host, props: { attachments: [attachment], onOpenLightbox } }));
+		flushSync();
+		host.querySelector<HTMLElement>(target)!.click();
+		expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith({ url: expect.stringContaining(attachment.url), kind });
+	});
 });

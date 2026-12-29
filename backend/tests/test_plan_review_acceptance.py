@@ -140,7 +140,7 @@ def test_a_blocking_hold_stops_review_before_acceptance_has_to(db):
         "block-review",
     )["node"]
 
-    with pytest.raises(service.PlanError, match="blocking findings"):
+    with pytest.raises(service.PlanError, match="unresolved blocker"):
         _review(db, plan.id, blocked, "review-blocked")
 
     # The stop held: the node never left the state the gate can see.

@@ -229,7 +229,7 @@
 		const key = targetKey;
 		reloadNonce;
 		if (!key) return;
-		untrack(() => {
+		return untrack(() => {
 			const d = target;
 			if (!d) return;
 			const seq = ++loadSeq;
@@ -237,7 +237,7 @@
 			draftController.leave(prevTarget, key);
 			prevTarget = leavePreviousTarget(prevTarget, d);
 			commentUI.closeAll();
-			loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
+			return loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
 				begin: (nextId, opened) => {
 					// These fields describe the mounted target, not its predecessor; a reload of the same file keeps the server's known answer.
 					if (nextId !== loadedArtifactId) serverReadOnly = false;
@@ -307,7 +307,7 @@
 		onReopen={() => reloadNonce += 1}
 		onRead={() => reloadNonce += 1}
 	>
-		{#snippet reviewBar()}<ReviewBar bind:this={reviewBarInstance} bind:capsuleClearance={askReach} emailReview={activityEmailState.active} docked={!activityEmailState.active && ($isMobile || $isShortTouch)} artifactId={loadedArtifactId} bar={reviewBarState} draftOpen={draftController.hasText} suppressed={askSheetHidden} pendingSuggestions={readonly || confirming || suggestionHistory.busy ? 0 : openSuggestionCount(listedComments)} onAcceptAll={async () => { busy.hold(true); try { return await acceptAllOpen(target, loadedArtifactId ?? '', { onText: suggestionHistory.showAccepted, onDocumentChanged: reload }); } finally { busy.hold(false); } }} onAnswered={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)} />{/snippet}
+		{#snippet reviewBar()}<ReviewBar bind:this={reviewBarInstance} bind:capsuleClearance={askReach} emailReview={activityEmailState.active} docked={!activityEmailState.active && ($isMobile || $isShortTouch)} artifactId={loadedArtifactId} bar={reviewBarState} reading={docState === 'ready'} draftOpen={draftController.hasText} suppressed={askSheetHidden} pendingSuggestions={readonly || confirming || suggestionHistory.busy ? 0 : openSuggestionCount(listedComments)} onAcceptAll={async () => { busy.hold(true); try { return await acceptAllOpen(() => target, loadedArtifactId ?? '', { onText: suggestionHistory.showAccepted, onDocumentChanged: reload }); } finally { busy.hold(false); } }} onAnswered={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)} />{/snippet}
 		{#snippet presence()}<DocPresenceAvatars view={presenceView} artifactId={loadedArtifactId} instanceId={target?.instanceId} ready={docState === 'ready'} />{/snippet}
 	</DocViewerStatus>
 	{#if target}<DocBottomBand artifactId={loadedArtifactId} threads={unreadThreads} root={docRoot} ready={docState === 'ready'} {covered} sheetModalOpen={commentUI.sheetUp} onJump={(thread) => { commentUI.restoreReplyFocus(() => docRoot); replyNavigation.goTo(thread.id); }} onControlGone={() => focusDocumentEditor(docRoot)} />{/if}

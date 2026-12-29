@@ -207,7 +207,6 @@ backend_listener_state
     ('app_mode_require_owned_service', 'GET /api/version'),
     ('read_backend_start_iso', 'GET /api/version'),
     ('print_backend_status', 'GET /api/version'),
-    ('drain_operation_is_confirmed "$(current_drain_url)" op', 'GET /api/system/drain'),
     ('cancel_failed_drain "$(current_drain_url)" op', 'DELETE /api/system/drain'),
     ('stop_local_model_before_bootout "$BACKEND_PORT"', 'POST /api/system/stop-local-model'),
 ])

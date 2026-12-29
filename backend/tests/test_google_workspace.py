@@ -119,6 +119,47 @@ async def test_paths_outside_the_workspace_are_refused(tool, workspace, monkeypa
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("args, answer", [
+    (["drive", "+upload", "in.txt"], "UPLOAD_HELPER"),
+    (["drive", "--format", "json", "+upload", "in.txt"], "UPLOAD_HELPER"),
+    (["drive:v3", "+upload", "in.txt", "--name", "a.txt"], "UPLOAD_HELPER"),
+    (["drive", "files", "get", "-o", "x"], "PATHS"),
+    (["drive", "files", "get", "-ox"], "PATHS"),
+    (["drive", "files", "get", "-o=x"], "PATHS"),
+    (["script", "+push", "--script", "S1"], "PUSH_HELPER"),
+    (["script", "--format", "json", "+push", "--script", "S1"], "PUSH_HELPER"),
+    (["script", "+push", "--script", "S1", "--dir", "src"], "PUSH_HELPER"),
+    (["script", "+push", "--script", "S1", "--dir=src"], "PUSH_HELPER"),
+    (["gmail", "+send", "-a", "in.txt"], "MAIL"),
+    (["gmail", "+send", "-ain.txt"], "MAIL"),
+    (["gmail", "+send", "--attach", "in.txt"], "MAIL"),
+    (["gmail", "+send", "--attach=in.txt"], "MAIL"),
+])
+async def test_a_file_named_in_args_is_answered_without_calling_gws(tool, monkeypatch, args, answer):
+    fake = use(monkeypatch, FakeGws(recorded("drive_list")))
+    result = await tool.execute(args=args)
+    assert fake.calls == []
+    assert result == getattr(gws_messages, answer)
+    assert result.failed
+
+
+async def test_a_workspace_file_is_uploaded_through_the_upload_argument(tool, workspace, monkeypatch):
+    fake = use(monkeypatch, FakeGws(recorded("drive_list"), {"drive files create": '{"id": "F1"}'}))
+    body = {"name": "a.txt", "parents": ["D1"]}
+    assert await tool.execute(args=["drive", "files", "create"], body=body, upload="in.txt") == '{"id": "F1"}'
+    assert fake.real_runs() == [[
+        "drive", "files", "create", "--json", json.dumps(body), "--upload", str((workspace / "in.txt").resolve()),
+    ]]
+
+
+async def test_text_that_only_mentions_a_file_word_is_sent(tool, monkeypatch):
+    fake = use(monkeypatch, FakeGws(recorded("docs_insert"), '{"documentId": "D1"}'))
+    for text in ("see +upload", "run +push", "use --dir or -o"):
+        args = ["docs", "+write", "--document", "D1", "--text", text]
+        assert await tool.execute(args=args) == '{"documentId": "D1"}'
+        assert fake.real_runs()[-1] == args
+
+
 async def test_workspace_paths_are_passed_to_gws_as_absolute_paths(tool, workspace, monkeypatch):
     fake = use(monkeypatch, FakeGws(recorded("drive_list"), {"drive files get": '{"saved": 1}'}))
     await tool.execute(args=["drive", "files", "get"], output="out/doc.txt", upload="in.txt")

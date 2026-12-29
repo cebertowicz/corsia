@@ -87,6 +87,7 @@ async def read_login(cdp: CdpClient, nodes: frozenset[int], frames: list[tuple[s
                 if read[0] and await shows(session, node):
                     found.append((origin, read[1], read[0]))
                 break
+    await browser_cdp_frames.hear_crash(cdp)  # Fails if a frame skipped above had crashed.
     if len({entry[2] for entry in found}) != 1:
         return None
     return found[0]
@@ -96,12 +97,12 @@ async def read_account(cdp: CdpClient, frames: list[tuple[str, str]], name: str,
                        secure: Secure) -> tuple[str, str] | None:
     """(site, username) the person filled in on a page with no password step, from the first frame holding one:
     the page's own frames first, then each showing frame of another site through its own session."""
-    if (account := await _account_in(cdp, frames, name, secure)) is not None:
-        return account
-    for reach in (await _frame_documents(cdp)).values():
-        if reach is not None and (account := await _account_in(*reach, name, secure)) is not None:
-            return account
-    return None
+    if (account := await _account_in(cdp, frames, name, secure)) is None:
+        for reach in (await _frame_documents(cdp)).values():
+            if reach is not None and (account := await _account_in(*reach, name, secure)) is not None:
+                break
+    await browser_cdp_frames.hear_crash(cdp)  # Fails if a frame skipped above had crashed.
+    return account
 
 
 async def _account_in(session: browser_cdp_frames.Session, frames: list[tuple[str, str]], name: str,

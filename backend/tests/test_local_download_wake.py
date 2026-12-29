@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -93,6 +94,42 @@ async def test_startup_restores_terminal_state_without_redownloading_and_deliver
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("succeeds,outcome", [(True, "ready"), (False, "failed")])
+async def test_a_download_an_earlier_version_stopped_following_is_announced_only_when_it_ends(
+    monkeypatch, wake, succeeds, outcome,
+):
+    from llm import local_setup, local_setup_flow as flow, local_setup_operation as records
+
+    ended = asyncio.Event()
+
+    async def download(*_args, **_kwargs):
+        await ended.wait()
+        if not succeeds:
+            raise RuntimeError("the download failed")
+        return {"ok": True}
+
+    delivered = AsyncMock(return_value=True)
+    monkeypatch.setattr("events.delivery.deliver_to_thread", delivered)
+    monkeypatch.setattr(wake, "_first_run_rendered", lambda _thread_id: True)
+    monkeypatch.setattr(flow, "local_memory_ok", lambda: True)
+    monkeypatch.setattr(flow, "_setup_new_omlx", download)
+    monkeypatch.setattr(local_setup, "_emit", lambda *_args, **_kwargs: None)
+    _record({"ok": True, "downloading": True, "message": "CORSIA stopped following it."})
+
+    # The two startup steps, in their order, while oMLX is still downloading.
+    assert await flow.resume_pending_setup() is True
+    await wake.resume_pending_local_download()
+    delivered.assert_not_awaited()
+    assert local_setup.setup_status()["state"] == "starting"
+    assert records.read().in_flight
+
+    ended.set()
+    await local_setup.flight_task()
+    assert [call.kwargs["delivery_id"] for call in delivered.await_args_list] == [f"local-download:flight-1:{outcome}"]
+    assert not records.read().in_flight
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("result,downloaded,outcome", [
     ({"ok": True}, True, "ready"),
     ({"ok": False, "pre_download": True}, False, "setup_failed"),
@@ -121,7 +158,6 @@ async def test_one_terminal_outcome_feeds_status_rail_and_wake(monkeypatch, wake
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,onboarding,result", [
-    ("setup", True, {"ok": True, "downloading": True}),
     ("setup", True, {"ok": True, "cancelled": True}),
     ("setup", False, {"ok": True}),
     ("settings", True, {"ok": False}),

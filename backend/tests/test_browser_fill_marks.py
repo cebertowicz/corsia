@@ -8,6 +8,7 @@ import pytest
 
 from host_access import browser_cdp, browser_fill_marks as marks, browser_page_watch as watch_module
 from host_access import browser_login_fill
+from host_access.browser_cli import CommandResult
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
 
 THREAD = "thread-marks"
@@ -24,6 +25,12 @@ def _fresh():
     marks._site_marks.clear()
 
 
+async def on_example(args, _timeout):
+    """agent-browser, asked which page it is on: the one the marks read."""
+    assert args == ("get", "url")
+    return CommandResult(0, json.dumps({"success": True, "data": {"url": "https://www.example.com/page"}}), "")
+
+
 @pytest.fixture
 def on_page(monkeypatch):
     """The page's document and site as before_agent_command reads them; None stands for an unreadable page.
@@ -37,13 +44,15 @@ def on_page(monkeypatch):
         return current["page"]
 
     class Watch:
+        page_closed = False
+
         def __init__(self, mark, _timeout):
             self._mark = mark
 
         def _now(self) -> None:
             self._mark(current["page"][0] if current["page"] else watch_module.ANY_DOCUMENT)
 
-        async def start(self, _endpoint):
+        async def start(self, _endpoint, _before):
             self._now()
 
         async def settle(self):
@@ -143,7 +152,7 @@ async def test_an_unreadable_frame_tree_gives_no_page(monkeypatch, tree):
             return None
 
         async def call(self, method):
-            assert method == "Page.getFrameTree"
+            assert method in {"Inspector.enable", "Page.getFrameTree"}
             return tree
 
     monkeypatch.setattr(browser_cdp, "CdpClient", Client)
@@ -185,20 +194,20 @@ async def test_a_route_marks_its_session_until_the_browser_closes(on_page):
 async def test_a_script_whose_page_changed_or_went_unreadable_during_it_marks_the_session(on_page, after):
     # A navigation that commits before the script runs (an open that didn't wait, a self-redirect, `wait --fn`
     # evaluating across loads) puts the script in a document the read before it never saw.
-    async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1")) as finished:
+    async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1"), run=on_example) as finished:
         on_page["page"] = after
         finished(True)
     assert marks.session_marked(THREAD, "s1") and not marks.session_marked(THREAD, "s2")
     # A later script that finishes on one document never clears the session mark.
     on_page["page"] = ("L3", "example.com")
-    async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1")) as finished:
+    async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1"), run=on_example) as finished:
         finished(True)
     assert marks.session_marked(THREAD, "s1")
 
 
 @pytest.mark.asyncio
 async def test_a_script_that_finished_in_the_document_it_marked_leaves_the_session_unmarked(on_page):
-    async with marks.agent_command(THREAD, "s1", "ws://page", ("wait", "--fn", "window.ready")) as finished:
+    async with marks.agent_command(THREAD, "s1", "ws://page", ("wait", "--fn", "window.ready"), run=on_example) as finished:
         finished(True)
     assert marks.scripted(THREAD, "L1") and not marks.session_marked(THREAD, "s1")
 
@@ -207,7 +216,7 @@ async def test_a_script_that_finished_in_the_document_it_marked_leaves_the_sessi
 @pytest.mark.parametrize("report", [None, False])
 async def test_a_script_that_didnt_finish_marks_the_session(on_page, report):
     # A timed-out command may still be running in the browser, in whatever document it reaches next.
-    async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1")) as finished:
+    async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1"), run=on_example) as finished:
         if report is not None:
             finished(report)
     assert marks.session_marked(THREAD, "s1")
@@ -216,14 +225,14 @@ async def test_a_script_that_didnt_finish_marks_the_session(on_page, report):
 @pytest.mark.asyncio
 async def test_a_script_command_that_raised_marks_the_session(on_page):
     with pytest.raises(RuntimeError):
-        async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1")):
+        async with marks.agent_command(THREAD, "s1", "ws://page", ("eval", "1"), run=on_example):
             raise RuntimeError("down")
     assert marks.session_marked(THREAD, "s1")
 
 
 @pytest.mark.asyncio
 async def test_a_command_with_no_script_is_not_read_again(on_page):
-    async with marks.agent_command(THREAD, "s1", "ws://page", ("click", "@e1")):
+    async with marks.agent_command(THREAD, "s1", "ws://page", ("click", "@e1"), run=on_example):
         on_page["page"] = None
     assert not marks.session_marked(THREAD, "s1") and not marks.scripted(THREAD, "L1")
 

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import errno
+import os
+from threading import Barrier
 
 import pytest
 
@@ -202,3 +206,63 @@ def test_rejects_unsafe_paths_and_hashes(monkeypatch, tmp_path, mutate, message)
 
     with pytest.raises(index.LibraryIndexValidationError, match=message):
         index.load_index()
+
+
+def test_a_library_search_answers_when_the_offline_copy_cannot_be_saved(monkeypatch, tmp_path, caplog):
+    from library import producer
+    from tools import skill_library_common
+
+    _seams(monkeypatch, tmp_path)
+    payload = _index_payload()
+    monkeypatch.setattr(index, "_fetch_index", lambda: payload)
+    monkeypatch.setattr(producer, "request_refresh", lambda: None)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "library").write_text("a file where the folder belongs")
+
+    with caplog.at_level("WARNING", logger="library.index"):
+        result = skill_library_common.index()
+
+    assert result.items == (payload["skills"][0],)
+    assert result.index_age == "just now"
+    assert [record.levelname for record in caplog.records if record.name == "library.index"] == ["WARNING"]
+
+
+def test_a_failed_save_keeps_the_earlier_copy_and_leaves_no_temporary_file(monkeypatch, tmp_path):
+    _seams(monkeypatch, tmp_path)
+    earlier = _index_payload()
+    monkeypatch.setattr(index, "_fetch_index", lambda: earlier)
+    index.load_index()
+    newer = deepcopy(earlier)
+    newer["skills"][0]["version"] = "1.1.0"
+    monkeypatch.setattr(index, "_fetch_index", lambda: newer)
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", full_disk)
+        assert index.load_index().items[0]["version"] == "1.1.0"
+
+    assert [path.name for path in (tmp_path / "state" / "library").iterdir()] == ["index.json"]
+    monkeypatch.setattr(index, "_fetch_index", lambda: (_ for _ in ()).throw(OSError("offline")))
+    assert index.load_index().items[0]["version"] == "1.0.0"
+
+
+def test_two_saves_at_once_both_succeed_and_leave_a_readable_copy(monkeypatch, tmp_path):
+    _seams(monkeypatch, tmp_path)
+    items = index._validate_index(_index_payload())
+    both_staged = Barrier(2)
+    replace = os.replace
+
+    def replace_once_both_are_staged(*args, **kwargs):
+        both_staged.wait(timeout=10)
+        return replace(*args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace_once_both_are_staged)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saves = [pool.submit(index._write_cache, items, 1_000.0, {"sample": 1}) for _ in range(2)]
+    for save in saves:
+        save.result()
+
+    assert index._read_cache() == (items, 1_000.0, {"sample": 1})
+    assert [path.name for path in (tmp_path / "state" / "library").iterdir()] == ["index.json"]

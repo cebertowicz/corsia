@@ -1,0 +1,122 @@
+"""The patterns ``credential_value_forms`` puts together: labels, and the parts of a value."""
+
+from __future__ import annotations
+
+import re
+
+
+CREDENTIAL_KEY = (
+    r"(?:pgpassword|"
+    r"(?:[A-Za-z0-9]+[-_])*(?:"
+    r"api[-_]?key|token|secret|password|passwd|credentials?|"
+    r"private[-_]?key|secret[-_]access[-_]key))"
+)
+# Text that is itself in a JSON string has its quotes escaped: \" one string deep, \\\" two, and
+# seven backslashes three deep. A quote inside the value stands one level deeper than the value's own.
+_ESCAPE = r"\\{0,7}"
+_STRING_PREFIX = r"(?:(?:[rubft]{1,3}|\$)(?=\\*[\"'])|String\.raw(?=`))?"
+_OPENING = rf"{_STRING_PREFIX}{_ESCAPE}[\"'`]"
+
+
+def _to_closing(escape: str, quote: str, any_character: str) -> str:
+    """The rest of a string after its opening quote, and its closing quote.
+
+    With k backslashes before the opening quote, a quote closes the string when k more than a
+    multiple of 2k + 2 stand before it. When none does, the first quote of the same form closes it.
+    """
+    pairs = rf"(?:(?P={escape})(?P={escape})\\\\)*"
+    return (
+        rf"(?:{any_character}*?(?<!\\)(?={pairs}(?P={quote}))"
+        rf"|{any_character}*?(?=(?P={quote}))){pairs}(?P={quote})"
+    )
+
+
+STRING_RE = re.compile(
+    rf"{_STRING_PREFIX}(?:"
+    rf"(?P<long>(?P<deep>{_ESCAPE})(?P<mark>[\"'])(?:(?P=deep)(?P=mark)){{2}})" + _to_closing("deep", "long", r"[\s\S]")
+    + rf"|(?P<quote>(?P<escape>{_ESCAPE})[\"'])(?!(?P=quote){{2}})" + _to_closing("escape", "quote", ".") + ")",
+    re.IGNORECASE,
+)
+OPENING_RE = re.compile(_OPENING, re.IGNORECASE)
+HOLDER_RE = re.compile(r"(?<![\\\"'`])\\{0,7}[\"'`]\Z")
+LONG_OPENING_RE = re.compile(rf"{_STRING_PREFIX}{_ESCAPE}(?:\"\\*\"\\*\"|'\\*'\\*'|(?P<template>`))", re.IGNORECASE)
+_GAP = r"(?:\s|\\{1,7}[nrt])*+"
+JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
+# In a shell, 'abc'def and 'it'\''s' are one value.
+GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*|\\{1,8}'(?=')")
+# In a JSON string, whatever follows with no space is part of the value: name=\"abc\"-def, and the call in
+# name=\"abc\"+f(k=1)+\"def\". The end of a tag isn't, nor a : or ) that ends the line or stands before a space.
+NESTED_GLUED_RE = re.compile(
+    rf"(?!{_GAP}\+{_GAP}{_OPENING}|/?>|[:)]*+(?:\s|\\{{1,7}}[nr]|\Z))(?:[^\s,;&}}\]\"'`\\]|\\++(?![nrt\"'`]))++"
+    r"|\\{1,8}'(?=')",
+    re.IGNORECASE,
+)
+# What joins two strings with no space, as in "a"+name+"b" and "a".concat("b"). A = or : there names another value.
+BETWEEN_RE = re.compile(rf"[^\s,;&}}\]=:\"'`\\]++(?={_ESCAPE}[\"'`])")
+# A line end, a quote or a backtick. The apostrophe in "don't" and the three quotes of a long string open nothing.
+MARK_RE = re.compile(
+    r"[\r\n]|(?<=[a-z]{2})'(?=[a-z])|(?P<escape>\\*+)(?:(?P<long>([\"'])(?:(?P=escape)\3){2})|(?P<mark>[\"'`nr]))|\\++"
+)
+UNBROKEN_END_RE = re.compile(r"[\s,;&}\]]")
+WORD_RE = re.compile(r"\w")
+LINE_END_RE = re.compile(r"[\r\n]")
+ANY_LINE_END_RE = re.compile(r"[\r\n]|\\{1,7}[nr]")
+
+LIST_START_RE = re.compile(r"(?:[,(\[]|\s|\\{1,7}[nrt])*+")
+COMMENT_RE = re.compile(r"#|//|/\*[^*\r\n]*\*/")
+# In brackets: a quote, a bracket or a comment. In a template string: its end, or ${ and what it holds.
+CODE_RE = re.compile(r"\\*+[\"'`]|\\++|[(\[{]|[)\]}]|(?<![\w.$&])#|(?<![\w)\].:/])//|/\*[^*\r\n]*\*/")
+TEMPLATE_RE = re.compile(r"(?P<escape>\\*+)(?:`|\$\{)|\\++")
+# A list whose end isn't in the text goes on over the lines that hold only strings and comments.
+LIST_LINE_RE = re.compile(rf"(?:\r\n|\n|\r)[ \t]*(?={_OPENING}|#|//|[)\]])", re.IGNORECASE)
+
+BLOCK_RE = re.compile(r"[|>][0-9+-]{0,2}[ \t]*(?=#|[\r\n]|\\{1,7}[nr])")
+BLOCK_LEAD_RE = re.compile(r"[+-]?[ \t]*(?:-[ \t]+)*")
+
+
+def _block_patterns(depth: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """A block's next line that holds text, and where a line ends.
+
+    ``depth`` counts the backslashes before the n that ends each line in a JSON string, 0 for real
+    line breaks. A + or - in the first column marks a line of a diff.
+    """
+    line_break, line_end = r"(?:\r\n|\n|\r)", r"[\r\n]"
+    if depth:
+        line_break = rf"(?<!\\)\\{{{depth}}}(?:r\\{{{depth}}})?n"
+        line_end = rf"(?<!\\)(?:\\{{{depth}}}[rn]|\\{{0,{depth - 1}}}\")|[\r\n]"
+    return (
+        re.compile(rf"(?:{line_break}[+-]?[ \t]*(?={line_break}))*+{line_break}(?P<lead>[+-]?[ \t]*)(?=\S)"),
+        re.compile(line_end),
+    )
+
+
+BLOCK_LINES = tuple(_block_patterns(depth) for depth in range(8))
+BLOCK_HOLDERS = tuple(re.compile(rf"(?<!\\)\\{{0,{max(depth - 1, 0)}}}\"") for depth in range(8))
+
+# What may stand before a value is hidden with it, since it may be the value itself: the type in
+# ``name: str = "..."``, and YAML's ``&anchor`` and ``!tag``. A bracket in a type is read to its end.
+TYPE_START_RE = re.compile(r"[&A-Za-z_\"'\\(\[{]")
+TYPE_PART_RE = re.compile(
+    r"(?:&?'\w++[ \t]++)?&?(?:(?:const|dyn|keyof|mut|readonly|typeof)[ \t]++)?&?[A-Za-z_][\w.]*+(?:::[\w.]++)*+"
+    r"|&|[ \t]*+(?:(?:=>|[<|,])[ \t]*+|[>?]|(?P<bracket>[\[({]))"
+)
+TYPE_END_RE = re.compile(r"[ \t]*+=(?![=>])(?:\s|\\(?=[\r\n])|\\{1,7}[nrt])*+")
+QUOTED_TYPE_END_RE = re.compile(r"[ \t]*+(?:\||=(?![=>]))")
+YAML_MARK_RE = re.compile(r"[&!][^\s,\[\]{}]*+[ \t]++(?=[^\s,;}\]])")
+
+# ``=>`` leads to a value only when a string follows, and ``==`` only when that string holds a digit, or the
+# marker of a value hidden before: code compares names with each other and with plain words and flags.
+_EQUALS = rf"(?:[:?+]=|={{2,3}}(?=\s*{_OPENING}[^\"'`\r\n]*[0-9\[])|=>(?=\s*{_OPENING})|=)"
+
+
+def _label(name: str, quoted_name: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?:(?P<name_quote>{_ESCAPE}[\"'])(?:{quoted_name})(?P=name_quote)|(?<![A-Za-z0-9_-])(?:{name}))"
+        rf"\s*(?:{_EQUALS}|(?P<colon>:))\s*",
+        re.IGNORECASE,
+    )
+
+
+ASSIGNMENT_RE = _label(CREDENTIAL_KEY, rf"{CREDENTIAL_KEY}|(?:set-)?cookie")
+COOKIE_ASSIGNMENT_RE = _label(r"(?:set-)?cookie", r"(?:set-)?cookie")
+AUTH_ASSIGNMENT_RE = _label(r"(?:proxy-)?authorization", r"(?:proxy-)?authorization")

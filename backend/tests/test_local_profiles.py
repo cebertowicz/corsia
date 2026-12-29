@@ -246,30 +246,6 @@ def test_a_full_disk_fails_the_flight_before_the_download_is_requested(monkeypat
     assert requested == [] and wrote == []
 
 
-def test_a_download_that_outlives_the_follow_names_the_model_and_resumes_it(monkeypatch):
-    attempts = []
-
-    async def download(server_id, progress, chosen):
-        attempts.append(chosen.repository)
-        if len(attempts) == 1:
-            raise flow.StillDownloading()
-
-    wrote = _fake_new_omlx(monkeypatch, download)
-
-    first = asyncio.run(flow._run_flight(model=MODEL))
-
-    assert first["downloading"] is True and wrote == []
-    assert first["message"] == "Qwen3.8 27B is still downloading in oMLX; CORSIA stopped following it."
-    assert first["next_action"] == f"Run `{flow.SETUP_COMMAND}` to follow it again."
-
-    # The same command runs the same setup again: it resumes and writes the model's settings.
-    second = asyncio.run(flow._run_flight(model=MODEL))
-
-    assert second["ok"] is True and second["model"] == MODEL.model
-    assert attempts == [MODEL.repository] * 2
-    assert wrote == ["optimal", (MODEL.repository, MODEL.context_window)]
-
-
 def test_a_failed_flight_points_at_the_one_setup_command(monkeypatch):
     async def download(server_id, progress, chosen):
         raise RuntimeError("oMLX could not start the model download (HTTP 500).")

@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlencode
 from fastapi.dependencies.utils import get_flat_dependant
 from starlette.routing import Match
 
+from doceditor.comment_visibility import run_reader
 from infra.db_async import run_in_db
 from infra.internal_principal import internal_request
 from infra.tool_result_errors import ToolResultText
@@ -109,7 +110,8 @@ def _too_big(route) -> str:
     return f"{refusal}. This route accepts: {', '.join(names)}" if names else refusal
 
 
-async def call_application(app, scope: dict, payload: bytes, user_id: str, actor: str) -> dict:
+async def call_application(app, scope: dict, payload: bytes, user_id: str, actor: str,
+                           run: dict | None = None) -> dict:
     route = next((route for route in registered_routes(app) if route.matches(scope)[0] == Match.FULL), None)
     if route is None:
         raise ApiCallError(f"No CORSIA API route matches {scope['method']} {scope['path']}")
@@ -159,7 +161,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
             await app(scope, receive, send)
     if status >= 400:
         result: dict[str, Any] = {"status": status, "error": "API request failed; check the route schema, target and current state"}
-        if status == 403 and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
+        if status in (403, 409) and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
             result["remedy"] = unquote(remedy.decode("latin-1"))  # percent-encoded where it can hold a name
         if status == 422:
             try:
@@ -178,7 +180,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
         raise ApiCallError("Route did not return JSON; use its native file or download tool") from exc
     from tools.conductor_api_words import withhold_words
 
-    data = await run_in_db(withhold_words, actor, route, scope, data)
+    data = await run_in_db(withhold_words, actor, route, scope, data, run)
     return {"status": status, "data": safe_response(data)}
 
 
@@ -238,7 +240,7 @@ class CorsiaApiTool(Tool):
                 return f"Error: {sentence.format(name=await run_in_db(corsia_agent_name))}"
             from main import app
 
-            result = await call_application(app, scope, payload, user_id, actor)
+            result = await call_application(app, scope, payload, user_id, actor, run_reader(kwargs))
             return ToolResultText(json.dumps(result, ensure_ascii=False), failed=call_failed(result))
         except ApiCallError as exc:
             return f"Error: {exc}."

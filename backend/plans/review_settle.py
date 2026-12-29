@@ -21,6 +21,7 @@ import json
 import logging
 
 import plans.service as service
+from infra.database import write_transaction
 
 log = logging.getLogger(__name__)
 
@@ -169,17 +170,14 @@ def settle_at_harvest(db, node, worker: str):
         return None
     # A verdict the plan can't take now (a hold or an unsettled dependency on
     # the step) leaves the return to its author, as before verdicts existed.
-    db.execute("SAVEPOINT review_settle")
     try:
-        _outcome, wake = settle(
-            db, str(node["id"]), verdict=verdict, findings=findings, verified_by=worker, reviewer=worker,
-        )
+        with write_transaction(db, scope="review_settle"):
+            _outcome, wake = settle(
+                db, str(node["id"]), verdict=verdict, findings=findings, verified_by=worker, reviewer=worker,
+            )
     except service.PlanError:
         log.warning("review settle of %s refused; its author judges the return", node["id"], exc_info=True)
-        db.execute("ROLLBACK TO review_settle")
-        db.execute("RELEASE review_settle")
         return NOT_SETTLED
-    db.execute("RELEASE review_settle")
     return wake
 
 
