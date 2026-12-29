@@ -6,8 +6,18 @@ from dataclasses import replace
 import os
 from pathlib import Path
 
+from infra.platform_paths import SOURCE_STATE_DIRECTORY, app_metadata_dir
+from tools.host_path_resolution import canonical
 from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.private_runtime_files import MCP_ENVELOPE_DIR, private_runtime_dir
+from tools.protected_path_rules import ancestor_pins
+from tools.sandbox_git import sandbox_any_case
+
+# CORSIA's own folders outside the live state folder. Held equal to start_fresh.rs,
+# adoption.rs, state_move.rs and scripts/corsia-backup-db by a test.
+START_FRESH_FOLDER = "CORSIA backups"
+ADOPTED_FOLDER = "adopted"
+DATABASE_BACKUPS_FOLDER = "backups/corsia"
 
 
 def direct_safehouse_argv(
@@ -59,6 +69,26 @@ def write_no_proctitle_shim(cache_dir: Path) -> Path:
     return shim_path
 
 
+def _corsia_folder_rules(home: Path) -> list[str]:
+    """Close CORSIA's own folders to a local app, as the live state folder is.
+
+    In any letter case, because ``~/backups`` may already be there as ``~/Backups``.
+    Only moving or deleting is refused above them: that folder may be the person's own to fill.
+    """
+    app_dir = app_metadata_dir(home)
+    folders = tuple(canonical(path) for path in (
+        home / START_FRESH_FOLDER,
+        home / DATABASE_BACKUPS_FOLDER,
+        app_dir / SOURCE_STATE_DIRECTORY,
+        app_dir / ADOPTED_FOLDER,
+    ))
+    above = ancestor_pins(folders, (Path("/"),), (Path("/"),))
+    return [
+        *(f'(deny file-read* file-write* (regex #"^{sandbox_any_case(path)}(/|$)"))' for path in folders),
+        *(f'(deny file-write-unlink (regex #"^{sandbox_any_case(path)}$"))' for path in above),
+    ]
+
+
 def mcp_private_state_profile(
     profile_path: Path,
     safehouse_path: Path,
@@ -85,6 +115,7 @@ def mcp_private_state_profile(
         f'(deny file-read* file-write* (subpath "{sbpl_path(path)}"))'
         for path in denied_roots
     ]
+    path_rules.extend(_corsia_folder_rules(policy.home))
     path_rules.append(policy.hard_floor_sandbox_rules())
     # Local apps execute this cache but can never replace its verified runtime
     # siblings or parent. Reopen only the launched app's private cache directory.

@@ -1,0 +1,1 @@
+- A connected app that runs on your Mac is refused the folders CORSIA keeps its backups and an earlier install's files in, as it is refused CORSIA's own data folder.
