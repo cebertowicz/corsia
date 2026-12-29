@@ -44,7 +44,6 @@ from ws.turn_helpers import (
     handle_turn_error,
     make_deferred_send,
     make_ws_send,
-    record_browser_turn_activity,
     reject_future,
     resolve_future,
     settle_preadmitted_failure,
@@ -170,11 +169,6 @@ async def _admit_prepared_turn(
                 request.thread_id,
                 prepared.identity,
             )[0]
-            record_browser_turn_activity(
-                request.thread_id,
-                request.user["id"],
-                request.target.catalog_id or "",
-            )
 
         await deferred_send(
             await turn_activity_frame(request.thread_id, prepared.identity)

@@ -12,7 +12,7 @@ from infra.auth import require_user
 from infra.database import get_db, init_model_profiles, write_transaction
 from infra.db_async import run_in_db, run_read
 from llm import catalog as model_catalog
-from llm.capabilities import get_model_capabilities, snapshot_active_threads
+from llm.capabilities import get_model_capabilities
 from llm.context_window import (
     resolve_unsaved_window_facts,
     resolve_window_facts,
@@ -51,8 +51,8 @@ async def list_models(refresh_usage: bool = False, request: Request = None,  # t
         from connections.harness_refresh import schedule_stale_refresh
 
         schedule_stale_refresh()
-        return await run_read(model_catalog_projection, snapshot_active_threads())
-    return await run_read(model_catalog_projection, snapshot_active_threads(), thread_id=thread_id,
+        return await run_read(model_catalog_projection)
+    return await run_read(model_catalog_projection, thread_id=thread_id,
                           project_id=project_id, account_id=account_id)
 
 
