@@ -44,6 +44,21 @@ def _refusals(artifact_id):
         db.close()
 
 
+def _accept_all(integration_client, artifact_id):
+    response = integration_client.post(f"/api/artifacts/{artifact_id}/suggestions/accept-all", params={"token": _OWNER})
+    assert response.status_code == 200, response.text
+
+
+def _forget_versions(artifact_id):
+    """Leave the comments as they were written before each one kept the version it was made on."""
+    db = get_db()
+    try:
+        db.execute("UPDATE doc_comments SET snapshot_id=NULL WHERE artifact_id=?", (artifact_id,))
+        db.commit()
+    finally:
+        db.close()
+
+
 async def _budget_suggestions(integration_client, doc):
     path, owner, _ = await _suggest_after(integration_client, doc, _DOC, [])
     budget = len(_PLAN)
@@ -71,9 +86,49 @@ async def test_accept_all_after_single_accepts_lands_in_its_own_section(integrat
     path, owner, created = await _budget_suggestions(integration_client, doc)
     for item in created[:2]:
         await _accept(item, owner)
-    response = integration_client.post(f"/api/artifacts/{created[2]['artifact_id']}/suggestions/accept-all", params={"token": _OWNER})
-    assert response.status_code == 200, response.text
+    _accept_all(integration_client, created[2]["artifact_id"])
     assert path.read_text(encoding="utf-8") == _CHANGED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("together", [False, True])
+async def test_suggestions_without_a_kept_version_all_land(integration_client, doc, _registrable_roots, listed, together):  # noqa: F811
+    path, owner, created = await _suggest_after(integration_client, doc, "Heading\nTop\nHeading\n", [
+        (words, "Heading", "Heading\nTop") for words in (" one", " two")])
+    artifact_id = created[0]["artifact_id"]
+    _forget_versions(artifact_id)
+    if listed:
+        await _list_places(artifact_id, path)
+    await _accept(created[0], owner)
+    if together:
+        _accept_all(integration_client, artifact_id)
+    else:
+        await _accept(created[1], owner)
+    assert path.read_text(encoding="utf-8") == "Heading one two\nTop\nHeading\n"
+
+
+@pytest.mark.asyncio
+async def test_a_suggestion_without_a_kept_version_follows_a_line_added_above(integration_client, doc, _registrable_roots):  # noqa: F811
+    """The same words now stand at its stored place; the text around it says which ones it was made on."""
+    path, owner, created = await _suggest_after(integration_client, doc, "Heading\nTop\nNote\n", [(" one", "Heading", None)])
+    _forget_versions(created[0]["artifact_id"])
+    path.write_text("Heading\nOther\nHeading\nTop\nNote\n", encoding="utf-8")
+    await _accept(created[0], owner)
+    assert path.read_text(encoding="utf-8") == "Heading\nOther\nHeading one\nTop\nNote\n"
+
+
+@pytest.mark.asyncio
+async def test_a_lost_suggestion_without_a_kept_version_stays_refused(integration_client, doc, _registrable_roots):  # noqa: F811
+    """Two better matches are equally near, and its words stand at its stored place by chance: asking twice must not pick that."""
+    path, owner, created = await _suggest_after(integration_client, doc, "Plan number\nHeading\nTop\n", [(" one", "Heading", None)])
+    _forget_versions(created[0]["artifact_id"])
+    now = "Heading\nTop\nHeading\nAbc\nHeading\nTop\n"
+    path.write_text(now, encoding="utf-8")
+    for _ in range(2):
+        result = await DocCommentUpdateTool().execute(comment_id=created[0]["id"], decision="accept", _thread_id=owner)
+        assert result.startswith("Error"), result
+    assert path.read_text(encoding="utf-8") == now
 
 
 @pytest.mark.asyncio

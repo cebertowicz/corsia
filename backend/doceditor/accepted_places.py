@@ -69,6 +69,10 @@ def bring_up_to_date(artifact_id: str, rows: list[dict[str, Any]], text: str, *,
     try:
         before, versions = _stored_with_versions(ids, db)
         placed = {row["id"]: row for row in anchored_threads(artifact_id, None, db, text=text)[0]}
+        # A comment from before versions were kept now stands where the listing found it, so that place gets this version.
+        # The write would do that too, but only after ``through`` has read which comments to carry. A lost one gets none.
+        comment_snapshots.adopt_before_write(None, before=text, artifact_id=artifact_id, eligible={
+            identifier for identifier, row in placed.items() if not row.get("orphaned")})
         after = _stored(ids, db)
         current = comment_snapshots.find(db, text)
     finally:

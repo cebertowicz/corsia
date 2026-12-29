@@ -112,7 +112,7 @@ def adopt_existing(path: Path, *, artifact_id: str | None = None) -> bytes | Non
 
 
 def adopt_before_write(path, *, before: bytes | str | None = None, artifact_id: str | None = None,
-                       verify_text=None) -> None:
+                       verify_text=None, eligible=None) -> None:
     """Best-effort adoption before a file or position write; never refuse the write."""
     try:
         asyncio.get_running_loop()
@@ -143,7 +143,7 @@ def adopt_before_write(path, *, before: bytes | str | None = None, artifact_id: 
         with write_transaction(db, scope='adopt_comment_before_write'):
             if verify_text is not None:
                 verify_text()
-            adopt_legacy(db, row[0], text)
+            adopt_legacy(db, row[0], text, eligible=eligible)
     except Exception:
         log.warning('Could not adopt legacy comment anchors before write', exc_info=True)
     finally:
