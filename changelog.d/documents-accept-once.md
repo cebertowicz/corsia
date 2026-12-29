@@ -1,1 +1,1 @@
-- When CORSIA couldn't save that you accepted a suggestion, pressing Accept again could put its text in the document twice. Now pressing Accept again finishes the first one and the text goes in once, even if CORSIA restarted in between.
+- When CORSIA couldn't save that you accepted a suggestion, pressing Accept again could put its text in the document twice. Now pressing Accept again finishes the first one, even if CORSIA restarted in between.

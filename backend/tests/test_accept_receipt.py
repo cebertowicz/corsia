@@ -29,6 +29,7 @@ KINDS = {
 FAULTS = {
     "decision": "BEFORE UPDATE OF decision ON doc_comments WHEN NEW.decision IS NOT NULL",
     "receipt": "BEFORE INSERT ON doc_suggestion_history",
+    "note": "BEFORE UPDATE OF decision_metadata ON doc_suggestion_history",
 }
 
 
@@ -250,12 +251,16 @@ async def test_a_refused_save_takes_its_receipt_back(page):
 @pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("kind", ["insertion", "replacement", "replacement holding its quote"])
 async def test_an_edit_elsewhere_does_not_hide_that_the_text_is_in(page, kind, batch):
+    from doceditor.document_save import DocumentSave, _write_document
+
     replacement, insert_after, after = KINDS[kind]
     suggestion = await page.suggest(replacement, insert_after)
     with refusing("decision"):
         page.accept(suggestion)
     edited = "New first line.\n\n" + after
-    page.path.write_text(edited, encoding="utf-8")
+    # Through CORSIA's own save: a file changed outside it before any save leaves no proof that the text went in.
+    save = DocumentSave(str(page.path), edited, thread_id=page.owner)
+    await asyncio.to_thread(_write_document, save, page.path, direct_user=True)
     assert page.accept(suggestion, batch).status_code == 200
     assert page.text == edited
     assert store.get_comment(suggestion)["decision"] == "accepted"

@@ -16,7 +16,8 @@ async def build_candidate(live, operation):
     accepted, skipped, receipt = (), (), None
     author = None
     if operation.kind == "accept":
-        from doceditor.live_suggestions import suggestion_text
+        from doceditor.live_suggestions import receipts_now, suggestion_text
+        operation = await receipts_now(live, operation)
         before = live.text
         text, accepted, skipped, new = suggestion_text(live, operation)
         await apply_text_async(fork, text)

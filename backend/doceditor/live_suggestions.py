@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 from doceditor.document_scope import UI_THREAD, revision
 from doceditor.live_lane import Operation, LaneRefused
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_tools import find_live
+from doceditor.suggestion_history import attach_unfinished, note_landed
+from infra.database import get_db
+from infra.db_async import run_in_db
 
 
 def suggestion_text(live, operation: Operation):
@@ -32,6 +37,21 @@ def suggestion_text(live, operation: Operation):
     if operation.single_suggestion and not accepted:
         raise CommentActionError("stale", batch_skipped[0]["reason"])
     return text, tuple(accepted), tuple(skipped + batch_skipped), [row_id for row_id in accepted if row_id not in set(applied)]
+
+
+async def receipts_now(live, operation: Operation) -> Operation:
+    """The same accept with the receipts of its stopped tries judged by the file and read again, inside the lane."""
+    rows = [json.loads(value) for value in operation.suggestions]
+    if not any(row.get("_unfinished_accept") for row in rows):
+        return operation
+
+    def read():
+        with closing(get_db()) as db:
+            note_landed(db, rows[0]["artifact_id"], lambda: live.on_disk[0])
+            attach_unfinished(db, rows)
+
+    await run_in_db(read)
+    return replace(operation, suggestions=tuple(json.dumps(row) for row in rows))
 
 
 async def accept_live(artifact, project_id, rows, actor_thread_id, *, user_id=None, single=False,

@@ -136,19 +136,9 @@ def batch_edit(
     rows: list[dict[str, Any]], document_text: str,
 ) -> tuple[str, list[str], list[dict[str, str]], list[str]]:
     """``_batch_text`` for the rows whose text isn't in the document yet; the last list is the accepted ones that are."""
-    applied: list[str] = []
-    waiting: list[dict[str, Any]] = []
-    refused: list[dict[str, str]] = []
-    for row in rows:
-        try:
-            if already_applied(row, document_text):
-                applied.append(row["id"])
-            else:
-                waiting.append(row)
-        except CommentActionError as exc:
-            refused.append({"id": row["id"], "reason": exc.message})
-    text, accepted, skipped = _batch_text(waiting, document_text)
-    return text, [*applied, *accepted], [*refused, *skipped], applied
+    applied = [row["id"] for row in rows if already_applied(row, document_text)]
+    text, accepted, skipped = _batch_text([row for row in rows if row["id"] not in set(applied)], document_text)
+    return text, [*applied, *accepted], skipped, applied
 
 
 def _drop_edit_feedback(artifact_id: str, text: str) -> None:

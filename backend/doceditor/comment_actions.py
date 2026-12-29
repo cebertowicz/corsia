@@ -20,7 +20,7 @@ from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
-from doceditor.quote_anchor import _cp_at_u16, reanchor, replacement_stands
+from doceditor.quote_anchor import _cp_at_u16, reanchor
 from doceditor.comment_permissions import check_agent_update as check_agent_update, check_decider, owner_row
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
@@ -125,22 +125,15 @@ def applied_text(comment: dict[str, Any], document_text: str) -> str:
 def already_applied(comment: dict[str, Any], document_text: str) -> bool:
     """Whether an earlier accept put this suggestion's text in the document without its decision being saved.
 
-    Its receipt says so by the document's hash. Once the document changed since, the suggested text still standing at
-    its place says so. When it isn't there, the accept stopped before writing it or someone took it out since, so it
-    is applied as any suggestion is, or refused when its quoted text is gone.
+    Its receipt says so by the document's hash, or because a save found the text there before replacing it. Otherwise
+    the accept stopped before writing it, or the text was put back as it was, and it is applied as any suggestion is.
+    A file changed outside CORSIA before any save leaves no proof, and is treated the same.
     """
     receipt = comment.get("_unfinished_accept")
     if not receipt:
         return False
     current = accept_writes.text_hash(document_text)
-    if current == receipt["before"]:
-        return False
-    if current == receipt["after"]:
-        return True
-    if comment.get("insert_after"):
-        point = insertion_position(comment, document_text, suggestion_span(comment, document_text)[1])
-        return document_text.startswith(comment["replacement"], point)
-    return replacement_stands(comment, document_text)
+    return current != receipt["before"] and (receipt["landed"] or current == receipt["after"])
 
 
 def _record_decision_row(

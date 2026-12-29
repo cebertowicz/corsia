@@ -59,7 +59,7 @@ class AcceptReceipt:
         self.new_id = uuid.uuid4().hex
         self.event_id: str | None = None
         self._ids: list[str] = []
-        self._after = ""
+        self._before = self._after = ""
 
     async def store(self, before_text: str, after_text: str, ids: list[str]) -> None:
         """Store it for ``ids``, whose text this write puts in; refuses the accept when the database can't take it.
@@ -76,22 +76,22 @@ class AcceptReceipt:
 
         with refused_when_unsaved("unavailable", ids, several=self.several):
             await run_in_db(_write, "start_suggestion_accept", change)
-        self.event_id, self._ids, self._after = self.new_id, ids, after
+        self.event_id, self._ids, self._before, self._after = self.new_id, ids, before, after
 
     def _take_back(self, db: sqlite3.Connection) -> None:
         suggestion_history.withdraw_accept(db, self.new_id, {row_id: self.named_before[row_id] for row_id in self._ids})
 
     async def withdraw_unwritten(self, path: str) -> bool:
-        """After a failed write: take the receipt back unless its text is in the file, and say whether it is.
+        """After a failed write: take the receipt back if the file is still as it was, and say whether its text is in.
 
         Best effort. A receipt left here is judged against the document by the next accept.
         """
         if self.event_id is None:
             return False
         try:
-            written = await run_off_db(Path(path).read_bytes)
-            if hashlib.sha256(written).hexdigest() == self._after:
-                return True
+            written = hashlib.sha256(await run_off_db(Path(path).read_bytes)).hexdigest()
+            if written != self._before:
+                return written == self._after
         except FileNotFoundError:
             pass  # Nothing was written to a document that is gone.
         except OSError as exc:

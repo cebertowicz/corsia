@@ -193,16 +193,13 @@ def keep_acceptable(threads: list[dict], text: str) -> set[str]:
 
     The text it replaced is gone, so it would read as detached, and the accept that records it couldn't be pressed.
     """
-    from doceditor.comment_actions import CommentActionError, already_applied
+    from doceditor.comment_actions import already_applied
     kept: set[str] = set()
     for row in threads:
         if row.get("_unfinished_accept") and (row.get("orphaned") or row.get("text_changed")):
-            try:
-                if already_applied(row, text):
-                    row.update(orphaned=False, text_changed=False)
-                    kept.add(row["id"])
-            except CommentActionError:
-                pass  # Its quoted text is gone; the flags stay, and so does the refusal.
+            if already_applied(row, text):
+                row.update(orphaned=False, text_changed=False)
+                kept.add(row["id"])
         row.pop("_unfinished_accept", None)
     return kept
 
