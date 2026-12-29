@@ -49,6 +49,16 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         "document.waiting_draft.file_missing": {
             "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
         },
+        "document.comment.posted": {
+            "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),
+        },
+        **_file_cleanup(id_attr, enum_attr, numeric_attr, count_attr),
+    }
+
+
+def _file_cleanup(id_attr, enum_attr, numeric_attr, count_attr):
+    """The nightly file cleanup's own events."""
+    return {
         # The night cleanup started on this install, for whose files, and what it marked Keep then.
         "document.file_cleanup.started": {
             "covers": enum_attr("finished_helpers", "everything"),
@@ -79,8 +89,5 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             # What the night before warned of, and how many were kept since.
             "warned": count_attr(), "warned_kept": count_attr(),
             "unwarned": count_attr(),  # due to leave, but there was no agent to warn, so they stay
-        },
-        "document.comment.posted": {
-            "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),
         },
     }
