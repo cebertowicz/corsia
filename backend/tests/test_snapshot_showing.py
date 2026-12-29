@@ -1,5 +1,6 @@
 """The on-disk showing rule protects the selected line, including ambiguous edits."""
 
+from doceditor import snapshot_showing
 from doceditor.snapshot_showing import evaluate
 
 
@@ -45,3 +46,12 @@ def test_unchanged_survivor_keeps_its_line():
 
 def test_collapsed_mapping_is_gone():
     assert not evaluate("abc\n", "\n", (0, 3), (0, 0), "abc")[0]
+
+
+def test_a_place_is_kept_on_a_line_no_edit_touched_though_its_twin_went():
+    old = "🚀\nHeading one\nBetween\nHeading one\n"
+    start = 3
+    assert snapshot_showing.place_on_untouched_line(old, "New\n🚀\nHeading one\nBetween\n", (start, start + 7)) == (7, 14)
+    # Two equal lines side by side: either could be the one that went.
+    assert snapshot_showing.place_on_untouched_line("Open\nOpen\n", "Open\n", (0, 4)) is None
+    assert snapshot_showing.place_on_untouched_line(old, "🚀\nBetween\nHeading one\n", (start, start + 7)) is None

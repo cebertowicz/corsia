@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor import accepted_places, comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
@@ -100,8 +100,9 @@ def _reread_open(db, artifact_id: str, rows: list[dict]) -> list[dict]:
     return fresh
 
 
-def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, list[str], list[dict[str, str]]]:
-    """Resolve, de-overlap, and splice a batch against one document snapshot."""
+def _batch_changes(rows: list[dict[str, Any]], document_text: str) -> tuple[
+        list[tuple[int, int, dict[str, Any]]], list[dict[str, str]]]:
+    """Resolve and de-overlap a batch against one document snapshot: the changes in text order, and what was skipped."""
     candidates: list[tuple[int, int, dict[str, Any], tuple[int, int]]] = []
     skipped: list[dict[str, str]] = []
     for row in rows:
@@ -126,10 +127,19 @@ def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, li
             skipped.append({"id": candidate[2]["id"], "reason": overlap})
         else:
             winners.append(candidate)
-    text = document_text
-    for start, end, row, _span in sorted(winners, key=lambda item: (item[0], item[1], item[2].get("created_at", ""), item[2]["id"]), reverse=True):
-        text = splice_suggestion(text, row, (start, end))
-    return text, [row["id"] for _start, _end, row, _span in winners], skipped
+    return [(start, end, row) for start, end, row, _span in winners], skipped
+
+
+def _splice_all(document_text: str, changes: list[tuple[int, int, dict[str, Any]]]) -> str:
+    for start, end, row in reversed(changes):
+        document_text = splice_suggestion(document_text, row, (start, end))
+    return document_text
+
+
+def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, list[str], list[dict[str, str]]]:
+    """Resolve, de-overlap, and splice a batch against one document snapshot."""
+    changes, skipped = _batch_changes(rows, document_text)
+    return _splice_all(document_text, changes), [row["id"] for _start, _end, row in changes], skipped
 
 
 def _drop_edit_feedback(artifact_id: str, text: str) -> None:
@@ -171,7 +181,9 @@ async def _accept_batch(
     if receipt is not None:
         return receipt["text"], receipt["accepted"], receipt["skipped"], receipt, None
     source = await run_off_db(read_suggestion_text, artifact["path"])
-    text, accepted, skipped = _batch_text(rows, source)
+    await run_in_db(accepted_places.bring_up_to_date, artifact["id"], rows, source)
+    changes, skipped = _batch_changes(rows, source)
+    text, accepted = _splice_all(source, changes), [row["id"] for _start, _end, row in changes]
     if accepted:
         authors = ", ".join(dict.fromkeys(row["author"] for row in rows))
         suggestion_author = _accepted_user_author(rows, accepted)
@@ -179,6 +191,8 @@ async def _accept_batch(
             artifact["path"], text, project_id, f"Accepted {len(accepted)} suggestions from {authors}",
             hashlib.sha256(source.encode()).hexdigest(), suggestion_author, tuple(accepted),
         )
+        await run_in_db(accepted_places.move_through, artifact["id"], source, text,
+                        [(start, end, row["replacement"]) for start, end, row in changes])
         if suggestion_accept:
             await run_in_db(_drop_edit_feedback, artifact["id"], text)
     return text, accepted, skipped, receipt, (

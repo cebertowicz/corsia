@@ -219,7 +219,7 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
         except LookupError:
             # A concurrent update may have collected the version after the row read.
             # Re-read the row; a persistent broken reference remains an error.
-            if supplied_text is None and _attempt < 2:
+            if _attempt < 2:
                 continue
             raise
         if save and (legacy or updates or invalid):

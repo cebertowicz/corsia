@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from weakref import WeakValueDictionary
 
-from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor import accepted_places, comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_validation import validate_create as validate_create
@@ -77,7 +77,7 @@ def suggestion_span(comment: dict[str, Any], document_text: str) -> tuple[int, i
         suffix=comment.get("anchor_suffix"),
     )
     stale_message = INSERT_STALE_MESSAGE if comment.get("insert_after") else STALE_MESSAGE
-    if span is None:
+    if span is None or comment.get("orphaned") or comment.get("text_changed"):
         raise CommentActionError("stale", stale_message)
     start, end = _cp_at_u16(document_text, span[0]), _cp_at_u16(document_text, span[1])
     if start is None or end is None or document_text[start:end] != comment["anchor_text"]:
@@ -118,12 +118,17 @@ def splice_suggestion(document_text: str, comment: dict[str, Any], span: tuple[i
     return document_text[:start] + comment["replacement"] + document_text[end:]
 
 
-def applied_text(comment: dict[str, Any], document_text: str) -> str:
-    """Return ``document_text`` with one re-anchored suggestion applied."""
+def applied_span(comment: dict[str, Any], document_text: str) -> tuple[int, int]:
+    """The range one re-anchored suggestion's new words replace in ``document_text``."""
     start, end = suggestion_edit_span(comment, suggestion_span(comment, document_text))
     if comment.get("insert_after"):
         start = end = insertion_position(comment, document_text, start)
-    return splice_suggestion(document_text, comment, (start, end))
+    return start, end
+
+
+def applied_text(comment: dict[str, Any], document_text: str) -> str:
+    """Return ``document_text`` with one re-anchored suggestion applied."""
+    return splice_suggestion(document_text, comment, applied_span(comment, document_text))
 
 
 def _record_decision_row(
@@ -294,13 +299,17 @@ async def _decide_suggestion(
         live_receipt = await accept_live(artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
         if live_receipt is None:
             document_text = await run_off_db(read_suggestion_text, artifact["path"])
-            updated_text = applied_text(comment, document_text)
+            await run_in_db(accepted_places.bring_up_to_date, artifact["id"], [comment], document_text)
+            span = applied_span(comment, document_text)
+            updated_text = splice_suggestion(document_text, comment, span)
             await write(
                 artifact["path"], updated_text, project_id,
                 f"Accepted suggestion {comment_id} from {comment['author']}",
                 hashlib.sha256(document_text.encode()).hexdigest(),
                 str(comment["author"]) if comment["author_kind"] == "user" else None, (comment_id,),
             )
+            await run_in_db(accepted_places.move_through, artifact["id"], document_text, updated_text,
+                            [(*span, comment["replacement"])])
             hashes = (hashlib.sha256(document_text.encode()).hexdigest(), hashlib.sha256(updated_text.encode()).hexdigest())
 
     def _record():

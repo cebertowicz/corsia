@@ -42,6 +42,9 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         },
         # An open document's file was removed or renamed by another program while someone had it in view.
         "document.file.gone_while_open": {"artifact_id": id_attr()},
+        "document.suggestion.accept_refused": {
+            "comment_id": id_attr(), "artifact_id": id_attr(), "words": enum_attr("in_file", "gone"),
+        },
         # A draft still waits for the person and a file it needs is gone.
         "document.waiting_draft.file_missing": {
             "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),

@@ -146,6 +146,25 @@ def _edit_may_be_anchor(old: str, new: str, old_lines: tuple[int, int], new_line
     return False
 
 
+def place_on_untouched_line(old: str, new: str, span: tuple[int, int]) -> tuple[int, int] | None:
+    """Where ``span`` of ``old`` is in ``new`` when its line is unchanged and no edit could have been that line.
+
+    ``evaluate`` gives up on a line that had a twin the edit removed. An accept can't: its words are still there.
+    """
+    old_index = TextIndex(old)
+    start, end = (old_index.cp_at_u16(position) for position in span)
+    if start is None or end is None or end <= start or '\n' in old[start:end]:
+        return None
+    line = old_index.line_at(start)
+    kind, target = _line_pairs(old, new).get(line, ('unclear', None))
+    if kind != 'equal' or target is None or _edit_may_be_anchor(
+            old, new, (line, line), (target, target), old[start:end]):
+        return None
+    before = ''.join(new.splitlines(keepends=True)[:target]) + old[old.rfind('\n', 0, start) + 1:start]
+    moved = len(before.encode('utf-16-le')) // 2
+    return moved, moved + span[1] - span[0]
+
+
 def _word_content(fragment: str) -> int:
     fragment = re.sub(r'^\s*(?:(?:[-+*]|\d+[.)])\s*)+', '', fragment)
     return sum(char.isalnum() for char in fragment)

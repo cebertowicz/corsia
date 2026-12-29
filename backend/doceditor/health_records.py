@@ -309,6 +309,29 @@ def save_refused(path, project_id, reason):
     _record_apart("document.save.refused", work)
 
 
+def accepts_refused(artifact_id, items):
+    """Accepts on a closed document refused because the suggestion's place wasn't found. Ids only.
+
+    ``items`` is ``(comment_id, in_file)``. ``in_file`` says the quoted words still stand somewhere in the
+    file: such a refusal may be the server losing a place it should have kept, where ``gone`` is right.
+    One row per comment, answer and UTC day, so pressing Accept again is not a second failure.
+    """
+    if not items:
+        return
+    day = _today()
+
+    def work(db):
+        thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
+        keyed = {}
+        for comment_id, in_file in items:
+            words = "in_file" if in_file else "gone"
+            keyed[f"document.suggestion.accept_refused:{comment_id}:{words}:{day}"] = {
+                "comment_id": str(comment_id), "artifact_id": str(artifact_id), "words": words}
+        _record(db, "document.suggestion.accept_refused", thread_id, keyed)
+
+    _record_apart("document.suggestion.accept_refused", work)
+
+
 #: Answers that are not a post the server refused: no one signed in (401), and a document or chat that
 #: doesn't exist or isn't the caller's (404). Neither is recorded, on either path.
 _NOT_A_POST = frozenset({401, 404})

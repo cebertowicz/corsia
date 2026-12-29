@@ -1,0 +1,1 @@
+- Accepting several suggestions one after another in a document nobody has open now changes each one's own text. Before, a later accept could change the same words in another section, or be refused although its text was still there.
