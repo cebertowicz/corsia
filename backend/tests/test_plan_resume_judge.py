@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import pytest
 
-from automation import plan_liveness
+from automation import plan_liveness, plan_liveness_terminal
+from automation.turn_end_effects import PendingTurnEndEffects
+from core import stop_causes
+from infra.thread_driver import finish_turn
+from infra.thread_recovery import RESTART_TURN_ERROR
 from plans import admission, boundary, delegation, service
 from plans.boundary import PlanActor
 from tests.child_parent_notice_helpers import (
@@ -73,6 +77,81 @@ def test_a_resume_restarts_an_agent_with_a_return_to_judge(db, paused):
     assert _wake(db, "parent") == "armed"
     # The worker returned its work and was sent nothing: it stays finished.
     assert _wake(db, "worker") != "armed"
+
+
+def _parent_turn_ends(db, turn_id: str, outcome: str = "completed", error: str | None = None) -> None:
+    """The parent has a Turn that ends now, through the code that ends a real one."""
+    db.execute(
+        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch)"
+        " VALUES (?,'parent',0,'native/model','running','2026-08-01T00:00:00','boot-1')",
+        (turn_id,),
+    )
+    if outcome == "cancelled":  # A person's Stop marks the Turn before it ends.
+        stop_causes.mark_user_stop(turn_id)
+    finish_turn(
+        turn_id, outcome=outcome, error=error, ended_at="2026-08-01T00:01:00",
+        successor_turn_id=f"after-{turn_id}", boot_epoch="boot-1", db=db,
+    )
+    stop_causes.clear_user_stop(turn_id)
+    if outcome != "cancelled":  # A stopped Turn never reaches the plan's own turn end.
+        plan_liveness_terminal.on_thread_turn_complete(
+            "parent", outcome=outcome, error=error, turn_id=turn_id, db=db,
+            effects=PendingTurnEndEffects(),
+        )
+    db.commit()
+
+
+def test_resuming_only_the_worker_gives_its_lead_the_wake_back(db):
+    """The lead's Turn ended while its worker was paused, so its wake was dropped (#5218)."""
+    _return_to_judge(db)
+    _change(db, "worker", "pause")
+    _parent_turn_ends(db, "during-pause")
+    assert _wake(db, "parent") == "cancelled"
+
+    _change(db, "worker", "resume")
+
+    assert _wake(db, "parent") == "armed"
+    assert _queued(db, "parent") == []
+
+
+@pytest.mark.parametrize(("outcome", "error"), [("cancelled", None), ("error", "model exploded")])
+def test_resuming_only_the_worker_leaves_a_stopped_or_failed_lead_idle(db, outcome, error):
+    """A Stop, or a failure that is not retried, outlasts the resume; the lead's next Turn ends it."""
+    _return_to_judge(db)
+    _change(db, "worker", "pause")
+    _parent_turn_ends(db, "ended-early", outcome, error)
+
+    _change(db, "worker", "resume")
+    assert _wake(db, "parent") == "cancelled"
+    assert _queued(db, "parent") == []
+
+    _change(db, "worker", "pause")
+    _parent_turn_ends(db, "written-to-again")
+    _change(db, "worker", "resume")
+    assert _wake(db, "parent") == "armed"
+
+
+def test_resuming_only_the_worker_wakes_a_lead_whose_turn_a_restart_ended(db):
+    """A restart keeps its recovery, so its error does not end the lead's reminders."""
+    _return_to_judge(db)
+    _change(db, "worker", "pause")
+    _parent_turn_ends(db, "restarted", "error", RESTART_TURN_ERROR)
+
+    _change(db, "worker", "resume")
+
+    assert _wake(db, "parent") == "armed"
+
+
+def test_resuming_a_worker_leaves_a_paused_lead_without_a_wake(db):
+    """The lead's own pause still holds it; its own resume decides its wake."""
+    _return_to_judge(db)
+    _change(db, "parent", "pause")
+
+    _change(db, "worker", "resume")
+    assert _wake(db, "parent") == "cancelled"
+
+    _change(db, "parent", "resume")
+    assert _wake(db, "parent") == "armed"
 
 
 def _return_during_a_pause(
