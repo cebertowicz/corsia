@@ -14,7 +14,7 @@ from typing import Any
 from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
     ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, STRING_ON_NEXT_LINE,
-    WORD_START, end_after_break, past_breaks,
+    WORD_START, before_quote, end_after_break, past_breaks,
 )
 
 
@@ -171,8 +171,8 @@ def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]
             start = past_breaks(in_string, text, start, end)
             # The quote that ended the match counts too: the backslashes before it are the string's.
             end = found.start("end") if (found := in_string.search(text, start, end + 1)) else end
-            if text[end:end + 1] in ('"', "'"):  # A quote inside the string: these backslashes are the quote's.
-                end = start + len(text[start:end].rstrip("\\"))
+            if text[end:end + 1] in ('"', "'"):
+                end = before_quote(in_string, text, start, end)
         if start < end and not _is_placeholder_at(text, start, end):
             yield start, end
 

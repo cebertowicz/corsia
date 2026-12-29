@@ -41,6 +41,12 @@ def end_after_break(text: str, name: int) -> re.Pattern[str] | None:
     return _ENDS_IN_STRING[len(found.group(1)) - 1] if found else None
 
 
+def before_quote(in_string: re.Pattern[str], text: str, start: int, end: int) -> int:
+    """Where the quote at ``end`` begins, its own backslashes included. Pairs before those are the value's own."""
+    backslashes = end - start - len(text[start:end].rstrip("\\"))
+    return end - backslashes % (2 * (_ENDS_IN_STRING.index(in_string) + 1))
+
+
 _SPACE_RE = re.compile(r"\s++")
 
 

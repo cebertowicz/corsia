@@ -220,6 +220,24 @@ LEFT_OPEN = [
 NAMED_THERE = [f"{AUTH}: Bearer {TOKEN}=", f"default {WORD} {TOKEN}=", f"{WORD}={COOKIE}=", f"{TOKEN}={AUTH}="]
 
 
+@pytest.mark.parametrize("name", [
+    f"machine host login ann {WORD} ", f"default {WORD} ", f"oauth_{TOKEN} ", f"{AUTH}: Bearer ", f"{AUTH.lower()} bearer ",
+])
+def test_a_word_that_ends_in_backslashes_is_hidden_as_far_as_outside_json(name):
+    values = [word + "\\" * count for word in (SHOWN, "a\\b", "") for count in range(5) if word or count]
+    after = ("", '" more', "' more", "\nnext", "\r\nnext", "\tnext", '", "state": "fine"}')
+    for value, rest, gap, depth in itertools.product(values, after, "\n\t", (1, 2, 3)):
+        text = f"x{gap}{name}{value}{rest}"
+        safe = text
+        for _ in range(depth):
+            safe = json.dumps(safe)
+        safe = sanitize_credential_text(safe)
+        for _ in range(depth):
+            safe = json.loads(safe)
+
+        assert safe == sanitize_credential_text(text), (value, rest, depth)
+
+
 @pytest.mark.parametrize("value", [
     f'["", "{SHOWN}"]', f'("", "{SHOWN}"', f"('a\", ', '{SHOWN}')", f'("a", "{SHOWN}")', f'"a" + "{SHOWN}"', f"\"a'{SHOWN}\"",
     # What JSON writes after a string, inside the value.
