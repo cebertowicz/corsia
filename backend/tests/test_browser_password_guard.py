@@ -124,7 +124,7 @@ async def test_password_probe_keeps_known_nodes_only_on_their_own_visit(monkeypa
     """A node seen on the password page can still resolve to a box after the page navigates away."""
     class FakeCdp:
         def __init__(self, _endpoint, **_options):
-            self.session_id, self.parents, self.attached = None, {}, []
+            self.session_id, self.parents, self.attached, self.found = None, {}, [], {}
 
         async def __aenter__(self):
             return self
@@ -138,6 +138,7 @@ async def test_password_probe_keeps_known_nodes_only_on_their_own_visit(monkeypa
                 "DOM.getDocument": {"root": {"nodeId": 1}},
                 "DOM.performSearch": {"searchId": "search", "resultCount": 0},
                 "DOM.discardSearchResults": {},
+                "Inspector.enable": {},
                 "DOM.getBoxModel": {"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10]}},
                 "Target.setAutoAttach": {},
             }[method]
@@ -162,7 +163,7 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
 
     class FakeCdp:
         def __init__(self, _endpoint, **_options):
-            self.session_id, self.parents, self.attached = None, {}, []
+            self.session_id, self.parents, self.attached, self.found = None, {}, [], {}
 
         async def __aenter__(self):
             return self
@@ -180,6 +181,7 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
                 "DOM.performSearch": {"searchId": "search", "resultCount": 2},
                 "DOM.getSearchResults": {"nodeIds": [5, 6]},
                 "DOM.discardSearchResults": {},
+                "Inspector.enable": {},
                 "DOM.getBoxModel": {"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10] if visible else [0] * 8}},
                 "Target.setAutoAttach": {},
             }[method]

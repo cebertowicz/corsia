@@ -163,7 +163,7 @@ describe('composed live viewer', () => {
 		if (code === 'setup_failed') {
 			await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 			const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-			emit('doc_error', { type: 'doc_error', request_id: request.request_id, code, title, message: 'The shared target could not be prepared.' });
+			emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: code, title, message: 'The shared target could not be prepared.' });
 		}
 		await vi.waitFor(() => expect(host.textContent).toContain(title));
 		const opens = wire.frames.filter(frame => frame.type === 'doc_open').length;
@@ -219,7 +219,7 @@ describe('composed live viewer', () => {
 		render();
 		await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 		const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-		emit('doc_error', { type: 'doc_error', request_id: request.request_id, code, title, message });
+		emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: code, title, message });
 		await vi.waitFor(() => expect(host.textContent).toContain(title));
 		const body = host.querySelector('.live-block[role="alert"] p')?.textContent;
 		const shown = withDraft ? 'tab draft' : 'disk copy';
@@ -281,7 +281,7 @@ describe('composed live viewer', () => {
 		render();
 		await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 		const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-		emit('doc_error', { type: 'doc_error', request_id: request.request_id, code: 'setup_failed',
+		emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: 'setup_failed',
 			title: 'Setup failed', message: 'The shared target could not be prepared.' });
 		// No draft: the tab shows the file snapshot, so the body is the snapshot disclosure under the server's title.
 		await vi.waitFor(() => expect(host.textContent).toContain('Setup failed'));

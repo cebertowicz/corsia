@@ -172,6 +172,12 @@ async def _holders(owner: Any, profile: str) -> tuple[Any, ...]:
         return tuple(runtime for runtime in owner._sessions.values() if runtime.record.site_profile == profile)
 
 
+def _may_hold_browser(runtime: Any) -> bool:
+    """False only for a session whose browser was never started, as after a command the fence refused."""
+    from host_access.browser_session_launch import not_started
+    return runtime.record.terminal_state != "running" or runtime.chrome is not None or not not_started(runtime)
+
+
 async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -> None:
     """Before a fresh saved-profile browser starts, lower a fence that no running browser holds.
 
@@ -179,9 +185,10 @@ async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -
     keeps it up while a browser on the profile can't be confirmed closed; once none holds the profile it guards
     nothing. The launch this runtime is about to make stops or refuses any leftover on the profile
     (close_orphans: BrowserProfileInUse names a live one) and clears every PENDING site before its first
-    command (recover_launch), and a copy can't start without a running holder. A runtime a failed close left
-    unverified is reaped first, so it no longer holds the profile. Lowered only for a domain still PENDING,
-    whose clear is still owed to that launch, and never for the person's own pane commands, which no fence stops.
+    command (recover_launch), and a copy can't start without a running holder. A runtime whose
+    close failed or finished late is reaped first, so it no longer holds the profile, and a session whose browser
+    hasn't started holds nothing. Lowered only for a domain still PENDING, whose clear is still owed to that launch,
+    and never for the person's own pane commands, which no fence stops.
     Where no browser launches on the saved profile (Linux), a throwaway whose daemon hasn't started yet holds no
     site, so it may lower it the same way; one already started may still hold the site, and agent-browser's daemon,
     not CORSIA, launched its Chrome, so its binding, not runtime.chrome, says it started.
@@ -194,12 +201,12 @@ async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -
     if (pane or not profile or not fresh or runtime.chrome is not None
             or runtime.attempt is not None or not records.fenced(profile)):
         return
-    from host_access.browser_session_reap import reap_unverified
+    from host_access.browser_session_reap import reap_ended
     for other in await _holders(owner, profile):
         if other is not runtime:
-            await reap_unverified(owner, other)
+            await reap_ended(owner, other)
     async with owner._grant_cleanup_lock:
-        if any(other is not runtime for other in await _holders(owner, profile)):
+        if any(other is not runtime and _may_hold_browser(other) for other in await _holders(owner, profile)):
             return
         lifted = records.lift(profile, await asyncio.to_thread(records.pending, profile))
     if lifted:

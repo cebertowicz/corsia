@@ -210,10 +210,10 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
 
     owner = RenderedOwner()
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
-    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda _endpoint, _expected_url, _title: "ws://page.test/current")
+    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda _endpoint, _expected_url, _title: ("ws://page.test/current", True))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_mouse_event", recorder("mouse"))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_key_event", recorder("key"))
-    monkeypatch.setattr(browser_pane.browser_cdp, "watch_page_metadata", no_metadata)
+    monkeypatch.setattr(browser_pane.browser_page_metadata, "watch_page_metadata", no_metadata)
     connected, inputs, pressed, ahead = [], [], [], []
     pane_connected = browser_control.pane_connected
     monkeypatch.setattr(browser_control, "pane_connected", lambda *args, **kwargs: connected.append((*args, kwargs["page"])) or pane_connected(*args, **kwargs))
@@ -251,7 +251,7 @@ async def test_a_pane_resolves_its_page_target_once_through_the_agent_commands_r
     calls = []
     owner = RenderedOwner()
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
-    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda endpoint, expected_url, title: calls.append((endpoint, expected_url, title)) or "ws://page.test/current")
+    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda endpoint, expected_url, title: calls.append((endpoint, expected_url, title)) or ("ws://page.test/current", True))
     browser_pane.clear_page_endpoint("thread-1", "pane-1")
     try:
         assert await browser_pane._page_endpoint("thread-1", "pane-1", "failed") == "ws://page.test/current"

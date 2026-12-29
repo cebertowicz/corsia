@@ -14,8 +14,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         prog="python -m corsia.eval",
         description=(
             "Run CORSIA eval harness tasks via Inspect AI. "
-            "Tasks live in backend/eval/tasks.py. The eval-friendly CORSIA "
-            f"endpoint must be reachable (default {DEFAULT_EVAL_BASE})."
+            "Tasks live in backend/eval/tasks.py. They call a CORSIA backend "
+            f"started with CORSIA_TEST_MODE=1 (default {DEFAULT_EVAL_BASE})."
         ),
     )
     parser.add_argument(

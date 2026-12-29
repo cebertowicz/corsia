@@ -1,4 +1,4 @@
-"""Thread list, creation, and system-message endpoints.
+"""Thread list and creation endpoints.
 
 Message routes live in thread_messages.py.
 Thread metadata, model-selection, and deletion routes are in thread_mutations.py.
@@ -9,7 +9,6 @@ thread_runtime.py.
 from __future__ import annotations
 
 import json
-import uuid
 from functools import partial
 from infra.time import utc_now_iso
 
@@ -18,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from api.locality_refusal import agent_locality_refused_response
 from infra.auth import authenticate_async
 from infra.chat_comment_answers import strip_answer_tags
-from infra.database import get_db, write_transaction
+from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from infra.packed_rows import fetch_all
 from infra.sidebar_preview import LAST_MESSAGE_PREVIEW
@@ -28,8 +27,6 @@ from infra.corsia_agent import get_corsia_agent
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.local_only import LocalityRefused, add_local_only_payload_fields, require_startable_model
 from infra.queries import (
-    get_thread_for_user,
-    insert_message,
     thread_available_sql,
     thread_is_explicitly_archived,
 )
@@ -183,32 +180,3 @@ async def create_thread(token: str, body: dict):
         properties={"project_id": project_id},
     )
     return {"thread_id": thread_id}
-
-
-@router.post("/threads/{thread_id}/system-message")
-async def add_system_message(thread_id: str, token: str, body: dict):
-    """Insert a system message (e.g. model switch log) into a thread."""
-    user = await authenticate_async(token)
-    if not user:
-        raise HTTPException(401)
-    content = body.get("content", "")
-    if not content:
-        raise HTTPException(400, "content required")
-    msg_id = str(uuid.uuid4())
-    now = utc_now_iso()
-
-    def _insert():
-        with write_transaction(None, scope="add_system_message") as db:
-            thread_row = get_thread_for_user(thread_id, user["id"], db=db)
-            if not thread_row:
-                return False
-            insert_message(
-                thread_id, "system", content, None,
-                msg_id=msg_id, db=db, created_at=now,
-            )
-            return True
-
-    found = await run_in_db(_insert)
-    if not found:
-        raise HTTPException(404)
-    return {"ok": True, "message_id": msg_id}

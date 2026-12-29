@@ -318,11 +318,11 @@ class _LivePage:
             "SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
         self._comments = comments
 
-    def anchor(self, text, start, end):
+    def anchor(self, text, start, end, replacement=None):
         row, _ = self._comments.create_with_status(
             self.artifact_id, body="", author="author", author_kind="agent",
             author_thread_id=self.actor, anchor_text=text, from_off=start, to_off=end,
-            db=self.scope["db"])
+            replacement=replacement, db=self.scope["db"])
         self.entry.live.track_range(row["id"], start, end)
         return row["id"]
 
@@ -433,6 +433,23 @@ def test_a_failed_outside_write_judgement_is_one_event_per_occurrence_and_reads_
     rows = events(db, "document.comment.reanchored")
     assert [(attrs["result"], attrs["path"]) for attrs in rows] == [("fallback", "outside_write")] * 2
     assert db.execute("SELECT COUNT(*) FROM doc_comments").fetchone()[0] == before
+
+
+def test_each_apart_writer_returns_none_and_raises_nothing_when_the_connection_cannot_be_opened(monkeypatch):
+    """A failure of ``get_db`` itself is dropped like any recording failure, and no work runs."""
+    def refuse():
+        raise RuntimeError("the connection cannot be opened")
+
+    monkeypatch.setattr("infra.database.get_db", refuse)
+    writers = (
+        lambda: health_records.outside_write_reanchored("artifact-1"),
+        lambda: health_records.file_gone_while_open("artifact-1"),
+        lambda: health_records.save_refused("/no/such/document.md", "project-1", "base_changed"),
+        lambda: health_records.posted_document("artifact-1", "post-1", "ok"),
+        lambda: health_records.posted_chat("thread-1", "post-1", "ok"),
+    )
+    for write in writers:
+        assert write() is None
 
 
 async def _no_actor(_text, _actor):

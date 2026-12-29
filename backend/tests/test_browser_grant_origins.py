@@ -32,7 +32,7 @@ async def test_pane_navigation_records_and_forwards_even_when_write_fails(tmp_pa
         for address in addresses:
             await report({"url": address})
 
-    monkeypatch.setattr(browser_pane.browser_cdp, "watch_page_metadata", watch)
+    monkeypatch.setattr(browser_pane.browser_page_metadata, "watch_page_metadata", watch)
     delivered = AsyncMock()
     await browser_pane.watch_page_metadata("thread", "token", delivered)
     assert records.origins(profile, "example.com") == ["https://sub.example.com:8443"]

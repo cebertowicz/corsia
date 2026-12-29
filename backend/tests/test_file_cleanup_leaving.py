@@ -21,7 +21,6 @@ from tests.test_keep_file_tool import _keep, on_the_test_connection  # noqa: F40
 
 NIGHT = "2026-12-25"
 DATE = datetime(2026, 12, 26, tzinfo=timezone.utc)
-HOLDS = " (holds a Git repository; not checked for unsaved work)"
 KEEP = ("Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "
         "Let the rest go; the person doesn't need to hear about it.")
 
@@ -33,16 +32,15 @@ def finished(db, name, above=AGENT, *, title=None, project=None):
     db.commit()
 
 
-async def test_a_night_warns_the_parent_which_keeps_the_clone_as_quoted(
+async def test_a_night_warns_the_parent_which_keeps_a_folder_as_quoted(
         db, workspace, agent, owner, on_the_test_connection, monkeypatch):
     thread(db)
     finished(db, "worker", title='The "report" worker')
     theirs = workspace / ".threads" / "worker"
     own = make_file(agent / "working" / "own.txt")
     plain = make_file(theirs / "working" / "aaa-plain" / "notes.txt").parent
-    clone = make_file(theirs / "working" / "clone" / ".git" / "HEAD").parent.parent
-    make_file(clone / "work.txt")
-    due = max(newest(path) for path in (own, plain, clone)) + 7 * DAY
+    needed = make_file(theirs / "working" / "needed" / "work.txt").parent
+    due = max(newest(path) for path in (own, plain, needed)) + 7 * DAY
     now = local(due - DAY, time(18))
     in_transaction: list[bool] = []
     just_before(monkeypatch, run, "find_warnings", lambda: in_transaction.append(db.in_transaction))
@@ -52,16 +50,16 @@ async def test_a_night_warns_the_parent_which_keeps_the_clone_as_quoted(
     [note] = notes(db, AGENT, LEAVING)
     name = text.quoted('The "report" worker')
     assert note.index("3 files or folders, yours and from 1 agent not active there now, were due to leave unless kept") \
-        < note.index(f"From {name}, not active there now:") < note.index(text.quoted(str(clone)) + HOLDS) \
-        < note.index(text.quoted(str(plain))) < note.index("Yours:") < note.index(text.quoted(str(own)))
-    assert note.count(HOLDS) == 1 and note.endswith(KEEP)
+        < note.index("Yours:") < note.index(text.quoted(str(own))) < note.index(f"From {name}, not active there now:") \
+        < note.index(text.quoted(str(plain))) < note.index(text.quoted(str(needed)))
+    assert note.endswith(KEEP)
     assert not notes(db, "worker", LEAVING) and not notes(db, OWNER, LEAVING)
 
-    path = json.JSONDecoder().raw_decode(note, note.index(text.quoted(str(clone))))[0]
-    assert json.loads(await _keep(path, AGENT, workspace))["entry"] == str(clone)
+    path = json.JSONDecoder().raw_decode(note, note.index(text.quoted(str(needed))))[0]
+    assert json.loads(await _keep(path, AGENT, workspace))["entry"] == str(needed)
     run.run_once(db, local(due + DAY))
-    assert clone.exists() and not plain.exists() and not own.exists()
-    assert str(plain) in removals(db) and str(clone) not in removals(db)
+    assert needed.exists() and not plain.exists() and not own.exists()
+    assert str(plain) in removals(db) and str(needed) not in removals(db)
 
 
 def test_no_note_is_worded_while_the_database_is_held(db, agent, owner, monkeypatch):
@@ -106,7 +104,9 @@ async def test_a_finished_agent_in_a_local_only_project_is_named_only_to_one_tha
 
     assert list(told(db)) == ([reader] if reader else [])
     report = " ".join(notes(db))
-    assert ("It left 1 entry in place that was due to leave, because it found no agent to warn." in report) is (reader is None)
+    assert ("It left 1 entry in place that was due to leave, because it found no agent to warn. It stays until it finds "
+            "one, and it looks again each night. There is nothing for you to do, and the person doesn't need to hear "
+            "about it." in report) is (reader is None)
     assert "payroll" not in report and "Merger" not in report
     for one in (AGENT, "lead", OWNER):
         # The agent that started it keeps what it could keep before, warned or not.
@@ -116,6 +116,20 @@ async def test_a_finished_agent_in_a_local_only_project_is_named_only_to_one_tha
         [note] = told(db).values()
         assert text.quoted(str(path)) in note and 'From "Merger model", not active there now:' in note
         assert json.loads(await _keep(str(path), reader, workspace))["entry"] == str(path)
+
+
+def test_a_finished_agent_set_to_local_only_is_given_by_its_id_and_another_by_its_title(db, workspace):
+    thread(db)
+    finished(db, "quiet", title="Merger model")
+    finished(db, "worker", title="Report writer")
+    change(db, "quiet", local_only=1)
+    paths = [make_file(workspace / ".threads" / name / "working" / "notes.txt") for name in ("quiet", "worker")]
+    settle_night(db, local(max(newest(path) for path in paths) + 6 * DAY, time(18)))
+
+    assert list(told(db)) == [AGENT]
+    [note] = told(db).values()
+    assert 'From "quiet", not active' in note and 'From "Report writer", not active' in note
+    assert "Merger" not in note and all(text.quoted(str(path)) in note for path in paths)
 
 
 @pytest.mark.parametrize("conductor", [True, False])
@@ -149,7 +163,9 @@ def test_a_setting_nobody_can_read_warns_nobody_and_the_night_still_ends(db, wor
     now = local(newest(own) + 6 * DAY, time(18))
     settle_night(db, now)
     report = notes(db)[-1]
-    assert not told(db) and "It left 2 entries in place that were due to leave, because it found no agent to warn." in report
+    assert not told(db)
+    assert ("It left 2 entries in place that were due to leave, because it found no agent to warn. They stay until it "
+            "finds one, and it looks again each night.") in report
     assert not any(word in report for word in ("Merger", "payroll", "own.txt", "private"))
     assert state(db, now)[0] == "ok" and state(db, now)[1]["notes_written"]
 
@@ -217,9 +233,9 @@ def test_a_role_change_that_fails_withdraws_nothing(db, warned_early, monkeypatc
     assert notes(db, OWNER, LEAVING) == [note]
 
 
-def item(path, *, agent=None, repository=False, days=0):
+def item(path, *, agent=None, days=0):
     folder = f"/ws/.threads/{agent or 'me'}"
-    return text.Leaving(f"{folder}/{path}", DATE + days * DAY, repository, folder, agent)
+    return text.Leaving(f"{folder}/{path}", DATE + days * DAY, folder, agent)
 
 
 def test_an_agents_own_note_keeps_its_one_sentence():
@@ -230,18 +246,18 @@ def test_an_agents_own_note_keeps_its_one_sentence():
     assert f'; and 2 more, in "/ws/.threads/me/working". {KEEP}' in seven
 
 
-def test_five_are_named_across_all_agents_repositories_first_and_grouped():
-    items = [item("early"), item("late", days=2), item("clone", agent="B", repository=True, days=2),
+def test_five_are_named_across_all_agents_soonest_first_and_grouped():
+    items = [item("early"), item("late", days=2), item("clone", agent="B", days=2),
              item("x", agent="A", days=1), item("y", agent="B", days=1), item("z", agent="C", days=2),
              item("w", agent="C", days=2)]
     note = text.leaving_note(NIGHT, items, timezone.utc)
     assert note == (
         f"File cleanup, night of {NIGHT}: 7 files or folders, yours and from 3 agents not active there now, were due to leave "
         "unless kept (dates are this computer's local dates). "
-        f'From "B", not active there now: "/ws/.threads/B/clone"{HOLDS} on or after 2026-12-28; '
-        '"/ws/.threads/B/y" on or after 2026-12-27. '
         'Yours: "/ws/.threads/me/early" on or after 2026-12-26. '
         'From "A", not active there now: "/ws/.threads/A/x" on or after 2026-12-27. '
+        'From "B", not active there now: "/ws/.threads/B/y" on or after 2026-12-27; '
+        '"/ws/.threads/B/clone" on or after 2026-12-28. '
         'From "C", not active there now: "/ws/.threads/C/w" on or after 2026-12-28. '
         'Not named here: 1 more of yours and 1 more from 1 agent not active there now, in "/ws/.threads". ' + KEEP)
 
@@ -268,7 +284,8 @@ def test_thousands_of_entries_from_hundreds_of_agents_fit_one_note_read_before_i
     for index in range(entries):
         name = f"worker-{index % agents:03d}"
         path = workspace / ".threads" / name / "working" / f"item-{index:04d}"
-        leaving.setdefault(name, {})[str(path)] = ((DATE + timedelta(seconds=index)).isoformat(), index == entries - 1)
+        leaving.setdefault(name, {})[str(path)] = (
+            when := (DATE + timedelta(seconds=index)).isoformat(), when)
 
     from core.file_cleanup_warned import find_warnings
 
@@ -285,4 +302,4 @@ def test_thousands_of_entries_from_hundreds_of_agents_fit_one_note_read_before_i
     assert len(note) <= NOTE_LINE_LIMIT and note.count(" on or after ") == 5
     assert "5000 files or folders, from 300 agents not active there now, were due to leave" in note
     assert f"4995 more from 300 agents not active there now, in {text.quoted(str(workspace / '.threads'))}." in note
-    assert note.index(HOLDS) < note.index("item-0000")
+    assert "item-0000" in note

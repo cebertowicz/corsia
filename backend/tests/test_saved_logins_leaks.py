@@ -354,6 +354,7 @@ class FramePage:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
         self.calls: list[str] = []
 
     def session_parents(self, _session_id):
@@ -373,6 +374,8 @@ class FramePage:
             if session is None and not self.attached:
                 self.attached.append({"sessionId": "S1", "parentSessionId": None,
                                       "targetInfo": {"type": "iframe", "targetId": "T1"}})
+            return {}
+        if method == "Inspector.enable":
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 5}

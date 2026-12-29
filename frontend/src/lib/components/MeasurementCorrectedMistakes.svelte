@@ -18,6 +18,7 @@
  import { countLines, keyOf, num, type Counts, type ListId, type Opens, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
  import { dropReturn, backToLine, holdPlace, keepFocus, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, retryIn, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
+ import { rowMotion } from './correctedRowMotion';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -70,28 +71,34 @@
  /** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
  let still = false;
  const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
- /** Set while rows or counts leave because of a press: they close up, and otherwise just go. All that leave one list in one
-  * change must do the same: Svelte never removes any of them when some go at once and others take time. */
- let leaving = false;
- const goes = (node: HTMLElement) => leaving ? clipFade(node) : { duration: 0 };
+ const { goes, comes, removing } = rowMotion(() => [...root?.querySelectorAll('li.point') ?? []]);
+ /** A list closes up only if the pressed row was in it and no other leaves with it. Otherwise all go at once, so change() finds what is under them in its new place. */
+ const closes = (node: HTMLElement) => {
+  const leaving = [...root?.querySelectorAll<HTMLElement>('[data-list]') ?? []].filter((list) => !lines.some((line) => line.id === list.dataset.list));
+  return leaving.length === 1 && opening?.startsWith(`${leaving[0].dataset.list}:`) ? goes(node) : { duration: 0 };
+ };
  /** A list on its way back to its first rows, cut to those in view. */
  let cut = $state<{ id: ListId; rows: number } | null>(null);
 
  /**
   * Puts what a read brought on the page without moving what the person is looking at. `pressed`: they asked for it with
-  * Retry. `instead` takes the focus if the change removed what had it.
+  * Retry, or by opening a row that is gone: then that row keeps its place, or the nearest one above it that stays.
+  * `instead` takes the focus if the change removed what had it.
   */
  async function change(apply: () => void, pressed = false, instead: () => HTMLElement | null | undefined = heading) {
   const box = scroller();
-  const held = box && root ? lookedAt(root, box, pressed) : null;
-  const from = held?.getBoundingClientRect().top ?? 0;
+  const gone = pressed && opening ? rowOf(opening)?.closest('li.point') : null;
+  const points = gone ? [...root!.querySelectorAll('li.point')] : [];
+  const holds = gone ? points.slice(0, points.indexOf(gone) + 1).reverse() : [box && root ? lookedAt(root, box, pressed) : null];
+  const places = holds.map((el) => ({ el, from: el?.getBoundingClientRect().top ?? 0 }));
   // It fades over what replaces it, so it gives up its height now and not once its fade has started.
   root?.querySelector('.skeleton')?.classList.add('leaving');
   still = true;
   await keepFocus(root, apply, instead);
   still = false;
   // A return holds its own place.
-  if (box && held?.isConnected && !stopHolding) box.scrollTop += held.getBoundingClientRect().top - from;
+  const held = places.find(({ el }) => el?.isConnected);
+  if (box && held && !stopHolding) box.scrollTop += held.el!.getBoundingClientRect().top - held.from;
  }
 
  function stopLists() {
@@ -246,7 +253,7 @@
   apply();
   rowOf(opener)?.focus({ preventScroll: true });
   // What is above can still change height as it is read again: the row, or the section once the row is gone, keeps its place until the person moves.
-  stopHolding = holdPlace(page, apply, () => { stopHolding = null; });
+  stopHolding = holdPlace(page, box, apply, () => { stopHolding = null; });
  }
  // Drawn from the last read, a return takes its place before the first paint.
  onMount(() => { if (shown) restore(); });
@@ -272,18 +279,12 @@
   // A list can lose a thousand rows here. Those below the window go first, unseen; then those in view close up.
   cut = { id, rows: Math.max(FIRST, await backToLine(scroller(), listOf(id))) };
   await tick();
-  leaving = true;
-  full[id] = false; cut = null;
-  await tick();
-  leaving = false;
+  await removing(() => { full[id] = false; cut = null; });
   countOf(id)?.focus({ preventScroll: true });
  }
  /** Reads the counts and lists again, so a row whose chat or document is gone leaves with its count. */
  async function letGo(id: ListId, item: Point, why: Gone): Promise<boolean> {
-  leaving = true;
-  await load('press');
-  await tick();
-  leaving = false;
+  await removing(() => load('press'));
   if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
   toasts.show(LEFT[why]);
   standIn(id)?.focus({ preventScroll: true });
@@ -345,13 +346,13 @@
       {@const rest = !!problem && !!page && problem.all && !full[line.id]}
       {@const folds = !!page && (page.items.length > OPENING || page.next_offset !== null)}
       {@const visible = !page ? [] : folds && !full[line.id] ? page.items.slice(0, FIRST) : cut?.id === line.id ? page.items.slice(0, cut.rows) : page.items}
-      <div class="group" data-list={line.id} out:goes>
+      <div class="group" data-list={line.id} out:closes>
        <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening' && !problem}{' '}<Spinner />{/if}</p>
        <div id={`corrected-${line.id}`} class="under">
         {#if problem && !rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load this list." show="Show this list" of={line.count} again={!!busy[line.id]} onpress={() => void reveal(line.id, false)} /></div>{/if}
         {#if open[line.id] && page}
          <div transition:unfold>
-         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} {opening} failed={failure && { at: failure.row, why: FAILED[failure.why], reference: failure.reference }} onopen={(event, opens) => void openPoint(event, line.id, item, opens)} />{/each}</ul>
+         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {comes} {goes} bind:all={names[row]} opener={row} {opening} failed={failure && { at: failure.row, why: FAILED[failure.why], reference: failure.reference }} onopen={(event, opens) => void openPoint(event, line.id, item, opens)} />{/each}</ul>
          {#if folds && !rest}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all' && !problem}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
          </div>
         {/if}

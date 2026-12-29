@@ -411,8 +411,8 @@ def test_the_new_quote_is_persisted_and_found_again_on_reload(db_scope):
     store.update_positions(artifact, [{"id": row["id"], "from_off": 2, "to_off": 15,
                                        "anchor_prefix": "A ", "anchor_suffix": " stays."}], db=db)
     edited = "A quoted NEW source stays."
-    updates = comment_anchoring.prepare_positions(artifact, edited, db, ranges={row["id"]: (2, 19)})
-    assert updates and updates[0]["anchor_text"] == "quoted NEW source"
+    updates, orphaned = comment_anchoring.prepare_positions(artifact, edited, db, ranges={row["id"]: (2, 19)})
+    assert updates and updates[0]["anchor_text"] == "quoted NEW source" and not orphaned
     store.update_positions(artifact, updates, db=db)
     stored = store.get_comment(row["id"], db=db)
     assert stored["anchor_text"] == "quoted NEW source" and (stored["from_off"], stored["to_off"]) == (2, 19)
@@ -444,8 +444,8 @@ def test_an_edited_suggestion_keeps_its_place_on_reload_and_loses_it_when_its_su
     store.update_positions(artifact, [{"id": row["id"], "from_off": 4, "to_off": 17,
                                        "anchor_prefix": "The ", "anchor_suffix": " stays here."}], db=db)
     edited = "The quoted NEW source stays here."
-    updates = comment_anchoring.prepare_positions(artifact, edited, db, ranges={row["id"]: (4, 21)})
-    assert updates == [{"id": row["id"], "from_off": 4, "to_off": 21, "anchor_prefix": "The ", "anchor_suffix": " stays here."}]
+    updates, orphaned = comment_anchoring.prepare_positions(artifact, edited, db, ranges={row["id"]: (4, 21)})
+    assert updates == [{"id": row["id"], "from_off": 4, "to_off": 21, "anchor_prefix": "The ", "anchor_suffix": " stays here."}] and not orphaned
     store.update_positions(artifact, updates, db=db)
 
     # No live range (a reload from disk): the stored place still has its stored surroundings, so the suggestion stays there.

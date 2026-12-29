@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_session_launch
+from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_page_watch, browser_session_launch
 from host_access import browser_identity as identity, browser_sessions as sessions
 
 # Bounds only a child that never starts; a healthy one returns at once. Loaded CI runners took >3 s (#2679).
@@ -195,13 +195,17 @@ def synthetic_browser(monkeypatch):
     monkeypatch.setattr(identity, 'connected_peer_pid', fake.peer_pid)
     # The synthetic daemon has no page: lifecycle tests see a page without a password field
     # (the guard has its own tests) and the host's installed Chrome never reaches the argv.
-    async def synthetic_page(_run):
+    async def synthetic_page(_run, _unmatched=None):
         return 'ws://synthetic.test/devtools/page/1'
+
+    async def synthetic_browser_address(_run, _refusal):  # asked only where agent-browser starts Chrome itself
+        return 'ws://127.0.0.1:39400/devtools/browser/fixture'
 
     async def no_password_field(endpoint, _known):
         return browser_cdp.PasswordProbe('synthetic-visit', 'synthetic.test', frozenset(), endpoint,
                                          present_nodes=frozenset(), shown_nodes=frozenset())
     monkeypatch.setattr(browser_cdp, 'page_endpoint', synthetic_page)
+    monkeypatch.setattr(browser_page_watch, 'browser_endpoint', synthetic_browser_address)
     monkeypatch.setattr(browser_cdp, 'page_password_probe', no_password_field)
     monkeypatch.setattr(browser_cli, 'chrome_executable', lambda: (None, 'default'))
     monkeypatch.setattr(browser_cli, 'chrome_download_missing', lambda: False)

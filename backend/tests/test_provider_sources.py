@@ -713,13 +713,14 @@ class TestRecheck:
     def test_local_cancel_route_uses_the_canonical_flight_owner(self, isolated_db, client, monkeypatch):
         calls = []
 
-        async def cancel():
-            calls.append(True)
+        async def cancel(*, delete_files):
+            calls.append(delete_files)
             return {"ok": True, "cancelled": True}
 
         monkeypatch.setattr("llm.local_setup.cancel_local_setup", cancel)
         assert client.post("/api/providers/local/cancel").json() == {"ok": True, "cancelled": True}
-        assert calls == [True]
+        assert client.post("/api/providers/local/cancel", json={"delete_files": True}).json() == {"ok": True, "cancelled": True}
+        assert calls == [False, True]
 
     def test_local_setup_status_route_returns_the_flight_record(self, isolated_db, client, monkeypatch):
         import asyncio

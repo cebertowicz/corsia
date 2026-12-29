@@ -614,7 +614,7 @@ async def test_delegate_set_model_tool_returns_the_agent_text(monkeypatch) -> No
 
     monkeypatch.setattr(delegation, "_require_context", lambda _kwargs: ("caller", {"user_id": "steve"}))
     monkeypatch.setattr(delegation, "_delegation_target_exists", lambda *_args: True)
-    monkeypatch.setattr(delegation, "eligible_delegation_model", lambda model, **_kwargs: (model, None))
+    monkeypatch.setattr("llm.delegation_model.eligible_switch_model", lambda model, **_kwargs: (model, None))
     monkeypatch.setattr("tools.delegation_model.run_in_db", in_db)
     monkeypatch.setattr("thread.model.switch_model", refuse)
 

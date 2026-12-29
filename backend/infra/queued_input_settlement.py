@@ -13,8 +13,37 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from contextlib import contextmanager
 
 from infra.database import write_transaction
+
+
+class _OpenClaim(threading.local):
+    """The chat this thread is claiming for, and whether its head notice was asked for meanwhile."""
+
+    thread_id: str | None = None
+    asked: bool = False
+
+
+_claim = _OpenClaim()
+
+
+@contextmanager
+def head_notice_after_claim(db, thread_id):
+    """Offer the chat's head notice once its claim has ended, inside the claim's own transaction.
+
+    A claim marks the head held for its account and may then move it to another account, so only its
+    end says whether the head is still held. Synchronous code only; a claim that raises offers nothing.
+    """
+    outer, (_claim.thread_id, _claim.asked) = (_claim.thread_id, _claim.asked), (thread_id, False)
+    try:
+        yield
+        asked = _claim.asked
+    finally:
+        _claim.thread_id, _claim.asked = outer
+    if asked:
+        offer_account_head_notice(db, thread_id)
 
 
 def refresh_account_input_holds(db, thread_id):
@@ -45,6 +74,9 @@ def offer_account_head_notice(db, thread_id):
 
     if not db.in_transaction:
         raise RuntimeError('account head notice requires the owning writer transaction')
+    if _claim.thread_id == thread_id:
+        _claim.asked = True
+        return
     if stalled_why(db, thread_id) != 'account':
         return
     readiness = read_account_readiness([thread_id], db=db).get(thread_id)
