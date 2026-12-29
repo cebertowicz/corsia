@@ -249,6 +249,23 @@ async def test_another_tab_that_gives_no_answer_does_not_hide_the_one_that_ran_i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("turn", [0.5, 2.5])
+async def test_the_scripts_turn_behind_another_command_is_not_counted(monkeypatch, pages, turn):
+    monkeypatch.setattr(browser_cdp, "PAGE_QUESTION_TIMEOUT", 1, raising=False)
+    _tabs(monkeypatch, "other", "own")
+    pages.update(own="slow to listen")
+    ask = _agent_browser("ws://127.0.0.1/devtools/browser/b-1", pages, "own")
+
+    async def run(args, timeout):  # a command waits its turn first, and only then does its own limit start
+        if args[0] == "eval":
+            await asyncio.sleep(turn)
+        return await ask(args, timeout)
+
+    async with asyncio.timeout(5):
+        assert await browser_cdp.page_endpoint(run) == "ws://127.0.0.1/devtools/page/own"
+
+
+@pytest.mark.asyncio
 async def test_the_lookup_ends_every_connection_it_made(monkeypatch, pages):
     _tabs(monkeypatch, "other", "own")
     asking = asyncio.Event()

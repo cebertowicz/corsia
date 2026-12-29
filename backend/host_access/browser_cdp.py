@@ -330,13 +330,16 @@ async def _tabs_that_ran_a_script(run: RunCommand, tabs: Sequence[str]) -> list[
         asked = time.monotonic()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(asyncio.gather(*(each.wait() for each in ready)), PAGE_QUESTION_TIMEOUT)
+        listened = time.monotonic()
         await run(("eval", f"0 //# sourceURL={name}"), PAGE_QUESTION_TIMEOUT)
+        # The script may first have waited its turn behind another command: it counts for no more than its own limit.
+        ran = min(time.monotonic() - listened, PAGE_QUESTION_TIMEOUT)
         for cdp in clients:  # Chrome's own process answers this, so a tab that is stuck does too, and after what it reported.
             with contextlib.suppress(websockets.WebSocketException):
                 await cdp.send("Target.getTargetInfo")
         # A tab that never began to listen has nothing to say, and must not use up the time of one that has.
         if heard := [task for task, each in zip(listening, ready) if each.is_set()]:
-            left = asked + 2 * PAGE_QUESTION_TIMEOUT - time.monotonic()
+            left = 2 * PAGE_QUESTION_TIMEOUT - (listened - asked) - ran
             await asyncio.wait(heard, timeout=max(min(left, PAGE_QUESTION_TIMEOUT), 0))
         return [tab for tab, task in zip(tabs, listening) if task.done() and task.result()]
     finally:
