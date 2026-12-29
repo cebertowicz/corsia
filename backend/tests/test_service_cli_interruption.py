@@ -149,8 +149,11 @@ def curl():
             releases.write(held + "\n")
         (root / "held").unlink()
     elif method == "GET":
-        if held and read("active") != "0" and not read("finishing"):
+        if held and read("active") != "0" and not read("finishing") and not (root / "reached").exists():
+            # Still running when the signal comes. Bash can drop a Ctrl-C that lands
+            # just as a $(...) exits, so a poll already on its way out fails by chance.
             (root / "reached").touch()
+            time.sleep(3)
         print(json.dumps({
             "active": bool(held), "activeProcesses": int(read("active")),
             "operation_id": held or None, "status": "in_flight" if held else None,
