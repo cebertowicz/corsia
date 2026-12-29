@@ -118,6 +118,53 @@ def test_the_profile_names_the_folders_the_code_that_fills_them_uses():
     assert re.findall(r'^BACKUP_DIR="\$HOME/([^"]*)"$', script, re.M) == [safehouse_launch.DATABASE_BACKUPS_FOLDER]
 
 
+def _kept(profile: str, path: Path) -> bool:
+    """Whether the app may neither make nor remove ``path``, whatever it is."""
+    patterns = re.findall(r'^\(deny file-write-create file-write-unlink \(regex #"([^"]*)"\)\)$', profile, re.M)
+    return any(re.search(pattern, str(path)) for pattern in patterns)
+
+
+def test_links_followed_names_every_link_on_the_way(tmp_path):
+    from tools.host_path_resolution import links_followed
+
+    root = tmp_path.resolve()
+    (root / "real" / "inner").mkdir(parents=True)
+    (root / "side").mkdir()
+    (root / "side" / "second").symlink_to("../real")
+    (root / "first").symlink_to(root / "side" / "second")
+    (root / "real" / "inner" / "last").symlink_to(root / "missing")
+
+    assert links_followed(root / "first" / "inner" / "last" / "file") == {
+        root / "first", root / "side" / "second", root / "real" / "inner" / "last",
+    }
+    assert links_followed(root / "real" / "inner" / "absent") == frozenset()
+
+
+def test_the_profile_keeps_a_link_on_the_way_and_the_folders_that_hold_it(home):
+    disk = home / "disk"
+    (disk / "saved").mkdir(parents=True)
+    (home / "links").mkdir()
+    (home / "links" / "saved").symlink_to(disk / "saved")
+    (home / "backups").symlink_to(home / "links" / "saved")
+    profile = _profile(home, home / APP / "state")
+
+    assert _closed(profile, disk / "saved" / "corsia" / "kept")
+    for place in (home / "backups", home / "links" / "saved", home / "links", disk / "saved", disk, home):
+        assert _kept(profile, place), place
+    assert not _kept(profile, home / "links" / "other")
+    assert not _kept(profile, home / "ordinary")
+
+
+def test_only_a_missing_backups_folder_of_the_persons_own_may_be_made(home):
+    missing = _profile(home, home / APP / "state")
+    assert not _kept(missing, home / "backups")
+    assert _kept(missing, home / APP)
+    assert _kept(missing, home / BEFORE_THE_MOVE.parent)
+
+    (home / "backups").mkdir()
+    assert _kept(_profile(home, home / APP / "state"), home / "backups")
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
 @pytest.mark.parametrize("folder", (*FOLDERS, *OTHER_CASE), ids=str)
 def test_a_local_app_cannot_read_change_or_move_each_folder(home, folder):
@@ -163,13 +210,51 @@ def test_a_local_app_cannot_choose_where_a_missing_backups_folder_leads(home, na
     elsewhere.mkdir()
     profile = _profile(home, home / APP / "state")
 
-    prepared = _run(profile, 'mkdir "$1" && ln -s "$2" "$1/corsia"', home / "prepared", elsewhere)
+    prepared = _run(profile, 'ln -s "$2" "$1"', home / "prepared", elsewhere)
     assert prepared.returncode == 0, prepared.stderr
 
-    for command in ('ln -s "$2" "$1"', 'mv "$3" "$1"', 'mkdir "$1"'):
+    for command in ('ln -s "$2" "$1"', 'mv "$3" "$1"'):
         refused = _run(profile, command, home / name, elsewhere, home / "prepared")
         assert refused.returncode != 0, command
         assert not os.path.lexists(home / name), command
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
+@pytest.mark.parametrize("name", ("backups", "Backups"))
+def test_a_local_app_can_make_and_fill_a_missing_backups_folder(home, name):
+    profile = _profile(home, home / APP / "state")
+
+    made = _run(profile, 'mkdir "$1" && printf ok > "$1/one" && cat "$1/one"', home / name)
+    assert (made.returncode, made.stdout) == (0, "ok"), made.stderr
+
+    for command in ('mv "$1" "$1-x"', 'mkdir "$1/corsia"', 'ln -s "$2" "$1/corsia"'):
+        refused = _run(profile, command, home / name, home)
+        assert refused.returncode != 0, command
+    assert (home / name / "one").read_text(encoding="utf-8") == "ok"
+    assert not os.path.lexists(home / name / "corsia")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
+@pytest.mark.parametrize("link", (Path("backups"), DATABASE_BACKUPS), ids=str)
+def test_a_local_app_cannot_change_a_link_that_leads_to_the_backups(home, link):
+    place = home / link
+    target = home / "disk" / "saved"
+    target.mkdir(parents=True)
+    place.parent.mkdir(exist_ok=True)
+    place.symlink_to(target, target_is_directory=True)
+    (home / DATABASE_BACKUPS).mkdir(exist_ok=True)
+    kept = home / DATABASE_BACKUPS / "kept"
+    kept.write_text("fixture", encoding="utf-8")
+    profile = _profile(home, home / APP / "state")
+    other = _run(profile, 'mkdir "$1" && ln -s "$1" "$1-link"', home / "other")
+    assert other.returncode == 0, other.stderr
+
+    for command in ('rm "$1"', 'mv "$1" "$1-x"', 'ln -sfn "$2" "$1"', 'mv -fh "$2-link" "$1"', 'mv "$3" "$3-x"'):
+        refused = _run(profile, command, place, home / "other", target.parent)
+        assert refused.returncode != 0, command
+        assert place.readlink() == target, command
+    refused = _run(profile, 'cat "$1"', kept)
+    assert refused.returncode != 0 and "fixture" not in refused.stdout
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")

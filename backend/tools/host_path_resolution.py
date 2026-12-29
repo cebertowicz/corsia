@@ -29,6 +29,20 @@ def canonical(path: Path) -> Path:
     raise RuntimeError(f"Too many links in {path}")
 
 
+def links_followed(path: Path) -> frozenset[Path]:
+    """Every link the system follows on the way to ``path``, named by the folder that holds it."""
+    found: set[Path] = set()
+    pending = [absolute_unresolved(path)]
+    while pending:
+        written = without_prefix(pending.pop())
+        for entry in (written, *written.parents):
+            place = canonical(entry.parent) / entry.name
+            if place not in found and place.is_symlink():
+                found.add(place)
+                pending.append(place.parent / os.readlink(place))
+    return frozenset(found)
+
+
 def absolute_unresolved(path: Path) -> Path:
     """Make ``path`` absolute without collapsing unresolved components."""
     expanded = path.expanduser()
