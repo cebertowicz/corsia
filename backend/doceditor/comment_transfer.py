@@ -45,9 +45,10 @@ def refuse_if_occupied(db, *, from_artifact_id: str, to_artifact_id: str) -> Non
 
     Two documents' comment state is never merged here: positions the person has read would
     change, and every merge rule tried has cost more than the rare case it served. A file with
-    no comment state of its own has nothing to merge, so it passes. The caller's transaction
-    rolls the promote back, so the file, its comments and both documents stay exactly as they
-    were.
+    no comment state of its own has nothing to merge, so it passes. `checked_promotion` asks before
+    anything moves. `move_to_artifact` asks again for comments that arrived since, and there the
+    caller's transaction rolls the promote back, so the file, its comments and both documents
+    stay exactly as they were.
     """
     if not occupied_comment_tables(db, from_artifact_id):
         return

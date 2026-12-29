@@ -185,8 +185,8 @@ let urlSyncStarted = false;
  * The selection lives in the URL as well as in these stores.
  *
  * A doorway writes its scope before this surface mounts so the page hydrates to
- * what the reader clicked, a reload returns to the same view, and back and forward
- * walk the selections already made (PL-2).
+ * what the reader clicked (PL-2), and a reload returns to the same view. A selection
+ * replaces the current history entry, so Back leaves the screen, not the last filter.
  */
 function syncUrl(): void {
 	if (applyingUrl || typeof window === 'undefined') return;

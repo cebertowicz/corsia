@@ -1,12 +1,31 @@
 """Agent model-selection control using the canonical FIFO switch owner."""
 from __future__ import annotations
 
-import json
 from functools import partial
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+
+
+async def _eligible(model: str, thread_id: str | None, account_id: str | None) -> tuple[str | None, str | None]:
+    """The model the switch uses, or the refusal the set-model route gives for the same ask.
+
+    A target the caller can't reach has no chat to read a hold from: the model's own answer comes
+    first there, then "Thread not found".
+    """
+    from infra.local_only import LocalityRefused
+    from llm import delegation_model
+    from tools import delegation
+
+    if thread_id is None:
+        return await run_in_db(partial(delegation.eligible_delegation_model, model, account_id=account_id))
+    try:
+        return await run_in_db(partial(
+            delegation_model.eligible_switch_model, model, thread_id=thread_id, account_id=account_id))
+    except LocalityRefused as exc:
+        return None, str(exc)
 
 
 class DelegateSetModelTool(Tool):
@@ -44,9 +63,10 @@ class DelegateSetModelTool(Tool):
     async def execute(self, thread_id: str, model: str, reason: str | None = None, **kwargs: Any) -> str:
         from infra.local_only import LocalityRefused
         from tools import delegation
-        from tools.delegation_switch import committed_reply, pending_reply
+        from infra.thread_confinement import Reader
         from thread.model import switch_model
-        from thread.model_state import ModelSwitchConflict, ModelSwitchOutcome, ModelSwitchPreparationError
+        from thread.model_state import ModelSwitchConflict, ModelSwitchPreparationError
+        from thread.model_switch_reply import switch_reply
 
         context = await delegation.read_context(kwargs)
         if isinstance(context, str):
@@ -56,12 +76,10 @@ class DelegateSetModelTool(Tool):
         if not new_model:
             return "Error: model is required; there is no silent default."
         exists = await run_in_db(delegation._delegation_target_exists, thread_id, current["user_id"])
-        # Read on the account the target thread runs on, or the one it is moving to.
-        new_model, refusal = await run_in_db(partial(
-            delegation.eligible_delegation_model, new_model, thread_id=thread_id if exists else None,
-            account_id=kwargs.get("account_id")))
-        if refusal:
-            return f"Error: {refusal}"
+        selected, refusal = await _eligible(new_model, thread_id if exists else None, kwargs.get("account_id"))
+        if refusal or selected is None:
+            return f"Error: {refusal or f'model {new_model!r} cannot be selected.'}"
+        new_model = selected
         checkpoint_override = kwargs.get("checkpoint_model")
         if checkpoint_override is not None and checkpoint_override != "target":
             return "Error: checkpoint_model may be omitted (current) or set to target."
@@ -78,8 +96,10 @@ class DelegateSetModelTool(Tool):
             return f"Error: model switch conflict: {exc}"
         except (LocalityRefused, ModelSwitchPreparationError) as exc:
             return f"Error: model switch rejected: {exc}"
-        response = (committed_reply(thread_id, result) if isinstance(result, ModelSwitchOutcome)
-                    else pending_reply(thread_id, new_model, checkpoint_override, result))
+        reply = await switch_reply(thread_id, new_model, checkpoint_override, result, Reader.from_tool(kwargs))
         account_id = kwargs.get("account_id")
-        # The reply names the account the caller chose; ``changed`` alone only says whether the model moved.
-        return response if account_id is None else delegation._json({**json.loads(response), "account_id": account_id})
+        if account_id is not None:
+            # The reply names the account the caller chose; ``changed`` alone only says whether the model moved.
+            reply["account_id"] = account_id
+        text = delegation._json(reply)
+        return ToolResultText(text, failed=True) if reply.get("status") == "failed" else text

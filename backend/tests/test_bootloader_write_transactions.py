@@ -8,6 +8,7 @@ from fastapi import HTTPException
 import pytest
 
 from api import context_bootloader as api
+from core.workspace_context_sources import workspace_context_files
 from infra import config, database
 from infra.platform_paths import WorkspaceSelection
 from registry import bootload, service
@@ -142,6 +143,94 @@ async def test_context_edit_commits_its_list_journal_and_audit(
         if scope == "thread" and action == "create" else workspace
     )
     assert _snapshot(db_path, scope) == ([str(root / filename)], "keep", 1, 1)
+
+
+async def _remove(scope, named, **extra):
+    body = {"scope": scope, "thread_id": "context-thread", "remove": named, **extra}
+    return await api.update_bootloader_files(body, {"id": "context-user"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["workspace", "thread"])
+async def test_removing_one_file_keeps_one_added_since_the_page_loaded(context_scope, scope):
+    """The page knows first and second; third was added in another window, and nobody told this one."""
+    db_path, workspace = context_scope
+    first, second, third = (str(workspace / f"{name}.md") for name in ("first", "second", "third"))
+    _replace_from_another_connection(db_path, scope, [first, second, third])
+
+    result = await _remove(scope, first)
+
+    assert result["files"] == [second, third]
+    assert _snapshot(db_path, scope) == ([second, third], "keep", 1, 1)
+
+    # The other window still lists it: pressing Remove there finds it gone, and nothing is written.
+    again = await _remove(scope, first)
+    assert again["ok"] is True and again["files"] == [second, third]
+    assert _snapshot(db_path, scope) == ([second, third], "keep", 1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chosen", [0, 1, 2], ids=["link", "its target", "relative entry"])
+async def test_only_the_chosen_row_goes_when_several_lead_to_one_file(context_scope, chosen):
+    """Each Settings row carries its saved text as `name`; these three share one `path`."""
+    db_path, workspace = context_scope
+    link = workspace / "link.md"
+    link.symlink_to(workspace / "first.md")
+    saved = [str(link), str(workspace / "first.md"), "first.md"]
+    _replace_from_another_connection(db_path, "workspace", saved)
+    with closing(sqlite3.connect(str(db_path))) as db:
+        rows = [row.to_dict() for row in workspace_context_files(workspace, db=db)][:3]
+    assert len({row["path"] for row in rows}) == 1
+
+    result = await _remove("workspace", rows[chosen]["name"])
+
+    assert result["files"] == saved[:chosen] + saved[chosen + 1:]
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_could_no_longer_be_added_can_still_be_removed(context_scope, tmp_path):
+    db_path, workspace = context_scope
+    outside, gone = str(tmp_path.parent / "elsewhere.md"), str(workspace / "deleted.md")
+    _replace_from_another_connection(db_path, "thread", [outside, gone])
+
+    assert (await _remove("thread", outside))["files"] == [gone]
+    assert (await _remove("thread", gone))["files"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "extra"), [
+    (None, {}), ("", {}), ("  ", {}), (["first.md"], {}), ("first.md", {"files": []}),
+], ids=["none", "empty", "blank", "a list", "files as well"])
+async def test_a_remove_that_names_no_single_file_is_refused(context_scope, named, extra):
+    db_path, workspace = context_scope
+    saved = [str(workspace / "first.md")]
+    _replace_from_another_connection(db_path, "thread", saved)
+
+    with pytest.raises(HTTPException) as refused:
+        await _remove("thread", named, **extra)
+
+    assert refused.value.status_code == 400
+    assert _snapshot(db_path, "thread") == (saved, "keep", 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_file_added_while_a_remove_is_worked_out_is_not_dropped(context_scope, monkeypatch):
+    db_path, workspace = context_scope
+    first, second = str(workspace / "first.md"), str(workspace / "second.md")
+    _replace_from_another_connection(db_path, "thread", [first])
+    without = api.without_bootloader_entry
+
+    def work_out_then_change(*args):
+        files = without(*args)
+        _replace_from_another_connection(db_path, "thread", [first, second])
+        return files
+
+    monkeypatch.setattr(api, "without_bootloader_entry", work_out_then_change)
+    with pytest.raises(HTTPException) as refused:
+        await _remove("thread", first)
+
+    assert "changed" in refused.value.detail.lower()
+    assert _snapshot(db_path, "thread") == ([first, second], "keep", 0, 0)
 
 
 def test_bootload_prepares_real_paths_before_acquiring_its_writer(context_scope, monkeypatch):

@@ -6,7 +6,7 @@ import json
 import re
 from typing import Callable, Sequence
 
-from host_access import browser_dom_hit
+from host_access import browser_cdp_frames, browser_dom_hit
 from host_access.browser_cdp import CdpClient, RunCommand, protocol_int
 from host_access.browser_cdp_box import Rect, border_rect
 from host_access.browser_cdp_frames import Session
@@ -17,7 +17,7 @@ from host_access.browser_dom_hit import (
     node_for_box as _node_for_box,
     remote_object_id as _object_id, page_viewport as _viewport, read_box as _box,
 )
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed, nothing_sent
 from infra.product_events import emit_product_event
 
 # Where an agent wrote: the field's border box and its first label's, in page CSS pixels.
@@ -74,26 +74,30 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
     to agent-browser's native input, which moves the person's focus, caret and pointer. After a fill or type, ``on_field`` receives the written field's place.
     """
     async with CdpClient(endpoint) as page:
-        try:
-            found, unresolved, cover = await _locate(run, page, args[1], by_line=args[0] == "click")
-        except BrowserSessionError as exc:
-            raise DomWriteRefused("page_error") from exc
-        if found is None:
-            raise DomWriteRefused(unresolved, cover)
+        with nothing_sent():
+            try:
+                await browser_cdp_frames.hear_crash(page)
+                found, unresolved, cover = await _locate(run, page, args[1], by_line=args[0] == "click")
+            except BrowserSessionError as exc:
+                raise DomWriteRefused("page_error") from exc
+            if found is None:
+                raise DomWriteRefused(unresolved, cover)
         return await write_to(found, args, on_field)
 
 
 async def write_to(found: Located, args: Sequence[str], on_field: FieldTarget | None = None) -> str:
     """Run the page-context write on a target already located; shared_action says what it returns."""
-    cdp = found.cdp
+    cdp, writing = found.cdp, False
     try:
         context_id = await _isolated_context(cdp, found.frame_id)
         resolved = await cdp.call("DOM.resolveNode", backendNodeId=found.node, executionContextId=context_id)
-        object_id = _object_id(resolved)
+        object_id, writing = _object_id(resolved), True
         outcome = await cdp.call("Runtime.callFunctionOn", objectId=object_id, functionDeclaration=_WRITE,
                                  arguments=_write_arguments(args), awaitPromise=True, returnByValue=True,
                                  silent=True)
     except BrowserSessionError as exc:
+        if writing and isinstance(exc, PageCrashed):
+            raise BrowserSessionError(browser_cdp_frames.CRASHED_MEANWHILE) from exc
         raise DomWriteRefused("page_error") from exc
     # A page function that throws is reported here, not as a protocol error.
     if "exceptionDetails" in outcome:
@@ -132,6 +136,7 @@ async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | No
     as a target it cannot clear.
     """
     async with CdpClient(endpoint) as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
         return (await _locate_in_page(run, cdp, selector, scroll=False))[0]
 
 
@@ -153,6 +158,7 @@ async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
         return False
     async with CdpClient(endpoint) as cdp:
         try:
+            await browser_cdp_frames.hear_crash(cdp)
             if not _in_viewport(await _viewport(cdp), box):
                 # With no pane open nobody sees the scroll, and the native fill scrolls its target the same way.
                 await run(("scrollintoview", selector), 10)
@@ -309,8 +315,11 @@ async def _report_field(cdp: Session, node: int, object_id: str, on_field: Field
     if field is None or field["width"] <= 0 or field["height"] <= 0:
         # The write removed or hid its own field, so there is no field left to mark.
         return
-    label = await cdp.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=False, silent=True,
-                           functionDeclaration="function() { return (this.labels && this.labels[0]) || null; }")
+    try:
+        label = await cdp.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=False, silent=True,
+                               functionDeclaration="function() { return (this.labels && this.labels[0]) || null; }")
+    except BrowserSessionError:
+        return  # The write is in, so a page that can't be asked any more costs only the mark, as for the box above.
     label_id = label.get("result", {}).get("objectId")
     label_box = await border_rect(cdp, objectId=label_id) if isinstance(label_id, str) else None
     # A cross-site frame's own target measures from the frame's corner, so its rects move to the page's.

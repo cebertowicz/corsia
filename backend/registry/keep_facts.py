@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 import logging
@@ -39,6 +40,15 @@ def apply_keep(db, path: str, when: str, source: str) -> None:
             db.execute('''UPDATE file_keep_entry_facts SET kept=1, kept_at=?, source=?
                           WHERE path=? AND (kept_at IS NULL OR julianday(kept_at)<julianday(?))''',
                        (when, source, str(entry), when))
+
+
+def apply_entry_keeps(db, entries: Sequence[str], when: str, source: str) -> None:
+    """Apply one moment's marks, each on an entry itself, to the entries already cached."""
+    db.execute('UPDATE file_keep_generation SET value=value+1 WHERE singleton=1')
+    db.execute('''UPDATE file_keep_entry_facts SET kept=1, kept_at=?, source=?
+                  WHERE in_work_area=1 AND path IN (SELECT value FROM json_each(?))
+                    AND (kept_at IS NULL OR julianday(kept_at)<julianday(?))''',
+               (when, source, json.dumps(list(entries)), when))
 
 
 def _is_outdated(path: Path, root: str | None) -> bool:

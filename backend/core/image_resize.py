@@ -157,11 +157,12 @@ def _decoded_pixels(img: Image.Image, mime_type: str) -> Image.Image:
     The only decode in this module, so the budget it applies cannot be skipped
     by arriving through the other entry point. Cost tracks the pixels the header
     declares rather than the bytes on disk, and the declared frame is the only
-    thing knowable before allocating: neither the HEIF nor the TIFF decoder
-    supports ``Image.draft``, so a frame above the budget is declined outright
-    rather than decoded smaller. What the budget is comes from this host's RAM
-    (``infra.host_resources``), because the largest photograph a machine can
-    safely open is a property of that machine. It is asked for here rather than
+    thing knowable before allocating: the TIFF decoder ignores ``Image.draft``,
+    and the HEIF one can only swap in a preview the file happens to carry, so a
+    frame above the budget is declined outright rather than decoded smaller.
+    What the budget is comes from this host's RAM (``infra.host_resources``),
+    because the largest photograph a machine can safely open is a property of
+    that machine. It is asked for here rather than
     held as a constant so that importing this module never reads the host.
     """
     budget = image_decode_pixel_budget(MAX_CONCURRENT_IMAGE_NORMALIZATIONS)

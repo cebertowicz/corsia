@@ -13,6 +13,10 @@ CASES = {
     "a worktree's .git file": ([".git"], True),
     "a clone deep in a folder": (["one/two/three/.git/HEAD"], True),
     "other capitals": (["clone/.GIT/HEAD"], True),
+    "a bare clone": (["HEAD", "objects/pack/a", "refs/heads/main"], True),
+    "a bare clone deep in a folder": (["one/name.git/HEAD", "one/name.git/objects/a", "one/name.git/refs/b"], True),
+    "a bare clone in a cache": (["CACHEDIR.TAG", "db/x/HEAD", "db/x/objects/a", "db/x/refs/b"], False),
+    "part of a repository's own folder": (["HEAD", "objects/a", "sub/refs/b"], False),
     "a cache with a clone inside": (["CACHEDIR.TAG", "pkg/clone/.git/HEAD"], False),
     "a cache deep in a folder": (["one/cache/CACHEDIR.TAG", "one/cache/a/b/.git/HEAD"], False),
     "a cache and a clone side by side": (["cache/CACHEDIR.TAG", "cache/x/.git/HEAD", "clone/.git/HEAD"], True),
@@ -20,6 +24,10 @@ CASES = {
     "a tag inside the entry that is the clone": (["CACHEDIR.TAG", ".git/HEAD"], True),
     "a tag inside .git": (["clone/.git/CACHEDIR.TAG"], True),
     "a tag that is a folder": (["cache/CACHEDIR.TAG/x", "cache/x/.git/HEAD"], True),
+    "a clone in a tagged Python environment": (
+        [".venv/CACHEDIR.TAG", ".venv/pyvenv.cfg", ".venv/src/lib/.git/HEAD"], True),
+    "a tagged Python environment in a cache": (
+        ["CACHEDIR.TAG", "env/CACHEDIR.TAG", "env/pyvenv.cfg", "env/src/lib/.git/HEAD"], False),
     "only a cache": (["CACHEDIR.TAG", "a.txt"], False),
 }
 

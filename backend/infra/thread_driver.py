@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from core.stop_causes import clear_user_stop, terminal_cause
 from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
@@ -169,12 +170,13 @@ def _terminal_duplicate(
 
 
 def _end_turn_process_state(turn_id: str, outcome: str) -> None:
-    """The backstop for every harness: no streamed edit preview or memory cap outlives its Turn."""
+    """The backstop for every harness: no edit preview, memory cap or Stop mark outlives its Turn."""
     from doceditor.live_preview import turn_ended
     from llm.memory_fit import end_turn as end_memory_fit
 
     turn_ended(turn_id, {"completed": "turn_ended", "cancelled": "stopped"}.get(outcome, "failed"))
     end_memory_fit(turn_id)
+    clear_user_stop(turn_id)
 
 
 def finish_turn(
@@ -211,15 +213,14 @@ def finish_turn(
         error = limits.error
         if isinstance(limits.limit, Unrecorded):
             outcome = "error"
+        user_stop, error, reason = terminal_cause(turn_id, outcome, error)
         updated = connection.execute(
             "UPDATE active_turns SET status=?,ended_at=?,error=?,retry_at=NULL "
             "WHERE id=? AND status='running'",
-            (outcome, ended_at, str(error) if error is not None else None, turn_id),
+            (outcome, ended_at, reason, turn_id),
         )
         if updated.rowcount != 1:
-            return TerminalSettlement(
-                TerminalResult.CONFLICTING_TERMINAL, thread_id,
-            )
+            return TerminalSettlement(TerminalResult.CONFLICTING_TERMINAL, thread_id)
         from plans.public import settle_turn_dispatches as settle_plan_dispatches
 
         unknown_dispatches = settle_plan_dispatches(turn_id, db=connection)
@@ -231,7 +232,7 @@ def finish_turn(
         line_wakes = _pass_on_writer_turns(connection, row, turn_id, boot_epoch)
         queue_continue_or_withdraw_wake(
             connection, turn_id, thread_id, outcome=outcome, error=error,
-            limit_recorded=isinstance(limits.limit, Recorded))
+            limit_recorded=isinstance(limits.limit, Recorded), user_stop=user_stop)
         successor, switch_transition, switch_request, idle = _claim_after_terminal(
             connection, thread_id=thread_id, turn_id=turn_id,
             outcome=outcome, ended_at=ended_at,

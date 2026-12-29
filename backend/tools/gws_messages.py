@@ -34,7 +34,12 @@ MAIL = (
     '`gmail users messages modify` or `batchModify` removing only `INBOX` (archive) or `UNREAD` (mark read).'
 )
 NO_PREVIEW = "This command can't be checked before it runs, so it isn't available here."
-PATHS = 'upload and output must be files in your workspace.'
+PATHS = "Name a file only in this tool's `upload` or `output` argument, never in `args`; it must be in your workspace."
+UPLOAD_HELPER = (
+    "`+upload` isn't available here. Use `drive files create` instead: put the file's path in `upload`, "
+    "and its name (and `parents` for a folder) in `body`."
+)
+PUSH_HELPER = "`+push` isn't available here: CORSIA's Google sign-in doesn't cover Apps Script."
 TRASH = "Emptying the trash isn't available here; Google empties it after 30 days."
 CANT_UNDO = "This delete can't be undone, so it isn't available here."
 DOCS_GUARD = (

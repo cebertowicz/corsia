@@ -168,10 +168,16 @@ def test_render_caps_the_longest_side():
     assert img.format == "PNG"
 
 
-def test_render_decodes_only_in_a_shared_decode_slot():
-    """The decode budget is a per-slot share, so a render waits while every slot is busy."""
+def test_render_decodes_only_in_a_shared_decode_slot(monkeypatch):
+    """The decode budget is a per-slot share, so a render waits while every slot is busy.
+
+    ``draft`` waits too: for a HEIC it decodes the preview the file carries.
+    """
     from core import image_resize
     from infra.config import MAX_CONCURRENT_IMAGE_NORMALIZATIONS
+
+    drafted = []
+    monkeypatch.setattr(Image.Image, "draft", lambda self, mode, size: drafted.append(size))
 
     held = 0
     try:
@@ -182,9 +188,12 @@ def test_render_decodes_only_in_a_shared_decode_slot():
             future = executor.submit(render_marked_image, _png(200, 100), [Mark(1, Region(0.1, 0.1, 0.2, 0.2))])
             with pytest.raises(FutureTimeout):
                 future.result(timeout=0.3)
+            drafted_while_waiting = list(drafted)
             image_resize.decode_slot().release()
             held -= 1
             assert Image.open(io.BytesIO(future.result(timeout=5))).format == "PNG"
+        assert drafted_while_waiting == []
+        assert drafted == [(MAX_RENDER_SIDE, MAX_RENDER_SIDE)]
     finally:
         for _slot in range(held):
             image_resize.decode_slot().release()

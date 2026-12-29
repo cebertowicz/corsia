@@ -1902,8 +1902,10 @@ def _edit_item(db, batch_id: str, *, latest_text: str, save_count: int, last_at:
     db.commit()
 
 
-def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_back(durable_scope):
-    """Nothing merges: the promote fails, its bytes and comments go back, both documents are as they were."""
+def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_back(durable_scope, monkeypatch):
+    """Nothing merges: the promote fails, its bytes and comments go back, both documents are as they were.
+
+    The other document arrives after the first checks, so the refusal comes with the file already moved."""
     from registry import durable_writes, models
     from registry.shared_write_errors import DurableWritePolicyError
 
@@ -1911,8 +1913,15 @@ def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_bac
         durable_scope, "collision.md", stale=True,
     )
     _user_id, root, reply, suggestion = _seed_comment_state(db, source_id, thread_id)
-    target_id, own = _shared_target(durable_scope, "collision.md")
     target = project_root / "shared" / "planning" / "collision.md"
+    real_check, arrived = durable_writes.checked_promotion, []
+
+    def checked_then_taken(*args, **kwargs):
+        checked = real_check(*args, **kwargs)
+        arrived.append(_shared_target(durable_scope, "collision.md")[0])
+        return checked
+
+    monkeypatch.setattr(durable_writes, "checked_promotion", checked_then_taken)
 
     with pytest.raises(DurableWritePolicyError) as refused:
         durable_writes.promote_file(
@@ -1920,6 +1929,7 @@ def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_bac
             workspace=workspace, description="Promoted launch plan",
         )
 
+    [target_id] = arrived
     # The working file kept its bytes, its threads and its own identity.
     assert source.read_text(encoding="utf-8") == text
     assert sorted(str(row[0]) for row in db.execute(

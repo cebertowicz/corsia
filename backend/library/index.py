@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 import math
-import os
 from pathlib import Path
 import re
 import time
@@ -14,6 +14,7 @@ from urllib.request import urlopen
 
 import semver
 
+from infra.fs_durability import write_atomic
 from infra.https_context import client_context
 from library.items import COMMIT, LIBRARY_REPOSITORY, REPOSITORY, LibraryItemError, validate_relative_path
 from library.pack_validation import validate_blueprint_path
@@ -21,6 +22,8 @@ from library.pack_validation import validate_blueprint_path
 INDEX_URL = f"https://raw.githubusercontent.com/{LIBRARY_REPOSITORY}/main/index.json"
 _CACHE_NAME = "index.json"
 _SHA256 = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
+
+log = logging.getLogger(__name__)
 
 
 class LibraryIndexError(RuntimeError):
@@ -46,7 +49,10 @@ class LibraryIndex:
 
 
 def load_index() -> LibraryIndex:
-    """Fetch the index, falling back to its last valid cached copy when offline."""
+    """Fetch the index, falling back to its last valid cached copy when offline.
+
+    The copy is only for later offline reads, so failing to save it never fails a good fetch.
+    """
     now = time.time()
     cached = _read_cache()
     try:
@@ -70,7 +76,10 @@ def load_index() -> LibraryIndex:
         for item in payload
     }
     refreshed = cached is None or payload != cached[0]
-    _write_cache(payload, now, generations)
+    try:
+        _write_cache(payload, now, generations)
+    except OSError as error:
+        log.warning("library index fetched, but its offline copy could not be saved: %s", error)
     return LibraryIndex(payload, "just now", refreshed=refreshed, generations=generations)
 
 
@@ -113,23 +122,13 @@ def _read_cache() -> tuple[tuple[dict[str, Any], ...], float, dict[str, int]] | 
 def _write_cache(payload: tuple[dict[str, Any], ...], fetched_at: float, generations: dict[str, int]) -> None:
     target = _cache_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    try:
-        with staged.open("w", encoding="utf-8") as handle:
-            rows = [
-                {**item, "source": "library"}
-                if item["source"]["repository"] == LIBRARY_REPOSITORY and item["source"]["commit"] == "main"
-                else item for item in payload
-            ]
-            json.dump({"fetched_at": fetched_at, "generations": generations, "index": {"skills": rows}}, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(staged, target)
-    finally:
-        try:
-            staged.unlink()
-        except FileNotFoundError:
-            pass
+    rows = [
+        {**item, "source": "library"}
+        if item["source"]["repository"] == LIBRARY_REPOSITORY and item["source"]["commit"] == "main"
+        else item for item in payload
+    ]
+    cached = {"fetched_at": fetched_at, "generations": generations, "index": {"skills": rows}}
+    write_atomic(target, json.dumps(cached).encode("utf-8"))
 
 
 def _validate_index(payload: Any) -> tuple[dict[str, Any], ...]:

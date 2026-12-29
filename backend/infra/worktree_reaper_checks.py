@@ -212,7 +212,7 @@ def status_at(ctx: CheckContext, candidate: Candidate, path: Path, merged: bool)
     The removal path runs it again at the quarantine path; a Git failure raises.
     """
     git_env = worktree_git_env(ctx.repo, candidate.admin, path)
-    return status_skip_reason(path, git_env, tracked_only=merged, generated=ctx.generated)
+    return status_skip_reason(path, git_env, merged=merged, generated=ctx.generated)
 
 
 def _status_reason(ctx: CheckContext, candidate: Candidate, merged: bool) -> str | None:
@@ -269,8 +269,8 @@ def candidate_verdict(
 ) -> str | RemovalVerdict | None:
     """Return a skip reason or removal verdict.
 
-    Merged clean worktrees retain their immediate removal path, and tracked
-    edits require the long idle clock even for merged worktrees.
+    Merged clean worktrees retain their immediate removal path. Uncommitted
+    edits and files never added to Git require the long idle clock even there.
     The owner's running turn is checked on the merged path too: such a
     worktree is kept and the later idle pass reaps it once the owner is idle.
     """
@@ -312,7 +312,7 @@ def recheck_before_removal(
     trusted here: registration, locks, the idle clock, the worktree status,
     live processes and running turns are all read again, under the same
     ``merged`` rules as the first check, which exempt only the idle clock and
-    untracked files. The open-PR set is the exception: the caller re-reads it
+    ignored files. The open-PR set is the exception: the caller re-reads it
     just before taking the repo lock, so a slow ``gh`` call never holds that
     lock. ``expected_head`` (the merged PR's
     head, or the head recorded at merge time) must still contain the

@@ -19,6 +19,7 @@
 	 * owns the complete stacking and height contract.
 	 */
 	import type { Snippet } from 'svelte';
+	import { scrollControlRoom } from './scrollControlRoom';
 
 	let { children }: { children?: Snippet } = $props();
 
@@ -29,9 +30,10 @@
 	 * exactly it. The slot is the only element that knows what is mounted, so it
 	 * is the only honest place to measure; occupants never measure each other.
 	 *
-	 * A `ResizeObserver` covers every cause at once — an occupant mounting or
-	 * unmounting, the host lease widening, and the keyboard inset moving the
-	 * band — without any occupant having to announce itself.
+	 * A `ResizeObserver` covers the host lease widening and the keyboard inset
+	 * moving the band without any occupant having to announce itself. A
+	 * `MutationObserver` covers what can change with the height unmoved: the Plan
+	 * control joining the scroll arrow's row, or the arrow turning into "3 new".
 	 */
 	$effect(() => {
 		const element = slot;
@@ -44,20 +46,24 @@
 		const publish = () => {
 			/* `offsetHeight` is the border box, which now carries the gutter; the
 			   transcript must reserve the band it can see, not the room its shadow
-			   paints into. Read the gutter back so the number lives only in CSS. */
+			   paints into. Read the gutter back so the number lives only in CSS.
+			   The plain scroll arrow is never there at the end, so it reserves nothing. */
 			const style = getComputedStyle(element);
 			const gutter =
 				(parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
 			const height = element.firstElementChild
-				? Math.max(0, element.offsetHeight - gutter)
+				? Math.max(0, element.offsetHeight - gutter - scrollControlRoom(element))
 				: 0;
 			host.style.setProperty('--chat-attention-occupied-height', `${height}px`);
 		};
 		publish();
 		const observer = new ResizeObserver(publish);
 		observer.observe(element);
+		const occupants = new MutationObserver(publish);
+		occupants.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 		return () => {
 			observer.disconnect();
+			occupants.disconnect();
 			host.style.removeProperty('--chat-attention-occupied-height');
 		};
 	});
@@ -222,8 +228,9 @@
 	}
 	/* An out-of-flow slot no longer shortens the message list, so the list must
 	   reserve the band explicitly — exactly what `HostAccessLeaseControl`
-	   already does for its active chip. `:has(> *)` means an empty band reserves
-	   nothing.
+	   already does for its active chip. An empty band reserves nothing, and
+	   neither does one holding only the plain scroll arrow: that arrow is gone by
+	   the time the reader reaches the end, and its room would drop the last rows.
 
 	   The reservation is the band's *measured* occupied height plus one gap of
 	   breathing room, published as `--chat-attention-occupied-height` by the
@@ -231,7 +238,7 @@
 	   rail, a rail under a wide host-review surface, and a rail under the
 	   attention dock are materially different heights, and the previous constant
 	   over-reserved the first and under-reserved the last. */
-	:global(.chat-content:has(.chat-attention-stack > *) .messages) {
+	:global(.chat-content:has(.chat-attention-stack > :not(.chat-scroll-control), .chat-attention-stack > .chat-scroll-control.unread) .messages) {
 		padding-bottom: calc(
 			var(--input-bar-height, 100px)
 			+ var(--kb-toolbar-inset, 0px)

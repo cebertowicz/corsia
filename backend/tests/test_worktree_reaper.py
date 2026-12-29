@@ -576,17 +576,15 @@ def test_local_commits_after_the_pr_head_are_kept(repo):
     assert _reasons(report) == {"mine": "ahead_of_pr"} and mine.is_dir()
 
 
-def test_merged_pr_worktree_is_removed_at_merge_despite_scratch_and_tool_caches(
-    repo, monkeypatch,
-):
+def test_merged_pr_worktree_is_removed_at_merge_despite_ignored_files(repo, monkeypatch):
     # The owner merges seconds after its last edit, leaving tool caches and a
-    # PR-body draft behind: none of that keeps an idle owner's worktree.
+    # seeded database behind: Git ignores both, so neither keeps the worktree.
     (repo / ".git" / "info" / "exclude").write_text("*.db\n")
     mine = _add(repo, f"{UUID}-feature", "feature")
     (mine / ".mypy_cache").mkdir()
+    (mine / ".mypy_cache" / ".gitignore").write_text("*\n")  # mypy writes this itself
     (mine / ".mypy_cache" / "x.json").write_text("x")
     (mine / "seeded.db").write_text("local\n")
-    (mine / ".pr-body.md").write_text("draft\n")
     monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
     sha = _git(mine, "rev-parse", "HEAD")
 
@@ -596,6 +594,74 @@ def test_merged_pr_worktree_is_removed_at_merge_despite_scratch_and_tool_caches(
 
     assert report.removed == 1 and report.skips == [] and not mine.exists()
     assert worktree_reaper_store.pr_terminal_heads() == {}
+
+
+@pytest.mark.parametrize("left", ["notes.md", "new/deep/draft.py"])
+def test_merged_worktree_keeps_a_file_never_added_to_git_for_seven_days(repo, monkeypatch, left):
+    # The merge doesn't hold the file, so removing the worktree would lose it.
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    mine = _add(repo, "mine", "feature")
+    (mine / left).parent.mkdir(parents=True, exist_ok=True)
+    (mine / left).write_text("hand written\n")
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    sha = _git(mine, "rev-parse", "HEAD")
+
+    report = worktree_reaper_pr.reap_merged_pr(
+        _merged(repo, "feature", sha), policies=[_policy(repo)],
+    )
+    assert _reasons(report) == {"mine": "untracked"} and (mine / left).is_file()
+
+    _age_all(repo, mine, 6 * DAY)
+    assert _reasons(_run(repo)) == {"mine": "untracked"} and (mine / left).is_file()
+    _age_all(repo, mine, 8 * DAY)
+    assert _run(repo).removed == 1 and not mine.exists()
+    assert worktree_reaper_store.pr_terminal_heads() == {}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_worktree_with_a_folder_git_cannot_read_is_kept(repo, monkeypatch):
+    # Git exits 0 and only warns, so the draft inside is missing from its answer.
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    mine = _add(repo, "mine", "feature")
+    (mine / "notes").mkdir()
+    (mine / "notes" / "draft.md").write_text("hand written\n")
+    _age_all(repo, mine, 8 * DAY)
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    sha = _git(mine, "rev-parse", "HEAD")
+    (mine / "notes").chmod(0o000)
+    try:
+        at_merge = worktree_reaper_pr.reap_merged_pr(
+            _merged(repo, "feature", sha), policies=[_policy(repo)],
+        )
+        nightly = _run(repo)
+    finally:
+        if mine.exists():
+            (mine / "notes").chmod(0o755)
+
+    assert _reasons(at_merge) == _reasons(nightly) == {"mine": "status_error"}
+    assert (mine / "notes" / "draft.md").is_file()
+
+
+def test_merged_check_reads_one_record_for_a_new_folder(repo, monkeypatch):
+    mine = _add(repo, "mine", "feature")
+    (mine / "new").mkdir()
+    for name in ("a", "b", "c"):
+        (mine / "new" / name).write_text("x\n")
+    outputs = []
+    real_git = worktree_reaper_probe.git
+
+    def _git_spy(cwd, args, **kwargs):
+        result = real_git(cwd, args, **kwargs)
+        if args[0] == "status":
+            outputs.append(result.stdout)
+        return result
+
+    monkeypatch.setattr(worktree_reaper_probe, "git", _git_spy)
+    env = worktree_reaper_probe.worktree_git_env(
+        repo, worktree_reaper_probe.admin_dir(mine), mine,
+    )
+    assert worktree_reaper_probe.status_skip_reason(mine, env, merged=True) == "untracked"
+    assert outputs == ["? new/\n"]
 
 
 def test_merged_worktree_blocked_at_merge_is_retried_by_the_nightly_pass(repo, monkeypatch):
@@ -1034,9 +1100,12 @@ def test_the_sweep_runs_after_clean_removals_and_finishes_every_entry(repo):
     assert not any(_record(entry).is_file() for entry in entries)
 
 
-def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch):
+@pytest.mark.parametrize("at_merge", [False, True])
+def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch, at_merge):
     """A plain clean removal runs its check again at the quarantine path."""
-    wt = _add(repo, "racy")
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    wt = _add(repo, "racy", "feature")
+    sha = _git(wt, "rev-parse", "HEAD")
     _age(repo, wt, 8 * DAY)
     real_git = worktree_reaper_remove.git
 
@@ -1049,7 +1118,9 @@ def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypat
 
     monkeypatch.setattr(worktree_reaper_remove, "git", _racing_git)
 
-    report = _run(repo)
+    report = worktree_reaper_pr.reap_merged_pr(
+        _merged(repo, "feature", sha), policies=[_policy(repo)],
+    ) if at_merge else _run(repo)
 
     assert _reasons(report) == {"racy": "raced_dirty"}
     assert (wt / "late.txt").exists()

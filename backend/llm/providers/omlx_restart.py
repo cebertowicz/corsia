@@ -63,10 +63,12 @@ class Life:
     """What the supervisor tracks about one server beyond its pid record."""
 
     unwatch: Callable[[], None] | None = None
+    pid: int | None = None  # the process last watched
     stopping: bool = False  # a stop was asked for: the exit it causes is not a crash
     restart: asyncio.Task | None = None
     hold_requests: bool = False  # a replacement CORSIA chose drains calls first; a crash can't
     cache_restart: bool = False  # that replacement is for a lost cache: held calls aren't told of an update
+    cache_lost: bool = False  # this process lost its cache and was left running: something was using it
     exit_generation: int = 0  # incremented for every observed exit during an operation
     exit_status: str = ""
     exit_models: list[str] | None = None  # first observation carried to the current owner
@@ -83,6 +85,8 @@ class Life:
             self.stopping = False
             self.restarts.clear()
         self.drop_watch()
+        self.cache_lost = self.cache_lost and pid == self.pid  # only a new process gets its cache back
+        self.pid = pid
         self.unwatch = process.watch_exit(pid, on_exit)
 
     def drop_watch(self) -> None:

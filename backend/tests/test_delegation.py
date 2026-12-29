@@ -16,13 +16,15 @@ from delegation_fixtures import _TOKEN, client, deleg_db
 
 class TestRequireExplicitThreadModel:
     def test_passed_model_wins(self, deleg_db):
-        from infra.delegation import require_explicit_thread_model, set_setting
+        from infra.delegation import require_explicit_thread_model
+        from infra.settings import set_setting
         stale_key = "role" + "_defaults"
         set_setting("delegation", {stale_key: {"subagent": "claude-code/fable"}})
         assert require_explicit_thread_model("anthropic/some-model") == "anthropic/some-model"
 
     def test_configured_agents_default_is_ignored(self, deleg_db, monkeypatch):
-        from infra.delegation import require_explicit_thread_model, set_setting, DelegationModelRequired
+        from infra.delegation import require_explicit_thread_model, DelegationModelRequired
+        from infra.settings import set_setting
         set_setting("agents", {"defaults": {"model": "anthropic/system-default"}})
         with pytest.raises(DelegationModelRequired):
             require_explicit_thread_model(None)
@@ -34,34 +36,14 @@ class TestRequireExplicitThreadModel:
         with pytest.raises(DelegationModelRequired):
             require_explicit_thread_model("   ")  # blank is "no model"
 
-class TestDelegationDefaultCleanup:
-    def test_migrate_drops_stale_delegation_default_maps(self, deleg_db):
-        from infra.delegation import migrate_delisted_models, set_setting
-        from infra.settings import get_setting
-        stale_key = "role" + "_defaults"
-        set_setting("delegation", {stale_key: {
-            "conductor": "claude-code/fable",   # delisted
-            "coordinator": "claude-code/opus",
-            "subagent": "claude-code/sonnet",
-        }, "other_setting": True})
-        assert migrate_delisted_models() is True
-        current = get_setting("delegation") or {}
-        assert stale_key not in current
-        assert current["other_setting"] is True
-        assert migrate_delisted_models() is False
+class TestIsDelistedModel:
+    def test_only_a_listed_id_is_retired(self):
+        from infra.delegation import is_delisted_model
+        assert is_delisted_model(" anthropic/claude-fable-5 ") is True
+        assert is_delisted_model("anthropic/some-model") is False
+        assert is_delisted_model(None) is False
 
-    def test_migrate_clears_delisted_agents_default(self, deleg_db):
-        from infra.delegation import migrate_delisted_models
-        from infra.settings import get_setting, set_setting
-        set_setting("agents", {"defaults": {
-            "model": "claude-fable-5",          # delisted (resolved id form)
-            "temperature": 0.2,                  # non-model field untouched
-        }})
-        assert migrate_delisted_models() is True
-        defaults = (get_setting("agents") or {}).get("defaults", {})
-        assert "model" not in defaults           # removed → resolution fails loud
-        assert defaults.get("temperature") == 0.2
-
+class TestGetSetting:
     def test_get_setting_returns_none_for_non_object_json(self, deleg_db):
         import json
         from infra.database import get_db
@@ -280,6 +262,7 @@ class TestCreateThread:
         assert body["code"] == "local_only_requires_local_model"
         assert body["message"].startswith("local_only_requires_local_model: claude-code/sonnet")
         assert "omlx@local/qwen" in body["message"]
+        assert "X-Corsia-Agent-Remedy" not in response.headers  # over HTTP the body already says it
         assert deleg_db.execute("SELECT COUNT(*) FROM threads WHERE title = 'Escape'").fetchone()[0] == 0
 
     @pytest.mark.parametrize("start", [

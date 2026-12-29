@@ -220,7 +220,7 @@
 				{renderedAsks}
 				onToggleToolBlock={onToggleToolBlock}
 				onToggleReasoning={onToggleReasoning}
-				onLoadToolResult={onLoadToolResult ? (toolCallId) => onLoadToolResult(msg.id, toolCallId) : undefined}
+				{onLoadToolResult}
 			/>
 		{/if}
 	</div>

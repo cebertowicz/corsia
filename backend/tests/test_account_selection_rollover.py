@@ -233,7 +233,7 @@ def client(accounts):
 
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[require_user] = lambda: {'id': 'user'}
+    app.dependency_overrides[require_user] = lambda: {'id': 'user', 'token_kind': 'session'}
     with TestClient(app) as api:
         yield api
 

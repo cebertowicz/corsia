@@ -65,8 +65,8 @@ def test_the_resolver_and_the_watch_see_the_same_pages(browser):
     assert [page["id"] for page in pages] == ["tab-1", "tab-2", "tab-3", "tab-4"]
     assert page_watch._page_ids(browser, 3) == frozenset({"tab-1", "tab-2", "tab-3", "tab-4"})
     by_endpoint = {page["webSocketDebuggerUrl"]: page["id"] for page in pages}
-    assert by_endpoint[browser_cdp._page_endpoint(browser)] in page_watch._page_ids(browser, 3)
-    assert browser_cdp._page_endpoint(browser, "https://two.test/", "Two") == "ws://127.0.0.1/devtools/page/tab-2"
+    assert by_endpoint[browser_cdp._page_endpoint(browser)[0]] in page_watch._page_ids(browser, 3)
+    assert browser_cdp._page_endpoint(browser, "https://two.test/", "Two") == ("ws://127.0.0.1/devtools/page/tab-2", True)
 
 
 def test_a_bad_listing_is_refused_for_both(bad_browser):

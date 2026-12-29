@@ -157,13 +157,13 @@ async def test_transport_exit_quarantines_fenced_input_and_drives_successor(
 
 
 @pytest.mark.asyncio
-async def test_rejected_input_quarantines_fenced_input_and_drives_successor(
+async def test_unverified_delivery_quarantines_fenced_input_and_drives_successor(
     isolated_db, monkeypatch,
 ) -> None:
-    """The non-deferred rejection path keeps synchronous successor driving."""
+    """An ending that is not deferred drives the next input itself."""
     from infra.database import get_db
 
-    thread_id = "codex-fenced-rejection"
+    thread_id = "codex-fenced-unverified"
     admission, next_input = _fenced_successor(thread_id)
     driven = []
 
@@ -174,8 +174,8 @@ async def test_rejected_input_quarantines_fenced_input_and_drives_successor(
     session = CodexAppServerSession(binary="codex", task=None)
     live = _install_live(thread_id, admission.batch.identity, session)
     try:
-        await codex_turn_settlement._finish_rejected_input(
-            thread_id, live, admission.batch.identity, "provider rejected", lambda *_args: None,
+        await codex_turn_settlement._finish_unverified_input_delivery(
+            thread_id, live, admission.batch.identity, lambda *_args: None,
         )
     finally:
         _clear_live(thread_id)

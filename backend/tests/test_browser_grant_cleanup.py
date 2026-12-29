@@ -693,7 +693,32 @@ async def test_the_fence_stays_while_anything_still_needs_it(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fence_is_lowered(tmp_path, monkeypatch, reset_records):
+@pytest.mark.parametrize("other_is", ["never_started", "starting", "client_ran", "started", "chrome_open"])
+async def test_only_a_session_that_never_started_lets_the_fence_be_lowered(tmp_path, reset_records, other_is):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    item = _fresh(profile)
+    parent = owner(item)
+    other = _fresh(profile)
+    other.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="other", show_window=True,
+                                   terminal_state="running", binding=object() if other_is == "started" else None)
+    if other_is == "starting":
+        await other.command_lock.acquire()
+    elif other_is == "client_ran":
+        other.attempt = object()
+    elif other_is == "chrome_open":
+        other.chrome = SimpleNamespace(endpoint="ws://other", closed=False, frames=None)
+    parent._sessions["other"] = other
+    await cleanup.lift_stranded_fence(parent, item)
+    assert bool(records.fenced(profile)) is (other_is != "never_started")
+    assert "example.com" in records.pending(profile)  # Either way the clear is still owed.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,exited,lowered", [
+    ("death_unverified", False, True), ("resetting", True, True), ("resetting", False, False)])
+async def test_a_holder_whose_close_failed_or_finished_late_is_reaped_before_the_fence_is_lowered(
+        tmp_path, monkeypatch, reset_records, state, exited, lowered):
     from host_access import browser_session_reap
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
@@ -701,8 +726,11 @@ async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fenc
     parent = owner(item)
     stale = runtime(profile)
     stale.record = SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="stale", show_window=True,
-                                   terminal_state="death_unverified")
+                                   terminal_state=state, binding=None)
+    stale.close_acknowledged = True
     parent._sessions["stale"] = stale
+    parent._restart_notices = {}
+    monkeypatch.setattr(browser_session_reap, "_exited", lambda _binding: exited)
     reaped = []
 
     async def reap(owner_arg, target):
@@ -711,4 +739,5 @@ async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fenc
         return True
     monkeypatch.setattr(browser_session_reap, "reap", reap)
     await cleanup.lift_stranded_fence(parent, item)
-    assert reaped == [stale] and not records.fenced(profile)
+    # One still exiting may still hold the site, so the fence stays.
+    assert reaped == ([stale] if lowered else []) and bool(records.fenced(profile)) is not lowered

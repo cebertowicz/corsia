@@ -85,7 +85,7 @@ describe('ThreadContextPanel', () => {
 		host.querySelector<HTMLButtonElement>('button[aria-label="Remove CONTEXT.md from chat context"]')?.click();
 		await vi.waitFor(() => {
 			expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
-				scope: 'thread', thread_id: 'conductor-1', files: [],
+				scope: 'thread', thread_id: 'conductor-1', remove: '/project/CONTEXT.md',
 			});
 			expect(onHiddenThreadFilesChanged).toHaveBeenCalledWith([]);
 		});
@@ -113,7 +113,7 @@ describe('ThreadContextPanel', () => {
 			expect(JSON.parse(String((call?.[1] as RequestInit).body))).toEqual({
 				scope: 'thread',
 				thread_id: 'thread-ctx',
-				files: [],
+				remove: '/Users/alice/Documents/projects/corsia/thread-context.md',
 			});
 			expect(host.textContent).not.toContain('thread-context.md');
 		});

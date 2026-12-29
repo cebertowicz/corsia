@@ -161,7 +161,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
             await app(scope, receive, send)
     if status >= 400:
         result: dict[str, Any] = {"status": status, "error": "API request failed; check the route schema, target and current state"}
-        if status == 403 and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
+        if status in (403, 409) and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
             result["remedy"] = unquote(remedy.decode("latin-1"))  # percent-encoded where it can hold a name
         if status == 422:
             try:

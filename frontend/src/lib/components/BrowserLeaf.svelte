@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
-	import { openBrowserUrl } from '$lib/api/browser';
+	import { BrowserPaneApiError, openBrowserUrl } from '$lib/api/browser';
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
@@ -39,6 +39,8 @@
 	let keyboardOpen = $state(false);
 	let fieldFocused = $state(false);
 	let status = $state('');
+	// The reference belongs to the message it came with, so it goes when the status says anything else.
+	let openFailure = $state<{ line: string; reference?: string }>({ line: '' });
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state<StreamEnd>(false);
 	let streaming = $state(false);
@@ -287,21 +289,19 @@
 	}
 
 	async function go(targetUrl = url) {
+		status = 'Opening';
+		openFailure = { line: '' };
 		// An open browser navigates through the pane's stream, the same page target the agent acts on.
-		if (streaming && socket?.readyState === WebSocket.OPEN) {
-			status = 'Opening';
-			socket.send(JSON.stringify({ type: 'navigate', url: targetUrl }));
-			return;
-		}
+		if (streaming && socket?.readyState === WebSocket.OPEN) return socket.send(JSON.stringify({ type: 'navigate', url: targetUrl }));
 		opening = true;
 		// The last frame stays dimmed, but the person's own open replaces the ended stream's Reconnect.
 		if (ended) ended = 'replaced';
-		status = 'Opening';
 		try {
 			await openBrowserUrl(threadId, targetUrl);
 			connect();
 		} catch (error) {
 			status = `Browser could not open this URL: ${error instanceof Error ? error.message : 'request failed'}`;
+			openFailure = { line: status, reference: error instanceof BrowserPaneApiError ? error.reference : undefined };
 		} finally {
 			opening = false;
 		}
@@ -377,7 +377,7 @@
 		<!-- The host's own menu would swallow the right button's release and leave it held on the page. -->
 		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={event => { const text = insertedText(keyTarget, event); if (text && socket?.readyState === WebSocket.OPEN) send({ type: 'clipboard_paste', text }); }}></textarea>
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={event => { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; sendMouse(event); }} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
-		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
+		<BrowserPageStatus status={pageStatus} reference={pageStatus === openFailure.line ? openFailure.reference : undefined} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
 		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
