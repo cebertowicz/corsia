@@ -8,6 +8,7 @@ inventory so protected execution remains consistent across tools.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import shutil
@@ -277,6 +278,7 @@ class ProtectedHostPathPolicy:
     def sandbox_rules(self) -> str:
         """Render protected Seatbelt rules from the protected path inventory."""
         ssh = self.ssh_root
+        known = [path for path in (ssh / "known_hosts", ssh / "known_hosts.old") if not os.path.isdir(path)]
         launch_agents = self.home / "Library" / "LaunchAgents"
         denied_roots = (self.state_root, *self.private_roots)
         instance_logs = logs_dir(self.state_root, home=self.home, platform="darwin")
@@ -333,11 +335,8 @@ class ProtectedHostPathPolicy:
                     f'(literal "{sandbox_literal(ssh / "allowed_signers")}") '
                     f'(subpath "{sandbox_literal(ssh / "config.d")}"))'
                 ),
-                (
-                    f"(allow file-write* "
-                    f'(literal "{sandbox_literal(ssh / "known_hosts")}") '
-                    f'(literal "{sandbox_literal(ssh / "known_hosts.old")}"))'
-                ),
+                # Files only: a folder by either name may hold a repository, whose rules come earlier and would lose.
+                *(["(allow file-write* " + " ".join(f'(literal "{sandbox_literal(path)}")' for path in known) + ")"] if known else []),
             ]
         )
         return "\n".join([*lines, *self.fence.ordinary_rules(sandbox_literal)])
