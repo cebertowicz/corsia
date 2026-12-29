@@ -28,7 +28,7 @@ from registry.promote_recovery_notice import INTERRUPTED, announce_undone_promot
 from registry.shared_file_scan import similar_files
 from registry.shared_target import SharedTarget
 from registry.promoted_path import mark_carried, settle_promoted_source, write_authority_unless_promoted
-from registry.promotion_source import promotion_source
+from registry.promotion_source import checked_promotion
 from registry.shared_documents import _scope_root, resolve_shared_target as _shared_target
 from registry.shared_write_errors import DurableWritePolicyError, SuccessorHoldsComments
 from tools.filesystem_effects import (
@@ -559,29 +559,10 @@ def promote_file(
     if db.in_transaction:
         raise TransactionOwnershipError("durable promotion requires a clean connection")
     try:
-        scope_root, source_path = promotion_source(
-            source, category, thread_id=thread_id, project_id=project_id, workspace=workspace, db=db,
+        source_path, shared = checked_promotion(
+            source, category, thread_id=thread_id, project_id=project_id, workspace=workspace,
+            description=description, owner=owner, update_trigger=update_trigger, db=db,
         )
-        target = scope_root / "shared" / category / source_path.name
-        if target.exists():
-            raise DurableWritePolicyError(
-                f"Promotion destination already exists: {target}"
-            )
-        shared = _shared_target(
-            target,
-            workspace=workspace,
-            thread_id=thread_id,
-            project_id=project_id,
-            description=description,
-            direct_user=False,
-            db=db,
-            owner=owner,
-            update_trigger=update_trigger,
-        )
-        if shared is None:  # pragma: no cover - target is constructed under shared/
-            raise DurableWritePolicyError(
-                "Promotion destination is not durable shared scope."
-            )
         return _publish_bytes(
             shared,
             None,
