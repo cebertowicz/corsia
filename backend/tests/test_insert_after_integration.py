@@ -35,6 +35,48 @@ async def test_two_insertions_are_independently_accepted(integration_client, doc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("before, edited, quote, additions, expected", [
+    ("Top\nHeading\nEnd\n", ("Top\n", "Top\nExtra\n"), "Heading", (" one", " two", " three"),
+     "Top\nExtra\nHeading one two three\nEnd\n"),
+    ("| Name |\n| --- |\n| Alpha |\n| Delta |\n", ("| --- |\n", "| --- |\n| Aaron |\n"), "| Alpha |",
+     ("\n| Bravo |", "\n| Coco |", "\n| Dora |"),
+     "| Name |\n| --- |\n| Aaron |\n| Alpha |\n| Bravo |\n| Coco |\n| Dora |\n| Delta |\n"),
+])
+async def test_insertions_land_in_order_after_an_outside_edit_above_the_quote(
+        integration_client, doc, _registrable_roots, before, edited, quote, additions, expected):
+    """The edit leaves the accepted insertion's stored place out of date; the next ones still go after it."""
+    from doceditor.comment_anchoring import anchored_threads
+    from infra.database import get_db
+    from infra.db_async import run_in_db
+
+    def list_comments(artifact_id):
+        db = get_db()
+        try:
+            return anchored_threads(artifact_id, str(moved), db)[1]
+        finally:
+            db.close()
+
+    owner = _mk_thread(integration_client, _OWNER, title="Owner")
+    moved = doc.parent / ".threads" / owner / doc.name
+    moved.parent.mkdir(parents=True)
+    doc.rename(moved)
+    moved.write_text(before, encoding="utf-8")
+    await ArtifactRegisterTool().execute(path=str(moved), _thread_id=owner)
+    created = []
+    for replacement in additions:
+        result = await DocCommentCreateTool().execute(doc_path=str(moved), quote=quote, replacement=replacement,
+                                                       insert_after=True, _thread_id=owner)
+        created.append(json.loads(result)["comment"])
+    for index, item in enumerate(created):
+        result = await DocCommentUpdateTool().execute(comment_id=item["id"], decision="accept", _thread_id=owner)
+        assert not result.startswith("Error"), result
+        if index == 0:
+            moved.write_text(moved.read_text(encoding="utf-8").replace(*edited, 1), encoding="utf-8")
+            assert await run_in_db(list_comments, item["artifact_id"])
+    assert moved.read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.asyncio
 async def test_two_accepts_at_once_land_in_order(integration_client, doc, _registrable_roots, monkeypatch):
     import asyncio
 

@@ -20,6 +20,7 @@ from weakref import WeakValueDictionary
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
+from doceditor.comment_anchoring import resolve_threads
 from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
 from doceditor.quote_anchor import _cp_at_u16, reanchor
@@ -91,24 +92,21 @@ def suggestion_edit_span(comment: dict[str, Any], span: tuple[int, int]) -> tupl
 
 
 def insertion_position(comment: dict[str, Any], document_text: str, point: int) -> int:
-    """Skip accepted older insertions still contiguous after the same quote."""
+    """Move past the older accepted insertions after the same quote whose text stands at ``point``.
+
+    An accepted row's stored place can be its quote, its added text, or out of date, so its place is
+    resolved again here. One that stands after another occurrence of the quote is not counted.
+    """
     key = (comment.get("created_at", ""), comment["id"])
-    anchor_end = point
-    for sibling in sorted(comment["_accepted_insertions"], key=lambda row: (row.get("created_at", ""), row["id"])):
-        if (sibling.get("created_at", ""), sibling["id"]) >= key:
-            break
-        if sibling.get("anchor_text") != comment.get("anchor_text"):
-            continue
-        try:
-            sibling_span = suggestion_span(sibling, document_text)
-        except CommentActionError:
-            continue
-        if sibling_span[1] != anchor_end:
-            continue
-        replacement = sibling["replacement"]
-        if not document_text.startswith(replacement, point):
-            break
-        point += len(replacement)
+    older = [dict(row) for row in comment["_accepted_insertions"]
+             if (row.get("created_at", ""), row["id"]) < key and row.get("anchor_text") == comment.get("anchor_text")]
+    resolve_threads(older, document_text)
+    for sibling in sorted(older, key=lambda row: (row.get("created_at", ""), row["id"])):
+        added = sibling["replacement"]
+        place = _cp_at_u16(document_text, sibling["from_off"]) if sibling.get("from_off") is not None else None
+        elsewhere = place is not None and place != point and document_text.startswith(added, place)
+        if not elsewhere and document_text.startswith(added, point):
+            point += len(added)
     return point
 
 

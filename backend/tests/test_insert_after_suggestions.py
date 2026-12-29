@@ -14,6 +14,7 @@ def row(identifier, text, created):
     return {"id": identifier, "anchor_text": "Heading", "from_off": 0, "to_off": 7,
             "anchor_prefix": "", "anchor_suffix": "\n", "replacement": text,
             "insert_after": True, "created_at": created, "author_thread_id": "agent",
+            "parent_id": None, "review": False, "decision": None,
             "_accepted_insertions": []}
 
 
@@ -52,10 +53,28 @@ def test_batch_skips_insertion_whose_anchor_overlaps_replacement():
 def test_single_insert_skips_accepted_older_sibling():
     first = row("a", " one", "1")
     second = row("b", " two", "2")
-    second["_accepted_insertions"] = [first]
+    second["_accepted_insertions"] = [{**first, "decision": "accepted"}]
     assert applied_text(first, "Heading\n") == "Heading one\n"
     assert applied_text(second, "Heading one\n") == "Heading one two\n"
     assert applied_text(first, "Heading two\n") == "Heading one two\n"
+
+
+@pytest.mark.parametrize("stored", [(0, 7), (7, 11), (2, 9), (None, None)])
+def test_accepted_sibling_counts_wherever_its_place_is_stored(stored):
+    """On its quote, on its added text, out of date, or missing."""
+    second = row("b", " two", "2")
+    second["_accepted_insertions"] = [{**row("a", " one", "1"), "decision": "accepted",
+                                       "from_off": stored[0], "to_off": stored[1]}]
+    assert applied_text(second, "Heading one\n") == "Heading one two\n"
+
+
+def test_sibling_accepted_at_another_occurrence_of_the_quote_is_not_counted():
+    """The same words already stood after the first heading; the accepted ones stand after the second."""
+    text = "Heading one\nBetween\nHeading one\n"
+    other = {**row("a", " one", "1"), "decision": "accepted", "from_off": 20, "to_off": 27,
+             "anchor_prefix": "Between\n", "anchor_suffix": "\n"}
+    second = {**row("b", " two", "2"), "anchor_suffix": " one\nBetween", "_accepted_insertions": [other]}
+    assert applied_text(second, text) == "Heading two one\nBetween\nHeading one\n"
 
 
 def test_open_older_sibling_does_not_split_an_accepted_one_it_prefixes():
