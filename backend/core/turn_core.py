@@ -102,9 +102,9 @@ async def bind_preadmitted_turn(
 
     Binding first means a Stop that ends the Turn either commits before the
     check, which unbinds and raises here, or after it, when its retirement
-    pass finds this bound owner. ``bind`` itself refuses to replace a later
-    Turn, in the same step as it binds: a check awaited before it could be
-    out of date by then.
+    pass finds this bound owner. A start that outlived its stopped Turn must
+    not take the next one's place. Each runtime sees to that with no wait
+    before ``bind``: a check awaited there could be out of date by then.
     """
     bind(identity)
     try:

@@ -262,3 +262,65 @@ async def test_a_start_that_looks_just_after_the_stop_saved_still_returns_the_me
 
     assert not answer.startswith("Error"), answer
     assert _hello(main_db)["delivery_state"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(
+    main_db, first_check, monkeypatch, drained,  # noqa: F811
+):
+    """The running Claude process already serves the next message when the stopped start wakes from its re-render."""
+    from infra import app_loop
+    from infra.send_service import send_thread_input
+    from subagents import live_registry
+    from subagents.cc_feed_transition import CCFeedTransition
+    from subagents.cc_runtime_state import _LIVE
+
+    def send(key):
+        row = dict(main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone())
+        return asyncio.create_task(send_thread_input("main-1", row, key, input_id=key, native_mode="event"))
+
+    def state(key):
+        row = main_db.execute("SELECT delivery_state FROM messages WHERE id=?", (key,)).fetchone()
+        return row and row[0]
+
+    def open_turn():
+        row = main_db.execute("SELECT id FROM active_turns WHERE thread_id='main-1' AND status='running'").fetchone()
+        return row and row[0]
+
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    first_check.held = False
+    first_check.release.set()
+    await asyncio.wait_for(send("warm"), HANG_GUARD)
+    await _until(lambda: state("warm") == "delivered" and open_turn() is None and not _LIVE.get("main-1").turn_active)
+    warm = _LIVE.get("main-1")
+
+    real, entered, release = CCFeedTransition.refresh_current_context, asyncio.Event(), asyncio.Event()
+
+    async def held(self, *args, **kwargs):
+        if entered.is_set():
+            return await real(self, *args, **kwargs)
+        refreshed = await real(self, *args, **kwargs)
+        entered.set()
+        await release.wait()
+        return refreshed
+
+    monkeypatch.setattr(CCFeedTransition, "refresh_current_context", held)
+    monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
+    late = send("late")
+    await asyncio.wait_for(entered.wait(), HANG_GUARD)
+    stopped = open_turn()
+    at_boundary, go_on = _hold(monkeypatch, "fit")
+    following = send("next")
+    await _until(lambda: state("next") == "queued")
+    await _person_stop(stopped)
+    await asyncio.wait_for(at_boundary.wait(), HANG_GUARD)
+    running = open_turn()
+    assert running not in (None, stopped) and _LIVE.get("main-1") is warm
+    release.set()
+    await asyncio.wait({late}, timeout=HANG_GUARD)
+
+    assert warm.corsia_turn.turn_id == running
+    go_on.set()
+    await asyncio.wait({following}, timeout=HANG_GUARD)
+    await _until(lambda: state("next") == "delivered" and open_turn() is None)
+    assert state("late") == "cancelled"
