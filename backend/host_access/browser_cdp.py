@@ -15,6 +15,7 @@ import websockets
 from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_passkey_dialog, browser_shown
 from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_targets import page_targets, ran_script
+from host_access.browser_display_secret import DisplaySecrets
 from host_access.browser_protocol import data_field
 from host_access.browser_session_state import BrowserSessionError, CdpCallError, PageCrashed
 
@@ -111,6 +112,35 @@ class CdpClient:
                 raise CdpCallError("This page couldn't be checked", str(error.get("message", "")))
             return result
 
+    async def call_many(self, session_id: str | None, method: str, params: list[dict]) -> list[dict | None]:
+        """Send `method` once per entry of `params`, then read every reply in one pass; None where one failed.
+
+        Chrome answers in order on one connection, so a batch costs about one round trip rather than one per
+        command. Events read meanwhile are handled exactly as call_in handles them, and a failed entry is
+        logged as call_in logs one; it does not fail the batch, since one node's error says nothing about
+        the others.
+        """
+        pending: dict[int, int] = {}
+        for index, one in enumerate(params):
+            pending[await self.send(method, session_id=session_id, **one)] = index
+        results: list[dict | None] = [None] * len(params)
+        while pending:
+            self.require_attached(session_id)
+            response = json.loads(await self.socket.recv())
+            reply_id = response.get("id")
+            if not isinstance(reply_id, int) or reply_id not in pending:
+                self._event(response)
+                continue
+            index = pending.pop(reply_id)
+            error, result = response.get("error"), response.get("result")
+            if error is not None or not isinstance(result, dict):
+                code = error.get("code") if isinstance(error, dict) else None
+                # Method, id and numeric code only, as call_in: an error's message can quote the request's params.
+                log.debug("CDP %s (id %s) failed with code %s", method, reply_id, code if isinstance(code, int) else None)
+                continue
+            results[index] = result
+        return results
+
     def require_attached(self, session_id: str | None) -> None:
         """Fail a question Chrome will send no answer to: its frame has gone, or a page or frame that asked for Inspector
         events has crashed. After a crash every question here fails, so no failed read is taken for a hidden field.
@@ -156,8 +186,9 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
     ``known`` maps each guarded visit to its password nodes; only those of the page's own visit apply.
 
     It covers the top document, in-process (same-origin) frames, open and closed shadow roots, and every
-    out-of-process (cross-origin) frame (browser_cdp_frames keys their nodes), and transfers only the matching
-    nodes, never the whole DOM. A field in a frame is visible (or shown) only while each frame element above it is.
+    out-of-process (cross-origin) frame (browser_cdp_frames keys their nodes). It transfers the matching nodes and
+    the accessibility nodes near each (browser_display_secret), which can be most of a page and are not kept.
+    A field in a frame is visible (or shown) only while each frame element above it is.
     """
     async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         await browser_cdp_frames.hear_crash(cdp)
@@ -185,68 +216,14 @@ async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:
                  if count else {})
     finally:
         await cdp.call("DOM.discardSearchResults", searchId=search_id)
-    inputs = set()
+    inputs, secrets_shown = set(), DisplaySecrets(cdp)
     for node_id in found.get("nodeIds", []):
         node = (await cdp.call("DOM.describeNode", nodeId=protocol_int(node_id), depth=0)).get("node", {})
-        if _is_password_input(node) and not await _display_secret(cdp, node):
+        if _is_password_input(node) and not await secrets_shown.holds(node):
             inputs.add(field := protocol_int(node.get("backendNodeId")))
             cdp.found[field] = node_id
+    await secrets_shown.done()
     return inputs
-
-
-def _sign_in_action(button: dict) -> bool:
-    label = button.get("name", {}).get("value", "")
-    disabled = any(prop.get("name") == "disabled" and prop.get("value", {}).get("value") is True
-                   for prop in button.get("properties", []))
-    return (not disabled and isinstance(label, str)
-            and label.strip().casefold() in {"sign in", "log in", "next", "continue", "verify", "submit", "confirm"})
-
-
-async def _display_secret(cdp: browser_cdp_frames.Session, node: dict) -> bool:
-    """Recognize display secrets without reading field values; uncertain context stays guarded."""
-    flat = node.get("attributes") or []
-    names = {str(name).lower() for name in flat[::2]}
-    display_signal = bool(names & {"readonly", "disabled"})
-    parent = cdp.parents.get(cast(int, node.get("nodeId")))
-    if not isinstance(parent, int):
-        return False
-    try:
-        reveal_levels = 0
-        while isinstance(parent, int):
-            ancestor = (await cdp.call("DOM.describeNode", nodeId=parent, depth=0)).get("node", {})
-            name = str(ancestor.get("nodeName", "")).upper()
-            if name == "#DOCUMENT":
-                return display_signal
-            if reveal_levels < 3 and name not in {"FORM", "BODY"}:
-                buttons = (await cdp.call("Accessibility.queryAXTree", nodeId=parent, role="button")).get("nodes", [])
-                if any(_sign_in_action(button) for button in buttons):
-                    return False
-                for button in buttons:
-                    label = button.get("name", {}).get("value", "")
-                    if isinstance(label, str):
-                        label = label.strip().casefold()
-                        if label.startswith(("show", "reveal")) and "password" not in label:
-                            display_signal = True
-                reveal_levels += 1
-            if name in {"FORM", "BODY"}:
-                reveal_levels = 3
-            if reveal_levels == 3 and not display_signal:
-                return False
-            nearby = await cdp.call(
-                "DOM.querySelectorAll", nodeId=parent,
-                selector="input:is([type=email i], [autocomplete~=username i], [autocomplete~=email i], [autocomplete~=one-time-code i], [name*=username i], [name*=email i])",
-            )
-            if nearby.get("nodeIds"):
-                return False
-            if name == "FORM":
-                submit = await cdp.call("DOM.querySelectorAll", nodeId=parent,
-                                        selector="button:not([type]), button[type=submit i], input[type=submit i], input[type=image i]")
-                if submit.get("nodeIds"):
-                    return False
-            parent = cdp.parents.get(parent)
-    except BrowserSessionError:
-        return False
-    return False
 
 
 def _is_password_input(node: dict) -> bool:

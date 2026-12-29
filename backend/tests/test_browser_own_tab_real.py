@@ -79,7 +79,7 @@ async def _same_title_and_start_time(endpoint, other):
 
 
 @pytest.mark.parametrize("case", ["same address", "address moves", "address with a name", "written popup",
-                                  "other tab never answers", "same title and start time", "its own breakpoints"])
+                                  "other tab never answers", "same title and start time", "its own breakpoints", "password box"])
 async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, case):  # noqa: F811
     thread = "native-own-tab"
     with _site() as site:
@@ -116,6 +116,11 @@ async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, 
             await _evaluate(mine, "window.passed = 0; setInterval(() => { debugger; passed += 1 }, 20); 1")
         for _ in range(5):
             assert numbers[await native_owner.page_endpoint(thread)] == own
+        if case == "password box":  # The page check answers for a page that changed while its tab was behind another.
+            await _evaluate(mine, "document.body.innerHTML = '<div><input type=password><button>Sign in</button></div>'; 1")
+            probe = await asyncio.wait_for(browser_cdp.page_password_probe(mine, {}), 30)
+            assert len(probe.visible_nodes) == 1
+            return
         # A read goes through the page check, which looks at the page the resolver names.
         assert own in await asyncio.wait_for(run(["get", "text", "#load"]), 30)
         if case == "its own breakpoints":

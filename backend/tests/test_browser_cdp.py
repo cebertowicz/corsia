@@ -33,7 +33,7 @@ async def test_cdp_error_logs_method_id_and_code_but_never_its_message(caplog):
 
 @pytest.mark.asyncio
 async def test_a_batched_cdp_error_logs_method_id_and_code_but_never_its_message(caplog):
-    from host_access import browser_cdp_batch
+    from host_access import browser_cdp
 
     class Socket:
         async def send(self, _message):
@@ -43,7 +43,7 @@ async def test_a_batched_cdp_error_logs_method_id_and_code_but_never_its_message
             return json.dumps({'id': 1, 'error': {'code': -32000, 'message': f'no node: {QUOTED_PARAM}'}})
 
     caplog.set_level(logging.DEBUG)
-    client = browser_cdp_batch.BatchingCdpClient('ws://page')
+    client = browser_cdp.CdpClient('ws://page')
     client.socket = Socket()
     assert await client.call_many(None, 'DOM.describeNode', [{'backendNodeId': 1}]) == [None]
     assert 'DOM.describeNode (id 1) failed with code -32000' in caplog.text and QUOTED_PARAM not in caplog.text
