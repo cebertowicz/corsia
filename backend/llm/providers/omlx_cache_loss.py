@@ -8,8 +8,9 @@ Two steps, so the costly read is rare:
 
 1. Suspicion, from the totals the health sweep already reads: over the last ``WINDOW_REQUESTS``
    answered requests, less than half of the prompt tokens came from the cache. The first request
-   answered after ``IDLE_SECONDS`` without use, or after CORSIA itself started, is judged alone:
-   a folder lost while nobody was calling would otherwise cost another 20 slow requests.
+   answered after ``IDLE_SECONDS`` without use, by a new oMLX process, or after CORSIA itself
+   started, is judged alone: a folder lost while nobody was calling would otherwise cost another
+   20 slow requests.
 2. Proof, from oMLX itself: the cache files it lists in memory for one model against the ones it
    finds when it walks the folder. A server that lists files and finds none has lost the folder.
    A cache that is merely cold, cleared or small agrees with itself, and one still being written
