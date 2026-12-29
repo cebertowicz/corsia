@@ -14,6 +14,7 @@ import pytest
 
 from test_feed_account_check_off_event_loop import HANG_GUARD, _until
 from test_native_predispatch_ownership import _capture_frames, _render_matching_prefix
+from tests.background_tasks_helpers import drained  # noqa: F401 - shared fixture
 
 CHAT = "warm-thread"
 
@@ -100,7 +101,7 @@ async def _limit_stop(turn_id: str):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop, ends", [(_person_stop, "cancelled"), (_limit_stop, "delivered")])
 @pytest.mark.parametrize("point", ["fenced", "bind"])
-async def test_the_message_ends_as_its_stop_says(native, monkeypatch, point, stop, ends):
+async def test_the_message_ends_as_its_stop_says(native, monkeypatch, drained, point, stop, ends):  # noqa: F811
     """No limit is in force here, so a message returned to the queue runs at once."""
     from infra.send_types import StoppedBeforeWrite
 
@@ -116,7 +117,7 @@ async def test_the_message_ends_as_its_stop_says(native, monkeypatch, point, sto
 
 
 @pytest.mark.asyncio
-async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(native, monkeypatch):
+async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(native, monkeypatch, drained):  # noqa: F811
     """The next message is already running when the stopped start wakes; that Turn must stay stoppable."""
     from infra import state
 

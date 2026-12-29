@@ -18,6 +18,7 @@ from test_feed_account_check_off_event_loop import HANG_GUARD, _until, check  # 
 from test_stop_during_first_check_by_sender import first_check  # noqa: F401 - shared send fixture
 from test_stop_while_starting import POINTS, _hello, _person_stop, _turn_ended
 from test_stop_while_starting_codex import codex  # noqa: F401 - shared Codex chat
+from tests.background_tasks_helpers import drained  # noqa: F401 - shared fixture
 
 
 async def _shut_down_during_a_start(db, monkeypatch, start, point: str, *, person_stops: bool) -> None:
@@ -67,7 +68,7 @@ def _check(db, *, person_stops: bool) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("person_stops", [False, True], ids=["shutdown", "person-stop-then-shutdown"])
 @pytest.mark.parametrize("point", POINTS)
-async def test_claude_code(main_db, first_check, monkeypatch, point, person_stops):  # noqa: F811
+async def test_claude_code(main_db, first_check, monkeypatch, drained, point, person_stops):  # noqa: F811
     first_check.held = False
     first_check.release.set()
     await _shut_down_during_a_start(main_db, monkeypatch, claude_code, point, person_stops=person_stops)
@@ -77,6 +78,6 @@ async def test_claude_code(main_db, first_check, monkeypatch, point, person_stop
 @pytest.mark.asyncio
 @pytest.mark.parametrize("person_stops", [False, True], ids=["shutdown", "person-stop-then-shutdown"])
 @pytest.mark.parametrize("point", POINTS)
-async def test_codex(main_db, codex, monkeypatch, point, person_stops):  # noqa: F811
+async def test_codex(main_db, codex, monkeypatch, drained, point, person_stops):  # noqa: F811
     await _shut_down_during_a_start(main_db, monkeypatch, codex_start, point, person_stops=person_stops)
     _check(main_db, person_stops=person_stops)

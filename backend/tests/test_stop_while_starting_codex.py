@@ -23,6 +23,7 @@ from test_stop_while_starting import (  # noqa: F401 - shared record of what the
     _turn_ended,
     shown,
 )
+from tests.background_tasks_helpers import drained  # noqa: F401 - shared fixture
 
 
 @pytest.fixture
@@ -98,7 +99,7 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 @pytest.mark.parametrize("stop", [_person_stop, _limit_stop])
 @pytest.mark.parametrize("point", POINTS)
 async def test_the_stop_decides_what_happens_to_the_message_and_the_sender_is_told(
-    main_db, codex, shown, monkeypatch, point, stop,  # noqa: F811
+    main_db, codex, shown, monkeypatch, drained, point, stop,  # noqa: F811
 ):
     from subagents import live_registry
 

@@ -24,6 +24,7 @@ from test_stop_during_first_check_by_sender import (  # noqa: F401 - shared send
     _send_as_agent,
     first_check,
 )
+from tests.background_tasks_helpers import drained  # noqa: F401 - shared fixture
 
 POINTS = ["prepare", "fenced", "start", "bind", "fit"]
 # A Stop gives the runtime a bounded time to end the Turn, then saves the end itself.
@@ -151,7 +152,7 @@ def starting(main_db, first_check, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("first", FIRST)
 @pytest.mark.parametrize("point", POINTS)
 async def test_a_plan_limit_returns_the_message_to_the_queue_and_it_runs_once_the_limit_lifts(
-    main_db, starting, shown, point, first,
+    main_db, starting, shown, drained, point, first,  # noqa: F811
 ):
     answer = await starting(point, _limit_stop, first=first, before_stop=lambda: _account_used(100))
 
@@ -166,7 +167,9 @@ async def test_a_plan_limit_returns_the_message_to_the_queue_and_it_runs_once_th
 @pytest.mark.parametrize("stops", [(_person_stop,), (_limit_stop, _person_stop), (_person_stop, _limit_stop)])
 @pytest.mark.parametrize("first", FIRST)
 @pytest.mark.parametrize("point", POINTS)
-async def test_a_persons_stop_cancels_the_message_and_says_so(main_db, starting, shown, point, first, stops):
+async def test_a_persons_stop_cancels_the_message_and_says_so(
+    main_db, starting, shown, drained, point, first, stops,  # noqa: F811
+):
     answer = await starting(point, *stops, first=first)
 
     assert answer.startswith(NOT_DELIVERED), answer
@@ -177,7 +180,9 @@ async def test_a_persons_stop_cancels_the_message_and_says_so(main_db, starting,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("copy_saved", ["before the start gives up", "after the message is back in the queue"])
 @pytest.mark.parametrize("point", POINTS[1:])  # before the write is fenced, the message never shows as uncertain
-async def test_a_message_retried_while_uncertain_is_delivered_once(main_db, starting, monkeypatch, point, copy_saved):
+async def test_a_message_retried_while_uncertain_is_delivered_once(
+    main_db, starting, monkeypatch, drained, point, copy_saved,  # noqa: F811
+):
     from api.thread_inbox_actions import retry_thread_delivery_now
     from infra import send_service
 
@@ -214,7 +219,9 @@ async def test_a_message_retried_while_uncertain_is_delivered_once(main_db, star
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("point", POINTS[1:])  # before the write is fenced, the message itself holds the switch back
-async def test_a_message_returned_after_a_model_switch_took_effect_runs_on_the_new_model(main_db, starting, point):
+async def test_a_message_returned_after_a_model_switch_took_effect_runs_on_the_new_model(
+    main_db, starting, drained, point,  # noqa: F811
+):
     """A switch waiting for the Turn takes effect once the Stop ends it, before the start gives its message back."""
     from infra.input_admission import accept_thread_input
     from infra.model_switches import request_switch
@@ -245,7 +252,7 @@ async def test_a_message_returned_after_a_model_switch_took_effect_runs_on_the_n
 @pytest.mark.asyncio
 @pytest.mark.parametrize("point", POINTS)
 async def test_a_start_that_looks_just_after_the_stop_saved_still_returns_the_message(
-    main_db, starting, monkeypatch, point,
+    main_db, starting, monkeypatch, drained, point,  # noqa: F811
 ):
     """The Turn's end is saved a moment before the Stop's mark is cleared; here the start looks in between."""
     from infra import thread_driver
