@@ -15,6 +15,7 @@ from infra.failed_wake_surface import drive_failed_wake_owners
 from infra.input_render import PreparedBatch
 from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, settle_batch_write
 from infra.plan_dispatch_events import report_terminal_unknown
+from infra.provider_write_evidence import native_start
 from infra.queries import message_transcript_seq
 from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batch, broadcast_newest_error
 from infra.send_types import InboxQueuedInput, InputReceipt, SendResult, StoppedBeforeWrite
@@ -31,11 +32,6 @@ async def _prepare_batch(batch: ClaimedBatch, *, thread_row: dict, target) -> Pr
     from infra.preflight_attempt import prepare_idle_prefix
 
     return await prepare_idle_prefix(batch, thread_row=thread_row, target=target)
-
-
-async def _settle_accepted(attempt_id: str, evidence: ProviderWriteEvidence) -> None:
-    evidence.mark_accepted()
-    await run_in_db(settle_batch_write, attempt_id, outcome="accepted")
 
 
 async def _bind_exact_turn(batch: ClaimedBatch, turn_id: str, _previous) -> None:
@@ -109,17 +105,17 @@ async def _dispatch_prepared(
     provider_acceptance = None
     if prepared.provider == "native":
         provider_acceptance = asyncio.get_running_loop().create_future()
+        native_start.set((batch.turn_id, evidence))
 
     async def settle() -> None:
         if evidence.ambiguous:
             await run_in_db(
-                settle_batch_write,
-                attempt_id,
-                outcome="ambiguous",
+                settle_batch_write, attempt_id, outcome="ambiguous",
                 error="provider write was observed but acceptance was not confirmed",
             )
             return
-        await _settle_accepted(attempt_id, evidence)
+        evidence.mark_accepted()
+        await run_in_db(settle_batch_write, attempt_id, outcome="accepted")
         if evidence.turn_owned:
             await _broadcast_batch(batch)
         from infra.send_effects import run_batch_accepted_effects
@@ -130,17 +126,19 @@ async def _dispatch_prepared(
         if evidence.accepted or evidence.ambiguous or evidence.proved_no_write:
             return
         evidence.mark_proved_no_write()
+        may_be_sent = evidence.native_request_started
         if outcome == "cancelled":
             keep = keeps_unwritten_input(batch.turn_id)
-            evidence.requeued = await run_in_db(lift_batch_fence, batch, attempt_id=attempt_id, keep=keep)
+            evidence.requeued = await run_in_db(
+                lift_batch_fence, batch, attempt_id=attempt_id, keep=keep, may_be_sent=may_be_sent,
+            )
             if evidence.requeued:
                 return await _broadcast_batch(batch)
-        detail = error
-        if outcome == "completed" and detail is None:
-            detail = "Native Turn completed without provider-write acceptance"
+        if outcome == "completed" and error is None:
+            error = "Native Turn completed without provider-write acceptance"
         failed = await run_in_db(
-            settle_batch_write, attempt_id, outcome="proved_no_write", error=detail,
-            no_write_state="cancelled" if outcome == "cancelled" else "failed",
+            settle_batch_write, attempt_id, outcome="proved_no_write", error=error,
+            no_write_state="cancelled" if outcome == "cancelled" else "failed", may_be_sent=may_be_sent,
         )
         await _broadcast_batch(batch)
         await drive_failed_wake_owners(failed)

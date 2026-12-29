@@ -18,12 +18,14 @@ def lift_batch_fence(
     *,
     attempt_id: str,
     keep: bool = True,
+    may_be_sent: bool = False,
     db: sqlite3.Connection | None = None,
 ) -> bool:
     """Undo a committed begin that never reached dispatch, keeping the Turn's claim.
 
     Returns whether the inputs still wait to run. Without ``keep`` an open fence is left for
-    the caller to settle; a Stop that already saved is answered either way.
+    the caller to settle; a Stop that already saved is answered either way, unless the
+    input ``may_be_sent``: then what the Stop saved stands.
     """
     with write_transaction(db, scope="lift_batch_fence") as connection:
         uncertain = connection.execute(
@@ -31,7 +33,7 @@ def lift_batch_fence(
             "AND write_outcome='ambiguous' ORDER BY input_order", (attempt_id,),
         ).fetchall()
         if uncertain:
-            return settle_proved_unwritten(connection, uncertain)
+            return not may_be_sent and settle_proved_unwritten(connection, uncertain)
         if not keep:
             return False
         lifted = connection.execute(

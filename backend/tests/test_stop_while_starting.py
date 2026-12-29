@@ -178,7 +178,8 @@ async def test_a_persons_stop_cancels_the_message_and_says_so(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("copy_saved", ["before the start gives up", "after the message is back in the queue"])
+@pytest.mark.parametrize("copy_saved", [
+    "before the start gives up", "after the message is back in the queue", "after the message was delivered"])
 @pytest.mark.parametrize("point", POINTS[1:])  # before the write is fenced, the message never shows as uncertain
 async def test_a_message_retried_while_uncertain_is_delivered_once(
     main_db, starting, monkeypatch, drained, point, copy_saved,  # noqa: F811
@@ -207,13 +208,17 @@ async def test_a_message_retried_while_uncertain_is_delivered_once(
             "SELECT delivery_state FROM messages WHERE thread_id='main-1' AND content LIKE '%hello%'"))
 
     await starting(point, _limit_stop, before_stop=lambda: _account_used(100), once_stopped=press_retry)
+    if copy_saved.endswith("delivered"):
+        _account_used(10)
+        await _until(lambda: "delivered" in states())
     go_on.set()
     assert (await asyncio.wait_for(presses[0], HANG_GUARD))["retried"] is True
 
-    waiting = states()
-    assert waiting.count("queued") == 1, waiting
-    _account_used(10)
-    await _until(lambda: "delivered" in states())
+    if not copy_saved.endswith("delivered"):
+        waiting = states()
+        assert waiting.count("queued") == 1, waiting
+        _account_used(10)
+        await _until(lambda: "delivered" in states())
     assert states().count("delivered") == 1 and "queued" not in states()
 
 

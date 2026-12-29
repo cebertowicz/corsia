@@ -150,3 +150,39 @@ async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(
     await _person_stop(running)
     await asyncio.wait({second}, timeout=HANG_GUARD)
     assert native.open_turn() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [_person_stop, _limit_stop])
+async def test_a_stop_while_the_request_is_unanswered_leaves_the_message_uncertain(
+    native, monkeypatch, drained, stop,  # noqa: F811
+):
+    """The request went out, so the Turn that ends later has no proof that the provider never got the message."""
+    from core import agent, native_turn_runtime, turn_provider_call, turns
+    from infra import state
+    from subagents import live_registry
+
+    sent, release = asyncio.Event(), asyncio.Event()
+
+    async def request(**_kwargs):
+        sent.set()
+        while not release.is_set():  # it ends only once the Stop has saved
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(native_turn_runtime, "run_turn_with_steps", turns.run_turn_with_steps)
+    monkeypatch.setattr(turn_provider_call, "chat_completion", request)
+    monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
+    (await agent.get_agent()).max_iterations = 1
+    send = native.send("first")
+    await asyncio.wait_for(sent.wait(), HANG_GUARD)
+    turn = state._active_turn_tasks[CHAT]
+    await stop(native.open_turn()["id"])
+    assert native.state("first") == "ambiguous"
+    release.set()
+    await asyncio.wait({send, turn}, timeout=HANG_GUARD)
+
+    assert turn.done() and native.state("first") == "ambiguous"

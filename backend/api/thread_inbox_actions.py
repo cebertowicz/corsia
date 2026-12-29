@@ -194,8 +194,8 @@ async def retry_thread_delivery_now(
         )
     except SendRejected as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
-    except RetriedInputRuns:  # a stopped start proved it unwritten since the read above: answer from its row now
-        return await retry_thread_delivery_now(thread_id, message_id, user_id)
+    except RetriedInputRuns:  # a stopped start put it back in the queue since the read above, so it runs itself
+        return _revived(thread_id, str(message["id"]))
     except ValueError:
         # A concurrent press admitted this copy first and a Turn stamped it
         # before this press reached admission's duplicate check.

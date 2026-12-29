@@ -166,10 +166,12 @@ def settle_batch_write(
     outcome: str,
     error: str | BaseException | None = None,
     no_write_state: str = "failed",
+    may_be_sent: bool = False,
     db: sqlite3.Connection | None = None,
 ) -> tuple[str, ...]:
     """Settle one fenced batch without inferring whether bytes were written.
 
+    An input that ``may_be_sent`` keeps the "ambiguous" a Stop has already saved for it.
     Returns the ids it ended ``failed``, for the caller to drive the report owner after commit.
     """
     if outcome not in {"accepted", "proved_no_write", "ambiguous"}:
@@ -195,7 +197,8 @@ def settle_batch_write(
             ):
                 return ()
             if outcome == "proved_no_write" and all(row["write_outcome"] == "ambiguous" for row in rows):
-                settle_proved_unwritten(connection, rows)
+                if not may_be_sent:
+                    settle_proved_unwritten(connection, rows)
                 return ()
             raise RuntimeError(f"provider write attempt settled inconsistently: {attempt_id}")
         if outcome == "accepted":
