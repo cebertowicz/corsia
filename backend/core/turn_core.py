@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import uuid
+from contextlib import closing
 from typing import Callable
 
 from infra.database import get_db, is_lock_refusal, write_transaction
@@ -15,6 +16,7 @@ from infra.thread_driver import TerminalResult, TerminalSettlement, finish_turn
 from infra.thread_input_types import TurnIdentity
 from infra.time import utc_now_iso
 
+from core.stop_causes import being_stopped
 from core.thread_identity import visible_root_or_none
 
 BOOT_EPOCH = str(uuid.uuid4())
@@ -84,15 +86,10 @@ def _open_turn_row(connection: sqlite3.Connection, thread_id: str) -> sqlite3.Ro
 
 
 def _require_open_turn(thread_id: str, identity: TurnIdentity) -> None:
-    connection = get_db()
-    try:
+    with closing(get_db()) as connection:
         row = _open_turn_row(connection, thread_id)
-    finally:
-        connection.close()
     if row is None or str(row["id"]) != identity.turn_id:
-        raise TurnNotPreadmittedError(
-            f"Turn {identity.turn_id} ended before its runtime bound it"
-        )
+        raise TurnNotPreadmittedError(f"Turn {identity.turn_id} ended before its runtime bound it")
 
 
 async def bind_preadmitted_turn(
@@ -105,11 +102,15 @@ async def bind_preadmitted_turn(
 
     Binding first means a Stop that ends the Turn either commits before the
     check, which unbinds and raises here, or after it, when its retirement
-    pass finds this bound owner.
+    pass finds this bound owner. A start that outlived its stopped Turn must
+    not take the next one's place. Each runtime sees to that with no wait
+    before ``bind``: a check awaited there could be out of date by then.
     """
     bind(identity)
     try:
         await run_in_db(_require_open_turn, thread_id, identity)
+        if being_stopped(identity.turn_id):  # it came before the bind, so it found no owner to flag
+            raise asyncio.CancelledError
     except BaseException:
         unbind(identity)
         raise

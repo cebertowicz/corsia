@@ -9,9 +9,11 @@ through managed_runtime; installs and caches land in places a shell may write.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
+import platform
 import tempfile
 
 from infra.platform_paths import app_bundle_root
@@ -58,8 +60,18 @@ def readable_dirs() -> list[Path]:
 
 
 def agent_cache_dir() -> Path:
-    """Package cache root shared by agent shells, outside the runtime folder and home."""
-    return Path(tempfile.gettempdir()) / "corsia-agent-cache"
+    """Package cache root shared by agent shells, outside the runtime folder and home.
+
+    macOS deletes temp files neither read nor written for 3 days but keeps their folders, and uv
+    then fails on a package whose folder is there and whose files are gone. So on a Mac each UTC
+    day has its own root: a command keeps the one it started with and is stopped after 24 hours,
+    so no root is still in use when its files reach that age. A Linux shell's temp folder is
+    CORSIA's own, which nothing empties by age.
+    """
+    root = Path(tempfile.gettempdir()) / "corsia-agent-cache"
+    if platform.system() != "Darwin":
+        return root
+    return root / datetime.now(timezone.utc).date().isoformat()
 
 
 def _path_entries(path: str) -> list[str]:
@@ -71,9 +83,13 @@ def _path_entries(path: str) -> list[str]:
 
 def shell_environment(path: str) -> dict[str, str]:
     """The person's PATH with CORSIA's tools, and shared writable package caches."""
+    return {"PATH": os.pathsep.join(dict.fromkeys(_path_entries(path))), **cache_environment()}
+
+
+def cache_environment() -> dict[str, str]:
+    """Where uv, pip and npm keep packages, as of now."""
     cache = agent_cache_dir()
     return {
-        "PATH": os.pathsep.join(dict.fromkeys(_path_entries(path))),
         "npm_config_cache": str(cache / "npm"),
         "PIP_CACHE_DIR": str(cache / "pip"),
         "UV_CACHE_DIR": str(cache / "uv"),
@@ -95,6 +111,12 @@ async def wait_for_prefetch() -> None:
     """A shell waits here before it spawns; it costs nothing once the fetch has finished."""
     if _prefetch is not None:
         await asyncio.shield(_prefetch)
+
+
+async def cache_environment_after_prefetch() -> dict[str, str]:
+    """The package caches to launch with: the wait has no time limit, so a folder chosen before it can be too old."""
+    await wait_for_prefetch()
+    return cache_environment()
 
 
 async def _fetch_missing() -> None:

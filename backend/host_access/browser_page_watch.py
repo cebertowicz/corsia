@@ -8,19 +8,22 @@ back/forward cache restores included, and a restored document keeps its loader i
 Testing 152). So the start document, each document the page shows and the end document are all marked,
 whatever loads the command caused. A click can also open a new page, and agent-browser runs the rest of the
 command there (checked on Chrome for Testing 152), out of this watch's sight: so a page that appears while the
-command runs marks every document of the session, as does a failure anywhere, cancel included.
+command runs marks every document of the session, as does a failure anywhere, cancel included. A page can also
+open once the command has picked its own and before the watch starts, so the caller lists the pages before the
+pick (pages_open) and a page that isn't on that list, nor the picked one, counts the same.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
-from host_access.browser_cdp import CdpClient
-from host_access.browser_cdp_targets import page_targets
+from loguru import logger
 
-log = logging.getLogger(__name__)
+from host_access.browser_cdp import CdpClient, RunCommand, browser_endpoint
+from host_access.browser_cdp_targets import PAGES_UNREADABLE, page_targets
+
 # How long a watch may take to start, and to settle after its command; both callers use it. A watch opened in about
 # 2 ms and settled in 1-5 ms on Chrome for Testing 152 (PR #3242); a script command's watch makes the same calls.
 # Waiting holds the agent's command, then the pane; expiring marks every document, so capture makes no offer and
@@ -40,6 +43,24 @@ def _page_ids(endpoint: str, timeout: float) -> frozenset[str]:
     return frozenset(str(target.get("id")) for target in page_targets(endpoint, timeout))
 
 
+async def pages_open(runtime: Any, run: RunCommand) -> frozenset[str]:
+    """The pages open now, read before a command picks its page, for PageWatch.start.
+
+    A list that can't be read is empty: every page but the picked one then counts as opened since. So is the list
+    of a browser that isn't known to have started. A browser that can't be asked its address refuses the command,
+    as the pick, which asks the same next, would.
+    """
+    if runtime.record.binding is None:
+        return frozenset()
+    # agent-browser starts Chrome itself off macOS, so there its address is asked for.
+    browser = runtime.chrome.endpoint if runtime.chrome is not None else await browser_endpoint(run, PAGES_UNREADABLE)
+    try:
+        return await asyncio.to_thread(_page_ids, browser, WATCH_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - as any failure of the watch itself: it marks, and the command goes on
+        logger.info("the pages open before an agent command couldn't be listed ({})", type(exc).__name__)
+        return frozenset()
+
+
 async def _ignore_url(_url: object) -> None:
     pass
 
@@ -56,19 +77,21 @@ class PageWatch:
         self._answer: int | None = None
         self._settled = False
         self._endpoint, self._pages = "", frozenset[str]()
+        self.page_closed = False  # once settled: whether a page that was open at the start has gone
 
-    async def start(self, endpoint: str) -> None:
-        """Mark the current document and watch for the next ones; on any failure mark every document."""
+    async def start(self, endpoint: str, before: frozenset[str] | None = None) -> None:
+        """Mark the current document and watch for the next ones; on any failure mark every document. ``before`` is
+        pages_open's list; a page opened since marks every document too, even if it closes before the command ends."""
         try:
             self._endpoint, self._cdp = endpoint, CdpClient(endpoint)  # silent by default: no frame reaches a log
-            await asyncio.wait_for(self._open(self._cdp), self._timeout)
+            await asyncio.wait_for(self._open(self._cdp, before), self._timeout)
         except BaseException as exc:
             self._fail(exc)
             await self._close()
             if not isinstance(exc, Exception):
                 raise
 
-    async def _open(self, cdp: CdpClient) -> None:
+    async def _open(self, cdp: CdpClient, before: frozenset[str] | None) -> None:
         await cdp.__aenter__()
         await cdp.call("Page.enable")
         frame = ((await cdp.call("Page.getFrameTree")).get("frameTree") or {}).get("frame")
@@ -76,6 +99,9 @@ class PageWatch:
         if isinstance(frame, dict):
             await self.on_url(frame.get("url"))
         self._pages = await asyncio.to_thread(_page_ids, self._endpoint, self._timeout)
+        if before is not None and self._pages - before - {self._endpoint.rpartition("/")[2]}:
+            self._mark(ANY_DOCUMENT)
+            logger.info("a page opened as an agent command picked its page; its page watch marks every document of the session")
         self._listener = asyncio.create_task(self._listen(cdp))
 
     async def _listen(self, cdp: CdpClient) -> dict:
@@ -115,9 +141,10 @@ class PageWatch:
             self._mark(_loader(frame))
             if isinstance(frame, dict):
                 await self.on_url(frame.get("url"))
+            self.page_closed = bool(self._pages - pages)
             if pages - self._pages:
                 self._mark(ANY_DOCUMENT)
-                log.info("a page opened while an agent command ran; its page watch marks every document of the session")
+                logger.info("a page opened while an agent command ran; its page watch marks every document of the session")
         except BaseException as exc:
             self._fail(exc)
             if not isinstance(exc, Exception):
@@ -133,7 +160,7 @@ class PageWatch:
 
     def _fail(self, exc: BaseException) -> None:
         self._mark(ANY_DOCUMENT)
-        log.info("a page watch couldn't follow an agent command's page (%s); it marks every document of the session",
+        logger.info("a page watch couldn't follow an agent command's page ({}); it marks every document of the session",
                  type(exc).__name__)
 
     async def _close(self) -> None:
@@ -144,7 +171,7 @@ class PageWatch:
             try:
                 await cdp.__aexit__(None, None, None)
             except Exception as exc:  # noqa: BLE001 - the marks are already set; no close error changes them
-                log.info("an agent command's page watch didn't close cleanly (%s)", type(exc).__name__)
+                logger.info("an agent command's page watch didn't close cleanly ({})", type(exc).__name__)
 
     async def __aenter__(self) -> PageWatch:
         return self

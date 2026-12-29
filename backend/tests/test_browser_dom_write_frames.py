@@ -42,7 +42,7 @@ class Target:
         self.written = []
         self.hold_reads = 0
         self.session_id = None
-        self.parents = {}
+        self.parents, self.found = {}, {}
         self.attached = []
         self.targets = {}
         self.root = self

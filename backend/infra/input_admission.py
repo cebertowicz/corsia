@@ -12,6 +12,7 @@ from core.reply_context import REPLY_CONTEXT_KEY
 from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_KEY
 from infra.chat_comment_index import place_comments
 from infra.database import get_db, write_transaction
+from infra.delivery_retry import require_ended_original
 from infra.document_viewing import PreparedViewingDocument
 from infra.model_switch_inputs import switch_takes_new_input
 from infra.reply_context import require_every_comment, validate_reply_context
@@ -292,6 +293,7 @@ def accept_thread_input(
         )
         if duplicate is not None:
             return duplicate
+        require_ended_original(connection, thread_id, metadata)
         _require_current_continuation(thread_id, continuation, connection)
         input_order = int(state["next_input_order"])
         epoch, model = _input_destination(state, input_order)

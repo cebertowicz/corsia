@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import WebSocketDisconnect
 
-from host_access import browser_login_capture as capture, browser_pane, browser_session_commands, browser_steps
+from host_access import browser_fill_marks, browser_login_capture as capture, browser_pane, browser_session_commands, browser_steps
 from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
@@ -103,6 +103,7 @@ class FakeCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     async def __aenter__(self) -> FakeCdp:
         return self
@@ -705,14 +706,14 @@ async def test_rule7_a_typing_batch_that_switches_tabs_marks_every_document(monk
     assert holder.calls == []
 
 
-def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
-    """The real agent command path; the run loads `loads` in turn, as a batch's clicks or opens would.
+def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}"):
+    """The real agent command path; the run loads `loads` in turn, as a batch's clicks or opens would, and gives `answer`.
 
     `finished` records, when the held pane restarts, which documents were marked by then.
     """
     marked_at_finish: list[dict] = []
 
-    async def page_endpoint(_command):
+    async def page_endpoint(_command, _unmatched=None):
         return "ws://page"
 
     async def check_page_access(*_args, **_kwargs):
@@ -723,7 +724,7 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
             page.navigate(loader)
         if run is not None:
             await run()
-        return CommandResult(0, "{}", ""), False
+        return CommandResult(0, answer, ""), False
 
     async def finished(*_args):
         marked_at_finish.append(dict(capture._state(THREAD).marks))
@@ -734,12 +735,30 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "page_command_finished", finished)
     owner = SimpleNamespace(_run_admitted=run_admitted, _model_result=lambda _result, _record: "ok",
                             session_identity=lambda _thread: "session-1")
-    runtime = SimpleNamespace(record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
+    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser"),
+                              record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
                                                      shared=False, site_profile=None))
 
-    async def agent(args):
-        return await browser_session_commands._run_action(owner, runtime, THREAD, args, None, 10, False)
+    async def agent(args, pane=False):
+        return await browser_session_commands._run_action(owner, runtime, THREAD, args, None, 10, pane)
     return agent, marked_at_finish
+
+
+def _opens_at_the_pick(monkeypatch, page: FakePage) -> None:
+    """Another page opens while an agent command picks its own."""
+    async def page_endpoint(_command, _unmatched=None):
+        page.pages.add("page-2")
+        return "ws://page"
+    monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
+
+
+def _misses_its_address(monkeypatch, _page: FakePage) -> None:
+    """No page is at the address agent-browser gave as an agent command picks its own."""
+    async def page_endpoint(_command, unmatched=None):
+        if unmatched is not None:
+            unmatched()
+        return "ws://page"
+    monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
 
 
 async def person_offered_on(monkeypatch, holder, page: FakePage, loader: str) -> bool:
@@ -796,6 +815,45 @@ async def test_rule7_a_batch_that_opens_a_popup_then_types_marks_every_document(
     assert await agent(("batch", "click @e1", "fill @e2 agent-value")) == "ok"
     assert capture._ANY_DOCUMENT in finish[0]
     assert not await person_offered_on(monkeypatch, holder, page, "popup-doc")
+
+
+@pytest.mark.asyncio
+async def test_rule7_a_page_that_opens_as_a_typing_command_picks_its_own_marks_every_document(monkeypatch, holder):
+    page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
+    agent, finish = _agent_path(monkeypatch, page)
+    _opens_at_the_pick(monkeypatch, page)
+    assert await agent(("fill", "@e1", "x")) == "ok"
+    assert capture._ANY_DOCUMENT in finish[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pick", "site", "marked"), [
+    (None, "accounts.example.com", False), (_opens_at_the_pick, "accounts.example.com", True), (None, "other.test", True),
+    (_misses_its_address, "accounts.example.com", True),
+], ids=["nothing opened", "a page opened as it picked", "it ran on another site's page", "no page at its address"])
+async def test_a_script_command_hands_the_fill_marks_its_pick_and_its_answer(monkeypatch, pick, site, marked):
+    page = use_page(monkeypatch, FakePage())
+    agent, _finish = _agent_path(monkeypatch, page, answer=json.dumps({"success": True, "data": {"origin": f"https://{site}/"}}))
+    if pick is not None:
+        pick(monkeypatch, page)
+
+    async def marked_page(_endpoint):
+        return "doc-1", "example.com"
+    monkeypatch.setattr(browser_fill_marks, "_page", marked_page)
+    browser_fill_marks.forget(THREAD)
+    try:
+        assert await agent(("eval", "1")) == "ok"
+        assert browser_fill_marks.session_marked(THREAD, "session-1") is marked
+    finally:
+        browser_fill_marks.forget(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_command_of_the_persons_own_lists_no_pages(monkeypatch):
+    page = use_page(monkeypatch, FakePage())
+    agent, _finish = _agent_path(monkeypatch, page)
+    monkeypatch.setattr(page_watch, "_page_ids", lambda *_args: pytest.fail("a pane's command is the person's: no watch follows it"))
+    assert await agent(("press", "Enter"), pane=True) == "ok"
 
 
 @pytest.mark.asyncio

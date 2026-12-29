@@ -9,6 +9,9 @@ on:
   push:
     branches: [dev]
 
+permissions:
+  contents: read
+
 concurrency:
   # One group per dev commit, so a later merge never cancels an earlier one's run.
   group: lint-${{ github.event_name == 'push' && github.sha || github.ref }}
@@ -64,7 +67,7 @@ jobs:
         run: |
           if [ ! -x .venv/bin/python ]; then python -m venv .venv; fi
           .venv/bin/pip install --upgrade pip --quiet
-          .venv/bin/pip install ruff --quiet
+          .venv/bin/pip install 'ruff==0.17.8' --quiet
 
       - name: ruff check
         run: .venv/bin/ruff check . || true

@@ -549,6 +549,7 @@ class FrameCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     def session_parents(self, _session_id):
         return {}

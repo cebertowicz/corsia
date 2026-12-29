@@ -9,7 +9,7 @@ import pytest
 
 from host_access import (
     browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity, browser_output_blanking,
-    browser_pane_state, browser_saved_fills, browser_session_commands as commands, browser_step_lifecycle as lifecycle,
+    browser_page_watch, browser_pane_state, browser_saved_fills, browser_session_commands as commands, browser_step_lifecycle as lifecycle,
     browser_upload,
 )
 from host_access.browser_cdp import PasswordProbe
@@ -188,14 +188,18 @@ class Driver:
 
         self.owner = Owner()
 
-        async def endpoint(_command):
+        async def endpoint(_command, _unmatched=None):
             return "ws://page"
 
         async def finished(*_args):
             pass
 
         monkeypatch.setattr(browser_cli, "check_local_mode", lambda _args: {})
+        async def no_pages(_runtime, _run):
+            return frozenset()
+
         monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)
+        monkeypatch.setattr(browser_page_watch, "pages_open", no_pages)
         monkeypatch.setattr(browser_cdp, "page_password_probe", lambda _endpoint, known: _page(VISIT)(known))
         monkeypatch.setattr(browser_pane_state, "has_pane", lambda _thread: pane_open)
         monkeypatch.setattr(browser_pane_state, "agent_acted", lambda _thread: None)

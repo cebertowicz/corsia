@@ -19,6 +19,7 @@ MICROSOFT_CATALOG_ENTRIES: dict[str, ToolCatalogEntry] = {
         "microsoft_files" if name.startswith("microsoft_files_") else "microsoft_mail",
         status="active", authority="conductor-api", summary=summary, activity=activity,
         account_bound=True,
+        serious_effect=name in {"microsoft_mail_send", "microsoft_calendar_create", "microsoft_calendar_update"},
     ) for name, summary, activity in (
         ("microsoft_mail_draft", "Save a Microsoft mail draft for review", "Saving Microsoft mail draft"),
         ("microsoft_mail_search", "Search Microsoft mail in one selected account", "Searching Microsoft mail"),

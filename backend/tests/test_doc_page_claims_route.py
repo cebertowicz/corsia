@@ -11,9 +11,9 @@ import threading
 
 import pytest
 
-from doc_feedback_helpers import add_comment, add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from page_claim_helpers import busy_elsewhere as _busy_elsewhere, person_reply as _person_reply
-from doceditor import feedback_batches, page_claims
+from doceditor import page_claims
 from infra.database import get_db
 from plan_execution_helpers import open_turn
 
@@ -242,7 +242,7 @@ def test_two_deliveries_at_once_take_one_claim_and_start_at_most_one_side_run(is
         connection = get_db()
         try:
             gate.wait()
-            feedback_batches.deliver_person_comment(connection, batch_ids, artifact_id)
+            deliver_person_comment(connection, batch_ids, artifact_id)
         except BaseException as error:  # surfaced below
             errors.append(error)
         finally:

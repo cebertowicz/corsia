@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import os
 from pathlib import Path
 
 from infra.path_resolve import resolve_with_memo
@@ -20,6 +21,7 @@ class EntryIndex:
     Answers are remembered by the path's text, so a caller that keeps the index and
     reads the registry again pays only for paths it has not met. What the disk said
     is remembered with them: which links a path went through, and how it is spelled.
+    Each folder is followed once, so one more file in it costs one look at the disk.
     """
 
     def __init__(self, respell: Callable[[Path], Path] | None = None):
@@ -31,6 +33,8 @@ class EntryIndex:
         self._in_root: dict[Path, list[Location]] = {}
         self._roots_below: dict[Path, list[Path]] = {}
         self._known: dict[tuple[str | Path, bool, bool], tuple[Location, ...]] = {}
+        self._places: set[str] = set()  # every entry, and every folder above one in its work area
+        self._folders: dict[str, tuple[str, tuple[Location, ...]]] = {}  # where each leads, and the entries it is in
 
     def include(self, locations: Iterable[Location]) -> None:
         """Answer for these entries too; a new one makes every remembered answer incomplete."""
@@ -38,11 +42,14 @@ class EntryIndex:
             if location in self._locations:
                 continue
             self._known.clear()
+            self._folders.clear()
             self._locations.add(location)
             root, entry = location
             self._at.setdefault(entry, []).append(location)
+            self._places.add(str(entry))
             for ancestor in entry.parents:
                 self._below.setdefault(ancestor, []).append(location)
+                self._places.add(str(ancestor))
                 if ancestor == root:
                     break
             if root not in self._in_root:
@@ -57,6 +64,10 @@ class EntryIndex:
         touches those of every work area below it.
         """
         known = self._known.get((path, follow, beyond))
+        if known is None and follow and not beyond and self.respell is None and isinstance(path, str):
+            known = self._touched_by_folder(path)
+            if known is not None:
+                self._known[path, follow, beyond] = known
         if known is None:
             found: dict[Location, None] = {}
             for spelled in self._spellings(path, follow):
@@ -67,6 +78,27 @@ class EntryIndex:
                     found.update(dict.fromkeys(self._in_root[root]))
             known = self._known[path, follow, beyond] = tuple(found)
         return known
+
+    def _touched_by_folder(self, path: str) -> tuple[Location, ...] | None:
+        """The entries a file's folder is in, which are the file's too; None when the file needs its own lookup.
+
+        That is a link, a place an entry is at or below, or a path whose last part names no file.
+        """
+        folder, _, name = path.rpartition('/')
+        if not folder.startswith('/') or name in ('', '.', '..'):
+            return None
+        known = self._folders.get(folder)
+        if known is None:
+            leads = resolve_with_memo(folder, self.memo)
+            inside = dict.fromkeys(location for place in (leads, *leads.parents) for location in self._at.get(place, ()))
+            known = self._folders[folder] = (os.path.join(leads, ''), tuple(inside))
+        leaf, plain = known[0] + name, Path(path)
+        leads = self.memo.get(plain)
+        if leads is None:
+            if os.path.islink(leaf):
+                return None
+            leads = self.memo[plain] = Path(leaf)  # as the full lookup remembers it
+        return known[1] if str(leads) == leaf and leaf not in self._places else None
 
     def _spellings(self, path: str | Path, follow: bool) -> list[Path]:
         leads = [resolve_with_memo(path, self.memo)] if follow else []

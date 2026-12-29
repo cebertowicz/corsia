@@ -10,7 +10,8 @@ A saved login is filled only on a clean document (browser_login_fill). Before ea
   _PLAIN_OPTIONS) marks the page's current document (its main frame's loader id) and that document's site (its
   registrable domain) in this session. A reload or navigation commits a new, clean document, but a script can
   leave stored state (a service worker, storage) that reaches every page of its site, so a fill on a marked
-  site is not clean even after a reload. A page whose document or address can't be read marks the session.
+  site is not clean even after a reload. A page whose document or address can't be read marks the session, as
+  does one that wasn't at the address agent-browser gave when it was picked (browser_cdp.page_endpoint).
   A page watch (browser_page_watch.PageWatch) follows the page while such a command runs
   (agent_command): a navigation that commits before the script runs (an open that didn't wait for its load, a
   page that redirects itself, `wait --fn` evaluating across loads) puts the script in a document the first read
@@ -18,6 +19,9 @@ A saved login is filled only on a clean document (browser_login_fill). Before ea
   session, as do a page opening, a watch that fails, and a command that didn't finish (it may still be running
   in the browser). The watch sees each main-frame navigation, back/forward cache restores included, so a
   history restore of the first document can't hide a document committed in between.
+  The page's address is checked afterwards: the one agent-browser's answer names or, when it names none (an
+  error, `wait --fn`), the one it gives when asked. An address on another site, or none, marks the session, as
+  does an answer that names none when a page closed meanwhile.
 
 Marks are kept until the browser closes (forget), with no cap: each is one identity per agent script command,
 freed with the session, and forgetting one could make a live document look clean. Only identities are kept
@@ -25,19 +29,19 @@ here, never page content.
 """
 from __future__ import annotations
 
-import logging
 import shlex
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Callable, Sequence
+from typing import AsyncIterator, Protocol, Sequence
 
+from loguru import logger
 from websockets.exceptions import WebSocketException
 
 from host_access import browser_cdp, browser_cdp_frames, browser_page_watch
+from host_access.browser_cli import CommandResult
 from host_access.browser_saved_fills import same_session
-from host_access.browser_domain import registrable_domain
+from host_access.browser_domain import registrable_domain, url_domain
 from host_access.browser_session_state import BrowserSessionError
 
-log = logging.getLogger(__name__)
 # Agent commands that run no script of the agent's in the page (the capture code's list, plus value writes, which
 # hand the page text but no code). Any other command, or any of these with an option outside _PLAIN_OPTIONS,
 # marks the document.
@@ -89,21 +93,28 @@ def outlives_document(args: Sequence[str]) -> bool:
     return args[0] not in _DOCUMENT_SCRIPT_COMMANDS
 
 
+class Finished(Protocol):
+    def __call__(self, ok: bool, answer: CommandResult | None = None) -> None: ...
+
+
 @asynccontextmanager
 async def agent_command(thread_id: str, session: str | None, endpoint: str, args: Sequence[str], *,
-                        navigation: bool = False, profile: str | None = None) -> AsyncIterator[Callable[[bool], None]]:
+                        run: browser_cdp.RunCommand, before: frozenset[str] | None = None,
+                        matched: bool = True, navigation: bool = False, profile: str | None = None) -> AsyncIterator[Finished]:
     """Mark before an agent command (before_agent_command), and after it check the document its script ran in.
 
-    The body calls the yielded function with True once the command finished in the browser. A command that
-    marked one document marks the session when it wasn't reported finished (it raised, timed out, or took
-    another route), or when its page watch saw any other document, saw a page open, or failed.
+    The body calls the yielded function with True, and agent-browser's answer, once the command finished in the
+    browser. A command that marked one document marks the session when it wasn't reported finished (it raised,
+    timed out, or took another route), when its page watch saw any other document, saw a page open, or failed,
+    or when the address checked afterwards is another site's or can't be told (_address). ``before`` is
+    browser_page_watch.pages_open's list, ``matched`` is pick_page's, and ``run`` asks agent-browser.
     """
-    loader = await before_agent_command(thread_id, session, endpoint, args, navigation=navigation)
-    done = False
+    loader, domain = await before_agent_command(thread_id, session, endpoint, args, matched=matched, navigation=navigation)
+    done, result = False, None
 
-    def finished(ok: bool) -> None:
-        nonlocal done
-        done = ok
+    def finished(ok: bool, answer: CommandResult | None = None) -> None:
+        nonlocal done, result
+        done, result = ok, answer
 
     if not loader:
         yield finished
@@ -113,43 +124,70 @@ async def agent_command(thread_id: str, session: str | None, endpoint: str, args
     from host_access import browser_grant_records
     watch.on_url = lambda url: browser_grant_records.observe_session(profile, url)
     try:
-        await watch.start(endpoint)
+        await watch.start(endpoint, before)
     except BaseException:
         _session_marks.add((thread_id, session))
         raise
     try:
         yield finished
+    except BaseException:  # the command raised or was cancelled, so agent-browser isn't asked for its page
+        done = False
+        raise
     finally:
+        placed, site, named = False, None, False
         try:
-            await watch.settle()
+            try:
+                if done and seen == {loader}:
+                    site, named = await _address(run, result)
+            finally:
+                await watch.settle()  # last, so a page that closed before the answer is seen to have gone
+            if done and seen == {loader}:
+                placed = site == domain and (named or not watch.page_closed)
+                if not placed:
+                    logger.info("the page of an agent's script is another site's, or can't be told; no saved login is filled this session")
         finally:
-            if not done or seen != {loader}:
+            if not placed:
                 _session_marks.add((thread_id, session))
 
 
+async def _address(run: browser_cdp.RunCommand, result: CommandResult | None) -> tuple[str | None, bool]:
+    """The site (registrable domain) of the address agent-browser gives for a finished script's page, None when it
+    gives none; and whether its answer to the script named that address, so it wasn't asked."""
+    named = browser_cdp.data_field(result, "origin") if result is not None else None  # the page's whole address
+    try:
+        return url_domain(named or browser_cdp.data_field(await run(("get", "url"), 10), "url")), bool(named)
+    except Exception as exc:  # noqa: BLE001 - the command itself has finished, so only the mark follows
+        logger.info("the address of an agent script's page couldn't be read ({})", type(exc).__name__)
+        return None, bool(named)
+
+
 async def before_agent_command(thread_id: str, session: str | None, endpoint: str, args: Sequence[str], *,
-                               navigation: bool = False) -> str:
+                               matched: bool = True, navigation: bool = False) -> tuple[str, str]:
     """Mark the session, or the page's document and site, before an agent command that can reach them.
 
-    Returns the document (loader id) marked, or "" when none was. `navigation` is browser_open's own
+    Returns the document (loader id) and site marked, both "" when none was. A page that wasn't ``matched`` by its
+    address marks the session too. `navigation` is browser_open's own
     navigation (browser_session_commands.run's trusted_navigation): a server-built eval that only sets the
     address, so it runs no script of the agent's and marks nothing. The same text sent by an agent has no
     navigation and marks as any eval does.
     """
     if navigation:
-        return ""
+        return "", ""
     if outlives_document(args) or (bool(args) and args[0] == "batch" and runs_script(args)):
         _session_marks.add((thread_id, session))
     elif runs_script(args):
+        if not matched:
+            _session_marks.add((thread_id, session))
+            logger.info("an agent's script page wasn't matched by its address; no saved login is filled this session")
         page = await _page(endpoint)
         if page is None:
             _session_marks.add((thread_id, session))
-            return ""
+            return "", ""
         loader, domain = page
         _scripted.setdefault(thread_id, set()).add(loader)
         _site_marks.add((thread_id, session, domain))
-        return loader
-    return ""
+        return loader, domain
+    return "", ""
 
 
 async def _page(endpoint: str) -> tuple[str, str] | None:
@@ -164,7 +202,7 @@ async def _page(endpoint: str) -> tuple[str, str] | None:
                 return loader, registrable_domain(host)
     except (BrowserSessionError, OSError, WebSocketException, ValueError):
         pass
-    log.info("an agent's script ran on a page whose document couldn't be read; no saved login is filled this session")
+    logger.info("an agent's script ran on a page whose document couldn't be read; no saved login is filled this session")
     return None
 
 

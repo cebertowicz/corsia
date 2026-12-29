@@ -16,6 +16,10 @@ Two steps, so the costly read is rare:
 The walk happens inside oMLX's settings read and holds up its other answers while it runs, which is
 why step 1 comes first and nothing polls it.
 
+A server that something else is using is left running, and its ``Life`` remembers the loss until a new
+process starts. A sweep that reads that server idle asks for the restart again, so one that goes quiet
+needs no further requests. The restart itself proves that stopping is safe, the same way every time.
+
 One restart per loss needs no counter: a new process builds its list from the folder, so one that
 still can't see the folder lists nothing and is never found to have lost it again. For the same
 reason a server that could not see the folder when it started is not detected here.
@@ -95,10 +99,14 @@ async def cache_out_of_reach(server_id: str) -> bool:
 
 
 async def check_after_sweep(server_id: str, payload: dict | None) -> None:
-    """Restart CORSIA's own server when this sweep's reading shows that it lost its cache."""
+    """Restart CORSIA's own server when a sweep shows that it lost its cache, or that it can be asked again."""
+    from llm.providers.omlx_public_probe import status_in_use
     from llm.providers.omlx_supervisor import is_restarting, schedule_cache_restart
 
-    if payload is None or is_restarting(server_id) or not reuse_looks_lost(server_id, payload):
+    if payload is None or is_restarting(server_id):
         return
-    if await cache_out_of_reach(server_id):
-        schedule_cache_restart(server_id)
+    if reuse_looks_lost(server_id, payload):
+        if await cache_out_of_reach(server_id):
+            schedule_cache_restart(server_id)
+    elif status_in_use(payload) is False:
+        schedule_cache_restart(server_id, again=True)

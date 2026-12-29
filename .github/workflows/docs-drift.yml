@@ -100,8 +100,9 @@ jobs:
       - name: Run System manifest freshness check
         run: python scripts/generate_system_manifest.py --check
 
-      # A pull request that changes only CHANGELOG.md skips the unit tests
-      # (.github/actions/relevance), so the one that rejects the old name runs here too.
+      # A pull request that changes only release notes (changelog.d/*.md or CHANGELOG.md)
+      # skips the unit tests (.github/actions/relevance), so the one that rejects the old
+      # name runs here too.
       - name: Run old app identifier check
         working-directory: backend
         run: |
