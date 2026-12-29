@@ -240,7 +240,7 @@
 	</div>
 {/snippet}
 
-<div class="doc-main" class:email-mode={email} class:touch-reading={touchReading} class:document-selection={!!pendingSel} bind:this={column}>
+<div class="doc-main" class:email-mode={email} class:touch-reading={touchReading} bind:this={column}>
 	{#if docState === 'ready' && draft && artifactId}
 		{#key artifactId}
 			<EmailSendBar {artifactId} draftId={draft.id} text={() => { const view = editor?.editorView(); return view ? storedText(view.state) : value; }} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={() => readEmailDraftState(artifactId!)} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
@@ -277,12 +277,11 @@
 
 <style>
 	/* Keep any extra end room after the message leaves, so the last line does not jump back down. */
-	.doc-main:not(.email-mode) :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(var(--space-1), var(--save-error-end-room, 0px)); }
+	.doc-main:not(.email-mode) :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(40vh, var(--save-error-end-room, 0px)); }
 	/* The editor's own end room (40vh, which lets the last line scroll above a keyboard) stays; the Comment button's room only raises it when it would be smaller. A scroll into view leaves exactly what the button covers clear: a margin card's field lying just above the bar must not count as hidden, or the browser re-centres the document on it. */
+	.touch-reading :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(40vh, calc(var(--document-comment-room, 60px) + var(--space-4))); }
 	.doc-main.touch-reading:not(.email-mode) :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(40vh, calc(var(--document-comment-room, 60px) + var(--space-4)), var(--save-error-end-room, 0px)); }
 	.touch-reading :global(.cm-scroller:not(.cm-md-cell-editor .cm-scroller)) { scroll-padding-bottom: var(--document-comment-room, 60px); }
-	/* While a retry removes the message, the Comment bar can still hold its old room for one frame. Do not make the next key scroll into that transient space; a selection gets the button's room back. */
-	.doc-main:global(.save-error-held):not(.email-mode):not(.document-selection):not(:has(.save-error)) :global(.cm-scroller) { scroll-padding-bottom: min(var(--save-error-room, 0px), var(--document-comment-room, 0px)); }
 	/* A cell's editor reads the same room when it asks the outer document to scroll. */
 	.doc-main:not(.email-mode):has(.save-error) :global(.cm-scroller) { scroll-padding-bottom: var(--save-error-room, 0px); }
 </style>

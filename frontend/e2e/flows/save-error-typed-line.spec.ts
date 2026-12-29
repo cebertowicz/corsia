@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { raiseAsk } from '../support/reviewAsk';
 import { inEditorView } from '../support/liveDocument';
-import { seed, open, settled } from '../support/reviewFixtures';
+import { seed, open, settled, comment } from '../support/reviewFixtures';
+import { isolatedDb } from '../support/heldComments';
 import { enterDocumentEdit } from '../support/documentReading';
 
 // The person types on the lowest line the editor allows, then the save fails.
@@ -101,5 +103,87 @@ for (const width of [393, 320]) for (const room of ['full', 'keyboard'] as const
 		expect.soft(after.typedLineCoveredBy, 'the caret is clear').toEqual([]);
 		expect.soft(after.inkCovered, 'the typed letters are clear').toEqual([]);
 		expect.soft(after.cardButtonsCovered, 'the card is clear').toEqual([]);
+	});
+}
+
+for (const surface of ['desktop', 'touch'] as const) {
+	test.describe(`save room lifecycle ${surface}`, () => {
+		test.use({ hasTouch: surface === 'touch', isMobile: surface === 'touch' });
+		test(`preserves the original end room and restores notice room`, async ({ page, request }) => {
+			test.setTimeout(120_000);
+			const out = process.env.UPLOAD_OUT ?? test.info().outputDir;
+			let folder = '';
+			const doc = await seed(request, 'Room lifecycle', { folder: (id, workspace) => {
+				folder = path.join(workspace, `room-${id}`); fs.mkdirSync(folder, { recursive: true }); return folder;
+			} });
+			const parent = await comment(request, doc, 'Please check the final step.', 12);
+			await page.setViewportSize(surface === 'touch' ? { width: 393, height: 456 } : { width: 1440, height: 900 });
+			await open(page, doc, surface === 'touch' ? 'phone' : 'closed', 'light');
+			if (surface === 'touch') {
+				await page.addStyleTag({ content: ':root { --safe-top: 59px !important; }' });
+				await page.setViewportSize({ width: 393, height: 456 });
+			} else {
+				// Keep the final comment below the viewport so its unread reply offers a jump.
+				await page.setViewportSize({ width: 1440, height: 456 });
+			}
+			await enterDocumentEdit(page);
+			await page.locator('.cm-content').first().click();
+			await settled(page);
+			const spacing = async () => page.evaluate(async () => {
+				const root = document.querySelector<HTMLElement>('.doc-main')!;
+				const canvas = root.closest<HTMLElement>('.doc')!;
+				const content = root.querySelector<HTMLElement>('.cm-content')!;
+				const scroller = root.querySelector<HTMLElement>('.cm-scroller')!;
+				const room = parseFloat(getComputedStyle(root).getPropertyValue('--document-comment-room')) || 0;
+				const baselineEnd = root.classList.contains('touch-reading') ? Math.max(innerHeight * 0.4, room + 16) : innerHeight * 0.4;
+				const end = parseFloat(getComputedStyle(content).paddingBottom);
+				const scroll: Record<string, string> = {};
+				for (const [name, jump, pill] of [['neither', false, false], ['jump', true, false], ['pill', false, true], ['both', true, true]] as const) {
+					canvas.toggleAttribute('data-notice-jump', jump); canvas.toggleAttribute('data-notice-below', pill);
+					await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+					scroll[name] = getComputedStyle(scroller).scrollPaddingBottom;
+				}
+				canvas.removeAttribute('data-notice-jump'); canvas.removeAttribute('data-notice-below');
+				return { end, baselineEnd, scroll };
+			});
+			try {
+				const before = await spacing();
+				fs.chmodSync(doc.docPath, 0o444); fs.chmodSync(folder, 0o555);
+				await page.keyboard.type(' unsaved');
+				await expect(page.locator('.save-error')).toBeVisible({ timeout: 30_000 });
+				await settled(page);
+				const during = await spacing();
+				fs.chmodSync(folder, 0o755); fs.chmodSync(doc.docPath, 0o644);
+				await page.keyboard.type(' saved');
+				await expect(page.locator('.save-error')).toHaveCount(0, { timeout: 30_000 });
+				await settled(page);
+				const after = await spacing();
+				fs.writeFileSync(path.join(out, `room-${surface}.json`), JSON.stringify({ before, during, after }, null, 2));
+				expect.soft(before.end, 'original end padding').toBeCloseTo(before.baselineEnd, 0);
+				expect.soft(during.end, 'end padding while the message is present').toBeGreaterThanOrEqual(before.baselineEnd - 1);
+				expect.soft(after.end, 'end padding after the message').toBeGreaterThanOrEqual(before.baselineEnd - 1);
+				expect.soft(after.scroll, 'notice clearance is restored').toEqual(before.scroll);
+
+				// Exercise the actual jump control after the save recovers, not just its canvas attribute.
+				const reply = randomUUID().replace(/-/g, '');
+				isolatedDb(["connection.execute(\"INSERT INTO doc_comments (id, artifact_id, parent_id, author, author_kind, author_thread_id, body, created_at, updated_at) VALUES (?, ?, ?, 'Reviewer', 'agent', ?, 'Please review.', strftime('%Y-%m-%dT%H:%M:%f+00:00','now','+1 second'), strftime('%Y-%m-%dT%H:%M:%f+00:00','now','+1 second'))\", (sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))"], reply, doc.artifactId, parent, doc.threadId);
+				await page.evaluate(async (id) => (await import('/src/lib/stores/docComments.ts')).loadComments(id), doc.artifactId);
+				await expect(page.locator('[data-doc-jump] button')).toBeVisible();
+				await expect(page.locator('.doc')).toHaveAttribute('data-notice-jump', '');
+				const actualJumpRoom = await page.locator('.doc-main .cm-scroller').first().evaluate((node) => getComputedStyle(node).scrollPaddingBottom);
+				expect(actualJumpRoom, 'the real jump control receives its original room after recovery').toBe(before.scroll.jump);
+				await page.screenshot({ path: path.join(out, `room-${surface}-real-jump.png`) });
+				const end = await inEditorView(page, (view) => view.state.doc.length - 5, null);
+				await page.evaluate(async ({ artifactId, end }) => {
+					const { recordDocActivity } = await import('/src/lib/docPresence.ts');
+					recordDocActivity({ type: 'doc_activity', artifact_id: artifactId, thread_id: 'room-reader', agent: 'Reader', kind: 'read', span: { from: end, to: end + 1 }, comment_id: null, revision: null, at: new Date().toISOString() });
+				}, { artifactId: doc.artifactId, end });
+				await expect(page.locator('[data-doc-activity-pill][data-direction="below"]')).toBeVisible();
+				await expect(page.locator('.doc')).toHaveAttribute('data-notice-below', '');
+				const actualBothRoom = await page.locator('.doc-main .cm-scroller').first().evaluate((node) => getComputedStyle(node).scrollPaddingBottom);
+				expect(actualBothRoom, 'both real notices receive their original room after recovery').toBe(before.scroll.both);
+				await page.screenshot({ path: path.join(out, `room-${surface}-real-both.png`) });
+			} finally { fs.chmodSync(folder, 0o755); fs.chmodSync(doc.docPath, 0o644); }
+		});
 	});
 }

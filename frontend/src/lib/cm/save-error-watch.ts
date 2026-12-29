@@ -90,7 +90,6 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 			if (notice === element) return;
 			if (notice) observer.unobserve(notice);
 			notice = element;
-			if (element) root.classList.add('save-error-held');
 			pendingNotice = !!element;
 			lastTop = Infinity;
 			if (notice) { observer.observe(notice); measure(true); }
@@ -107,7 +106,6 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 			root.removeEventListener('input', changed, true);
 			root.removeEventListener('keyup', changed, true);
 			document.removeEventListener('selectionchange', selectionChanged);
-			root.classList.remove('save-error-held');
 			root.style.removeProperty('--save-error-room');
 			root.style.removeProperty('--save-error-end-room');
 		}
