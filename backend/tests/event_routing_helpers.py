@@ -100,18 +100,14 @@ def statements():
         conn.set_trace_callback(seen.append)
         return conn
 
-    with database._pool_lock:
-        existing = list(database._all_connections)
-    for conn in existing:
+    for conn in database._all_connections.copy():
         conn.set_trace_callback(seen.append)
     database._make_connection = _traced
     try:
         yield seen
     finally:
         database._make_connection = original
-        with database._pool_lock:
-            current = list(database._all_connections)
-        for conn in current:
+        for conn in database._all_connections.copy():
             conn.set_trace_callback(None)
 
 
