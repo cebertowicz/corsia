@@ -212,7 +212,7 @@
 	$effect(() => {
 		const root = column;
 		if (!root || email) return;
-		const watch = watchSaveError(root, () => editor?.editorView());
+		const watch = watchSaveError(root, () => editor?.editorView(), () => bottomClear);
 		saveClearance = watch;
 		untrack(() => watch.setNotice(saveErrorBox ?? null));
 		return () => { watch.destroy(); if (saveClearance === watch) saveClearance = undefined; };
@@ -220,6 +220,7 @@
 	// Preserve the last user-driven caret visibility before a message or live status changes the editor's height.
 	$effect.pre(() => { const willShow = !!saveError || refusedStale; untrack(() => saveClearance?.prepare(willShow)); });
 	$effect(() => { const message = saveErrorBox; untrack(() => saveClearance?.setNotice(message ?? null)); });
+	$effect(() => { bottomClear; untrack(() => saveClearance?.remeasure()); });
 	let buttonWidth = $state(0);
 	const buttonLeft = $derived.by(() => {
 		if (!pendingSel) return 0;
@@ -235,7 +236,7 @@
 		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path, imageBase.threadId) : undefined} />
 		<!-- A refusal stays on screen while a choice's write runs (the draft is 'saving' then, with no error), so Details is not closed and rebuilt. -->
 		{#if saveError || refusedStale}
-			<div class="save-error" role="alert" style:bottom="{saveErrorBottom}px" bind:this={saveErrorBox} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
+			<div class="save-error" role="alert" style:bottom="var(--save-error-bottom, {saveErrorBottom}px)" bind:this={saveErrorBox} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
 		{/if}
 	</div>
 {/snippet}

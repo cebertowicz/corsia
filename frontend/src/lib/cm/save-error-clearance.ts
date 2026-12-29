@@ -1,3 +1,8 @@
+/** Decide from stable heights, independent of the message's current position. */
+export function saveErrorAboveReviewBar(top: number, barTop: number | null, messageHeight: number, caretHeight: number): boolean {
+	return barTop !== null && barTop - top >= messageHeight + 12 + caretHeight + 10;
+}
+
 export interface SaveErrorGeometry {
 	top: number;
 	bottom: number;

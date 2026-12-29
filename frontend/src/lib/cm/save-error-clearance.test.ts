@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { saveErrorClearance } from './save-error-clearance';
+import { saveErrorAboveReviewBar, saveErrorClearance } from './save-error-clearance';
+
+describe('save error placement', () => {
+	it('places the message above the bar when a line and its air just fit', () => {
+		expect(saveErrorAboveReviewBar(100, 200, 60, 18)).toBe(true);
+		expect(saveErrorAboveReviewBar(100, 199, 60, 18)).toBe(false);
+	});
+
+	it('uses the foot without a review bar and accounts for a three-line message', () => {
+		expect(saveErrorAboveReviewBar(100, null, 60, 18)).toBe(false);
+		expect(saveErrorAboveReviewBar(100, 220, 80, 18)).toBe(true);
+		expect(saveErrorAboveReviewBar(100, 219, 80, 18)).toBe(false);
+	});
+});
 
 const ordinary = { top: 100, bottom: 500, messageTop: 400, caretTop: 390, caretBottom: 410, focused: true, empty: true, wasVisible: true, pressing: false };
 

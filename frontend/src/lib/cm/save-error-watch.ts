@@ -1,10 +1,10 @@
 import { EditorView } from '@codemirror/view';
 import { visibleRegion } from './visible-region';
 import { releasePlace } from '$lib/documentReadingPlace';
-import { saveErrorClearance } from './save-error-clearance';
+import { saveErrorAboveReviewBar, saveErrorClearance } from './save-error-clearance';
 
 /** Keeps a document's typing position clear when its save error appears or grows. */
-export function watchSaveError(root: HTMLElement, host: () => EditorView | undefined) {
+export function watchSaveError(root: HTMLElement, host: () => EditorView | undefined, reviewBarHeight: () => number = () => 0) {
 	let notice: HTMLElement | null = null;
 	let pressing = false;
 	let visible = false;
@@ -39,15 +39,23 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 				const current = active(), band = visibleRegion(outer).band;
 				const box = message.getBoundingClientRect(), scroller = outer.scrollDOM.getBoundingClientRect();
 				const caret = current?.caret;
-				const geometry = saveErrorClearance({ top: band.top, bottom: scroller.bottom, messageTop: box.top,
-					caretTop: caret?.top ?? band.top, caretBottom: caret?.bottom ?? band.top + 18,
+				const barHeight = reviewBarHeight();
+				const foot = message.parentElement!.getBoundingClientRect().bottom;
+				const barTop = barHeight > 0 ? foot - barHeight : null;
+				const above = saveErrorAboveReviewBar(band.top, barTop, box.height, caret ? caret.bottom - caret.top : outer.defaultLineHeight);
+				const overBar = barTop !== null && !above;
+				const bottom = 12 + (above ? barHeight : 0);
+				const top = barTop === null ? box.top : foot - bottom - box.height;
+				const geometry = overBar ? { room: 0, move: 0 } : saveErrorClearance({ top: band.top, bottom: scroller.bottom, messageTop: top,
+					caretTop: caret?.top ?? band.top, caretBottom: caret?.bottom ?? band.top + outer.defaultLineHeight,
 					focused: !!current, empty: !!current, wasVisible, pressing });
 				const commentRoom = parseFloat(getComputedStyle(root).getPropertyValue('--document-comment-room')) || 0;
-				return { ...geometry, top: box.top, commentRoom, changed: force || box.top < lastTop - 0.5, version };
+				return { ...geometry, top, bottom, commentRoom, changed: force || top < lastTop - 0.5, version };
 			},
 			write: (result) => {
 				if (notice !== message || result.version !== generation) return;
 				pendingNotice = false;
+				root.style.setProperty('--save-error-bottom', `${result.bottom}px`);
 				root.style.setProperty('--save-error-room', `${result.room}px`);
 				heldEndRoom = Math.max(heldEndRoom, result.room + 16, result.commentRoom + 16);
 				root.style.setProperty('--save-error-end-room', `${heldEndRoom}px`);
@@ -63,7 +71,16 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 
 	const observer = new ResizeObserver(() => measure());
 	observer.observe(root);
-	const changed = () => { generation++; remember(); if (notice) measure(); };
+	const changed = () => {
+		const version = ++generation, outer = host();
+		if (!outer) { visible = false; return; }
+		// Reading coordinates in an input listener can make CodeMirror redraw before it has read that input.
+		outer.requestMeasure({
+			key: changed,
+			read: () => { if (version === generation && !pendingNotice) remember(); },
+			write: () => { if (version === generation && notice) measure(); }
+		});
+	};
 	// Selection notifications can arrive after layout even though they describe the caret before the message.
 	const selectionChanged = () => { if (!pendingNotice) changed(); };
 	// CodeMirror may scroll to retain its place as the live-status row opens, before our first measure.
@@ -81,6 +98,7 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 	remember();
 
 	return {
+		remeasure: () => measure(),
 		// The status row may already have shifted the caret; retain the last user-driven position only while a message is due.
 		prepare(willShow: boolean) {
 			pendingNotice = willShow;
@@ -106,6 +124,7 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 			root.removeEventListener('input', changed, true);
 			root.removeEventListener('keyup', changed, true);
 			document.removeEventListener('selectionchange', selectionChanged);
+			root.style.removeProperty('--save-error-bottom');
 			root.style.removeProperty('--save-error-room');
 			root.style.removeProperty('--save-error-end-room');
 		}

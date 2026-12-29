@@ -5,8 +5,9 @@ import { watchSaveError } from './save-error-watch';
 
 const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 400, width: 400, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
 
-function setup() {
+function setup(reviewBarHeight = 0) {
 	const root = document.body.appendChild(document.createElement('div'));
+	root.getBoundingClientRect = () => rect(100, 500);
 	const view = new EditorView({ state: EditorState.create({ doc: 'hello' }), parent: root });
 	view.scrollDOM.style.overflowY = 'auto';
 	view.scrollDOM.getBoundingClientRect = () => rect(100, 500);
@@ -16,7 +17,7 @@ function setup() {
 		if (request) request.write?.(request.read(view), view);
 	});
 	view.focus();
-	const watch = watchSaveError(root, () => view);
+	const watch = watchSaveError(root, () => view, () => reviewBarHeight);
 	const notice = document.createElement('div');
 	notice.getBoundingClientRect = () => rect(400, 440);
 	return { root, view, watch, notice, setCaret: (top: number, bottom: number) => { caret = rect(top, bottom); } };
@@ -25,6 +26,29 @@ function setup() {
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks(); });
 
 describe('save error watch', () => {
+	it('does not write scrollTop when the message must stand over the review bar', () => {
+		const { root, view, watch, notice } = setup(350);
+		const scrollWrite = vi.spyOn(view.scrollDOM, 'scrollTop', 'set');
+		watch.prepare(true); root.appendChild(notice); watch.setNotice(notice);
+		expect(root.style.getPropertyValue('--save-error-bottom')).toBe('12px');
+		expect(root.style.getPropertyValue('--save-error-room')).toBe('0px');
+		expect(scrollWrite).not.toHaveBeenCalled();
+		watch.destroy(); view.destroy();
+	});
+
+	it('does not read editor geometry in the input event', () => {
+		const { root, view, watch } = setup();
+		const pending: Array<() => void> = [];
+		vi.mocked(view.requestMeasure).mockImplementation((request) => {
+			if (request) pending.push(() => request.write?.(request.read(view), view));
+		});
+		vi.mocked(view.coordsAtPos).mockClear();
+		view.contentDOM.dispatchEvent(new Event('input', { bubbles: true }));
+		expect(view.coordsAtPos).not.toHaveBeenCalled();
+		for (const run of pending) run();
+		watch.destroy(); view.destroy();
+	});
+
 	it('reveals a previously visible caret and holds end room after the message leaves', () => {
 		const { root, view, watch, notice } = setup();
 		watch.prepare(true); root.appendChild(notice); watch.setNotice(notice);
