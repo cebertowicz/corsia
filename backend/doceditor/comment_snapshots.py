@@ -26,6 +26,21 @@ def invalid_reason(text: str, start, end, quote: str | None) -> str | None:
     return None if quote is not None and text[first:last] == quote else 'quote_mismatch'
 
 
+def taken_out(comment: dict) -> bool:
+    """Whether an accept took this suggestion's words: its place is empty in the version it was made on.
+
+    Every other writer of a version checks that the place holds the quote (``invalid_reason``), so an empty one
+    means only this. The words are its own again when the document is exactly that version, and nowhere else.
+    """
+    return (comment.get('snapshot_id') is not None and comment.get('from_off') is not None
+            and comment['from_off'] == comment.get('to_off') and bool(comment.get('anchor_text')))
+
+
+def end_before_taken(comment: dict) -> int:
+    """Where a ``taken_out`` suggestion's words end in its own version."""
+    return comment['from_off'] + len(comment['anchor_text'].encode('utf-16-le')) // 2
+
+
 def attach_on_create(db: sqlite3.Connection, comment_id: str, text: str | None,
                      invalid_reason: str | None) -> None:
     """Record the version a new anchor was measured against, inside the creating transaction.
@@ -45,6 +60,15 @@ def attach_on_create(db: sqlite3.Connection, comment_id: str, text: str | None,
                                           comment_id, invalid_reason))
 
 
+def find(db: sqlite3.Connection, text: str) -> int | None:
+    """The ID these exact UTF-8 bytes are stored under, if they are."""
+    data = text.encode("utf-8")
+    for row in db.execute("SELECT id, text FROM doc_comment_snapshots WHERE digest=?", (hashlib.sha256(data).digest(),)):
+        if row[1] == data:
+            return row[0]
+    return None
+
+
 def intern(db: sqlite3.Connection, text: str) -> int:
     """Return the ID of these exact UTF-8 bytes, inserting inside the caller's transaction.
 
@@ -54,11 +78,11 @@ def intern(db: sqlite3.Connection, text: str) -> int:
     """
     if not db.in_transaction:
         raise ValueError("snapshot changes require an owning transaction")
+    known = find(db, text)
+    if known is not None:
+        return known
     data = text.encode("utf-8")
     digest = hashlib.sha256(data).digest()
-    for row in db.execute("SELECT id, text FROM doc_comment_snapshots WHERE digest=?", (digest,)):
-        if row[1] == data:
-            return row[0]
     return cast(int, db.execute("INSERT INTO doc_comment_snapshots (digest, text) VALUES (?, ?)", (digest, data)).lastrowid)
 
 

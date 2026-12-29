@@ -153,6 +153,19 @@ def resolve_versioned(threads: list[dict], text: str, db=None, *, versions=None,
         for comment in comments:
             if comment['parent_id'] or comment['review'] or not comment['anchor_text']:
                 continue
+            if comment_snapshots.taken_out(comment):
+                back = versions[snapshot_id] == text
+                comment['orphaned'] = not back and not comment.get('decision')
+                if back:
+                    expected_anchor = tuple(comment.get(field) for field in _ANCHOR_FIELDS)
+                    comment['to_off'] = comment_snapshots.end_before_taken(comment)
+                    versioned_updates.append({
+                        'id': comment['id'], 'from_off': comment['from_off'], 'to_off': comment['to_off'],
+                        'expected_snapshot_id': snapshot_id, 'expected_anchor': expected_anchor})
+                elif detached_point:
+                    point = _map_spans(versions[snapshot_id], text, [(comment['from_off'], comment['to_off'])])[0][0]
+                    comment['from_off'] = comment['to_off'] = point
+                continue
             reason = comment_snapshots.invalid_reason(
                 versions[snapshot_id], comment.get('from_off'), comment.get('to_off'), comment['anchor_text'])
             if reason:

@@ -136,6 +136,12 @@ def _splice_all(document_text: str, changes: list[tuple[int, int, dict[str, Any]
     return document_text
 
 
+def moves_of(artifact_id: str, source: str, text: str, changes: list[tuple[int, int, dict[str, Any]]]) -> accepted_places.Moves:
+    """Where a batch's changes put the document's other comments."""
+    return accepted_places.through(artifact_id, source, text, [(start, end, row["replacement"]) for start, end, row in changes],
+                                   {row["id"] for _start, _end, row in changes})
+
+
 def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, list[str], list[dict[str, str]]]:
     """Resolve, de-overlap, and splice a batch against one document snapshot."""
     changes, skipped = _batch_changes(rows, document_text)
@@ -169,7 +175,7 @@ def _accepted_user_author(rows: list[dict[str, Any]], accepted_ids: list[str]) -
 async def _accept_batch(
     artifact: dict[str, Any], project_id: str | None, rows: list[dict[str, Any]],
     actor_thread_id: str | None, *, user_id: str, write: DocumentWriter, suggestion_accept: bool = False,
-) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any] | None, tuple[str, str] | None]:
+) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any] | None, accepted_places.Moves | None]:
     """Apply a batch through the live lane, or write it to disk when none is open.
 
     With ``suggestion_accept`` the write is not the person's own edit, so no edit feedback of
@@ -184,27 +190,27 @@ async def _accept_batch(
     await run_in_db(accepted_places.bring_up_to_date, artifact["id"], rows, source)
     changes, skipped = _batch_changes(rows, source)
     text, accepted = _splice_all(source, changes), [row["id"] for _start, _end, row in changes]
+    moves = None
     if accepted:
+        moves = await run_in_db(moves_of, artifact["id"], source, text, changes)
         authors = ", ".join(dict.fromkeys(row["author"] for row in rows))
         suggestion_author = _accepted_user_author(rows, accepted)
         receipt = await write(
             artifact["path"], text, project_id, f"Accepted {len(accepted)} suggestions from {authors}",
             hashlib.sha256(source.encode()).hexdigest(), suggestion_author, tuple(accepted),
         )
-        await run_in_db(accepted_places.move_through, artifact["id"], source, text,
-                        [(start, end, row["replacement"]) for start, end, row in changes])
         if suggestion_accept:
             await run_in_db(_drop_edit_feedback, artifact["id"], text)
-    return text, accepted, skipped, receipt, (
-        hashlib.sha256(source.encode()).hexdigest(), hashlib.sha256(text.encode()).hexdigest()
-    ) if accepted else None
+    return text, accepted, skipped, receipt, moves
 
 
 def _record_batch(
     comment_ids: list[str], decision: str, *, decided_by: str, actor_thread_id: str | None, reason: str | None,
-    hashes: tuple[str, str] | None = None,
+    moves: accepted_places.Moves | None = None,
 ) -> str:
-    """Record one decision on every id in one transaction, returning its shared event id."""
+    """Record one decision on every id in one transaction, with where it put the document's comments.
+
+    Returns the shared event id."""
     db = get_db()
     try:
         with write_transaction(db, scope="record_suggestion_decisions") as connection:
@@ -218,9 +224,11 @@ def _record_batch(
                 )
                 for comment_id in comment_ids
             ]
-            if hashes is not None:
+            if moves is not None:
                 suggestion_history.record_history(
-                    connection, decision_event_id, decided_rows[0]["artifact_id"], decided_rows, *hashes)
+                    connection, decision_event_id, decided_rows[0]["artifact_id"], decided_rows,
+                    *(hashlib.sha256(text.encode()).hexdigest() for text in (moves.before, moves.after)))
+                moves.store(connection, decided_rows[0]["artifact_id"])
             by_author: dict[str | None, list[dict[str, Any]]] = {}
             for row in decided_rows:
                 by_author.setdefault(row.get("author_thread_id"), []).append(row)
@@ -261,7 +269,7 @@ async def _accept_and_record(
 ) -> dict[str, Any]:
     if not rows:
         return {"accepted": [], "skipped": [], "text": None, "revision": None}
-    text, accepted, skipped, receipt, hashes = await _accept_batch(
+    text, accepted, skipped, receipt, moves = await _accept_batch(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, write=write,
         suggestion_accept=suggestion_accept)
     event_id = None
@@ -269,7 +277,7 @@ async def _accept_and_record(
         try:
             event_id = await run_in_db(
                 _record_batch, accepted, decision,
-                decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason, hashes=hashes)
+                decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason, moves=moves)
         except sqlite3.Error as exc:
             raise CommentActionError(
                 "unrecorded", f"The edit was applied to the document, but the decision could not be recorded ({exc}). "

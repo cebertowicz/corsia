@@ -41,10 +41,11 @@ def _unplaced_sources(db, artifact_id: str, before: str, after: str, publication
                                                 if row.get('snapshot_id') is not None))
     versions[-1] = before
     candidates = []
+    taken = {row['id'] for row in rows if comment_snapshots.taken_out(row)}
     expected = {row['id']: (row.get('snapshot_id'), *(row.get(field) for field in snapshot_reanchor._ANCHOR_FIELDS))
                 for row in rows}
     for row in rows:
-        if row['parent_id'] or row['review'] or not row['anchor_text']:
+        if row['parent_id'] or row['review'] or not row['anchor_text'] or row['id'] in taken:
             continue
         if row.get('snapshot_id') is None:
             if comment_snapshots.invalid_reason(before, row['from_off'], row['to_off'], row['anchor_text']) is not None:
@@ -60,7 +61,7 @@ def _unplaced_sources(db, artifact_id: str, before: str, after: str, publication
     unplaced = {row['id'] for row in candidates if row.get('orphaned')}
     typed = typed_places.after_save(publication, state, [stored[identifier] for identifier in unplaced], places,
                                     before, after, versions)
-    return expected, unplaced, typed, (stored.keys() & places.keys()) - unplaced
+    return expected, unplaced | taken, typed, (stored.keys() & places.keys()) - unplaced
 
 
 #: The columns of the root read ``register_publication`` holds for its eligibility check, after the id.

@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Awaitable
 from typing import Any, Protocol
 
-from doceditor import comments as store
+from doceditor import accepted_places, comment_batch_actions, comments as store
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import accept_lock
 from doceditor.comment_permissions import check_decider, owner_row
@@ -87,7 +87,19 @@ def _current_state(event: dict, ids: list[str]) -> str:
         db.close()
 
 
-def _record(event: dict, ids: list[str], direction: str, *, db=None) -> None:
+def _redo_moves(artifact_id: str, ids: list[str], source: str, text: str) -> accepted_places.Moves | None:
+    """Where accepting these again puts the document's comments, or None if that doesn't give exactly ``text``."""
+    rows = comment_batch_actions._still_open_with_siblings(artifact_id, [{"id": comment_id} for comment_id in ids])
+    accepted_places.bring_up_to_date(artifact_id, rows, source, accepting=False)
+    changes, _skipped = comment_batch_actions._batch_changes(rows, source)
+    if comment_batch_actions._splice_all(source, changes) != text:
+        return None
+    return comment_batch_actions.moves_of(artifact_id, source, text, changes)
+
+
+def _record(event: dict, ids: list[str], direction: str, *, db=None, text: str | None = None,
+            moves: accepted_places.Moves | None = None) -> None:
+    """Record the step, with what it does to the document's comments; ``text`` is the document after it."""
     previous = 'accepted' if direction == 'undo' else 'undone'
     metadata = json.loads(event['decision_metadata'])
     owns_db = db is None
@@ -106,6 +118,10 @@ def _record(event: dict, ids: list[str], direction: str, *, db=None) -> None:
                     fields = {**metadata[comment_id], 'decision': 'accepted', 'resolved': not replied,
                               'closed_by_decision': not replied}
                 store.update(comment_id, fields, db=connection)
+            if moves is not None:
+                moves.store(connection, event['artifact_id'])
+            elif direction == 'undo' and text is not None:
+                accepted_places.give_back(connection, event['artifact_id'], text)
     finally:
         if owns_db:
             db.close()
@@ -132,12 +148,14 @@ async def transition_suggestion_history(
             return {'text': current_text, 'revision': target_hash}
         if state == target_state or current_hash not in {source_hash, target_hash}:
             raise _refused()
-        result = None
+        result = moves = None
         if current_hash == source_hash:
+            if direction == 'redo':
+                moves = await run_in_db(_redo_moves, artifact_id, ids, current_text, text)
             result = await write(artifact['path'], text, project_id, f'{direction.title()} suggestion acceptance',
                                  source_hash, None, (), suppress_feedback=True)
         try:
-            await run_in_db(_record, event, ids, direction)
+            await run_in_db(_record, event, ids, direction, text=text, moves=moves)
         except (sqlite3.Error, CommentActionError) as exc:
             if result is not None:
                 try:
