@@ -7,7 +7,6 @@ from pathlib import Path
 from loguru import logger
 
 from core.workspace_layout import ABSENT_ERRNOS
-from tools.filesystem_effects import open_bound_text
 
 
 def _at_priorities_location(path: Path, root: Path, *, project: bool) -> bool:
@@ -47,6 +46,8 @@ def read_priorities_files(thread_id: str, *, workspace: Path, db) -> list[tuple[
     A link put there after the check is refused, not followed: that raises ``OSError``, as a file
     that can't be opened does, so no caller takes it for a missing file.
     """
+    from tools.filesystem_effects import open_bound_text
+
     found = []
     for path, place in _priorities_places(thread_id, workspace=workspace, db=db):
         if not _in_place(path, place) or not path.is_file():

@@ -278,6 +278,7 @@ def test_a_link_put_in_place_as_the_file_is_opened_is_not_read(db, sweep, rank, 
 def test_a_priorities_link_that_loops_counts_as_no_file(db, sweep, rank, linked):  # noqa: F811
     """It opens nothing, and the sweep that runs every minute goes on (its fixture fails on any error)."""
     from datetime import datetime, timezone
+    from pathlib import Path
 
     from infra import config
     from registry.priorities_ownership import priorities_written_after
@@ -292,7 +293,7 @@ def test_a_priorities_link_that_loops_counts_as_no_file(db, sweep, rank, linked)
     loop.symlink_to(loop)
     assert sweep(days=8) == [] and rank("read", review=True) == text.NO_PRIORITIES
     long_ago = datetime(2000, 1, 1, tzinfo=timezone.utc)
-    assert priorities_written_after("lead", long_ago, workspace=config.WORKSPACE, db=db) == []
+    assert priorities_written_after("lead", long_ago, workspace=Path(config.WORKSPACE), db=db) == []
 
 
 def test_a_page_never_gives_old_words_a_new_version(scene, monkeypatch):  # noqa: F811
