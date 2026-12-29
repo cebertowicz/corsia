@@ -238,12 +238,13 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 	};
 	const row = () => openTab.evaluate((tab) => {
 		const strip = tab.parentElement!.getBoundingClientRect();
-		const shown = [...tab.parentElement!.children].filter((other) => other !== tab).map((other) => {
-			const box = other.getBoundingClientRect();
+		const others = [...tab.parentElement!.children].filter((other) => other !== tab);
+		const shown = (parts: Element[]) => Math.max(0, ...parts.map((part) => {
+			const box = part.getBoundingClientRect();
 			return Math.min(box.right, strip.right) - Math.max(box.left, strip.left);
-		});
+		}));
 		const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-		return { width: strip.width, readable: 7.5 * rem, beside: Math.max(0, ...shown), peek: 3 * rem };
+		return { width: strip.width, readable: 7.5 * rem, beside: shown(others), drawnBeside: shown(others.flatMap((other) => [...other.querySelectorAll('.tab > *, .tab-close')])), peek: 3 * rem };
 	});
 	for (const viewport of [1440, 1280, 1024, 900]) {
 		await page.setViewportSize({ width: viewport, height: 900 });
@@ -255,7 +256,8 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 		if (strip.width >= strip.readable + strip.peek) {
 			expect.soft(strip.beside, `at ${viewport}, part of the next tab shows beside it`).toBeGreaterThanOrEqual(strip.peek - 4);
 		} else {
-			expect.soft(strip.beside, `at ${viewport}, no slice of the next tab too thin to show more than its close`).toBeLessThanOrEqual(4);
+			// A tab's own side padding is empty and unpainted, so a sliver of that shows nothing.
+			expect.soft(strip.drawnBeside, `at ${viewport}, no slice of the next tab too thin to show more than its close`).toBe(0);
 		}
 	}
 

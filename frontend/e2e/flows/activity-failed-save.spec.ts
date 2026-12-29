@@ -48,6 +48,17 @@ async function slowSaves(page: Page) {
 	return state;
 }
 
+/** Counts the saves the server has refused for a document. Call before the page connects. */
+function watchRefusals(page: Page) {
+	const refusals: string[] = [];
+	page.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
+		if (!String(payload).includes('"doc_error"')) return;
+		const { type, kind, artifact_id } = JSON.parse(String(payload));
+		if (type === 'doc_error' && kind === 'refused') refusals.push(artifact_id);
+	}));
+	return (artifactId: string) => refusals.filter((id) => id === artifactId).length;
+}
+
 for (const how of ['refused', 'dropped'] as const) test(`a save ${how} late leaves the person typing where they are, and keeps the item’s text`, async ({ page, request }) => {
 	page.setDefaultTimeout(15_000);
 	await page.setViewportSize(size());
@@ -93,6 +104,7 @@ for (const names of ['short', 'long'] as const) test(`a document whose save was 
 	await page.setViewportSize(size());
 	const { item: left } = await chatWithItem(page, request, 'walter', names === 'short');
 	const { own, item: next } = await chatWithItem(page, request, 'yolanda', names === 'short');
+	const refusals = watchRefusals(page);
 	await loginByUrl(page);
 	await openActivity(page);
 	await row(page, 'Check walter').click();
@@ -124,12 +136,15 @@ for (const names of ['short', 'long'] as const) test(`a document whose save was 
 	await expect(text).toContainText(next.body);
 	await frame(page, `${names}-listed`);
 
+	const before = refusals(left.artifactId);
 	await pick(left);
 	await expect(text, 'what was typed is still there').toContainText(TYPED.trim());
 	const retry = page.locator('.pane-col').getByRole('button', { name: 'Retry', exact: true });
 	await expect(retry).toBeVisible();
 	await frame(page, `${names}-picked`);
 
+	// Opening the file tries its save again by itself. Once that one is refused too, only the press can save it.
+	await expect.poll(() => refusals(left.artifactId), 'opening it tried the save again').toBeGreaterThan(before);
 	refuse(left, false);
 	await retry.click();
 	await expect(retry).toBeHidden();

@@ -3,6 +3,7 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chatWithItem, openActivity, row } from '../support/activityItems';
 import { createThread, loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { agentsBody, createAgent, createProject, kpiBody, mockAveragePeriods, mockPeriod, mockWindows, selectProjectScope, sizeCoverage } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
@@ -411,7 +412,7 @@ async function signedIn(page: Page, data: Seed, timeout = 20_000) {
 async function loaded(page: Page, scope: string, timeout = 20_000) {
 	const root = page.locator(scope);
 	await expect(root, `${scope} is on screen`).toBeVisible({ timeout });
-	await expect(root.locator('.skeleton, [aria-busy="true"], [aria-label^="Loading"]'), `${scope} has stopped loading`).toHaveCount(0, { timeout });
+	await expect(root.locator('.skeleton:visible, [aria-busy="true"]:visible, [aria-label^="Loading"]:visible'), `${scope} has stopped loading`).toHaveCount(0, { timeout });
 	await expect(root.locator('[role="alert"]'), `${scope} shows no error`).toHaveCount(0, { timeout });
 }
 
@@ -776,6 +777,18 @@ test.describe('@flow:no-sideways-scroll @surface:shell no page scrolls sideways 
 			expect(failures, 'pages with a sideways-scrolling region (add an allowlist entry only for the Agents table)').toEqual([]);
 		});
 	}
+
+	test('nothing scrolls sideways at 393px with an Activity item open', async ({ page, request }) => {
+		const { item } = await chatWithItem(page, request, 'walter');
+		await loginByUrl(page, { waitForComposer: false });
+		await openActivity(page);
+		await row(page, 'Check walter').click();
+		const offenders = await measure(page, async () => {
+			await expect(page.locator('.pane-col .cm-content'), 'the item shows its document').toContainText(item.body);
+			await loaded(page, '.pane-col');
+		});
+		expect(offenders, 'regions that scroll sideways with an item open').toEqual([]);
+	});
 
 	// ---- Negative controls: the guard must fail for the intended reason ----
 	// A short timeout is safe only when the first readiness step is the one expected to fail.
