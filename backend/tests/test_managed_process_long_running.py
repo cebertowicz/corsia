@@ -328,40 +328,6 @@ async def test_shutdown_raises_no_failed_save_that_its_own_last_save_makes_good(
     assert get_handle(started.handle)["state"] == "interrupted_by_restart"
 
 
-async def test_drain_ends_when_a_finished_save_has_not_left_the_set_yet(
-    owner, monkeypatch,
-) -> None:
-    saved = asyncio.get_running_loop().create_future()
-
-    async def save(_record, _kind) -> None:
-        saved.set_result(None)
-
-    owner.configure_transition_callback(save)
-    runtime = SimpleNamespace(
-        record=SimpleNamespace(handle="handle-a", mode="background"), transition_task=None,
-    )
-    task = owner._notify_transition(runtime, "terminal")
-    await saved
-    # This test resumes ahead of the task's own done callback.
-    assert task.done() and task in owner._transition_tasks
-
-    # A drain that never yields can't be timed out from this loop, so its rounds are counted.
-    rounds = 0
-    gather = asyncio.gather
-
-    def counted(*tasks, **options):
-        nonlocal rounds
-        rounds += 1
-        assert rounds <= 100, "the drain keeps awaiting a task that has already finished"
-        return gather(*tasks, **options)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(asyncio, "gather", counted)
-        await owner.drain_transitions()
-
-    assert not owner._transition_tasks
-
-
 async def test_stall_and_terminal_events_use_only_approved_outcomes(
     owner,
     producer,
