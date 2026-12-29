@@ -235,7 +235,6 @@ def test_a_draft_its_agent_set_aside_is_not_the_leads_to_move(db, rank):  # noqa
     plan = service.ensure_plan("thread", "owner", db=db).id
     node = service.add_node(plan, kind="task", title="Send note", acceptance_criteria="Sent", db=db).id
     _ask(db, plan, node, _document(db, str(config.WORKSPACE / "drafts" / "note.eml")))
-    shown = _shown(rank, key)
     _node_op(db, plan, node, "edit", later=True, reason="Waits behind the release")
-    assert rank("place", key=shown, place="today", reason="Blocks the release").startswith("Error: Unknown key ")
+    assert rank("place", key=key, place="today", reason="Blocks the release").startswith(f"Error: {key} is an email draft. ")
     assert [(place, reason["by"]) for place, reason in _views(rank, key)] == [("later", "agent")] * 2

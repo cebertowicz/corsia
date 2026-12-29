@@ -54,7 +54,7 @@ def _items(rank, thread="agent") -> dict[str, dict]:
     assert all(isinstance(item.pop("age_seconds"), int) for item in items)
     for item in items:
         item["key"], item["version"] = split_version(item["key"])
-        assert item["version"]
+        assert bool(item["version"]) == (item["kind"] != "draft")  # which only the person or its own agent moves
     return {item["key"]: item for item in items}
 
 

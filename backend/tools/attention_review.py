@@ -148,7 +148,8 @@ def listed(db, user_id: str, project_id: str | None, *, notices: bool = False) -
     """Every ask on the list, one its agent set aside included, each with its place."""
     from api.attention import activity_lists
 
-    tasks, notifications, *_ = activity_lists(db, user_id, project_id=project_id, view='activity')
+    tasks, notifications, *_ = activity_lists(
+        db, user_id, project_id=project_id, view='activity', draft_subjects=False)  # no page lists a draft
     rows = [*tasks, *notifications] if notices else tasks
     annotate_places(db, user_id, rows)
     return rows

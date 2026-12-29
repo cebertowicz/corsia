@@ -19,7 +19,7 @@ from tests.test_agent_later_asks import ASKS, _decision_ask, _node_op, _park, _t
 from tests.test_ask_review import sweep  # noqa: F401
 from tests.test_conductor_api_words import scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
-from tests.test_later_pile_lead import WHY, _day, _draft, _due, _his, rank  # noqa: F401
+from tests.test_later_pile_lead import WHY, _day, _draft, _due, _his, rank, unreadable_drafts  # noqa: F401
 from tests.test_later_pile_places import _add_user_task, db, person  # noqa: F401
 
 KEY = re.compile(r"^(\d+)\. key ([^,]+), (\w+), \"(.*?)\", age (.*?), place (.*?), (?:text|no text)", re.M)
@@ -187,8 +187,9 @@ def test_a_page_stands_when_the_sweep_writes_beside_it_and_goes_with_a_new_lead(
         assert _review(rank) == text.NO_REVIEW and _state(db).review_pages is None
 
 
-def test_a_draft_is_never_on_a_review_page_nor_counted_as_read(db, sweep, rank):  # noqa: F811
+def test_a_draft_is_never_on_a_review_page_nor_counted_as_read(db, sweep, rank, unreadable_drafts):  # noqa: F811
     draft = _draft(db)
+    unreadable_drafts()  # so a page of other asks never opens one
     assert sweep() == []  # a list of drafts alone opens no review
     key = _task_ask(db)["key"]
     assert sweep(minutes=1) == ["lead"]

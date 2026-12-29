@@ -32,6 +32,7 @@ PLACES = ('later', 'today', 'clear')
 _VERSIONED = re.compile(r'^(.+)@([0-9a-f]{8})$')
 _GONE = "{key} is no longer waiting on the person, so there's nothing to place."
 _UNKNOWN = 'Unknown key {key!r}. Copy the key exactly as the page shows it.'
+_DRAFT = '{key} is an email draft. Only the person or its own agent moves one.'
 _CHANGED = '{key} changed since you read it. Read its page again, then place it.'
 
 
@@ -47,6 +48,8 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
     if refused := _malformed(key, to, until, reason, today):
         return f'Error: {refused}'
     bare, version = split_version(key)
+    if not ask_review.lead_places(bare):
+        return f'Error: {_DRAFT.format(key=bare)}'
     try:
         ask = ask_place.probe(db, user_id, bare)
     except PlanInputError:

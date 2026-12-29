@@ -76,13 +76,14 @@ def placed_by(db, user_id: str, lead_id: str, rows: list[dict[str, Any]], *,
     """The rows this lead places, as it may read them: their own project's lead is this one, and
     neither the chat that asked nor the document asked about is withheld from it.
     """
+    rows = [row for row in rows if lead_places(row["key"])]
     leads: dict[str | None, bool] = {}
     for project_id in {row["source"].get("project_id") for row in rows}:
         ranker = ranker_for(db, user_id, project_id)[1]
         leads[project_id] = ranker is not None and ranker["thread_id"] == lead_id
     shown = withheld_projection.for_activity(rows, recipient=lead_id, db=db, documents=documents)
     return [read for row, read in zip(rows, shown, strict=True)
-            if lead_places(row["key"]) and leads[row["source"].get("project_id")] and read["title"] == row["title"]]
+            if leads[row["source"].get("project_id")] and read["title"] == row["title"]]
 
 
 def sweep(read_db, db, *, user_id: str, scope: str, lead_id: str, rows: list[dict[str, Any]],

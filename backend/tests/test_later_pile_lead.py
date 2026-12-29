@@ -80,6 +80,16 @@ def _draft(db, raw: bytes = b"To: a@example.com\nSubject: Hi\n\nHello") -> str: 
     return f"draft:{made['draft_id']}"
 
 
+@pytest.fixture
+def unreadable_drafts(monkeypatch):
+    """Called, it makes opening any draft's file fail, as a path that loops does."""
+    from infra import activity_draft_rows
+
+    def fail(path):
+        raise RuntimeError(f"Symlink loop from {path!r}")
+    return lambda: monkeypatch.setattr(activity_draft_rows, "_read_bytes", fail)
+
+
 def _shown(rank, key: str) -> str:
     """The key as the lead's read shows it, version included."""
     [shown] = [item["key"] for item in json.loads(rank("read"))["items"] if item["key"].split("@")[0] == key]
@@ -282,10 +292,11 @@ def test_a_lead_with_no_priorities_file_moves_nothing(db, rank):  # noqa: F811
 
 def test_a_lead_never_moves_a_draft_and_the_person_and_its_agent_still_do(db, rank):  # noqa: F811
     key = _draft(db)
-    refused = f"Error: Unknown key {key!r}. Copy the key exactly as the page shows it."
+    refused = f"Error: {key} is an email draft. Only the person or its own agent moves one."
+    assert key in [item["key"] for item in json.loads(rank("read"))["items"]]  # ranked, with no version to place it by
     moves = (("later", WHY), ("today", "Blocks the release"), ("clear", None))
     for to, reason in moves:
-        assert rank("place", key=_shown(rank, key), place=to, reason=reason) == refused
+        assert {rank("place", key=named, place=to, reason=reason) for named in (key, f"{key}@7c1e0b22")} == {refused}
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0 and rank.sent == []
 
     _due(db, key, _day(12))
@@ -295,15 +306,16 @@ def test_a_lead_never_moves_a_draft_and_the_person_and_its_agent_still_do(db, ra
     db.commit()
     stored = [tuple(row) for row in db.execute("SELECT * FROM ask_places")]
     for to, reason in moves:
-        assert rank("place", key=_shown(rank, key), place=to, reason=reason) == refused
+        assert {rank("place", key=named, place=to, reason=reason) for named in (key, f"{key}@7c1e0b22")} == {refused}
     assert [tuple(row) for row in db.execute("SELECT * FROM ask_places")] == stored
     assert [(place, reason["by"]) for place, reason in _views(rank, key)] == [("later", "person")] * 2
 
 
-def test_a_draft_that_is_not_an_email_leaves_the_rest_of_the_list_readable(db, rank):  # noqa: F811
-    key, draft = _task_ask(db)["key"], _draft(db, b"Subject: no address\n\nHello")
-    assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
-    assert rank("place", key=_shown(rank, draft), place="later", reason=WHY).startswith("Error: Unknown key ")
+def test_a_move_never_opens_a_drafts_file(db, rank, unreadable_drafts):  # noqa: F811
+    key, _ = _task_ask(db)["key"], _draft(db)
+    shown = _shown(rank, key)
+    unreadable_drafts()
+    assert rank("place", key=shown, place="later", reason=WHY) == f"Placed: {key} is in Later."
 
 
 def test_a_set_aside_ask_says_the_day_it_really_comes_back(db, rank):  # noqa: F811

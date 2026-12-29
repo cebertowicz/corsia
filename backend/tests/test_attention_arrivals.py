@@ -19,7 +19,7 @@ from tests.test_ask_review import sweep  # noqa: F401
 from tests.test_attention_review_pages import _keys, _tasks
 from tests.test_conductor_api_words import USER, scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
-from tests.test_later_pile_lead import WHY, _day, _draft, _due, _shown, rank  # noqa: F401
+from tests.test_later_pile_lead import WHY, _day, _draft, _due, _shown, rank, unreadable_drafts  # noqa: F401
 from tests.test_later_pile_places import db, person  # noqa: F401
 
 
@@ -120,7 +120,8 @@ def test_a_page_read_again_is_the_same_and_one_too_far_is_refused(db, sweep, ran
     assert _arrivals(rank, page=9) == text.PAGE_AHEAD.format(page=9, next=4)
 
 
-def test_a_draft_is_never_on_the_new_items_page(db, sweep, rank):  # noqa: F811
+def test_a_draft_is_never_on_the_new_items_page(db, sweep, rank, unreadable_drafts):  # noqa: F811
+    unreadable_drafts()
     """It is this lead's list and still waiting, so neither line at the end of the read is true of it."""
     [key], draft = _tasks(db, 1), _draft(db)
     sweep()

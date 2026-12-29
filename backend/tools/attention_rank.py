@@ -13,7 +13,9 @@ from infra.product_events import emit_product_event
 from infra.db_async import run_in_db
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
-from plans.public import account_read_snapshot, ask_arrivals, ask_place, read_asks, withhold_for_activity
+from plans.public import (
+    account_read_snapshot, ask_arrivals, ask_place, ask_review, read_asks, withhold_for_activity,
+)
 from prompts.ask_review import CONTINUE_ARRIVALS, CONTINUE_REVIEW
 from tools.attention_arrivals import read_arrivals
 from tools.attention_live_words import live_words, shown_version
@@ -47,18 +49,19 @@ def _refusal(ranker: dict | None) -> str:
 def _read(db, thread_id: str, user_id: str, scope: str, rows: list[dict]) -> str:
     """The first QUEUE_ITEMS_CAP items in the person's order, as the Activity list sends them.
 
-    Each key ends in the version its page would show, which ``place`` checks against the ask as it is then.
+    The key of each ask a lead places ends in the version its page would show, which ``place`` checks
+    against the ask as it is then.
     """
     from api.attention import QUEUE_ITEMS_CAP
 
     now = datetime.now(timezone.utc)
     page = rows[:QUEUE_ITEMS_CAP]
-    asks = read_asks(db, user_id, [row['key'] for row in page])
+    asks = read_asks(db, user_id, [row['key'] for row in page if ask_review.lead_places(row['key'])])
     live = live_words(db, thread_id, page, asks)
     versions = {key: shown_version(ask, live.get(key)) for key, ask in asks.items()}
     readable = [{key: row[key] for key in ('key', 'kind', 'title', 'source', 'rank')}
                 | {'age_seconds': _age_seconds(row.get('raised_at'), now)}
-                | ({'key': f"{row['key']}@{versions[row['key']]}"} if versions[row['key']] else {})
+                | ({'key': f"{row['key']}@{versions[row['key']]}"} if versions.get(row['key']) else {})
                 for row in page]
     return json.dumps({'scope': scope, 'count': len(rows), 'items': readable})
 
@@ -142,8 +145,8 @@ class AttentionRankTool(Tool):
         return ('Set the order the person works through Activity, and move single asks between their '
                 'Today and Later. Read the items, then set items [{key, reason}] in order. Rank by the '
                 'scope priorities, putting what blocks agents or a date the person set first. Unlisted '
-                'items stay below ranked items; set replaces the previous order. place moves one ask '
-                'without touching the order: key (copy it exactly as the page shows it, version '
+                'items stay below ranked items; set replaces the previous order. place moves one ask, '
+                'never an email draft, without touching the order: key (copy it exactly as the page shows it, version '
                 'included), place (later, today or clear), an optional until date after today with '
                 'later, and a reason. today brings forward an ask waiting in Later for its asker\'s '
                 'date, when it holds up work your priorities rank now; it does nothing for any other '
