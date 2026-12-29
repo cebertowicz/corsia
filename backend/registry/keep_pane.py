@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 
-from registry.entry_index import EntryIndex
 from registry.keep_areas import WorkAreas, is_purge_only
 from registry.keep_facts import cached_states
 from registry.keep_state import collect_marks, first_wait, keep_state, leave_date
@@ -40,12 +39,11 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     missing = [path for path, resolved in resolved_paths.items() if resolved not in states]
     if missing:
         areas = WorkAreas(db, policies=policies, policy_invalid=policy_invalid)
-        index = EntryIndex()  # one for both reads, which ask about many of the same registrations
-        locations = areas.entries_for(missing, resolved=resolved_paths, index=index)
+        locations = areas.entries_for(missing, resolved=resolved_paths)
         if not areas.valid:
             unknown.update(missing)
             missing = []
-        marks = collect_marks(db, list(locations.values()), areas=areas, index=index) if areas.valid else {}
+        marks = collect_marks(db, list(locations.values()), areas=areas) if areas.valid else {}
         per_entry = {}
         for path in missing:
             location = locations.get(path)
