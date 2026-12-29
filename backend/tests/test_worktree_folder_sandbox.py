@@ -245,7 +245,7 @@ def repository_sandbox(monkeypatch, repo_name, protect_base):
             directory = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
             root = Path(directory).resolve()
             repo = root / repo_name
-            repo.mkdir()
+            repo.mkdir(parents=True)
             policy = RepoPolicy("project", "repo", repo, "main", protect_base)
             sandbox = RepositorySandbox(root, policy, safehouse)
             sandbox.setup_git("init", "-b", "main")

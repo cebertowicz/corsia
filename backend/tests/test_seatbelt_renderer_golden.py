@@ -32,6 +32,8 @@ def render_baseline(monkeypatch: MonkeyPatch) -> dict[str, str]:
     monkeypatch.setattr(shell_guard, '_canonical_paths', lambda paths: list(dict.fromkeys(paths)))
     monkeypatch.setattr(shell_guard, '_sandbox_path', lambda path: repo_sandbox_profile.sandbox_literal(path))
     monkeypatch.setattr(repo_sandbox_profile, '_sandbox_path', lambda path: repo_sandbox_profile.sandbox_literal(path))
+    # The made-up folders count as there.
+    monkeypatch.setattr(repo_sandbox_profile, '_is_missing', lambda _: False)
     monkeypatch.setattr(repo_sandbox_profile, '_has_verified_worktree', lambda *_: False)
     monkeypatch.setattr(repo_sandbox_profile, '_verified_worktrees', lambda *_: [])
     monkeypatch.setattr(repo_sandbox_profile, 'list_unsupported_pinned_repos', lambda _: [])

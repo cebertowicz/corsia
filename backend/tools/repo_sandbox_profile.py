@@ -33,6 +33,39 @@ def _git_dir_grant(repo: Path) -> str:
     )
 
 
+def _is_missing(folder: Path) -> bool:
+    """Whether nothing is there; a folder that can't be looked at counts as there."""
+    try:
+        folder.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _held_in_place(path: Path) -> str:
+    """Refuse to create, remove or rename ``path`` or any folder there is above it.
+
+    The repository's other rules name paths under these folders. The folders' own
+    times, mode and attributes stay writable, so ``touch``, ``cp -p`` and
+    ``rsync -a`` still work on them. A folder above that is gone may be made again.
+    """
+    above = (folder for folder in path.parents if not _is_missing(folder))
+    folders = " ".join(f'(literal "{sandbox_literal(folder)}")' for folder in (path, *above))
+    return f"(deny file-write-create file-write-unlink {folders})"
+
+
+def _git_folder_rules(repo: Path) -> list[str]:
+    """Keep a repository's ``.git`` in place, and its worktree pointer and hooks unwritten."""
+    # Any case: a base checkout has no commondir, and a literal rule misses a new spelling.
+    any_case = (repo / ".git" / "commondir", repo / ".git" / "hooks")
+    return [
+        *workspace_git_rules(tuple(path.resolve(strict=False) for path in any_case)),
+        _held_in_place(repo / ".git"),
+    ]
+
+
 def pinned_repo_sandbox_profile(
     command: str, cwd: str,
     *,
@@ -199,9 +232,7 @@ def pinned_repo_sandbox_profile(
             f'(deny file-write* (literal "{_sandbox_path(path)}"))'
             for path in protected
         )
-        # Any case: a base checkout has no commondir, and a literal rule misses a new spelling.
-        any_case = (repo / ".git" / "commondir", repo / ".git" / "hooks")
-        rules.extend(workspace_git_rules(tuple(path.resolve(strict=False) for path in any_case)))
+        rules.extend(_git_folder_rules(repo))
         if repo != worktree_control_repo and _enforceable(owner := policy_by_repo[repo]):
             rules.extend(worktree_folder_rules(repo) if owner.protect_base_checkout else worktree_pointer_rules(listed_worktrees[repo]))
     for unsupported in list_unsupported_pinned_repos(policies):
@@ -209,4 +240,5 @@ def pinned_repo_sandbox_profile(
             f'(deny file-write* (subpath "{_sandbox_path(root)}"))'
             for root in unsupported.metadata_roots
         )
+        rules.extend(_held_in_place(root) for root in unsupported.metadata_roots)
     return "\n".join(rules) + "\n"

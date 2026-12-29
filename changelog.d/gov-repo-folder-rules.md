@@ -1,0 +1,1 @@
+- On a Mac, when a repository has a pinned branch or a protected main checkout, an agent's sandboxed shell can't rename or remove its `.git` folder, the repository folder or the folders above it. Files and other folders beside them aren't affected.
