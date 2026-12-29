@@ -1,0 +1,1 @@
+- Accepting several suggestions that each add text or a table row after the same words now keeps them in the order they were suggested, also after the document was edited outside CORSIA in between. Before, such an edit could put the next accepted text before the earlier one.

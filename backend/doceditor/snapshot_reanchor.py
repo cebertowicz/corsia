@@ -201,7 +201,8 @@ def _accept(eligible, candidates, spans, ranges, old, new, old_index, new_index,
     """
     accepted = set()
     for original, candidate, old_span in zip(eligible, candidates, spans):
-        quote = comment_anchoring._anchored_quote(original)
+        # Accepting an insertion leaves its quote in the document, and these rows' stored offsets hold the quote.
+        quote = original['anchor_text'] if original.get('insert_after') else comment_anchoring._anchored_quote(original)
         allowed, _, _ = snapshot_showing.evaluate(
             old, new, old_span, (candidate['from_off'], candidate['to_off']), quote,
             line_pairs=line_pairs, line_counts=line_counts, old_index=old_index, new_index=new_index)
