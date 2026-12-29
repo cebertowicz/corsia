@@ -243,8 +243,10 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 			const box = part.getBoundingClientRect();
 			return Math.min(box.right, strip.right) - Math.max(box.left, strip.left);
 		}));
+		const painted = (part: Element) => { const css = getComputedStyle(part); return css.backgroundColor !== 'rgba(0, 0, 0, 0)' || parseFloat(css.borderLeftWidth) + parseFloat(css.borderRightWidth) > 0; };
+		const drawn = others.flatMap((other) => [...other.querySelectorAll('.tab > *, .tab-close'), ...[other, ...other.querySelectorAll('.tab')].filter(painted)]);
 		const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-		return { width: strip.width, readable: 7.5 * rem, beside: shown(others), drawnBeside: shown(others.flatMap((other) => [...other.querySelectorAll('.tab > *, .tab-close')])), peek: 3 * rem };
+		return { width: strip.width, readable: 7.5 * rem, beside: shown(others), drawnBeside: shown(drawn), peek: 3 * rem };
 	});
 	for (const viewport of [1440, 1280, 1024, 900]) {
 		await page.setViewportSize({ width: viewport, height: 900 });
@@ -256,7 +258,7 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 		if (strip.width >= strip.readable + strip.peek) {
 			expect.soft(strip.beside, `at ${viewport}, part of the next tab shows beside it`).toBeGreaterThanOrEqual(strip.peek - 4);
 		} else {
-			// A tab's own side padding is empty and unpainted, so a sliver of that shows nothing.
+			// A resting tab's side padding is empty, so a sliver of it shows nothing. A pill that is painted counts whole.
 			expect.soft(strip.drawnBeside, `at ${viewport}, no slice of the next tab too thin to show more than its close`).toBe(0);
 		}
 	}
