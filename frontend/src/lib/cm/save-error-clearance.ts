@@ -1,6 +1,10 @@
-/** Decide from stable heights, independent of the message's current position. */
-export function saveErrorAboveReviewBar(top: number, barTop: number | null, messageHeight: number, caretHeight: number): boolean {
-	return barTop !== null && barTop - top >= messageHeight + 12 + caretHeight + 10;
+/**
+ * Decide from stable heights, independent of the message's current position. `textHeight` is one line of body text, never the caret's
+ * own height: that is gone while text is selected or the editor has no focus, and the message must not drop onto the bar's buttons then.
+ * The line keeps CodeMirror's five pixels of scroll air above the message, and the message its 12 pixels above the bar.
+ */
+export function saveErrorAboveReviewBar(top: number, barTop: number | null, messageHeight: number, textHeight: number): boolean {
+	return barTop !== null && barTop - top >= messageHeight + 12 + textHeight + 5;
 }
 
 export interface SaveErrorGeometry {

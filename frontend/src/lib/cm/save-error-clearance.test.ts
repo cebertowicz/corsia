@@ -3,14 +3,14 @@ import { saveErrorAboveReviewBar, saveErrorClearance } from './save-error-cleara
 
 describe('save error placement', () => {
 	it('places the message above the bar when a line and its air just fit', () => {
-		expect(saveErrorAboveReviewBar(100, 200, 60, 18)).toBe(true);
-		expect(saveErrorAboveReviewBar(100, 199, 60, 18)).toBe(false);
+		expect(saveErrorAboveReviewBar(100, 195, 60, 18)).toBe(true);
+		expect(saveErrorAboveReviewBar(100, 194, 60, 18)).toBe(false);
 	});
 
 	it('uses the foot without a review bar and accounts for a three-line message', () => {
 		expect(saveErrorAboveReviewBar(100, null, 60, 18)).toBe(false);
-		expect(saveErrorAboveReviewBar(100, 220, 80, 18)).toBe(true);
-		expect(saveErrorAboveReviewBar(100, 219, 80, 18)).toBe(false);
+		expect(saveErrorAboveReviewBar(100, 215, 80, 18)).toBe(true);
+		expect(saveErrorAboveReviewBar(100, 214, 80, 18)).toBe(false);
 	});
 });
 

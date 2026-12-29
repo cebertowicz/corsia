@@ -3,6 +3,9 @@ import { visibleRegion } from './visible-region';
 import { releasePlace } from '$lib/documentReadingPlace';
 import { saveErrorAboveReviewBar, saveErrorClearance } from './save-error-clearance';
 
+/** The height of the letters on one line of body text, as the caret measures it there: the font's own box, without the line spacing. */
+const TEXT_BOX = 1.2;
+
 /** Keeps a document's typing position clear when its save error appears or grows. */
 export function watchSaveError(root: HTMLElement, host: () => EditorView | undefined, reviewBarHeight: () => number = () => 0) {
 	let notice: HTMLElement | null = null;
@@ -42,7 +45,7 @@ export function watchSaveError(root: HTMLElement, host: () => EditorView | undef
 				const barHeight = reviewBarHeight();
 				const foot = message.parentElement!.getBoundingClientRect().bottom;
 				const barTop = barHeight > 0 ? foot - barHeight : null;
-				const above = saveErrorAboveReviewBar(band.top, barTop, box.height, caret ? caret.bottom - caret.top : outer.defaultLineHeight);
+				const above = saveErrorAboveReviewBar(band.top, barTop, box.height, (parseFloat(getComputedStyle(outer.contentDOM).fontSize) || 15) * TEXT_BOX);
 				const overBar = barTop !== null && !above;
 				const bottom = 12 + (above ? barHeight : 0);
 				const top = barTop === null ? box.top : foot - bottom - box.height;

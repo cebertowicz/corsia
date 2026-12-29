@@ -36,6 +36,23 @@ describe('save error watch', () => {
 		watch.destroy(); view.destroy();
 	});
 
+	it('stays above the review bar when text is selected or the editor loses focus', () => {
+		// Between them: room for the message and the letters of one line, not for a whole spaced line.
+		const { root, view, watch, notice } = setup(320);
+		view.contentDOM.style.fontSize = '15px';
+		vi.spyOn(view, 'defaultLineHeight', 'get').mockReturnValue(34);
+		vi.spyOn(view, 'coordsAtPos').mockImplementation(() => rect(120, 138));
+		watch.prepare(true); root.appendChild(notice); watch.setNotice(notice);
+		const place = () => root.style.getPropertyValue('--save-error-bottom');
+		expect(place()).toBe('332px');
+		view.dispatch({ selection: { anchor: 0, head: 4 } });
+		document.dispatchEvent(new Event('selectionchange')); watch.remeasure();
+		expect(place()).toBe('332px');
+		view.contentDOM.blur(); watch.remeasure();
+		expect(place()).toBe('332px');
+		watch.destroy(); view.destroy();
+	});
+
 	it('does not read editor geometry in the input event', () => {
 		const { root, view, watch } = setup();
 		const pending: Array<() => void> = [];

@@ -40,9 +40,21 @@ async function measure(page: Page) {
 		const line = document.querySelector('.cm-line'), lineHeight = line ? parseFloat(getComputedStyle(line).lineHeight) : 0;
 		const buttons = [...document.querySelectorAll<HTMLElement>('[data-ask-card] button')].filter((b) => b.getBoundingClientRect().height > 0);
 		const covered = buttons.filter((b) => { const r = b.getBoundingClientRect(); return !document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('[data-ask-card]'); }).map((b) => (b.getAttribute('aria-label') || b.textContent || '').trim());
-		return { innerHeight, caret: caretAt && [Math.round(caretAt.top), Math.round(caretAt.bottom)], scroller: caretAt?.scroller, text: caretAt?.text, typedLineCoveredBy: over, inkCovered, message: box('.save-error'), card: box('[data-ask-card]'),
+		// Other buttons the Comment button stands on: an answer the person needs must never be among them.
+		const offer = document.querySelector('.touch-comment-bar.offered .sel-comment')?.getBoundingClientRect();
+		const underComment = !offer ? [] : [...document.querySelectorAll<HTMLElement>('button')].filter((b) => { if (b.closest('.touch-comment-bar')) return false; const r = b.getBoundingClientRect(); return r.width > 0 && getComputedStyle(b).visibility !== 'hidden' && r.left < offer.right && offer.left < r.right && r.top < offer.bottom && offer.top < r.bottom; }).map((b) => { const r = b.getBoundingClientRect(); return { name: (b.getAttribute('aria-label') || b.textContent || '').trim(), box: [r.left, r.top, r.right, r.bottom].map(Math.round), button: [offer.left, offer.top, offer.right, offer.bottom].map(Math.round), centreTaken: !b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }; });
+		return { fontSize: getComputedStyle(document.querySelector('.cm-content')!).fontSize, underComment, innerHeight, caret: caretAt && [Math.round(caretAt.top), Math.round(caretAt.bottom)], scroller: caretAt?.scroller, text: caretAt?.text, typedLineCoveredBy: over, inkCovered, message: box('.save-error'), card: box('[data-ask-card]'),
 			comment: box('.touch-comment-bar.offered .sel-comment'), readable: { px: rows, first, last, lineHeight, lines: lineHeight ? Math.round((rows / lineHeight) * 10) / 10 : null }, cardButtons: buttons.length, cardButtonsCovered: covered };
 	}, caret);
+}
+
+/** The message goes while a save is tried again and returns when it fails: wait until it has stood for a second, so a picture and its figures show one state. */
+async function messageStands(page: Page) {
+	let since = 0;
+	await expect.poll(async () => {
+		if (!await page.locator('.save-error[role="alert"]').isVisible()) since = 0; else since ||= Date.now();
+		return since > 0 && Date.now() - since > 1000;
+	}, { timeout: 30_000, intervals: [100] }).toBe(true);
 }
 
 for (const width of [393, 320]) for (const room of ['full', 'keyboard'] as const) for (const kind of ['live', 'ordinary', 'stale'] as const) {
@@ -76,7 +88,7 @@ for (const width of [393, 320]) for (const room of ['full', 'keyboard'] as const
 			else { fs.chmodSync(doc.docPath, 0o444); fs.chmodSync(folder, 0o555); }
 			await page.keyboard.type(' unsaved');
 			await expect(page.locator('.save-error[role="alert"]')).toBeVisible({ timeout: 30_000 });
-			await settled(page); await page.waitForTimeout(500);
+			await settled(page); await messageStands(page);
 			found.message = await page.locator('.save-error').innerText();
 			found.after = await measure(page);
 			await page.screenshot({ path: path.join(OUT, `${name}-2-message.png`) });
@@ -92,9 +104,14 @@ for (const width of [393, 320]) for (const room of ['full', 'keyboard'] as const
 			// Comment showing: the last typed word is selected where it is, with no scroll asked for.
 			await inEditorView(page, (view) => { const head = view.state.selection.main.head; view.dispatch({ selection: { anchor: head - 7, head } }); }, null);
 			await expect(page.locator('.touch-comment-bar.offered .sel-comment')).toBeVisible({ timeout: 10_000 });
-			await settled(page);
+			await settled(page); await messageStands(page);
 			found.withComment = await measure(page);
 			await page.screenshot({ path: path.join(OUT, `${name}-3-comment.png`) });
+			// The keyboard's owner gone, as when the person reaches for an answer on the card.
+			await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+			await settled(page); await messageStands(page);
+			found.unfocused = await measure(page);
+			await page.screenshot({ path: path.join(OUT, `${name}-4-unfocused.png`) });
 		} finally {
 			fs.chmodSync(folder, 0o755); fs.chmodSync(doc.docPath, 0o644);
 			fs.writeFileSync(path.join(OUT, `${name}.json`), JSON.stringify(found, null, 1));
@@ -103,6 +120,10 @@ for (const width of [393, 320]) for (const room of ['full', 'keyboard'] as const
 		expect.soft(after.typedLineCoveredBy, 'the caret is clear').toEqual([]);
 		expect.soft(after.inkCovered, 'the typed letters are clear').toEqual([]);
 		expect.soft(after.cardButtonsCovered, 'the card is clear').toEqual([]);
+		for (const state of ['after', 'withComment', 'unfocused']) {
+			const at = found[state] as typeof after;
+			expect.soft(at.message![1], `${state}: the message ends above the card`).toBeLessThanOrEqual(at.card![0]);
+		}
 	});
 }
 
@@ -127,7 +148,8 @@ for (const surface of ['desktop', 'touch'] as const) {
 				await page.setViewportSize({ width: 1440, height: 456 });
 			}
 			await enterDocumentEdit(page);
-			await page.locator('.cm-content').first().click();
+			// The first line, so the commented last step stays below the screen: a click in the middle can land on the last line and bring it into view.
+			await page.locator('.cm-line').first().click();
 			await settled(page);
 			const spacing = async () => page.evaluate(async () => {
 				const root = document.querySelector<HTMLElement>('.doc-main')!;
