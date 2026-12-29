@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -66,15 +67,52 @@ def test_a_helpers_running_local_reply_counts_until_it_ends(db):
     assert _count() == 0
 
 
-@pytest.mark.parametrize("model", ["omlx@seat/m1", "local-m1"])
-def test_a_running_reply_counts_while_the_catalog_lists_its_model(db, model):
-    """A chat names its model by selector or by row id; both follow the same rule."""
+@pytest.mark.parametrize("model", ["omlx@seat/m1", "local-m1", "omlx@id-before-it-was-added-again/m1"])
+def test_a_running_reply_counts_however_its_chat_names_the_model(db, model):
+    """By selector, by row id, or by a selector saved before its server was added again, which still runs."""
     _turn(db, "chat", model, "running")
     assert _count() == 1
 
-    db.execute("DELETE FROM models WHERE id='local-m1'")  # its server stopped listing it
+
+def test_a_running_reply_counts_after_its_server_stops_listing_the_model(db):
+    _turn(db, "chat", "omlx@seat/m1", "running")
+    db.execute("DELETE FROM models WHERE id='local-m1'")
     db.commit()
-    assert _count() == 0
+    assert _count() == 1
+
+
+def test_reads_that_overlap_share_one_count(db, monkeypatch):
+    """The app reads the catalog on each model update, and two can arrive together."""
+    import infra.database as database
+    from api.models import list_models
+    from tools.model_catalog import ModelCatalogTool
+
+    _turn(db, "chat", "omlx@seat/m1", "running")
+    counts: list[str] = []
+    connect = database.get_db
+
+    def _watch(statement: str) -> None:
+        if "COUNT(DISTINCT" in statement and "active_turns" in statement:
+            counts.append(statement)
+            time.sleep(0.5)  # long enough for the other reads to arrive
+
+    def _watched_connection(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(_watch)
+        return connection
+
+    monkeypatch.setattr(database, "get_db", _watched_connection)
+
+    async def read() -> None:
+        first, second, tool = await asyncio.gather(list_models(), list_models(), ModelCatalogTool().execute())
+        assert [first["active_local_threads"], second["active_local_threads"]] == [1, 1]
+        assert json.loads(tool)["active_local_threads"] == 1
+        assert len(counts) == 1
+
+        await list_models()  # a read that starts after they finish counts again
+        assert len(counts) == 2
+
+    asyncio.run(read())
 
 
 def test_a_scoped_catalog_read_leaves_the_count_out(db):

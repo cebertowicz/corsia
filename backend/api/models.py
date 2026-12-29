@@ -8,6 +8,7 @@ from infra.time import utc_now_iso
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from api.measurement_join import joined_read
 from infra.auth import require_user
 from infra.database import get_db, init_model_profiles, write_transaction
 from infra.db_async import run_in_db, run_read
@@ -31,9 +32,10 @@ _RESOLVED_PROFILE_FIELDS = frozenset({"context_window", "max_tokens"})
 # API and agent tool intentionally share llm.model_catalog_projection.
 
 
-def _workspace_catalog() -> dict:
-    """The unscoped catalog, with the count that agents following a spawn policy read here."""
-    return {**model_catalog_projection(), "active_local_threads": running_local_threads()}
+@joined_read
+async def running_local_count() -> int:
+    """``running_local_threads`` off the event loop; reads that overlap share one."""
+    return await run_read(running_local_threads)
 
 
 @router.get("/models")
@@ -56,7 +58,8 @@ async def list_models(refresh_usage: bool = False, request: Request = None,  # t
         from connections.harness_refresh import schedule_stale_refresh
 
         schedule_stale_refresh()
-        return await run_read(_workspace_catalog)
+        # Agents following a spawn policy read the count here.
+        return {**await run_read(model_catalog_projection), "active_local_threads": await running_local_count()}
     return await run_read(model_catalog_projection, thread_id=thread_id,
                           project_id=project_id, account_id=account_id)
 

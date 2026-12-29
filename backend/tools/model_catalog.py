@@ -150,7 +150,7 @@ class ModelCatalogTool(Tool):
             "use and reset of each plan limit, and under except any model it treats differently. A model "
             "whose account is limited still starts now if you pass another account under the same connection "
             "that is ready for it as account_id. "
-            "active_local_threads: CORSIA chats with a reply running on a listed oMLX model, counting yours if it runs on one. "
+            "active_local_threads: CORSIA chats with a reply running on an oMLX model, counting yours if it runs on one. "
             "local_server_load: active and waiting requests on each oMLX server, keyed by the <server id> "
             "in omlx@<server id>/ selectors, as of read_at; state unreadable means the last read proved nothing. "
             "not_loaded: models on a server but not loaded, so no worker can start on them now."
@@ -161,8 +161,9 @@ class ModelCatalogTool(Tool):
         return {"type": "object", "properties": {}, "additionalProperties": False}
 
     async def execute(self, **_kwargs: Any) -> str:
+        from api.models import running_local_count
         from llm.delegation_model import caller_dispatch_scope
-        from llm.model_catalog_projection import model_catalog_projection, running_local_threads
+        from llm.model_catalog_projection import model_catalog_projection
 
         thread_id = _kwargs.get("_thread_id")
         if thread_id is None:
@@ -173,7 +174,7 @@ class ModelCatalogTool(Tool):
             # A child binds to the project's account, not to the caller's own binding.
             scope = await run_in_db(caller_dispatch_scope, thread_id)
             payload = await run_in_db(model_catalog_projection, **scope)
-        running = await run_in_db(running_local_threads)
+        running = await running_local_count()
         # Spaced, not minified: a long run without spaces counts as one token per character in
         # core.token_estimation, so minified JSON would be cut at a third of the size.
         return json.dumps({**agent_model_view(payload), "active_local_threads": running})

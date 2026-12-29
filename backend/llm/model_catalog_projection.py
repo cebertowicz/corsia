@@ -51,19 +51,19 @@ def _thread_model(thread_id: str | None) -> str | None:
 
 
 def running_local_threads() -> int:
-    """How many chats have a reply running on an oMLX model the catalog lists, whatever started it.
+    """How many chats have a reply running on an oMLX model, whatever started it.
 
-    A chat names its model by selector or by row id. Both go through the row, so a model its
-    server stopped listing counts for neither.
+    A chat names its model by selector or by row id. A selector counts by its own name, so it still
+    counts after its server is added again under a new id or stops listing the model. A row id says
+    nothing by itself: it counts while its row is there.
     """
     from infra.database import get_db
 
     db = get_db()
     try:
         return db.execute(
-            "WITH listed AS (SELECT id, litellm_model FROM models WHERE litellm_model LIKE 'omlx@%') "
-            "SELECT COUNT(DISTINCT thread_id) FROM active_turns WHERE status='running' "
-            "AND model IN (SELECT id FROM listed UNION SELECT litellm_model FROM listed)"
+            "SELECT COUNT(DISTINCT t.thread_id) FROM active_turns t LEFT JOIN models m ON m.id=t.model "
+            "WHERE t.status='running' AND (t.model LIKE 'omlx@%' OR m.litellm_model LIKE 'omlx@%')"
         ).fetchone()[0]
     finally:
         db.close()
