@@ -83,9 +83,13 @@ def _path_entries(path: str) -> list[str]:
 
 def shell_environment(path: str) -> dict[str, str]:
     """The person's PATH with CORSIA's tools, and shared writable package caches."""
+    return {"PATH": os.pathsep.join(dict.fromkeys(_path_entries(path))), **cache_environment()}
+
+
+def cache_environment() -> dict[str, str]:
+    """Where uv, pip and npm keep packages, as of now."""
     cache = agent_cache_dir()
     return {
-        "PATH": os.pathsep.join(dict.fromkeys(_path_entries(path))),
         "npm_config_cache": str(cache / "npm"),
         "PIP_CACHE_DIR": str(cache / "pip"),
         "UV_CACHE_DIR": str(cache / "uv"),
@@ -107,6 +111,12 @@ async def wait_for_prefetch() -> None:
     """A shell waits here before it spawns; it costs nothing once the fetch has finished."""
     if _prefetch is not None:
         await asyncio.shield(_prefetch)
+
+
+async def cache_environment_after_prefetch() -> dict[str, str]:
+    """The package caches to launch with: the wait has no time limit, so a folder chosen before it can be too old."""
+    await wait_for_prefetch()
+    return cache_environment()
 
 
 async def _fetch_missing() -> None:

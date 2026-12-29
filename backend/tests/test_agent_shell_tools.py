@@ -247,10 +247,12 @@ async def test_bash_waits_for_the_prefetch_before_it_spawns_and_spawns_with_the_
     monkeypatch.setattr(shell_host_run, "execution_envelope_for_consumed_action", lambda *args, **kwargs: object())
     monkeypatch.setattr(shell_host_run, "prepare_execution_envelope", AsyncMock(return_value=(None, ["true"])))
     monkeypatch.setattr("tools.host_access_gate.consume_current_action_permit", AsyncMock(return_value=None))
-    order = []
+    order, caches = [], [_uv_cache_at(monkeypatch, _MIDNIGHT)]
 
     async def waited():
         order.append("wait")
+        # The Mac slept through the download: the first folder's files are gone by the time it ends.
+        caches.append(_uv_cache_at(monkeypatch, _MIDNIGHT + _CLEANER_AGE))
 
     async def spawned(*args, **kwargs):
         order.append("spawn")
@@ -262,7 +264,10 @@ async def test_bash_waits_for_the_prefetch_before_it_spawns_and_spawns_with_the_
     context = {"_thread_id": "thread-1", "_host_access_turn_identity": TurnIdentity("turn-1", 1)}
     await shell_module.BashTool(working_dir=str(home)).execute("gh --version", **context)
     assert order == ["wait", "spawn"]
-    assert spawn.await_args.kwargs["env"]["PATH"].split(":")[-3:] == _pin_dirs(home)
+    env = spawn.await_args.kwargs["env"]
+    assert env["PATH"].split(":")[-3:] == _pin_dirs(home)
+    assert caches[0] != caches[1]
+    assert {Path(env[name]).parent for name in agent_shell_tools.CACHE_ENV_NAMES} == {caches[1].parent}
 
 
 def _protected_argv(tmp_path, monkeypatch, *, leased: bool = False) -> list[str]:
