@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -24,7 +25,7 @@ _corsia_manual_restart_cleanup() { echo clean-up; }
 # The test collects the killed server on a thread of its own; the stop looks for it only once that is done.
 kill() {
   [ "$1" = -9 ] || { builtin kill "$@"; return; }
-  echo "force-kill after $(grep -c '^1$' "$SENT") waits of 1 second, handler: $(trap -p INT)"
+  echo "force-kill after waits of $(xargs < "$SENT"), handler: $(trap -p INT)"
   builtin kill "$@"
   while builtin kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done
 }
@@ -33,15 +34,15 @@ kill() {
 # Stands in for `sleep` and `seq`. The first one run gets a Ctrl-C with the rest of the
 # process group and finishes normally all the same, as a program does that is already on
 # its way out. It sends the Ctrl-C once the shell that started it sleeps, which it does only
-# to wait for it. Any later one notes its arguments and returns at once, so a stop that goes
-# on is quick to say so.
+# to wait for it. If it can't see that shell, it sends nothing and the test fails. Any later one
+# notes its arguments and returns at once, so a stop that goes on is quick to say so.
 _HELPER = """#!/bin/sh
 trap 'exit 0' INT
 case "$0" in */seq) echo 1; echo 2;; esac
 [ -e "$SENT" ] && { echo "$*" >> "$SENT"; exit 0; }
 exec 1>&-
 touch "$SENT"
-while ps -o stat= -p "$PPID" | grep -q '^[^S]'; do :; done
+while :; do case "$(ps -o stat= -p "$PPID")" in S*) break;; "") exit 1;; esac; done
 kill -INT 0
 /bin/sleep 5
 """
@@ -86,6 +87,14 @@ def run_stop(tmp_path: Path):
     return run
 
 
+def _ps_works() -> bool:
+    try:
+        return subprocess.run(["ps", "-p", str(os.getpid())], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not _ps_works(), reason="ps can't run here, so nothing shows that Bash is waiting")
 def test_one_ctrl_c_ends_a_stop_that_waits_for_the_server(run_stop) -> None:
     ended, server_is_up, sent = run_stop(
         "run_owned_restart_lifecycle stop_backend; echo went on", server_ignores_term=True, ctrl_c=True)
@@ -98,7 +107,7 @@ def test_one_ctrl_c_ends_a_stop_that_waits_for_the_server(run_stop) -> None:
 
 @pytest.mark.parametrize(("server_ignores_term", "said"), [
     (False, "stopped\n"),
-    (True, "force-kill after 15 waits of 1 second, handler: \nforce-killed\n"),
+    (True, f"force-kill after waits of {' '.join(['1'] * 15)}, handler: \nforce-killed\n"),
 ])
 def test_what_follows_the_wait_has_no_ctrl_c_handler(run_stop, server_ignores_term: bool, said: str) -> None:
     ended, _, _ = run_stop('stop_backend; echo "handler after: $(trap -p INT)"', server_ignores_term=server_ignores_term)
