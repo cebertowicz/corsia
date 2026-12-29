@@ -132,9 +132,10 @@ async def _drain_and_stop(
 
     async def last_look() -> str | None:
         now = asyncio.get_running_loop().time
-        limit.reschedule(now() + timeout)  # the question and the stop each get the full time
+        left = (limit.when() or now()) - now()
+        limit.reschedule(now() + timeout)  # the question has its own time, and the stop goes on with what it had left
         keep = await keep_reason()
-        limit.reschedule(now() + timeout)
+        limit.reschedule(now() + left)
         if context.exited(life):  # a crash while it was asked is recovered as one
             return "exited"
         if keep is None:

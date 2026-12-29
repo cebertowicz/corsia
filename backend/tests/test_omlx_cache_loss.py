@@ -321,8 +321,10 @@ async def test_a_program_that_got_the_servers_number_during_the_last_question_is
     assert [name for name, *_ in _real_stop.calls] == ["loaded", "start", "reload", "loaded"]
 
 
+@pytest.mark.parametrize("left_for_the_stop", [100, 0.1])
 @pytest.mark.parametrize("reason", ["lost cache", "update"])
-async def test_the_last_question_and_the_stop_each_get_the_full_time(isolated_db, monkeypatch, reason):
+async def test_the_last_question_has_its_own_time_and_the_stop_goes_on_with_what_it_had_left(
+        isolated_db, monkeypatch, reason, left_for_the_stop):
     _seat(monkeypatch, recorded="same-build")
     full, loop = omlx_supervisor.MANAGED_HEALTH_STARTUP_CAP_S, asyncio.get_running_loop()
     timeout, limits, left = asyncio.timeout, [], {}
@@ -331,26 +333,33 @@ async def test_the_last_question_and_the_stop_each_get_the_full_time(isolated_db
         limits.append(timeout(delay))
         return limits[-1]
 
-    def use_up(limit):  # as a slow step does: 100 seconds are left
-        limit.reschedule(loop.time() + 100)
+    def use_up(limit, seconds):  # as a slow step does: only so many are left
+        limit.reschedule(loop.time() + seconds)
 
     def ask():
         limit = limits[-1]
         left["question"] = limit.when() - loop.time()
-        loop.call_soon_threadsafe(use_up, limit)
+        loop.call_soon_threadsafe(use_up, limit, 300)
 
     async def stop_server(_cfg, keep_reason):
         limit = limits[-1]
-        use_up(limit)
+        use_up(limit, left_for_the_stop)  # the lookups
         assert await keep_reason() is None
         left["stop"] = limit.when() - loop.time()
+        await asyncio.sleep(0.5)  # the server takes this long to end
         return {"ok": True}
 
     monkeypatch.setattr(asyncio, "timeout", recorded_timeout)
     monkeypatch.setattr(omlx_supervisor, "_stop_server", stop_server)
     _during_the_last_question(monkeypatch, ask)
-    assert (await asyncio.wait_for(_restart_for(reason), 10))["restarted"] is True
-    assert left == {"question": pytest.approx(full, abs=30), "stop": pytest.approx(full, abs=30)}
+    restart = _restart_for(reason)
+    await asyncio.wait({restart}, timeout=10)
+    assert left == {"question": pytest.approx(full, abs=30), "stop": pytest.approx(left_for_the_stop, abs=30)}
+    if left_for_the_stop > 0.5:
+        assert restart.result()["restarted"] is True
+    else:  # out of time, as when the lookups and the end of the server share one limit
+        assert isinstance(restart.exception(), TimeoutError)
+        assert not omlx_supervisor._life["seat"].stopping
 
 
 async def test_a_crash_during_the_last_check_is_recovered(isolated_db, monkeypatch):
