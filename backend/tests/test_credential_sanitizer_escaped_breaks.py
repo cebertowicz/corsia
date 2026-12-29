@@ -36,20 +36,19 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("line_break", ["\n", "\t", "\r", "\r\n", "\n\t"], ids=["n", "t", "r", "rn", "nt"])
-@pytest.mark.parametrize("depth", [0, 1, 2, 3])
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES)
-def test_a_name_or_key_straight_after_an_escaped_break_is_found(case, depth, line_break):
-    before = f"x{line_break}"
-    text = before + case
-    for _ in range(depth):
-        before, text = json.dumps([before])[:-2], json.dumps([text, "ann"])
-    safe = sanitize_credential_text(text)
+def test_a_name_or_key_straight_after_an_escaped_break_is_found(case):
+    for depth, line_break in itertools.product(range(4), ("\n", "\t", "\r", "\r\n", "\n\t")):
+        before = f"x{line_break}"
+        text = before + case
+        for _ in range(depth):
+            before, text = json.dumps([before])[:-2], json.dumps([text, "ann"])
+        safe = sanitize_credential_text(text)
 
-    start = text.index(SHOWN[:5].upper() if case == CASES["cloud_key"] else SHOWN[:5])
-    assert SHOWN.casefold() not in safe.casefold()
-    assert any(first <= start < last for first, last in credential_spans(text))
-    assert safe.startswith(before) and safe.count("ann") == text.count("ann")
+        start = text.index(SHOWN[:5].upper() if case == CASES["cloud_key"] else SHOWN[:5])
+        assert SHOWN.casefold() not in safe.casefold(), text
+        assert any(first <= start < last for first, last in credential_spans(text))
+        assert safe.startswith(before) and safe.count("ann") == text.count("ann")
 
 
 def in_json(text, depth):
@@ -67,34 +66,31 @@ UNQUOTED = {name: CASES[name] for name in (
 }
 
 
-@pytest.mark.parametrize("after", ["\nstatus: ready now", "\r\nstatus: ready now", "\n\nstatus: ready"], ids=["n", "rn", "nn"])
-@pytest.mark.parametrize("depth", [1, 2, 3])
 @pytest.mark.parametrize("case", UNQUOTED.values(), ids=UNQUOTED)
-def test_the_line_after_an_unquoted_value_stays_as_it_does_outside_json(case, depth, after):
-    text = f"x\t{case}{after}"
-    safe = sanitize_credential_text(in_json(text, depth))
+def test_the_line_after_an_unquoted_value_stays_as_it_does_outside_json(case):
+    for depth, after in itertools.product((1, 2, 3), ("\nstatus: ready now", "\r\nstatus: ready now", "\n\nstatus: ready")):
+        text = f"x\t{case}{after}"
+        safe = sanitize_credential_text(in_json(text, depth))
 
-    assert safe == in_json(sanitize_credential_text(text), depth)
-    assert SHOWN not in safe and safe.endswith(in_json(after, depth))
+        assert safe == in_json(sanitize_credential_text(text), depth)
+        assert SHOWN not in safe and safe.endswith(in_json(after, depth))
 
 
 # A quote ends the string around it, and a value may end with backslashes of its own.
-@pytest.mark.parametrize("ending", ["", "\\", "\\\\"], ids=["plain", "one", "two"])
-@pytest.mark.parametrize("after", ["", "\tstatus: ready", "\nstatus: ready"], ids=["string_end", "t", "n"])
-@pytest.mark.parametrize("depth", [1, 2, 3])
 @pytest.mark.parametrize("case", UNQUOTED.values(), ids=UNQUOTED)
-def test_the_string_around_an_unquoted_value_and_the_field_after_it_stay(case, depth, after, ending):
-    text = f"x\t{case}{ending}{after}"
-    for _ in range(depth):
-        text = json.dumps({"log": text, "state": "fine"})
-    safe = sanitize_credential_text(text)
+def test_the_string_around_an_unquoted_value_and_the_field_after_it_stay(case):
+    for depth, after, ending in itertools.product((1, 2, 3), ("", "\tstatus: ready", "\nstatus: ready"), ("", "\\", "\\\\")):
+        text = f"x\t{case}{ending}{after}"
+        for _ in range(depth):
+            text = json.dumps({"log": text, "state": "fine"})
+        safe = sanitize_credential_text(text)
 
-    assert SHOWN not in safe
-    for _ in range(depth):
-        outer = json.loads(safe)
-        safe = outer["log"]
-        assert outer["state"] == "fine"
-    assert safe.endswith(after)
+        assert SHOWN not in safe
+        for _ in range(depth):
+            outer = json.loads(safe)
+            safe = outer["log"]
+            assert outer["state"] == "fine"
+        assert safe.endswith(after)
 
 
 # What a report may stop at: nothing after the name, or a value that is only begun.
@@ -105,11 +101,8 @@ UNFINISHED = ["", " ", "b", "$", "\\", '"', "'", "`", '""', "''", '"" +', "''+",
     f"{WORD}=", f"{WORD}: ", f"{TOKEN}=", f"{COOKIE.title()}: ", f"Set-{COOKIE.title()}: ", f"{AUTH}: ", f"{AUTH}: Bearer ",
     f"default login ann {WORD} ", f"oauth_{TOKEN} ",
 ])
-@pytest.mark.parametrize("gap", ["\n", "\t"], ids=["n", "t"])
-@pytest.mark.parametrize("depth", [1, 2, 3])
-@pytest.mark.parametrize("indent", [None, 2], ids=["line", "indented"])
-def test_a_value_left_empty_or_open_ends_with_the_string_around_it(name, gap, depth, indent):
-    for value in UNFINISHED:
+def test_a_value_left_empty_or_open_ends_with_the_string_around_it(name):
+    for value, gap, depth, indent in itertools.product(UNFINISHED, "\n\t", (1, 2, 3), (None, 2)):
         text = f"x{gap}{name}{value}"
         for _ in range(depth):
             text = json.dumps({"log": text, "state": "fine"}, indent=indent)
@@ -152,27 +145,26 @@ def test_every_string_around_a_value_stays_closed_however_they_nest(name, depth)
     f"{COOKIE.title()}: a=", f"Set-{COOKIE.title()}: a=", f"{COOKIE.title()}: {TOKEN}=", f"{COOKIE.title()}: b=1; {TOKEN}=",
     f"x {COOKIE.title()}: a=",
 ])
-@pytest.mark.parametrize("value", ["(", "[", f"({SHOWN}", f"[{SHOWN}"])
-@pytest.mark.parametrize("depth", [1, 2, 3])
-def test_a_header_on_the_first_line_goes_no_further_than_the_string_around_it(header, value, depth):
-    text = f"{header}{value}"
-    for _ in range(depth):
-        text = json.dumps({"log": text, "state": "fine"})
-    safe = sanitize_credential_text(text)
+def test_a_header_on_the_first_line_goes_no_further_than_the_string_around_it(header):
+    for depth, value in itertools.product((1, 2, 3), ("(", "[", f"({SHOWN}", f"[{SHOWN}")):
+        text = f"{header}{value}"
+        for _ in range(depth):
+            text = json.dumps({"log": text, "state": "fine"})
+        safe = sanitize_credential_text(text)
 
-    assert SHOWN not in safe
-    for _ in range(depth):
-        outer = json.loads(safe)
-        safe = outer["log"]
-        assert outer["state"] == "fine"
-    assert safe.startswith(header.split("=")[0])
+        assert SHOWN not in safe
+        for _ in range(depth):
+            outer = json.loads(safe)
+            safe = outer["log"]
+            assert outer["state"] == "fine"
+        assert safe.startswith(header.split("=")[0])
 
 
 @pytest.mark.parametrize("after", ["a \"b\" c", 1, -2.5, True, None, [], {}, ["b"], {"b": [1]}, [[2]], [True, 2], [False], [None, 2]], ids=repr)
-@pytest.mark.parametrize("indent", [None, 2], ids=["line", "indented"])
-@pytest.mark.parametrize("depth", [1, 2, 3])
-def test_whatever_json_value_follows_that_string_stays(after, indent, depth):
-    for header, value in itertools.product((COOKIE.title(), f"Set-{COOKIE.title()}"), ("(", f"({SHOWN}", f"[{SHOWN}")):
+def test_whatever_json_value_follows_that_string_stays(after):
+    for depth, indent, header, value in itertools.product(
+        (1, 2, 3), (None, 2), (COOKIE.title(), f"Set-{COOKIE.title()}"), ("(", f"({SHOWN}", f"[{SHOWN}"),
+    ):
         for held in (
             {"h": f"{header}: a={value}", "next": after, "state": "fine"}, [f"{header}: {TOKEN}={value}", after, "fine"],
         ):
@@ -207,40 +199,40 @@ def test_a_quoted_value_named_in_a_header_after_a_tab_is_hidden_whole(depth, hea
 
 
 @pytest.mark.parametrize("name", [f"{WORD}=", f"{WORD}: ", f"{TOKEN}=", f"{AUTH}: Bearer ", f"default {WORD} ", f"oauth_{TOKEN} "])
-@pytest.mark.parametrize("count", [1, 2, 3])
-@pytest.mark.parametrize("gap", ["\n", "\t"], ids=["n", "t"])
-@pytest.mark.parametrize("depth", [1, 2, 3])
-def test_a_value_of_only_backslashes_is_hidden_and_the_field_after_it_stays(name, count, gap, depth):
-    after = f"{gap}state is good"
-    text = f"x\t{name}" + "\\" * count + after
-    for _ in range(depth):
-        text = json.dumps({"log": text, "state": "fine"})
-    safe = sanitize_credential_text(text)
+def test_a_value_of_only_backslashes_is_hidden_and_the_field_after_it_stays(name):
+    for depth, count, gap in itertools.product((1, 2, 3), (1, 2, 3), "\n\t"):
+        after = f"{gap}state is good"
+        text = f"x\t{name}" + "\\" * count + after
+        for _ in range(depth):
+            text = json.dumps({"log": text, "state": "fine"})
+        safe = sanitize_credential_text(text)
 
-    for _ in range(depth):
-        safe = json.loads(safe)["log"]
-    # After an authorization scheme a lone backslash is no value, in JSON or outside it.
-    assert safe == f"x\t{name}" + ("\\" * count if name.startswith(AUTH) else REDACTION_MARKER) + after
+        for _ in range(depth):
+            safe = json.loads(safe)["log"]
+        # After an authorization scheme a lone backslash is no value, in JSON or outside it.
+        assert safe == f"x\t{name}" + ("\\" * count if name.startswith(AUTH) else REDACTION_MARKER) + after
 
 
 # Each looks as if a string were open before the name. None is JSON there, so nothing says where the value ends.
-@pytest.mark.parametrize("before", [
+LEFT_OPEN = [
     "it's ", "rock 'n roll ", 'say " ', 'say: "', '{"x": "', 'f("a", "', '["', "{'a': \"", 'log: \\"', "curl -H '", 'curl -H "',
-])
-@pytest.mark.parametrize("name", [f"{AUTH}: Bearer {TOKEN}=", f"default {WORD} {TOKEN}=", f"{WORD}={COOKIE}=", f"{TOKEN}={AUTH}="])
+]
+NAMED_THERE = [f"{AUTH}: Bearer {TOKEN}=", f"default {WORD} {TOKEN}=", f"{WORD}={COOKIE}=", f"{TOKEN}={AUTH}="]
+
+
 @pytest.mark.parametrize("value", [
     f'["", "{SHOWN}"]', f'("", "{SHOWN}"', f"('a\", ', '{SHOWN}')", f'("a", "{SHOWN}")', f'"a" + "{SHOWN}"', f"\"a'{SHOWN}\"",
     # What JSON writes after a string, inside the value.
     f"'a\", \"{SHOWN}'", f"'a\"}}{SHOWN}'", f"'a\": 1{SHOWN}'", f"['a\"}}', '{SHOWN}'", f"('a\", \"b', '{SHOWN}')",
     f"'a\", \"{SHOWN}\", \"b'", f"'a\"}}, {SHOWN}'", f"('a\", 1, ', '{SHOWN}')", f"`a\", [1], {SHOWN}`", f'[", ", "{SHOWN}"]',
 ])
-@pytest.mark.parametrize("depth", [0, 1, 2])
-def test_a_quote_left_open_before_a_name_shows_none_of_its_value(before, name, value, depth):
-    text = f"{before}{name}{value}"
-    for _ in range(depth):
-        text = json.dumps({"log": text, "state": "fine"})
+def test_a_quote_left_open_before_a_name_shows_none_of_its_value(value):
+    for before, name, depth in itertools.product(LEFT_OPEN, NAMED_THERE, range(3)):
+        text = f"{before}{name}{value}"
+        for _ in range(depth):
+            text = json.dumps({"log": text, "state": "fine"})
 
-    assert SHOWN not in sanitize_credential_text(text)
+        assert SHOWN not in sanitize_credential_text(text), text
 
 
 @pytest.mark.parametrize("value", [f'"{SHOWN}"', f'" {SHOWN}"', f'["a", "{SHOWN}"]', f'"a" + "{SHOWN}"', f"' {SHOWN}'"])
