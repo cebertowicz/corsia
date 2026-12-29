@@ -114,6 +114,16 @@ export const drawnRows = (table: HTMLTableElement): HTMLTableRowElement[] => [..
 /** Which of its table's source rows a drawn row is; -1 for a suggested one. */
 export const drawnRowIndex = (row: HTMLTableRowElement): number => drawnRows(row.closest('table')!).indexOf(row);
 
+/**
+ * The box of the rows and lines the suggestion `id` adds to a drawn table, or null when it adds none there. They have no source of their
+ * own, so its position is the row above them: whatever places a card, a sheet or the page for the suggestion asks here first.
+ */
+export function addedBox(within: Element, id: string): DOMRect | null {
+	const added = [...within.querySelectorAll(`.${ADDED}[data-comment-ids="${CSS.escape(id)}"]`)].map((el) => el.getBoundingClientRect());
+	if (!added.length) return null;
+	return new DOMRect(added[0].left, added[0].top, added[0].width, added[added.length - 1].bottom - added[0].top);
+}
+
 /** Finds the drawn cells of a table's widget. It reads the rows once, so a caller that looks up many cells makes one and keeps it. */
 export const cellLookup = (el: HTMLElement) => {
 	const table = el.querySelector('table'), rows = table ? drawnRows(table) : [];

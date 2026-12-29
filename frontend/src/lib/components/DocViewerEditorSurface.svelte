@@ -86,7 +86,7 @@
 		highlights: CommentRange[];
 		presence: PresenceRange[];
 		pendingComment?: CommentSelection | null;
-		scrollTo: { from: number; to: number; focus?: boolean; origin: ScrollOrigin } | null;
+		scrollTo: { from: number; to: number; focus?: boolean; origin: ScrollOrigin; commentId?: string } | null;
 		onSave: () => void;
 		/** Saves every pending edit and resolves once the server holds them; false when the save failed. */
 		onFlush?: () => Promise<boolean>;

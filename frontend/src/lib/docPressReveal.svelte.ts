@@ -23,7 +23,7 @@ export function createPressReveal(deps: {
 	sheetUp: () => boolean;
 }) {
 	let pressedAt = $state<number | null>(null);
-	let pressedRange = $state<Span | null>(null);
+	let pressedRange = $state<(Span & { id: string }) | null>(null);
 	let placed: HTMLElement | null = null;
 	// Once the sheet is gone: gives back the room a reveal added below the document, and forgets the press, so a comment opened another way (a saved draft) is not placed from an old one.
 	$effect(() => { if (deps.sheetUp()) return; pressedAt = null; pressedRange = null; if (placed) giveBackRoom(placed); placed = null; });
@@ -34,7 +34,7 @@ export function createPressReveal(deps: {
 			const range = held && view ? spanToShown(view.state, held) : null;
 			const at = click && click.detail !== 0 ? view?.posAtCoords({ x: click.clientX, y: click.clientY }, false) : null;
 			pressedAt = range ? (at != null && at >= range.from && at <= range.to ? at : range.from) : null;
-			pressedRange = range ? { from: range.from, to: range.to } : null;
+			pressedRange = range ? { from: range.from, to: range.to, id: ids[0] } : null;
 		},
 		/** The sheet rises only as far as leaves the pressed highlight above it (up to three lines of it, else the pressed line), and the document puts that text there. A sheet the reader pulled up moves nothing. */
 		revealCard(opening: boolean, panel: HTMLElement | null) {

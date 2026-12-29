@@ -1,6 +1,6 @@
 import { EditorView, ViewPlugin, type BlockInfo, type ViewUpdate } from '@codemirror/view';
 import { commentRanges } from './comment-marks';
-import { tableRowAt } from './widget-blocks';
+import { addedBox, tableRowAt } from './widget-blocks';
 
 interface Placed {
 	/** Top of the line's first visual row, in scroller coordinates. */
@@ -59,7 +59,7 @@ class CommentRail {
 		const scroller = scrollDOM.getBoundingClientRect();
 		const origin = view.documentTop - scroller.top + scrollDOM.scrollTop;
 		const drawnLines = new Set<Element>();
-		// Keyed by the block's start and, inside a rendered table, its row: document order is block start, then row.
+		// Keyed by the block's start and, inside a rendered table, its row (a suggested row is a line of its own): document order is block start, then row.
 		const byLine = new Map<string, { at: [number, number]; top: number; ids: string[]; row: number }>();
 		for (const range of state.field(commentRanges)) {
 			const block = view.lineBlockAt(state.doc.lineAt(range.from).from);
@@ -67,8 +67,10 @@ class CommentRail {
 			const element = this.drawnLine(view, block);
 			// A comment inside a rendered table sits at its row, not at the table's top.
 			const inRow = element ? tableRowAt(view, element, range.from) : null;
-			const drawn = inRow?.rect ?? element?.getBoundingClientRect();
-			const at: [number, number] = [block.from, inRow ? inRow.index + 1 : 0], key = at.join(':');
+			// A suggested row sits at itself, not at the row it follows.
+			const added = element && range.suggestion ? addedBox(element, range.id) : null;
+			const drawn = added ?? inRow?.rect ?? element?.getBoundingClientRect();
+			const at: [number, number] = [block.from, inRow ? inRow.index + 1 : 0], key = [...at, ...(added ? [range.id] : [])].join(':');
 			if (element) drawnLines.add(element);
 			const line = byLine.get(key) ?? {
 				at, top: drawn ? drawn.top - scroller.top + scrollDOM.scrollTop : block.top + origin,

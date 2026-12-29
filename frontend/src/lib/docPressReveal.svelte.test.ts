@@ -52,7 +52,7 @@ describe('createPressReveal', () => {
 		const { reveal } = setup();
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
 		reveal.revealCard(true, panel);
-		expect(pressSpan).toHaveBeenCalledWith(view, { from: 10, to: 30 }, 12);
+		expect(pressSpan).toHaveBeenCalledWith(view, { from: 10, to: 30, id: 'c1' }, 12);
 		expect(capSheetAboveText).toHaveBeenCalledWith(panel, span);
 		expect(placeAboveSheet).toHaveBeenCalledWith(scroller, span, { top: 100, sheetTop: 500 }, true);
 		expect(releasePlace).toHaveBeenCalledWith(view);
@@ -192,7 +192,7 @@ describe('createPressReveal', () => {
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
 		reveal.revealCard(true, document.createElement('div'));
 		stopRoot();
-		expect(pressSpan).toHaveBeenCalledWith(view, { from: 8, to: 19 }, 12);
+		expect(pressSpan).toHaveBeenCalledWith(view, { from: 8, to: 19, id: 'c1' }, 12);
 	});
 
 	it('places nothing for a comment that was not opened by a press, and forgets a press once its sheet is gone, giving back the room it added', () => {

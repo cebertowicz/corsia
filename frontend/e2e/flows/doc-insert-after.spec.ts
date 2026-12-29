@@ -5,6 +5,7 @@ import { openSuggestionDocument } from '../support/docSuggestions';
 import { closeComments, inResolved, openComments, resolvedList, showAllThreads } from '../support/commentDrawer';
 import { enterDocumentEdit } from '../support/documentReading';
 import { inEditorView } from '../support/liveDocument';
+import { widen } from '../support/marginCards';
 import { layouts } from '../support/liveConcurrency';
 
 /** A frame of the page at rest: a panel still fading in shows the page through it. */
@@ -141,6 +142,39 @@ for (const [width, height, project] of layouts) {
 			await frame('accepted');
 		});
 	}
+}
+
+// A row far taller than the one suggested after it: a card, a sheet or a jump placed by the row above would lose the suggested one.
+const tallRow = `| Northside | ${'Needs the lane kept clear on delivery day. '.repeat(9).trim()} |`;
+const tallTable = `# Suppliers\n\nWho we buy from.\n\n| Name | Notes |\n| --- | --- |\n${tallRow}\n| Hale | Tuesdays |\n\n${'A closing line.\n\n'.repeat(30)}`;
+
+for (const [width, height, project] of [...layouts, [1920, 1080, 'chromium-desktop']] as const) {
+	test(`a row suggested after a tall one keeps its own place beside or above its card at ${width}`, async ({ page, request }, info) => {
+		test.skip(info.project.name !== project);
+		test.setTimeout(90_000);
+		await page.setViewportSize({ width, height });
+		const doc = await openSuggestionDocument(page, request, tallTable, [{ quote: tallRow, replacement: '\n| Riverbend | Mondays |', body: 'Add Riverbend', insert_after: true }], width === 1920 ? { splitWidth: 5000 } : {});
+		if (width === 1920) await widen(page, doc);
+		const row = page.locator('.cm-md-table tr.cm-suggestion-added'), card = page.getByRole('region', { name: /^Comment by / }).filter({ hasText: 'Add Riverbend' });
+		await expect(row).toBeVisible();
+		await row.scrollIntoViewIfNeeded();
+		await row.locator('.cm-suggestion-insert').first().click();
+		await expect(card).toBeVisible();
+		const box = async () => (await row.boundingBox())!;
+		if (width === 1920) {
+			const margin = page.locator(`[data-margin-card="${doc.ids[0]}"]`);
+			await expect(margin).toBeVisible();
+			await expect.poll(async () => Math.abs((await margin.boundingBox())!.y - (await box()).y), 'the card starts level with the suggested row').toBeLessThanOrEqual(8);
+		} else {
+			const panel = page.locator('[data-popover], .drawer-panel').filter({ has: card });
+			const clear = async () => { const at = await box(), over = (await panel.boundingBox())!; return at.y >= 0 && (at.y + at.height <= over.y || at.y >= over.y + over.height || at.x + at.width <= over.x || at.x >= over.x + over.width); };
+			await expect.poll(clear, 'the suggested row is clear of its card').toBe(true);
+			// Still so once the sheet has settled.
+			await page.waitForTimeout(600);
+			expect(await clear()).toBe(true);
+		}
+		await settledFrame(page, info, `table-tall-${width}`);
+	});
 }
 
 const rowText = (n: number) => `| Row ${String(n).padStart(2, '0')} | Owner ${n} |`;

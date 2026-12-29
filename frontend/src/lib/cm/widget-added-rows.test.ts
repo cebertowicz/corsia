@@ -9,6 +9,8 @@ import { markdownLivePreview } from './markdown-live';
 import { pendingCommentMark } from './pending-comment-mark';
 import { cellElement, tableRowAt, tableRowAtHeight } from './widget-blocks';
 import { cellClicked } from './widget-cell-click';
+import { commentRail } from './comment-rail';
+import { widgetTarget } from './widget-scroll';
 import { cardQuoteLabel } from './widget-cells';
 import { widgetComments } from './widget-comments';
 
@@ -22,7 +24,7 @@ const added = (id: string, at: number, insert: string, focused = false): Comment
 
 function open(onFocus = vi.fn()) {
 	const view = new EditorView({ state: EditorState.create({ doc: DOC, extensions: [
-		markdown({ extensions: GFM }), markdownLivePreview, commentRanges, pendingCommentMark, widgetComments({ onSelect: vi.fn(), onFocus }),
+		markdown({ extensions: GFM }), markdownLivePreview, commentRanges, pendingCommentMark, commentRail, widgetComments({ onSelect: vi.fn(), onFocus }),
 	] }), parent: document.body });
 	if (!forceParsing(view, view.state.doc.length, 1_000)) throw new Error('markdown parser did not finish');
 	return { view, onFocus, table: () => view.contentDOM.querySelector<HTMLElement>('.cm-md-table')! };
@@ -114,6 +116,22 @@ describe('text suggested after a row of a rendered table', () => {
 		expect(tableRowAt(view, table(), DOC.indexOf('Bravo'))).toMatchObject({ index: 2, rect: { top: 90 } });
 		expect(tableRowAtHeight(view, table(), 100)?.pos).toBe(DOC.indexOf('| Bravo'));
 		place.mockRestore();
+	});
+
+	it('is placed by the rows it adds, not by the row above them, for its card, its sheet and a jump to it', async () => {
+		const boxes = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			const row = this.closest('tr');
+			return row ? new DOMRect(0, 100 * row.rowIndex, 300, 100) : new DOMRect(0, 0, 300, 0);
+		});
+		const { view } = await draw([
+			{ id: 'plain', from: DOC.indexOf('| Alpha'), to: ALPHA_END },
+			added('a', ALPHA_END, '\n| First | 1 |\n| Second | 2 |'), added('b', ALPHA_END, '\n| Third | 3 |'), added('word', DOC.indexOf('Eli') + 3, ' Smith'),
+		]);
+		const box = (id: string, at = ALPHA_END) => { const now = widgetTarget(view, at, id)!.box(view)!; return [now.top, now.bottom]; };
+		expect([box('plain'), box('a'), box('b'), box('word', DOC.indexOf('Eli'))]).toEqual([[100, 200], [200, 400], [400, 500], [500, 600]]);
+		const rail = () => [...view.dom.querySelectorAll<HTMLElement>('.cm-comment-line')].map((line) => [line.dataset.commentIds, line.style.top]);
+		await vi.waitFor(() => { view.requestMeasure(); view.dispatch({ effects: setCommentRanges.of([...view.state.field(commentRanges)]) }); expect(rail()).toEqual([['plain', '100px'], ['a', '200px'], ['b', '400px'], ['word', '500px']]); });
+		boxes.mockRestore();
 	});
 });
 
