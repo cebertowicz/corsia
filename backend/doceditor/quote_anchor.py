@@ -259,6 +259,17 @@ def reanchor(
     return candidate_from, candidate_to
 
 
+def replacement_stands(suggestion: dict, text: str) -> bool:
+    """Whether a replacing suggestion's text is in the document where the text it replaces was."""
+    if suggestion["replacement"]:
+        return reanchor(
+            text, suggestion["replacement"], from16=suggestion["from_off"], to16=suggestion["to_off"],
+            prefix=suggestion.get("anchor_prefix"), suffix=suggestion.get("anchor_suffix"),
+        ) is not None
+    around = (suggestion.get("anchor_prefix") or "") + (suggestion.get("anchor_suffix") or "")
+    return bool(around) and around in text
+
+
 def _missing_candidates(text: str, quote: str, near: str | None) -> list[int]:
     """Best-effort line hints for a quote that did not match (loud, not silent).
 

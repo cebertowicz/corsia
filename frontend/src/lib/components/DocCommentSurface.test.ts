@@ -4,11 +4,10 @@ import { fromStore, get, writable } from 'svelte/store';
 import type { Acknowledger } from '$lib/api/docCommentTypes';
 
 const mocks = vi.hoisted(() => ({
-	decideSuggestion: vi.fn(), acceptAllSuggestions: vi.fn(), flushDraft: vi.fn(), seedDraft: vi.fn(), loadComments: vi.fn(),
+	decideSuggestion: vi.fn(), flushDraft: vi.fn(), seedDraft: vi.fn(), loadComments: vi.fn(),
 }));
 vi.mock('$lib/api/commentSuggestions', async (importOriginal) => ({
 	...await importOriginal<typeof import('$lib/api/commentSuggestions')>(), decideSuggestion: mocks.decideSuggestion,
-	acceptAllSuggestions: mocks.acceptAllSuggestions,
 }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ flushDraft: mocks.flushDraft, seedDraft: mocks.seedDraft }));
 vi.mock('$lib/stores/docComments', () => ({
@@ -19,8 +18,6 @@ vi.mock('$lib/stores/docComments', () => ({
 import DocCommentSurface from './DocCommentSurface.svelte';
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import { suggestionRefusals } from '$lib/stores/suggestionRefusals';
-import { suggestionLeftovers } from '$lib/stores/suggestionLeftovers';
-import { acceptAllOpen } from '$lib/docAcceptAll';
 import { paneCollapsed } from '$lib/stores/paneCollapsed';
 import { sidebarCollapsed } from '$lib/stores/ui';
 import { focusedDocComment } from '$lib/stores/docCommentFocus';
@@ -85,7 +82,6 @@ afterEach(() => {
 	canvases.forEach((canvas) => canvas.remove()); canvases = [];
 	vi.unstubAllGlobals();
 	suggestionRefusals.set({});
-	suggestionLeftovers.set({});
 	// Replies being typed outlive a surface, as on a page; each test is a fresh page.
 	keptCommentDrafts.reset();
 	vi.clearAllMocks();
@@ -723,102 +719,6 @@ describe('DocCommentSurface suggestions', () => {
 		expect(get(suggestionRefusals)).toEqual({});
 	});
 
-	it('shows an accept whose text stayed in the document with its reference, and reads the document again', async () => {
-		mocks.flushDraft.mockResolvedValue(true);
-		mocks.decideSuggestion.mockRejectedValue(new SuggestionRefused('kept words', 409, 'unrecorded_kept', 'AB0123', ['comment-1']));
-		const onDocumentChanged = vi.fn();
-		render({ onDocumentChanged });
-		document.body.querySelector<HTMLButtonElement>('.ct-suggestion-accept')!.click();
-		await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('kept words'));
-		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Reference: AB0123');
-		expect(onDocumentChanged).toHaveBeenCalledTimes(1);
-		expect(get(suggestionRefusals)).toEqual({});
-	});
-
-	describe('after an accept-all whose text stayed in the document', () => {
-		const third = { ...suggestion, id: 'comment-3', anchor: 'third text' };
-		const keptError = (reference: string | null, landed: string[]) => new SuggestionRefused('kept words', 409, 'unrecorded_kept', reference, landed);
-		const alertOf = (id: string) => document.body.querySelector(`[data-thread-id="${id}"] .ct-decision-error`)?.textContent ?? null;
-		const press = (id: string, selector: string) => document.body.querySelector<HTMLButtonElement>(`[data-thread-id="${id}"] ${selector}`)!.click();
-		const ready = (id: string) => vi.waitFor(() => expect(document.body.querySelector<HTMLButtonElement>(`[data-thread-id="${id}"] .ct-suggestion-actions .ct-link`)!.disabled).toBe(false));
-		function saysIt(id: string) {
-			expect(alertOf(id)).toContain('kept words');
-			expect(alertOf(id)).toContain('Reference: AB0123');
-		}
-		function open() {
-			const state = writable<{ kind: 'list' } | null>({ kind: 'list' });
-			const live = fromStore(state);
-			render({ get state() { return live.current; }, comments: [suggestion, secondSuggestion, third] });
-			return state;
-		}
-		async function reviewBarAcceptAll() {
-			mocks.flushDraft.mockResolvedValue(true);
-			mocks.acceptAllSuggestions.mockRejectedValue(keptError('AB0123', ['comment-1', 'comment-2']));
-			await expect(acceptAllOpen(() => target, 'artifact-1', { onText: vi.fn(), onDocumentChanged: vi.fn() })).rejects.toBeInstanceOf(SuggestionRefused);
-			flushSync();
-		}
-
-		it.each([true, false])('says so on each affected card after the review bar\'s Accept all (comments open: %s)', async (alreadyOpen) => {
-			if (alreadyOpen) open();
-			await reviewBarAcceptAll();
-			const state = alreadyOpen ? null : open();
-			await vi.waitFor(() => { saysIt('comment-1'); saysIt('comment-2'); });
-			expect(alertOf('comment-3')).toBeNull();
-			if (!state) return;
-			// Closing and opening the comments keeps the words.
-			state.set(null); flushSync();
-			state.set({ kind: 'list' }); flushSync();
-			await vi.waitFor(() => { saysIt('comment-1'); saysIt('comment-2'); });
-		});
-
-		it('keeps the reference through a second Accept, shows none under another failure, and ends at Reject', async () => {
-			open();
-			await reviewBarAcceptAll();
-			await vi.waitFor(() => saysIt('comment-1'));
-			mocks.decideSuggestion.mockRejectedValue(keptError(null, ['comment-1']));
-			press('comment-1', '.ct-suggestion-accept');
-			await vi.waitFor(() => expect(mocks.decideSuggestion).toHaveBeenCalledTimes(1));
-			await ready('comment-1');
-			saysIt('comment-1');
-
-			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-			mocks.decideSuggestion.mockRejectedValue(new Error('Network down'));
-			press('comment-1', '.ct-suggestion-actions .ct-link');
-			await vi.waitFor(() => expect(alertOf('comment-1')).toBe('Couldn’t reject this suggestion. Try again.'));
-			saysIt('comment-2');
-			// A leftover recorded after that failure is the newer of the two.
-			await reviewBarAcceptAll();
-			await vi.waitFor(() => saysIt('comment-1'));
-
-			mocks.decideSuggestion.mockResolvedValue({ comment: suggestion });
-			await ready('comment-1');
-			press('comment-1', '.ct-suggestion-actions .ct-link');
-			await vi.waitFor(() => expect(alertOf('comment-1')).toBeNull());
-			expect(get(suggestionLeftovers)['artifact-1']).not.toHaveProperty('comment-1');
-			saysIt('comment-2');
-			log.mockRestore();
-		});
-
-		it('says a refused Resolve on a card whose leftover ended after a failed Reject', async () => {
-			suggestionLeftovers.set({ 'artifact-1': { 'comment-1': { message: 'kept words', reference: 'AB0123' } } });
-			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const comments = writable([suggestion]);
-			const shown = fromStore(comments);
-			render({ state: { kind: 'list' }, get comments() { return shown.current; }, onResolve: vi.fn(async () => false) });
-			mocks.decideSuggestion.mockRejectedValueOnce(new Error('Network down')).mockResolvedValueOnce({ comment: suggestion });
-			press('comment-1', '.ct-suggestion-actions .ct-link');
-			await vi.waitFor(() => expect(alertOf('comment-1')).toBe('Couldn’t reject this suggestion. Try again.'));
-			await ready('comment-1');
-			press('comment-1', '.ct-suggestion-actions .ct-link');
-			await vi.waitFor(() => expect(alertOf('comment-1')).toBeNull());
-			comments.set([{ ...suggestion, decision: 'rejected' as const, replies: [{ id: 'r1', author: 'agent-1', text: 'Thanks', at: 'now' }] } as unknown as typeof suggestion]); flushSync();
-
-			document.body.querySelector<HTMLButtonElement>('[data-comment-id="comment-1"] .ct-act.resolve')!.click();
-			await vi.waitFor(() => expect(document.body.textContent).toContain('Couldn’t resolve this. Try again.'));
-			log.mockRestore();
-		});
-	});
-
 	it('clears a refusal when the next decision on that suggestion succeeds', async () => {
 		mocks.decideSuggestion.mockRejectedValueOnce(new Error('Only the owner can decide'));
 		mocks.loadComments.mockResolvedValue(undefined);
@@ -948,17 +848,6 @@ describe('DocCommentSurface suggestions', () => {
 		expect(mocks.loadComments).not.toHaveBeenCalled();
 		expect(acceptAll().textContent).toBe('Accept suggestions');
 		expect(acceptAll().disabled).toBe(false);
-	});
-
-	it('reports an accept-all whose text stayed in the document on each affected card, not beside the button', async () => {
-		mocks.flushDraft.mockResolvedValue(true);
-		mocks.decideSuggestion.mockRejectedValue(new SuggestionRefused('kept words', 409, 'unrecorded_kept', 'AB0123', ['comment-1', 'comment-2']));
-		mocks.loadComments.mockResolvedValue(undefined);
-		render({ state: { kind: 'list' }, comments: [suggestion, secondSuggestion] });
-		document.body.querySelector<HTMLButtonElement>('.list-accept-all .suggestion-status button')!.click();
-		await vi.waitFor(() => expect(document.body.querySelectorAll('.ct-decision-error')).toHaveLength(2));
-		expect(document.body.querySelector('.suggestion-error')?.textContent ?? '').not.toContain('kept words');
-		expect(document.body.textContent).toContain('Reference: AB0123');
 	});
 
 	it('keeps the sheet\'s Accept suggestions row in one place, scrolling with the footer while a reply has focus and pinned otherwise', async () => {

@@ -1,6 +1,7 @@
 """Lane operation values and the refusals the lane settles as author outcomes."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 from uuid import uuid4
@@ -56,6 +57,8 @@ class Operation:
     history_required: bool = False
     #: The suggestion ids an accept applied, set by the lane once it knows them; its version records them.
     accepted: tuple[str, ...] = ()
+    #: Called with the text before, the text after and the ids an accept newly puts in, before it is written.
+    before_accept: Callable[[str, str, list[str]], Awaitable[None]] | None = field(default=None, compare=False, repr=False)
     op_id: str = field(default_factory=lambda: str(uuid4()))
 
 
@@ -69,8 +72,6 @@ class WriteResult:
     receipt: str | None = None
     outcome: Literal["landed", "refused", "not_started", "pending"] = "landed"
     refusal: Exception | None = None
-    #: An accept's text just before it applied, after any pending typing was saved; nothing else carries it.
-    before_text: str | None = None
 
     def require_landed(self) -> WriteResult:
         """Transport boundaries retain their canonical refusal receipts."""

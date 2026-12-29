@@ -1,13 +1,11 @@
 import type { DocComment } from '$lib/stores/docComments';
 import { loadComments } from '$lib/stores/docComments';
 import { authorsWithOpenSuggestions as groupOpenSuggestions } from '$lib/docCommentDrawer';
-import { ACCEPT_UNRECORDED_KEPT, decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
+import { decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
 import { versionRecorded } from '$lib/stores/recordedVersions';
 import { recordRefusal, clearRefusal, clearRefusals } from '$lib/stores/suggestionRefusals';
-import { recordLeftover, clearLeftover, suggestionLeftovers, type SuggestionLeftover } from '$lib/stores/suggestionLeftovers';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
-import { get } from 'svelte/store';
 
 /** What the comments surface hands the suggestion decisions: the shown comments and document, and the callbacks that keep the editor in step. */
 export type SuggestionDecisionInputs = {
@@ -29,16 +27,10 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 		// card that moves groups remounts and would lose its own), the accept-all error, the skipped list and whose accept-all
 		// it shows as running. A new document or opening replaces it; a decision writes only through `settle`, to the outcome
 		// it started with, so nothing of it lands on what replaced it.
-		// `followed` is the leftover a card had when its failure was set: one recorded since, by the review bar too, is newer and shows
-		// instead. A Map, so each leftover is kept as itself and not as a reactive copy that would never equal it.
-		type Outcome = { errors: Record<string, string>; followed: Map<string, SuggestionLeftover | undefined>; acceptAllError: string; skipped: { id: string; reason: string }[]; acceptAllShownBusy: string | null };
-		const fresh = (): Outcome => ({ errors: {}, followed: new Map(), acceptAllError: '', skipped: [], acceptAllShownBusy: null });
+		type Outcome = { errors: Record<string, string>; acceptAllError: string; skipped: { id: string; reason: string }[]; acceptAllShownBusy: string | null };
+		const fresh = (): Outcome => ({ errors: {}, acceptAllError: '', skipped: [], acceptAllShownBusy: null });
 		let outcome = $state<Outcome>(fresh());
 		function settle(started: Outcome, change: (current: Outcome) => void) { if (started === outcome) change(outcome); }
-		function setCardError(current: Outcome, artifact: string | null, id: string, text: string) {
-			current.errors = { ...current.errors, [id]: text };
-			current.followed = new Map(current.followed).set(id, artifact ? get(suggestionLeftovers)[artifact]?.[id] : undefined);
-		}
 		// The reset ends this document's refusals too: reopening the comments offers Accept again. It follows the surface opening and
 		// closing only, never a move from one card or view to another inside it.
 		const open = $derived(inputs.open());
@@ -96,10 +88,9 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				}
 			} catch (error) {
 				// Bound to the document, like the accepted text. A decision made elsewhere comes back with a comments load; an
-				// edit applied but not recorded was written to the saved file, so the shown document is read again with its
-				// comments, whether the text was put back or stayed.
+				// edit applied but not recorded is in the saved file, so the shown document is read again with its comments.
 				const kind = error instanceof SuggestionRefused ? error.kind : null;
-				if ((artifact && recordLeftover(artifact, error)) || kind === 'unrecorded') recover(doc, artifact);
+				if (kind === 'unrecorded') recover(doc, artifact);
 				else if (kind === 'decided' && artifact) void loadComments(artifact).catch(() => undefined);
 				throw error;
 			} finally {
@@ -111,25 +102,23 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 			started.errors = { ...started.errors, [id]: '' };
 			try {
 				await submitSuggestionDecision(id, decision);
-				if (artifact) { clearRefusal(artifact, id); clearLeftover(artifact, id); }
+				if (artifact) clearRefusal(artifact, id);
 			} catch (error) {
 				// Changed text or a missing file keeps the card orphaned with this reason until it is decided or the surface resets.
 				const kind = decision === 'accept' && error instanceof SuggestionRefused && (error.kind === 'stale' || error.kind === 'no_such_file') ? error.kind : null;
 				const text = reason(error, `Couldn’t ${decision} this suggestion. Try again.`, { id, decision });
-				// An accept whose text stayed in the document is already recorded as a leftover, which the card shows.
-				if (error instanceof SuggestionRefused && error.kind === ACCEPT_UNRECORDED_KEPT) return;
 				settle(started, (current) => {
 					if (kind && artifact) recordRefusal(artifact, id, text, kind);
-					else setCardError(current, artifact, id, text);
+					else current.errors = { ...current.errors, [id]: text };
 				});
 			}
 		}
 		/** Resolves a decided suggestion's card through `request`: on a refusal (`false`) the card says so until this opening ends. Answers whether it was taken. */
 		async function resolveDecided(id: string, request: () => unknown): Promise<boolean> {
-			const started = outcome, artifact = inputs.artifactId();
+			const started = outcome;
 			started.errors = { ...started.errors, [id]: '' };
 			const taken = (await request()) !== false;
-			if (!taken) settle(started, (current) => setCardError(current, artifact, id, 'Couldn’t resolve this. Try again.'));
+			if (!taken) settle(started, (current) => { current.errors = { ...current.errors, [id]: 'Couldn’t resolve this. Try again.' }; });
 			return taken;
 		}
 		async function acceptAllFrom(author: string, id: string): Promise<boolean> {
@@ -141,8 +130,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				return true;
 			} catch (error) {
 				const text = reason(error, 'Couldn’t accept the suggestions. Try again.', { id, decision: 'accept', allFromAuthor: true });
-				// An accept whose text stayed in the document says so on each affected card, not one message beside the button.
-				if (!(error instanceof SuggestionRefused && error.kind === ACCEPT_UNRECORDED_KEPT)) settle(started, (current) => { current.acceptAllError = text; });
+				settle(started, (current) => { current.acceptAllError = text; });
 				return false;
 			} finally {
 				acceptAllBusy = null;

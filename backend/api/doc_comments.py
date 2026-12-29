@@ -29,7 +29,7 @@ from doceditor import (
     health_records, image_regions,
 )
 from doceditor.comment_anchoring import anchored_threads
-from doceditor.comment_action_errors import CLIENT_ID_CLASH_KIND, CommentSelectionChanged, UnrecordedKept
+from doceditor.comment_action_errors import CLIENT_ID_CLASH_KIND, CommentSelectionChanged
 from doceditor.comment_creation import create_validated_comment
 from doceditor.comment_create_db import CommentAccessDenied, CommentInput
 from doceditor.comment_recipients import TagValidationError, trim_mentions
@@ -46,9 +46,7 @@ from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
 from infra.auth import RequestToken, authenticate_async
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
-from api.doc_comment_decisions import (
-    comment_action_status, decision_refusal, selection_refusal, unrecorded_refusal,
-)
+from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
 from api.doc_comment_positions import add_position_routes
 from api.files import document_save_http_exception
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
@@ -276,8 +274,6 @@ async def accept_all_suggestions(artifact_id: str, token: str):
         result = await accept_all_open(
             artifact_id, user_id=user["id"], decided_by=user["name"], actor_thread_id=None,
             write=_person_writer(user, saved))
-    except UnrecordedKept as exc:
-        return unrecorded_refusal(exc)
     except CommentActionError as exc:
         return decision_refusal(exc)
     except DocumentSaveError as exc:
@@ -300,8 +296,6 @@ async def decide_comment(comment_id: str, token: str, body: CommentDecision):
             comment_id, body.decision, user_id=user["id"], decided_by=user["name"],
             actor_thread_id=None, write=write, reason=body.reason,
             **({} if body.all_from_author else {"include_document": True}))
-    except UnrecordedKept as exc:
-        return unrecorded_refusal(exc)
     except CommentActionError as exc:
         return decision_refusal(exc)
     except DocumentSaveError as exc:
@@ -310,9 +304,9 @@ async def decide_comment(comment_id: str, token: str, body: CommentDecision):
         raise document_save_http_exception(exc) from exc
     if body.all_from_author:
         return {**row, **saved}
-    receipt = row.pop("_live_receipt", None)
-    if receipt is not None:
-        saved.update(text=receipt["text"], revision=receipt["revision"], server_saved=receipt["server_saved"])
+    document = row.pop("_document", None)
+    if document is not None:
+        saved.update({key: document[key] for key in ("text", "revision", "server_saved")})
     return {"comment": row, **saved}
 
 

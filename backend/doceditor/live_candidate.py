@@ -17,8 +17,11 @@ async def build_candidate(live, operation):
     author = None
     if operation.kind == "accept":
         from doceditor.live_suggestions import suggestion_text
-        text, accepted, skipped = suggestion_text(live, operation)
+        before = live.text
+        text, accepted, skipped, new = suggestion_text(live, operation)
         await apply_text_async(fork, text)
+        if new and operation.before_accept is not None:
+            await operation.before_accept(before, text, new)
     elif operation.kind == "write":
         base = live.bases.get(operation.base_hash)
         if base is None:

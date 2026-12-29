@@ -175,6 +175,38 @@ def prepare_positions(artifact_id: str, text: str, db: sqlite3.Connection, *,
     return updates, {comment["id"] for comment in threads if comment.get("orphaned")}
 
 
+def attach_stopped_accepts(db: sqlite3.Connection, threads: list[dict]) -> None:
+    """Give each open replacement the receipt of an accept that stopped before its decision was saved.
+
+    Only rows left open with an event are looked up; there are normally none. An insertion's quote stays in the
+    document, so it never reads as detached for this and is left out.
+    """
+    from doceditor.suggestion_history import attach_unfinished
+    left = [row for row in threads
+            if row.get("decision_event_id") and not row.get("decision") and not row.get("insert_after")]
+    if left:
+        attach_unfinished(db, left)
+
+
+def keep_acceptable(threads: list[dict], text: str) -> set[str]:
+    """Clear the flags that turn Accept off on a suggestion whose text a stopped accept already put in; returns their ids.
+
+    The text it replaced is gone, so it would read as detached, and the accept that records it couldn't be pressed.
+    """
+    from doceditor.comment_actions import CommentActionError, already_applied
+    kept: set[str] = set()
+    for row in threads:
+        if row.get("_unfinished_accept") and (row.get("orphaned") or row.get("text_changed")):
+            try:
+                if already_applied(row, text):
+                    row.update(orphaned=False, text_changed=False)
+                    kept.add(row["id"])
+            except CommentActionError:
+                pass  # Its quoted text is gone; the flags stay, and so does the refusal.
+        row.pop("_unfinished_accept", None)
+    return kept
+
+
 def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
                      *, text: str | None = None, persist: bool = True) -> tuple[list[dict], bool]:
     """Return threads anchored to current text, without making a read fragile.
@@ -209,6 +241,8 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
             return threads, False
         if ranges is not None:
             resolve_threads(threads, current_text, ranges=ranges)
+            attach_stopped_accepts(db, threads)
+            keep_acceptable(threads, current_text)
             return threads, True
         try:
             places = typed_places.read(db, artifact_id)
@@ -231,6 +265,8 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
                 break  # The caller owns supplied bytes; do not invent a newer version.
             except sqlite3.Error as exc:  # a list response must not fail after re-anchoring
                 log.warning("document comment anchor persistence failed for %s: %s", artifact_id, exc)
+        attach_stopped_accepts(db, threads)
+        keep_acceptable(threads, current_text)
         return threads, True
     log.warning("document comment anchoring raced repeatedly for %s; next read will retry", artifact_id)
     return store.list_for_artifact(artifact_id, db=db), False

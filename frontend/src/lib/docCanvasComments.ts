@@ -59,21 +59,11 @@ const openSuggestion = (comment: DocComment) => pendingSuggestion(comment) && !c
 const suggestionColor = (comment: DocComment) => agentColor(comment.authorThreadId || comment.author);
 
 /**
- * Where a refused accept's text stands, for a suggestion whose text stayed in the document. Null once those words are gone from
- * its place, and for a deletion, which leaves none.
- */
-function keptText(comment: DocComment, quote: { from: number; to: number }, text: string): { from: number; to: number } | null {
-	const from = comment.insertAfter ? quote.to : quote.from;
-	return comment.replacement && text.startsWith(comment.replacement, from) ? { from, to: from + comment.replacement.length } : null;
-}
-
-/**
  * The highlight ranges for the editor. An open suggestion rides on its range (`suggestion`), drawn in place of
  * the anchor highlight. Of suggestions that overlap, the earliest in document order is inline and the rest are
  * card-only. `accepting` is the id whose Accept is in flight. A comment on part of an image carries its pin, in `colorOf`'s colour.
- * A suggestion in `kept` (`suggestionLeftovers`) is marked on its text like any comment: a preview beside that text would show it twice.
  */
-export function canvasCommentHighlights(comments: DocComment[], text: string, focusedId: string | null, onMarkerFocus: CommentRange['onMarkerFocus'], accepting: string | null = null, colorOf?: (comment: DocComment) => string, kept: Record<string, unknown> = {}): CommentRange[] {
+export function canvasCommentHighlights(comments: DocComment[], text: string, focusedId: string | null, onMarkerFocus: CommentRange['onMarkerFocus'], accepting: string | null = null, colorOf?: (comment: DocComment) => string): CommentRange[] {
 	let inlineEnd = -1;
 	return comments.filter((comment) => !comment.resolved || (comment.id === focusedId && !comment.decision)).flatMap((comment): CommentRange[] => {
 		const anchorRange = canvasCommentRange(comment, text);
@@ -84,11 +74,9 @@ export function canvasCommentHighlights(comments: DocComment[], text: string, fo
 			return [{ from: at, to: at, id: comment.id, focused: comment.id === focusedId, onMarkerFocus, point: true, ...(unread ? { unread } : {}) }];
 		}
 		if (!anchorRange) return [];
-		const standing = kept[comment.id] && openSuggestion(comment) ? keptText(comment, anchorRange, text) : null;
-		const previewed = openSuggestion(comment) && !standing;
-		const range = standing ?? (comment.insertAfter && previewed ? { from: anchorRange.to, to: anchorRange.to } : anchorRange);
+		const range = comment.insertAfter && openSuggestion(comment) ? { from: anchorRange.to, to: anchorRange.to } : anchorRange;
 		let suggestion: InlineSuggestion | undefined;
-		if (previewed) {
+		if (openSuggestion(comment)) {
 			const inline = range.from >= inlineEnd;
 			if (inline) inlineEnd = range.to;
 			suggestion = { quote: comment.insertAfter ? '' : comment.anchor, insert: comment.replacement!, color: suggestionColor(comment), inline, busy: comment.id === accepting };

@@ -1,17 +1,14 @@
 <script lang="ts">
 	import './comment-link.css';
-	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import { IconButton, Spinner } from '$lib/components/ui';
 
-	let { orphaned, textChanged = false, refusalKind, readOnly, decisionError, decisionErrorReference, name = '', onDecide }: {
+	let { orphaned, textChanged = false, refusalKind, readOnly, decisionError, name = '', onDecide }: {
 		orphaned: boolean;
 		refusalKind?: 'stale' | 'no_such_file';
 		/** An open suggestion edited inside: it keeps its place and cannot be accepted. */
 		textChanged?: boolean;
 		readOnly: boolean;
 		decisionError?: string;
-		/** The short error reference `decisionError` carries, drawn under its words. */
-		decisionErrorReference?: string;
 		/** What the suggestion changes, in a few words (`suggestionName`): each button's accessible name ends with it, so cards in a list do not expose identical controls. */
 		name?: string;
 		/** Settles when the decision does and never rejects: a refusal comes back as `decisionError`. */
@@ -48,7 +45,7 @@
 		</IconButton>
 	</div>
 {/if}
-{#if decisionError}<div class="ct-decision-error" role="alert">{decisionError}{#if decisionErrorReference}<ErrorReference reference={decisionErrorReference} />{/if}</div>{/if}
+{#if decisionError}<div class="ct-decision-error" role="alert">{decisionError}</div>{/if}
 </div>
 
 <style>

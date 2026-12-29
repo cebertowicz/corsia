@@ -10,30 +10,21 @@ document save lives in the API layer, which this module does not import.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
-from typing import Any, Protocol
+from collections.abc import Awaitable, Callable
+from typing import Any
 from weakref import WeakValueDictionary
 
-from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor import accept_writes, comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
-from doceditor.comment_action_errors import CommentActionError, UnrecordedKept
+from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
-from doceditor.quote_anchor import _cp_at_u16, reanchor
+from doceditor.quote_anchor import _cp_at_u16, reanchor, replacement_stands
 from doceditor.comment_permissions import check_agent_update as check_agent_update, check_decider, owner_row
-from doceditor.unrecorded_accept import (
-    UNDO_ACCEPTED_MESSAGE, UNRECORDED_MESSAGE, undo_factory,
-)
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
-from infra.failure_reference import new_error_reference
 from registry import models as registry_models
-
-log = logging.getLogger(__name__)
 
 DECISIONS = {"accept": "accepted", "reject": "rejected"}
 SUGGESTION_REASON_MAX_CHARS = 2_000
@@ -48,24 +39,11 @@ INSERT_STALE_MESSAGE = (
     "Reject it, or ask its author to suggest again against the current text."
 )
 
-# Suggestions whose edit is in the document and whose acceptance is not saved yet. The two document writers add
-# an id as its bytes land; saving the acceptance removes it, and so does putting the text back after a failed
-# acceptance. One left here had its accept fail in between and could not be put back.
-# The quote an insertion follows is still there, so only this keeps a second Accept from inserting the text again,
-# after a reject and re-open too. Kept in this server process, as the lock below is.
-landed_accepts: set[str] = set()
-# The error reference each one left there was logged with, so a second Accept can say it again.
-landed_references: dict[str, str] = {}
-
 # Writes ``text`` to the document at ``path`` in scope ``project_id``, recording ``reason`` and the
 # accepted suggestion ids (the last argument) where the save keeps history; raises when refused.
-# It adds those ids to ``landed_accepts`` as the bytes land. A put-back write passes
-# ``suppress_feedback`` so it leaves no edit feedback and tells no author anything.
-class DocumentWriter(Protocol):
-    def __call__(
-        self, path: str, text: str, project_id: str | None, reason: str, expected_sha256: str | None,
-        suggestion_author: str | None, accepted: tuple[str, ...], /, *, suppress_feedback: bool = False,
-    ) -> Awaitable[dict[str, Any] | None]: ...
+DocumentWriter = Callable[
+    [str, str, str | None, str, str | None, str | None, tuple[str, ...]], Awaitable[dict[str, Any] | None]
+]
 
 _accept_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -83,48 +61,10 @@ def accept_lock(artifact_id: str) -> asyncio.Lock:
     return lock
 
 
-@asynccontextmanager
-async def accepting(
-    comment_ids: Sequence[str], undone_message: str,
-    *, undo: Callable[[list[str]], Awaitable[bool]] | None = None,
-) -> AsyncIterator[None]:
-    """Say what happened when an accept fails after its edit reached the document, wherever between the two writes.
-
-    The text from just before the accept goes back first (``undo`` returns whether the document reads
-    back holding it, the way an undone acceptance is put back). When it did, the ids leave
-    ``landed_accepts`` and the caller gets the ordinary retry error. Anything else that failed after
-    the text landed — whatever the error is — leaves the text in the document and raises
-    ``UnrecordedKept``: a second Accept is refused with ``UNRECORDED_MESSAGE``, and the reference
-    ties the message to its log line, which carries the cause.
-    """
-    earlier = landed_accepts.intersection(comment_ids)
-    try:
-        yield
-    except Exception as exc:
-        landed = sorted(landed_accepts.intersection(comment_ids) - earlier)
-        if not landed:
-            raise
-        if undo is not None and await undo(landed):
-            landed_accepts.difference_update(landed)
-            log.warning("Suggestions %s were put back after their acceptance was not recorded",
-                        landed, exc_info=True)
-            raise CommentActionError("unrecorded", undone_message) from exc
-        reference = new_error_reference()
-        landed_references.update(dict.fromkeys(landed, reference))
-        log.warning("Suggestions %s are in the document but their acceptance was not recorded "
-                    "(reference %s)", landed, reference, exc_info=True)
-        raise UnrecordedKept(UNRECORDED_MESSAGE, reference=reference, landed=tuple(landed)) from exc
-
-
 def suggestion_span(comment: dict[str, Any], document_text: str) -> tuple[int, int]:
-    """Resolve one suggestion's code-point span, or refuse it as stale or as already in the document."""
+    """Resolve one suggestion's code-point span, or refuse it as stale."""
     if comment.get("replacement") is None:
         raise CommentActionError("not_suggestion", "This comment is not a suggestion.")
-    if comment["id"] in landed_accepts:
-        # The same state, words and reference as the first failure that could not be put back; for an
-        # accept, ``unrecorded`` means only "put back, try again".
-        raise UnrecordedKept(UNRECORDED_MESSAGE, reference=landed_references.get(comment["id"]),
-                             landed=(comment["id"],))
     span = reanchor(
         document_text, comment["anchor_text"], from16=comment.get("from_off"),
         to16=comment.get("to_off"), prefix=comment.get("anchor_prefix"),
@@ -161,6 +101,8 @@ def insertion_position(comment: dict[str, Any], document_text: str, point: int) 
             continue
         replacement = sibling["replacement"]
         if not document_text.startswith(replacement, point):
+            if not sibling.get("decision"):
+                continue  # Its accept stopped before the text was written.
             break
         point += len(replacement)
     return point
@@ -178,6 +120,27 @@ def applied_text(comment: dict[str, Any], document_text: str) -> str:
     if comment.get("insert_after"):
         start = end = insertion_position(comment, document_text, start)
     return splice_suggestion(document_text, comment, (start, end))
+
+
+def already_applied(comment: dict[str, Any], document_text: str) -> bool:
+    """Whether an earlier accept put this suggestion's text in the document without its decision being saved.
+
+    Its receipt says so by the document's hash. Once the document changed since, the suggested text still standing at
+    its place says so. When it isn't there, the accept stopped before writing it or someone took it out since, so it
+    is applied as any suggestion is, or refused when its quoted text is gone.
+    """
+    receipt = comment.get("_unfinished_accept")
+    if not receipt:
+        return False
+    current = accept_writes.text_hash(document_text)
+    if current == receipt["before"]:
+        return False
+    if current == receipt["after"]:
+        return True
+    if comment.get("insert_after"):
+        point = insertion_position(comment, document_text, suggestion_span(comment, document_text)[1])
+        return document_text.startswith(comment["replacement"], point)
+    return replacement_stands(comment, document_text)
 
 
 def _record_decision_row(
@@ -221,20 +184,20 @@ def validate_decision_reason(reason: str | None) -> str | None:
 def record_decision(
     comment_id: str, *, decision: str, decided_by: str,
     decided_by_thread_id: str | None, reason: str | None = None, db=None,
-    hashes: tuple[str, str] | None = None,
+    accept: suggestion_history.Accept | None = None,
 ) -> dict[str, Any]:
-    """Record one decision and return the decided row."""
+    """Record one decision and return the decided row. ``accept`` names the receipts this decision settles."""
     reason = validate_decision_reason(reason)
     decided_at = utc_now()
-    decision_event_id = uuid.uuid4().hex
+    decision_event_id = accept.event_id if accept else uuid.uuid4().hex
     with write_transaction(db, scope="record_doc_suggestion_decision") as connection:
         row = _record_decision_row(
             connection, comment_id, decision=decision, decided_by=decided_by,
-            decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
-            decided_at=decided_at,
+            decided_by_thread_id=decided_by_thread_id,
+            decision_event_id=accept.event_of(comment_id) if accept else decision_event_id, decided_at=decided_at,
         )
-        if hashes is not None:
-            suggestion_history.record_history(connection, decision_event_id, row["artifact_id"], [row], *hashes)
+        if accept is not None:
+            suggestion_history.settle_accept(connection, accept, [row])
         feedback_suggestion_decisions.record_suggestion_decisions(
             connection, [row], decision=DECISIONS[decision], decided_by=decided_by,
             decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
@@ -262,7 +225,8 @@ def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
     The two ways a decided suggestion re-opens:
 
     - Re-open (this patch): re-opening a rejected suggestion clears its decision. An
-      accepted one cannot re-open, because its edit is already in the text.
+      accepted one cannot re-open, because its edit is already in the text. Its event id stays:
+      it may name an accept that stopped with the text in (``suggestion_history``).
     - Reply (``comments.create_with_status``): the first reply to a suggestion its
       decision closed re-opens it and keeps the decision (``comment_closure.closed_by_decision``). A
       thread a person resolved stays resolved whatever replies follow, as for any comment.
@@ -282,7 +246,7 @@ def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
             "be re-opened. Suggest again to change the text.",
         )
     return {**fields, "decision": None, "decided_by": None,
-            "decided_by_thread_id": None, "decided_at": None, "decision_event_id": None,
+            "decided_by_thread_id": None, "decided_at": None,
             "decided_in_bulk": None}
 
 
@@ -293,9 +257,8 @@ async def decide_suggestion(
 ) -> dict[str, Any]:
     """Accept or reject one suggestion; the single path every adapter calls.
 
-    Accept writes the applied text through ``write`` first and records the
-    decision only after the write succeeds. If recording then fails, the error
-    says the edit was applied, never success.
+    Accept stores its receipt, writes the applied text, then records the decision (``accept_writes``). When
+    an earlier accept already put the text in, only the decision is recorded.
     """
     if decision not in DECISIONS:
         raise CommentActionError("decision", "decision must be accept or reject")
@@ -307,32 +270,6 @@ async def decide_suggestion(
         return await _decide_suggestion(
             comment_id, decision, user_id=user_id, decided_by=decided_by, actor_thread_id=actor_thread_id,
             write=write, include_document=include_document, reason=reason)
-
-
-async def _land_single_accept(
-    comment: dict[str, Any], artifact: dict[str, Any], project_id: str | None,
-    actor_thread_id: str | None, user_id: str, write: DocumentWriter, undo_state: dict[str, str],
-) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
-    """Apply one suggestion's accept, through the live lane or as a plain write, and record in
-    ``undo_state`` the text just before it and the hash of what it left, so a failed acceptance can
-    be put back. Returns the live receipt and the history hashes, one of them always None."""
-    from doceditor.live_suggestions import accept_live
-    receipt = await accept_live(
-        artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
-    if receipt is not None:
-        undo_state["before"] = receipt["before_text"]
-        undo_state["after"] = hashlib.sha256(receipt["text"].encode("utf-8")).hexdigest()
-        return receipt, None
-    document_text = await run_off_db(read_suggestion_text, artifact["path"])
-    updated_text = applied_text(comment, document_text)
-    before, after = (hashlib.sha256(text.encode()).hexdigest() for text in (document_text, updated_text))
-    undo_state["before"], undo_state["after"] = document_text, after
-    await write(
-        artifact["path"], updated_text, project_id,
-        f"Accepted suggestion {comment['id']} from {comment['author']}", before,
-        str(comment["author"]) if comment["author_kind"] == "user" else None, (comment["id"],),
-    )
-    return None, (before, after)
 
 
 async def _decide_suggestion(
@@ -354,6 +291,7 @@ async def _decide_suggestion(
             if decision == "accept" and comment.get("insert_after"):
                 comment["_accepted_insertions"] = store.accepted_insertions(
                     comment["artifact_id"], [comment["anchor_text"]], db=db)[comment["anchor_text"]]
+            suggestion_history.attach_unfinished(db, [comment])
             return comment, artifact, owner[1] if owner else None
         finally:
             db.close()
@@ -367,31 +305,43 @@ async def _decide_suggestion(
             f"This suggestion was already {comment['decision']}. Re-open a rejected suggestion "
             "before deciding it again.",
         )
-    live_receipt = None
-    hashes = None
-    # The text just before the accept and the hash of what it left, filled as the accept writes, so a
-    # failed acceptance can be put back. Empty when the accept never got as far as writing.
-    undo_state: dict[str, str] = {}
-    undo = undo_factory(artifact, project_id, user_id, actor_thread_id, write, undo_state, only=comment_id)
+    event_id = document = None
+    if decision == "accept":
+        from doceditor.live_suggestions import accept_live
+        document = await accept_live(artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
+        if document is not None:
+            event_id = document["event_id"]
+        else:
+            text = await run_off_db(read_suggestion_text, artifact["path"])
+            if already_applied(comment, text):
+                document = {"text": text, "revision": accept_writes.text_hash(text), "server_saved": True}
+            else:
+                event_id, _ = await accept_writes.write_file(
+                    artifact, [comment], text, applied_text(comment, text),
+                    lambda after, before_sha256: write(
+                        artifact["path"], after, project_id, f"Accepted suggestion {comment_id} from {comment['author']}",
+                        before_sha256, str(comment["author"]) if comment["author_kind"] == "user" else None, (comment_id,)),
+                    several=False)
+    accept = (accept_writes.settling([comment], [comment_id], event_id, undoable=document is None)
+              if decision == "accept" else accept_writes.rejecting([comment]))
 
     def _record():
         db = get_db()
         try:
-            row = record_decision(
+            return record_decision(
                 comment_id, decision=decision, decided_by=decided_by,
-                decided_by_thread_id=actor_thread_id, reason=reason, db=db, hashes=hashes,
+                decided_by_thread_id=actor_thread_id, reason=reason, db=db, accept=accept,
             )
         finally:
             db.close()
-        if decision == "accept":
-            landed_accepts.discard(comment_id)
-        return row
 
-    async with accepting([comment_id], UNDO_ACCEPTED_MESSAGE, undo=undo):
-        if decision == "accept":
-            live_receipt, hashes = await _land_single_accept(
-                comment, artifact, project_id, actor_thread_id, user_id, write, undo_state)
+    if decision == "reject":
+        return await run_in_db(_record)
+    with accept_writes.refused_when_unsaved("unrecorded", [comment_id], several=False):
         row = await run_in_db(_record)
-    if live_receipt is not None and include_document:
-        row["_live_receipt"] = live_receipt
+    if include_document:
+        if document is not None:
+            row["_document"] = document
+        if accept.earlier:
+            row["decision_event_id"] = None  # No receipt holds the text before this accept, so there is no undo.
     return row

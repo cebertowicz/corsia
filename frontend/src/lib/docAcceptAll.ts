@@ -3,7 +3,6 @@ import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
 import { versionRecorded } from '$lib/stores/recordedVersions';
 import { loadComments, type DocComment } from '$lib/stores/docComments';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
-import { recordLeftover } from '$lib/stores/suggestionLeftovers';
 import { pendingSuggestion } from '$lib/docCanvasComments';
 
 /** Open suggestions the review bar's accept can apply: the ones the comments pane offers to accept, not orphaned ones. */
@@ -29,9 +28,8 @@ export async function acceptAllOpen(
 	try {
 		result = await acceptAllSuggestions(artifactId);
 	} catch (error) {
-		// An edit applied but not recorded was written to the saved file, so what is on screen may be behind it,
-		// whether the text was put back or stayed. What stayed is also said on each affected card.
-		if (recordLeftover(artifactId, error) || (error instanceof SuggestionRefused && error.kind === 'unrecorded')) recover();
+		// An edit applied but not recorded is in the saved file, so what is on screen is behind it.
+		if (error instanceof SuggestionRefused && error.kind === 'unrecorded') recover();
 		throw error;
 	}
 	// The server has accepted them. A failure from here on is this side's follow-up, never a failed accept: the caller still sends its verdict.

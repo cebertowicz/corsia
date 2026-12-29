@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createReviewBarState, documentAskOf, resetReviewBarForTests, ACCEPT_FAILED, ACCEPT_KEPT } from './reviewBarState.svelte';
+import { createReviewBarState, documentAskOf, resetReviewBarForTests } from './reviewBarState.svelte';
 import { answerSubmitted, submittedAnswers } from './stores/cardAnswers';
 import { token } from './stores/sessionToken';
 import { ReviewRefusal, type ReviewBarRead } from './api/reviewBar';
@@ -130,38 +130,6 @@ describe('review-bar submission outcomes', () => {
 
 });
 
-describe('the accept before an approval', () => {
-	async function barWithAsk() {
-		api.fetchReviewBar.mockResolvedValue(read);
-		const state = createReviewBarState();
-		state.setTarget('doc-1');
-		await state.load();
-		return state;
-	}
-
-	it('says an accept-all whose text stayed in the document with its own line and reference', async () => {
-		const state = await barWithAsk();
-		const ask = state.pressed()!;
-		expect(await state.acceptBefore(ask, async () => {
-			throw new SuggestionRefused('kept', 409, 'unrecorded_kept', 'AB0123', ['c1']);
-		})).toBeNull();
-		state.sayFailure();
-		expect(state.failure).toBe(ACCEPT_KEPT);
-		expect(state.failureReference).toBe('AB0123');
-	});
-
-	it('keeps its current line, with no reference, for any other accept failure', async () => {
-		const state = await barWithAsk();
-		const ask = state.pressed()!;
-		expect(await state.acceptBefore(ask, async () => {
-			throw new SuggestionRefused('no', 409, 'unrecorded');
-		})).toBeNull();
-		state.sayFailure();
-		expect(state.failure).toBe(ACCEPT_FAILED);
-		expect(state.failureReference).toBeNull();
-	});
-});
-
 describe('documentAskOf', () => {
 	const step = { node_id: 'n1', node_title: 'Check the figures', node_revision: 1, plan_id: 'p1', owner_thread_id: 't1', owner_name: 'Finance' };
 	it('summarises a raised ask, with the other asks, and says whether the card is on screen', () => {
@@ -177,5 +145,24 @@ describe('documentAskOf', () => {
 		for (const phase of ['answered', 'stale'] as const) expect(documentAskOf({ read, phase }, false)).toBeNull();
 		expect(documentAskOf({ read: null, phase: 'ask' }, false)).toBeNull();
 		expect(documentAskOf({ read: { ...read, ask_raised: false }, phase: 'ask' }, false)).toBeNull();
+	});
+});
+
+describe('an accept that fails before the approval', () => {
+	const said = 'Couldn’t accept the suggestions. Try again.';
+	it.each([
+		['one that could not be recorded', new SuggestionRefused(`${said} Reference: AB12CD`, 409, 'unrecorded'), `${said} Reference: AB12CD`],
+		['one that could not be started', new SuggestionRefused(`${said} Reference: AB12CD`, 409, 'unavailable'), `${said} Reference: AB12CD`],
+		['any other refusal', new SuggestionRefused('The document changed.', 409, 'stale'), said],
+		['a dropped connection', new TypeError('Failed to fetch'), said],
+	])('says the reference only when the server gave one: %s', async (_name, error, words) => {
+		vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		api.fetchReviewBar.mockResolvedValue(read);
+		const state = createReviewBarState();
+		state.setTarget('doc-1');
+		await state.load();
+		expect(await state.acceptBefore(state.pressed()!, () => Promise.reject(error))).toBeNull();
+		state.sayFailure();
+		expect(state.failure).toBe(words);
 	});
 });

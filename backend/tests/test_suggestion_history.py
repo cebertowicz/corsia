@@ -295,32 +295,6 @@ async def test_failed_undo_preserves_outside_edit_before_restore(integration_cli
 
 
 @pytest.mark.asyncio
-async def test_failed_accept_receipt_restores_text_and_allows_retry(integration_client, doc, _registrable_roots, monkeypatch):
-    import sqlite3
-    from doceditor import suggestion_history
-
-    owner, path = await _own_in_folder(integration_client, doc)
-    before = path.read_text()
-    suggestion = await _suggest(owner, path)
-    called = []
-
-    def fail_receipt(*args, **kwargs):
-        called.append(True)
-        raise sqlite3.OperationalError('injected receipt failure')
-
-    with monkeypatch.context() as fault:
-        fault.setattr(suggestion_history, 'record_history', fail_receipt)
-        failed = _user_decide(integration_client, suggestion['id'], 'accept')
-    assert called and failed.status_code >= 400
-    assert path.read_text() == before
-    assert _row(suggestion['id'])['decision'] is None
-    retry = _user_decide(integration_client, suggestion['id'], 'accept')
-    assert retry.status_code == 200, retry.text
-    assert path.read_text() != before
-    assert _row(suggestion['id'])['decision'] == 'accepted'
-
-
-@pytest.mark.asyncio
 async def test_transition_record_joins_the_callers_transaction(integration_client, doc, _registrable_roots):
     from doceditor.suggestion_history_actions import _record
     from infra.database import get_db, write_transaction

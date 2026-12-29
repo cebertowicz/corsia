@@ -142,26 +142,28 @@ def _check_existing_identity(row: dict, artifact_id: str, author: str, cid: str)
         )
 
 
-_ACCEPTED_INSERTION = {"insert_after": 1, "decision": "accepted"}
-
-
 def accepted_insertions(artifact_id: str, anchor_texts: list[str], *, db) -> dict[str, list[dict]]:
-    """Accepted insertion siblings on one artifact for each quoted text, oldest first, read in one query.
+    """Insertion siblings on one artifact whose text an accept put in, for each quoted text, oldest first, read in one query.
+
+    An accept that stopped before its decision was saved counts: the row then has no decision but an unfinished receipt.
 
     One query for every quote keeps the read linear in the document's comments; a query per quote walks them once per quote.
-    Bound: SQLite allows 32,766 parameters, so up to 32,763 distinct quotes in one call.
+    Bound: SQLite allows 32,766 parameters, so up to 32,765 distinct quotes in one call.
     """
     found: dict[str, list[dict]] = {text: [] for text in anchor_texts}
     if not found:
         return found
-    predicate = " AND ".join(f"{field}=?" for field in _ACCEPTED_INSERTION)
+    from doceditor.suggestion_history import attach_unfinished
     marks = ",".join("?" * len(found))
-    for row in db.execute(
-        f"SELECT * FROM doc_comments WHERE artifact_id=? AND anchor_text IN ({marks}) AND "
-        + predicate + " ORDER BY created_at, id",
-        (artifact_id, *found, *_ACCEPTED_INSERTION.values()),
-    ).fetchall():
-        found[row["anchor_text"]].append(_row(row))
+    rows = [_row(row) for row in db.execute(
+        f"SELECT * FROM doc_comments WHERE artifact_id=? AND anchor_text IN ({marks}) AND insert_after=1 "
+        "AND (decision='accepted' OR (decision IS NULL AND decision_event_id IS NOT NULL)) ORDER BY created_at, id",
+        (artifact_id, *found),
+    ).fetchall()]
+    attach_unfinished(db, [row for row in rows if not row["decision"]])
+    for row in rows:
+        if row["decision"] or row["_unfinished_accept"]:
+            found[row["anchor_text"]].append(row)
     return found
 
 
