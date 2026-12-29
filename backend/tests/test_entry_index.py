@@ -45,3 +45,46 @@ def test_a_path_is_followed_once_and_apart_from_the_path_as_written(tmp_path, mo
     assert index.touched(str(link), follow=True) == ((root, root / "draft"),)
     monkeypatch.setattr(path_resolve.os.path, "islink", lambda _path: pytest.fail("asked the disk again"))
     assert index.touched(str(link), follow=True) == ((root, root / "draft"),)
+
+
+def _followed(locations, path):
+    """The rule a followed path keeps: where it leads is at, under, or above an entry in its work area."""
+    leads = Path(path).expanduser().resolve(strict=False)
+    return {(root, entry) for root, entry in locations
+            if leads == entry or entry in leads.parents
+            or (leads in entry.parents and (leads == root or root in leads.parents))}
+
+
+def test_a_followed_path_keeps_the_rule_however_it_is_written(tmp_path, monkeypatch):
+    base = tmp_path.resolve()
+    root = base / "a" / "working"
+    for folder in (root / "draft" / "sub", root / "deep" / "one", base / "b"):
+        folder.mkdir(parents=True)
+    for name in ("draft/sub/page.md", "note.md"):
+        (root / name).write_text("x")
+    (base / "to-root").symlink_to(root)
+    (base / "to-sub").symlink_to(root / "draft" / "sub")
+    (base / "b" / "to-link").symlink_to(base / "to-sub")
+    (base / "b" / "note").symlink_to(root / "note.md")
+    (root / "draft" / "out").symlink_to(base / "b")
+    monkeypatch.setenv("HOME", str(root))
+    monkeypatch.chdir(root)
+    locations = [(root, root / "draft"), (root, root / "note.md"), (root, root / "deep"), (root, root / "gone")]
+    written = [str(root / name) for name in (
+        "draft", "draft/x", "draft/sub/page.md", "draft/sub/none.md", "draft-2", "note.md", "note.md/x", "gone/x",
+        "draft/out", "draft/out/x", "draft/../note.md", "draft/..", "./draft/x", "draft/x/", "draft/.", "deep/one")]
+    written += [str(base / name) for name in (
+        "to-root", "to-root/draft", "to-root/note.md", "to-root/x", "to-sub", "to-sub/page.md", "b/to-link/new.md",
+        "b/note", "b/plain", "a", "a/working")]
+    written += [f"/{root}/draft/x", f"{root}//draft//x", f"{root}/draft/", "draft/x", "~/draft/x", "~", "/", "/x"]
+    for order in (written, written[::-1]):
+        index = EntryIndex()
+        index.include(locations[:1])
+        for path in order:  # Every folder is met before the other entries are known.
+            index.touched(path, follow=True)
+        index.include(locations)
+        expected = {path: _followed(locations, path) for path in order}
+        assert {path: set(index.touched(path, follow=True)) for path in order} == expected
+        with monkeypatch.context() as again:
+            again.setattr(path_resolve.os.path, "islink", lambda _path: pytest.fail("asked the disk again"))
+            assert {path: set(index.touched(path, follow=True)) for path in order} == expected

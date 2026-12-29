@@ -15,7 +15,6 @@ from registry.entry_index import EntryIndex
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
 from registry.keep_walk import entry_facts
-from registry.nearby_registrations import EVERY_REGISTRATION, NearbyRegistrations
 from registry.script_holds import SCRIPT, registered_scripts, script_marks
 from registry.waiting_drafts import waiting_draft_marks, waiting_drafts
 
@@ -52,12 +51,10 @@ def _keep_rows(db, unique: list[tuple[Path, Path]], *, every: bool) -> list:
 
 
 def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
-                  index: EntryIndex | None = None,
-                  near: NearbyRegistrations | None = None) -> dict[Path, list[tuple[datetime | None, str]]]:
+                  index: EntryIndex | None = None) -> dict[Path, list[tuple[datetime | None, str]]]:
     """Read marks, durable registrations, waiting drafts and registered scripts once per bounded batch of entries.
 
     A caller that compares other spellings, or reads again for the same entries, passes its ``index``.
-    Only a list passes ``near``, which can miss a registration behind a link.
     """
     unique = list(dict.fromkeys(locations))
     if not unique:
@@ -65,13 +62,13 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
     index = index or EntryIndex()
     keep_rows = _keep_rows(db, unique, every=index.respell is not None)
     states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
-    source, asked = near.source(unique) if near else (EVERY_REGISTRATION, ())
     registration_rows = db.execute(
-        f"""SELECT i.path,r.created_at FROM {source}
+        f"""SELECT i.path,r.created_at FROM artifact_identities i
+            JOIN artifact_registrations r ON r.artifact_id=i.id
             WHERE i.state='active' AND i.retention='durable' AND r.retired_at IS NULL
               AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
               AND i.path != '' AND instr(i.path, '://')=0""",
-        (*asked, *OWNER_REGISTRATION_STATES),
+        OWNER_REGISTRATION_STATES,
     ).fetchall()
     records = [(row[0], row[1], row[2]) for row in keep_rows]
     records += [(row[0], row[1], 'registration') for row in registration_rows]
