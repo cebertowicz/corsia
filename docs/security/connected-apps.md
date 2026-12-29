@@ -98,10 +98,10 @@ An email is also refused when the draft isn't tied to one of your email accounts
 Agents can drive a headless Chrome. Each CORSIA account has one saved browser profile, shared by all of that account's agents (`backend/host_access/browser_launch.py`).
 
 - If you sign in to a site in it, every agent of yours can use that sign-in.
-- In this browser, CORSIA doesn't fill in a [saved login](../reference/glossary.md) for its own address, or a saved item (another secret you saved, such as an API key) on one of its own pages. That covers its address on this computer and the outside address you set for your other devices (`backend/infra/own_sites.py`). You sign in to CORSIA and enter saved items there yourself.
 - The profile, which holds its cookies, is in the hard floor: no agent shell can read it directly, leased or not ([the indirect route](host-access.md#what-no-lease-opens)).
 - Pages it visits are not screened.
 - It identifies as an ordinary Chrome browser to sites.
+- In this browser, CORSIA doesn't fill in a [saved login](../reference/glossary.md) for its own address, or a saved item (another secret you saved, such as an API key) on one of its own pages. The addresses that count as its own are in `backend/infra/own_sites.py`; they include `localhost` and the outside address you set for your other devices.
 
 Sign out of anything agents shouldn't use, or don't sign in from the shared browser.
 
