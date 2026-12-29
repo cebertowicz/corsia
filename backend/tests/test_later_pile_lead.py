@@ -302,7 +302,7 @@ def test_a_lead_whose_priorities_folder_is_closed_is_told_so_and_moves_nothing(d
         for to in ("later", "today", "clear"):
             assert rank("place", key=shown, place=to, reason=WHY if to != "clear" else None) == (
                 "Error: a priorities file could not be opened. Nothing was changed. "
-                "Leave the item where it is; the same call can place it later.")
+                "Leave the item where it is; the same call can be made again another time.")
     finally:
         folder.chmod(0o700)
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0

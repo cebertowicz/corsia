@@ -46,7 +46,7 @@ NO_PRIORITIES = (
 )
 PLACE_UNCHECKED = (
     "Error: a priorities file could not be opened. Nothing was changed. "
-    "Leave the item where it is; the same call can place it later."
+    "Leave the item where it is; the same call can be made again another time."
 )
 PAGE_AHEAD = "Error: page {page} isn't one you can read yet. Leave page out to read page {next}."
 PAGE_FAILED = (
