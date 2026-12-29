@@ -128,6 +128,10 @@ describe('MessageList persisted tool activity', () => {
 		};
 	}
 
+	function stepText(index: number): string {
+		return host.querySelectorAll('.ta-row-wrap')[index]?.textContent ?? '';
+	}
+
 	it('loads each merged step from its original message', async () => {
 		const fetchMock = vi.fn().mockImplementation(async (url: string) => ({
 			ok: true, json: async () => ({ result: url.includes('/messages/tool-2/') ? 'second output' : 'first output' }),
@@ -142,10 +146,11 @@ describe('MessageList persisted tool activity', () => {
 		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
 		flushSync();
 		host.querySelectorAll<HTMLButtonElement>('.ta-row')[1].click();
-		await vi.waitFor(() => expect(host.textContent).toContain('second output'));
+		await vi.waitFor(() => expect(stepText(1)).toContain('second output'));
 		expect(String(fetchMock.mock.calls[0][0])).toContain('/messages/tool-2/tool-results/call-2');
 		host.querySelectorAll<HTMLButtonElement>('.ta-row')[0].click();
-		await vi.waitFor(() => expect(host.textContent).toContain('first output'));
+		await vi.waitFor(() => expect(stepText(0)).toContain('first output'));
+		expect(stepText(1)).toContain('second output');
 		expect(String(fetchMock.mock.calls[1][0])).toContain('/messages/tool-1/tool-results/call-1');
 	});
 
@@ -174,9 +179,10 @@ describe('MessageList persisted tool activity', () => {
 		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
 		flushSync();
 		host.querySelectorAll<HTMLButtonElement>('.ta-row')[1].click();
-		await vi.waitFor(() => expect(host.textContent).toContain('second output'));
+		await vi.waitFor(() => expect(stepText(1)).toContain('second output'));
 		host.querySelectorAll<HTMLButtonElement>('.ta-row')[0].click();
-		await vi.waitFor(() => expect(host.textContent).toContain('first output'));
+		await vi.waitFor(() => expect(stepText(0)).toContain('first output'));
+		expect(stepText(1)).toContain('second output');
 		expect(String(fetchMock.mock.calls[0][0])).toContain('/messages/tool-2/tool-results/call-0');
 		expect(String(fetchMock.mock.calls[1][0])).toContain('/messages/tool-1/tool-results/call-0');
 	});
