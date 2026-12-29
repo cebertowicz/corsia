@@ -1,6 +1,8 @@
 """Person ownership for project and agent priorities documents."""
 from __future__ import annotations
 
+import os
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -34,8 +36,29 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
     The agent's own file and, for an agent in a project, the project's file: the
     same two locations ``is_priorities_path`` recognizes. A thread whose scope
     root cannot be resolved, or whose own destination is unsafe, has none there,
-    and a file that is a link out of those locations is not one of them.
+    and a file reached through a link is not one of them, wherever the link leads.
     """
+    return [path for path, place in _priorities_places(thread_id, workspace=workspace, db=db)
+            if path.resolve(strict=False) == place]
+
+
+def read_priorities_files(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, str]]:
+    """Those files that exist, each with its text, read only from its own place."""
+    found = []
+    for path, place in _priorities_places(thread_id, workspace=workspace, db=db):
+        if path.resolve(strict=False) != place or not path.is_file():
+            continue
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as file:
+            # A link put there since the check above opens another file than the one at this place.
+            opened = os.fstat(file.fileno())
+            if (stat.S_ISREG(opened.st_mode) and path.resolve(strict=False) == place
+                    and os.path.samestat(opened, os.lstat(place))):
+                found.append((path, file.read()))
+    return found
+
+
+def _priorities_places(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, Path]]:
+    """Each priorities location of an agent, beside the resolved path of a file that is really there."""
     from core.workspace_layout import resolve_project_root, resolve_thread_root, resolve_workspace_root
 
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (str(thread_id),)).fetchone()
@@ -44,13 +67,13 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
             else resolve_workspace_root(workspace))
     if root is None:
         return []
-    files = [root / "context" / "PRIORITIES.md"] if project_id else []
+    file, real = Path("context") / "PRIORITIES.md", root.resolve()
+    places = [(root / file, real / file)] if project_id else []
     try:
-        files.append(resolve_thread_root(root, str(thread_id)) / "context" / "PRIORITIES.md")
+        places.append((resolve_thread_root(root, str(thread_id)) / file, real / ".threads" / str(thread_id) / file))
     except (ValueError, OSError):
         pass
-    root = root.resolve()
-    return [path for path in files if _at_priorities_location(path, root, project=bool(project_id))]
+    return places
 
 
 def priorities_written_after(thread_id: str, moment: datetime, *, workspace: Path, db) -> list[Path]:

@@ -208,6 +208,51 @@ def test_a_priorities_file_that_links_out_of_its_place_is_never_read(db, sweep, 
         assert answer == text.NO_PRIORITIES and "SECRET" not in answer
 
 
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_another_agents_priorities_are_never_read_through_a_link(db, sweep, rank, linked):  # noqa: F811
+    """Its target is a priorities location too, but not this lead's."""
+    _tasks(db, 1)
+    sweep()
+    own, other = sweep.priorities, sweep.priorities.parents[2] / "other" / "context" / "PRIORITIES.md"
+    if own.parents[2].name != ".threads":
+        other = own.parents[1] / ".threads" / "other" / "context" / "PRIORITIES.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("1. The other agent's own work\n")
+    own.unlink()
+    if linked == "file":
+        own.symlink_to(other)
+    else:
+        own.parent.rmdir()
+        own.parent.symlink_to(other.parent, target_is_directory=True)
+    assert rank("read", review=True) == text.NO_PRIORITIES
+
+
+def test_a_link_put_in_place_as_the_file_is_opened_is_not_read(db, sweep, rank, monkeypatch):  # noqa: F811
+    """What was opened is checked, not only what was there before."""
+    from registry import priorities_ownership
+
+    _tasks(db, 1)
+    sweep()
+    own = sweep.priorities
+    kept, away = own.parent.with_name("kept"), own.parents[1] / "away"
+    away.mkdir()
+    (away / own.name).write_text("1. The other agent's own work\n")
+    opened = priorities_ownership.os.open
+
+    def swapped(path, *args, **kwargs):
+        if not str(path).endswith(own.name):
+            return opened(path, *args, **kwargs)
+        own.parent.rename(kept)
+        own.parent.symlink_to(away, target_is_directory=True)
+        try:
+            return opened(path, *args, **kwargs)
+        finally:
+            own.parent.unlink()
+            kept.rename(own.parent)
+    monkeypatch.setattr(priorities_ownership.os, "open", swapped)
+    assert "other agent" not in rank("read", review=True)
+
+
 def test_a_page_never_gives_old_words_a_new_version(scene, monkeypatch):  # noqa: F811
     """An edit that lands between the two reads is seen by both or by neither."""
     import sqlite3

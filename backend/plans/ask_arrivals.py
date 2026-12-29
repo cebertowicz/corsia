@@ -44,6 +44,11 @@ def stored(db, user_id: str, scope: str) -> Arrivals:
     return Arrivals(*row) if row else Arrivals()
 
 
+def late(state: dict[str, Any] | None) -> dict[str, int]:
+    """The keys a page of this read couldn't show, each with the last such page's number."""
+    return (state or {}).get("late", {})
+
+
 def note_details(scope: str, keys: list[str]) -> dict[str, Any]:
     """What a note on new asks keeps for the read: its list, and every key whole."""
     return {"kind": NOTE_KIND, "scope": scope, "new_keys": keys}
@@ -65,7 +70,9 @@ def turn_page(tx, user_id: str, scope: str, *, read: Arrivals, lead_id: str, upt
               marks: list[list[Any]] | None, unread: list[str]) -> bool:
     """Record the pages served; None for ``marks`` when that was the last one, which ends the read.
 
-    ``unread`` is what this read couldn't show: the next one still owes it.
+    ``unread`` is what couldn't be shown when this page was read. One that opens later in the same read
+    is shown after everything else (``late``), since its own place may be behind the pages served; one
+    that still can't be shown on the last page is owed to the next read.
     False, with nothing written, when the read moved since the caller looked at it.
     """
     if stored(tx, user_id, scope) != read:
@@ -73,6 +80,9 @@ def turn_page(tx, user_id: str, scope: str, *, read: Arrivals, lead_id: str, upt
     ended = marks is None
     owed = unread if ended else read.owed
     state = {"lead": lead_id, "upto": upto, "marks": marks, "owed": owed}
+    if marks is not None:
+        # By the page it was last missing from: always past the mark that page left.
+        state["late"] = {**late(read.under_way(lead_id)), **dict.fromkeys(unread, len(marks))}
     tx.execute(
         "UPDATE activity_rank_nudges SET arrivals_upto=?, arrivals_pages=? WHERE user_id=? AND scope=?",
         (upto if ended else read.arrivals_upto,

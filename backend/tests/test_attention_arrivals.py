@@ -143,6 +143,34 @@ def test_a_draft_that_could_not_be_read_is_shown_once_it_can(db, sweep, rank):  
     assert _arrivals(rank) == text.NO_ARRIVALS
 
 
+@pytest.mark.parametrize("left", ["asks", "notes"])
+def test_a_draft_that_opens_mid_read_is_shown_before_the_read_ends(db, sweep, rank, left):  # noqa: F811
+    """Its own place is behind the pages already read by then, and the journal cursor moves with the last page."""
+    from infra import config
+
+    draft, keys = _draft(db, b"\xff\xfe\x00"), _tasks(db, 60 if left == "asks" else 1)
+    sweep()
+    if left == "notes":  # enough asks that have gone to fill pages of their own after the asks
+        [(_, details)] = _notes(db)
+        gone = [f"task:{n:032x}" for n in range(900)]
+        db.execute("UPDATE context_change_journal SET details_json=? WHERE json_extract(details_json,'$.kind')='activity_rank'",
+                   (json.dumps({**details, "new_keys": [*details["new_keys"], *gone]}),))
+        db.commit()
+    section = {"asks": "1", "notes": "2"}[left]
+    pages = [_arrivals(rank)]
+    while _stored(db).under_way("lead")["marks"][-1][0][0] != section or len(pages) < 2:
+        pages.append(_arrivals(rank))
+    assert draft not in _asks(pages) and _stored(db).arrivals_upto is None
+    (Path(config.WORKSPACE) / "drafts" / "note.eml").write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello")
+    pages += _read_all(rank)
+    assert _asks(pages) == [*keys, draft] and '"Hello"' in pages[-1]
+    assert _stored(db).arrivals_upto and _arrivals(rank) == text.NO_ARRIVALS
+
+
+def _stored(db) -> ask_arrivals.Arrivals:  # noqa: F811
+    return ask_arrivals.stored(db, "user", "project")
+
+
 def test_a_lead_without_a_priorities_file_is_not_asked_to_judge(db, sweep, rank):  # noqa: F811
     _tasks(db, 1)
     sweep.priorities.unlink()

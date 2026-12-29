@@ -2,10 +2,12 @@
 
 The pages are a review's (``tools.attention_review``): the priorities files, then each new ask with its
 own text, cut the same way and served one call at a time. Keys the notes named that need no judging are
-listed once at the end. ``plans.ask_arrivals`` keeps which notes are read.
+listed once after them, and an ask whose words opened only partway through the read comes last.
+``plans.ask_arrivals`` keeps which notes are read.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from loguru import logger
@@ -40,7 +42,11 @@ def read_arrivals(db, thread_id: str, user_id: str, project_id: str | None, scop
     unjudged = _unjudged([key for key in keys if key not in found.unreadable], found.waiting, mine)
     if not marks and not mine and not unjudged:
         return text.NO_ARRIVALS  # only asks whose words can't be opened: the next read tries them again
-    served = ask_pages.cut([*(files if mine else []), *found.asks, *unjudged], marks, number)
+    late = ask_arrivals.late(state)
+    asks = [replace(ask, order=(ask_pages.LATE, f'{late[key]:05d}', key)) if (key := ask.order[-1]) in late else ask
+            for ask in found.asks]
+    served = ask_pages.cut([*(files if mine else []), *sorted([*asks, *unjudged], key=lambda block: block.order)],
+                           marks, number)
     if number <= len(marks):
         return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_ARRIVALS)
     with write_transaction(db, scope='activity_arrivals_page') as tx:

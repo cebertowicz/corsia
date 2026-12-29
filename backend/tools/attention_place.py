@@ -5,8 +5,8 @@ choice and the asker's arrived date always stand, so each is a refusal here, nev
 the lead read is named by the version on the key: one that has changed since is refused, and the
 refusal carries its page line as it is now, since a review that has ended has no page to go back to.
 The ask is read as its page reads it (``read_list``): one reading gives its words, its version and
-whether this lead may read it at all. The write then checks again, on that one ask, all of it that the
-database holds.
+whether this lead may read it at all. The write then checks all of it again on that one ask, by the
+same version its page shows.
 The order (``activity_ranks``) is never touched.
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ from plans.public import (
     PlanInputError, ask_pages, ask_place, ask_review, lead_place_line, thread_paused_since, waits_for_its_agent,
 )
 from prompts.ask_review import NO_PRIORITIES, PAGE_NOW
+from tools.attention_live_words import version_now
 from tools.attention_review import Listed, placed, read_list
 
 PLACES = ('later', 'today', 'clear')
@@ -74,7 +75,9 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
             return f'Error: {standing.refused}'
         if not placed(tx, thread_id, user_id, [found.rows[bare]]):
             return f'Error: {_UNKNOWN.format(key=bare)}'
-        same = ask.version == found.sources[bare].version
+        # The page's own version, words the ask's marker doesn't cover included: a draft edited or a
+        # comment read since the check above is a change too.
+        same = version == version_now(tx, thread_id, found.rows[bare], ask)
         if same:
             row = ask_place.sides(tx, user_id, bare, ask.instance)
             if refused := _stands(bare, row, to, today):

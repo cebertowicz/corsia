@@ -141,6 +141,76 @@ def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  #
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("raw", [b"To: a@example.com\nSubject: Hi\n\nHello, and please hurry", b"\xff\xfe\x00"])
+def test_a_draft_edited_meanwhile_is_read_again_first(db, rank, meanwhile, raw):  # noqa: F811
+    """The person's own edit leaves the draft's saved revision as it was, and so does one that can't be read."""
+    from infra import config
+
+    key = _draft(db)
+    shown = _shown(rank, key)
+    meanwhile(lambda: (Path(config.WORKSPACE) / "drafts" / "note.eml").write_bytes(raw))
+    answer = rank("place", key=shown, place="later", reason=WHY)
+    assert answer.startswith(f"Error: {key} changed since you read it. ")
+    assert ("please hurry" in answer) is (b"hurry" in raw)
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("to", ["later", "clear"])
+def test_a_comment_read_meanwhile_sends_the_lead_back_to_the_page(db, rank, meanwhile, monkeypatch, to):  # noqa: F811
+    """Reading the older of two comments changes what the page says, not the task or its newest comment."""
+    comment, view = _comment_task(db, monkeypatch)
+    (first, node), _ = comment(), comment("And this")
+    key = f"task:{node}"
+    shown = _shown(rank, key)
+    meanwhile(lambda: view(first))
+    answer = rank("place", key=shown, place=to, reason=WHY if to == "later" else None)
+    assert answer.startswith(f"Error: {key} changed since you read it. ")
+    assert "And this" in answer and "Please check this" not in answer
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_an_older_request_withdrawn_meanwhile_sends_the_lead_back_to_the_page(db, rank, meanwhile, monkeypatch):  # noqa: F811
+    """A document asked about twice shows both requests, and the newest one stays the same."""
+    from tests.test_ask_pile_journeys import _withdraw
+
+    plan = service.ensure_plan("thread", "owner", db=db).id
+    document = _document(db, "proposal.md")
+    holds = []
+    with monkeypatch.context() as before_the_rule:  # two open requests on one document: older data only
+        before_the_rule.setattr("plans.one_open_ask.already_open", lambda *_args, **_kwargs: False)
+        for reason in ("Check the costs", "Check the dates"):
+            node = service.add_node(plan, kind="task", title="Review", acceptance_criteria="Reviewed", db=db).id
+            holds.append((node, _ask(db, plan, node, document, reason)))
+    key = f"review:{document}"
+    shown = _shown(rank, key)
+    meanwhile(lambda: _withdraw(db, plan, *holds[0]))
+    answer = rank("place", key=shown, place="later", reason=WHY)
+    assert answer.startswith(f"Error: {key} changed since you read it. ")
+    assert "Check the dates" in answer and "Check the costs" not in answer
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def _comment_task(db, monkeypatch):  # noqa: F811
+    """A document whose comments share one task: ``comment`` adds one, ``view`` reads it as the person."""
+    from doc_feedback_helpers import seed_document
+    from doceditor import comment_thread_views, comments, feedback_batches
+    from infra.database import write_transaction
+    from plans import person_comment_task
+
+    monkeypatch.setattr(comment_thread_views, "get_db", lambda: _DbProxy(db))
+    artifact = seed_document(db, "owner")
+
+    def comment(body: str = "Please check this") -> tuple[dict, str]:
+        with write_transaction(db, scope="test_comment") as tx:
+            row, created = comments.create_with_status(
+                artifact, body=body, author="Owner", author_kind="agent", author_thread_id="owner",
+                tagged_user_id="user", db=tx)
+            feedback_batches.record_comment(tx, row, created=created, delivery_policy=feedback_batches.IMMEDIATE)
+            return row, person_comment_task.reconcile(tx, artifact)
+
+    return comment, lambda row: comment_thread_views.mark_viewed("user", artifact, row["id"], row["id"])
+
+
 def test_only_new_words_bring_a_set_aside_task_back(db, rank):  # noqa: F811
     _task_ask(db)
     ask = _task_ask(db)
@@ -158,29 +228,15 @@ def test_only_new_words_bring_a_set_aside_task_back(db, rank):  # noqa: F811
 def test_a_new_comment_brings_a_set_aside_comment_task_back_and_reading_one_does_not(  # noqa: F811
         db, rank, monkeypatch):
     """One task stands for every comment on the document, so its words stay the same when one arrives."""
-    from doc_feedback_helpers import seed_document
-    from doceditor import comment_thread_views, comments, feedback_batches
-    from infra.database import write_transaction
-    from plans import person_comment_task
     from tools import attention_review
 
-    monkeypatch.setattr(comment_thread_views, "get_db", lambda: _DbProxy(db))
-    artifact = seed_document(db, "owner")
-
-    def comment(body: str = "Please check this") -> tuple[dict, str]:
-        with write_transaction(db, scope="test_comment") as tx:
-            row, created = comments.create_with_status(
-                artifact, body=body, author="Owner", author_kind="agent", author_thread_id="owner",
-                tagged_user_id="user", db=tx)
-            feedback_batches.record_comment(tx, row, created=created, delivery_policy=feedback_batches.IMMEDIATE)
-            return row, person_comment_task.reconcile(tx, artifact)
-
+    comment, view = _comment_task(db, monkeypatch)
     (first, node), _ = comment(), comment("And this")
     key = f"task:{node}"
     [block] = attention_review.read_list(db, "lead", "user", "project", only={key}).asks
     assert block.body.endswith("And this / Please check this")
     rank("place", key=_shown(rank, key), place="later", reason=WHY)
-    comment_thread_views.mark_viewed("user", artifact, first["id"], first["id"])
+    view(first)
     assert [place for place, _ in _views(rank, key)] == ["later", "later"]
     assert comment()[1] == node
     assert _views(rank, key) == [("today", None)] * 2
