@@ -254,7 +254,6 @@ from plans.admission import (
     project_many as project_admission_many,
     reconcile_plan,
 )
-from plans.admission_attempts import latest_accepted_starts
 from plans.admission_origin import registration_origin
 from plans.models import PlanLivenessSignal
 from plans.pause_authority import set_aside_while_paused, thread_paused_since

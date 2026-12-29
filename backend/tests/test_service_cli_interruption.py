@@ -22,7 +22,11 @@ from service_script_fixtures import fake_checkout
 # One program behind every stand-in, sharing its state as files in one folder.
 # The server is a real process, so a stop really signals it and waits for it.
 _STAND_IN = r'''
-import json, os, plistlib, signal, subprocess, sys, time
+import signal
+# Die of Ctrl-C as the real programs do. Python's own handler can absorb it while
+# exiting, and Bash then drops the signal and goes on.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+import json, os, plistlib, subprocess, sys, time
 from pathlib import Path
 
 root, name, args = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
@@ -56,6 +60,15 @@ def start_server():
         time.sleep(0.01)
 
 
+def finish_despite_ctrl_c():
+    """Exit normally on Ctrl-C, as a program does that is already on its way out."""
+    sys.stdout.flush()
+    os.close(1)
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    (root / "reached").touch()
+    time.sleep(60)
+
+
 def server_main():
     def stop(*_):
         if read("teardown") == "slow":
@@ -81,6 +94,9 @@ def launchctl():
             print("\tpid = " + server())
         print("\tCORSIA_SERVICE_GENERATION => " + generation)
     elif args[0] == "bootstrap":
+        if read("bootstrap") == "busy":
+            (root / "bootstrap").unlink()
+            sys.exit(5)
         plist = plistlib.loads(Path(args[2]).read_bytes())
         (root / "generation").write_text(plist["EnvironmentVariables"]["CORSIA_SERVICE_GENERATION"])
         (root / "leaving").unlink(missing_ok=True)
@@ -137,12 +153,14 @@ def curl():
             releases.write(held + "\n")
         (root / "held").unlink()
     elif method == "GET":
-        if held and read("active") != "0":
+        if held and read("active") != "0" and not read("finishing"):
             (root / "reached").touch()
         print(json.dumps({
             "active": bool(held), "activeProcesses": int(read("active")),
             "operation_id": held or None, "status": "in_flight" if held else None,
         }))
+        if held and read("finishing") == "status":
+            finish_despite_ctrl_c()
     else:
         operation = json.loads(args[args.index("-d") + 1])["operation_id"]
         if "/ready?" not in url:
@@ -152,6 +170,8 @@ def curl():
                 (root / "reached").touch()
                 time.sleep(3)
         print(json.dumps({"ok": True, "operation_id": operation}), end="\n200")
+        if read("finishing") == "start":
+            finish_despite_ctrl_c()
 
 
 def plutil():
@@ -172,15 +192,28 @@ def ps():
     print("python -m uvicorn main:app")
 
 
+def date():
+    # A fixed time, so a clock change on this machine can't end the drain wait early.
+    print(1_800_000_000 if args == ["+%s"] else time.strftime(args[-1][1:], time.gmtime(1_800_000_000)))
+    if read("held") and read("finishing") == "date":
+        finish_despite_ctrl_c()
+
+
+def sleep():
+    if read("finishing") == "sleep":
+        finish_despite_ctrl_c()
+    time.sleep(0.2)
+
+
 def uname():
     print(read("platform"))
 
 
 {"launchctl": launchctl, "systemctl": systemctl, "curl": curl, "plutil": plutil, "lsof": lsof,
- "ps": ps, "uname": uname, "sleep": lambda: time.sleep(0.2),
+ "ps": ps, "uname": uname, "date": date, "sleep": sleep,
  "server": server_main, "start-server": start_server}[name]()
 '''
-_STAND_INS = ("launchctl", "systemctl", "curl", "plutil", "lsof", "ps", "uname", "sleep")
+_STAND_INS = ("launchctl", "systemctl", "curl", "plutil", "lsof", "ps", "uname", "date", "sleep")
 
 
 class _Install:
@@ -259,7 +292,13 @@ class _Install:
         return status, (self.root / "output").read_text()
 
     def interrupt(self, signum: int, *command: str) -> str:
-        """Signal the command once it reaches the marked point; return its output."""
+        """Signal the command at the marked point; it must die of it. Return its output."""
+        status, output = self.signal_at_mark(signum, *command)
+        assert status in {-signum, 128 + signum}, output
+        return output
+
+    def signal_at_mark(self, signum: int, *command: str) -> tuple[int, str]:
+        """Signal the command once it reaches the marked point; return how it ended."""
         process = self.spawn(*command)
         try:
             deadline = time.monotonic() + 30
@@ -278,9 +317,7 @@ class _Install:
             # would poll past this test's stand-ins into the real service manager.
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
-        output = (self.root / "output").read_text()
-        assert status in {-signum, 128 + signum}, output
-        return output
+        return status, (self.root / "output").read_text()
 
 
 @pytest.fixture
@@ -369,6 +406,43 @@ def test_signal_before_the_server_answers_the_start_releases_the_hold(
     assert service.server_runs()
 
 
+@pytest.mark.parametrize("finishing", ["start", "date", "status", "sleep"])
+@pytest.mark.parametrize(
+    _COMMAND, [_LAUNCHD_STOP, _LAUNCHD_RESTART, _DIRECT_STOP, _SYSTEMD_STOP, _SYSTEMD_RESTART]
+)
+def test_ctrl_c_is_not_lost_when_the_running_helper_finishes_normally(
+    install, platform: str, managed: bool, command: tuple[str, ...], finishing: str
+) -> None:
+    """Bash drops a Ctrl-C when the child it is waiting for exits instead of dying of it."""
+    service = install(platform, managed=managed)
+    service.put("finishing", finishing)
+    _assert_drain_interrupted(service, signal.SIGINT, command)
+
+
+@pytest.mark.parametrize("name", ["HUP", "INT"])
+def test_signal_while_bash_reads_a_substitution_ends_the_command(tmp_path: Path, name: str) -> None:
+    """Bash 5.2 then reads the handler as part of the $(...); it used to refuse it and go on."""
+    # A file, not `-c`: macOS's Bash 3.2 can skip the EXIT clean-up of `-c` text.
+    script = tmp_path / "command.sh"
+    script.write_text(f"""
+source scripts/corsia.d/runtime.sh
+current_drain_url() {{ :; }}
+cancel_failed_drain() {{ echo "released $2"; }}
+# The first $(...) leaves the signal waiting for Bash to start reading the second.
+_wait_for_drain() {{ local both="$(kill -{name} $$)$(echo)"; echo "went on"; }}
+CORSIA_RESTART_OPERATION_ID=held
+run_owned_restart_lifecycle drain_and_wait
+""")
+    ended = subprocess.run(
+        ["/bin/bash", str(script)], cwd=Path(__file__).parents[2],
+        capture_output=True, text=True, timeout=30, start_new_session=True,
+    )
+
+    signum = signal.Signals[f"SIG{name}"]
+    assert ended.returncode in {-signum, 128 + signum}, ended
+    assert (ended.stdout, ended.stderr) == ("released held\n", "")
+
+
 @_SIGNALS
 def test_interrupted_command_releases_the_hold_when_status_cannot_be_read(install, signum: int) -> None:
     service = install("Darwin", managed=True)
@@ -404,6 +478,21 @@ def test_signal_after_a_stop_began_teardown_keeps_the_hold(
 
     assert service.lines("held") == service.lines("operation") != [], output
     assert service.lines("releases") == []
+
+
+def test_ctrl_c_after_the_old_server_stopped_still_starts_the_new_one(install) -> None:
+    """The drain wait's Ctrl-C handler must end with the wait: ending here would leave no server."""
+    service = install("Darwin", managed=True)
+    before = service.lines("pid")
+    service.put("bootstrap", "busy")
+    service.put("finishing", "sleep")
+
+    status, output = service.signal_at_mark(signal.SIGINT, *_SERVICE_RESTART)
+
+    assert "retrying bootstrap" in output
+    assert status == 0, output
+    assert service.server_runs()
+    assert service.lines("pid") != before
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,4 @@
-"""Withhold Local only words from what ``corsia_api``'s attention, plan, Measurement and comment reads return.
+"""Withhold Local only words from what ``corsia_api``'s attention, plan, Measurement, comment and lead reads return.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This runs on
 the agent's copy after the route answered: the rows, ids, states, counts and order stay, and each
@@ -156,6 +156,30 @@ class _Reader:
                                 (json.dumps(sorted(threads)),)).fetchall()
         return {row["id"]: line for row in homes if (line := fence.withheld_line(row["project_id"]))}
 
+    def lead(self, answer: dict) -> dict:
+        """A scope's lead without the words the chat list withholds from this agent, its last turn's error too.
+
+        The chat's row is read here, after every word in ``answer`` was, and the fence after the row: a chat
+        that changed project while the route answered is judged by the project it is in now.
+        """
+        target = answer["target"]
+        if target is None:
+            return answer
+        chat = self.db.execute("SELECT project_id, local_only_cut_seq FROM threads WHERE id=?",
+                               (target["thread_id"],)).fetchone()
+        if chat is None:  # deleted since: what the route answers for a scope whose chat is gone
+            return {**answer, "thread_id": None, "target": None, "first_run_pending": False}
+        fence = HistoryFence.for_list(Reader.agent(self.actor), db=self.db)
+        turn = target["last_turn"]
+        errors = fence.without_words({
+            **dict(chat), "switch_error": target["switch_error"], "turn_error": turn and turn["error"],
+        }, "switch_error", "turn_error")
+        # As in the chat list, a chat with a cut keeps its title and its instruction files.
+        shown = withhold(target, fence.withheld_line(chat["project_id"]), "title", "bootloader_files")
+        return {**answer, "target": {
+            **shown, "switch_error": errors["switch_error"],
+            "last_turn": turn and {**turn, "error": errors["turn_error"]}}}
+
     def envelope(self, answer: dict) -> dict:
         return withheld_envelope(answer, recipient=self.actor, documents=self.documents, db=self.db)
 
@@ -185,7 +209,7 @@ class _Reader:
         return measurement.lessons(Withheld(self.actor, db=self.db), answer, documents=self.documents)
 
 
-#: Every open read that returns attention, plan, Measurement or comment words, by path template
+#: Every open read that returns attention, plan, Measurement, comment or a lead's words, by path template
 #: (the ``test_conductor_api_*words.py`` files fail when a new one is missing here).
 READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/attention/queue": _Reader.queue,
@@ -210,6 +234,8 @@ READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/measurement/lessons": _Reader.lessons,
     "/api/artifacts/{artifact_id}/comments": _Reader.comments,
     "/api/artifacts/{artifact_id}/reviews": _Reader.review_requests,
+    "/api/conductor": _Reader.lead,
+    "/api/corsia-agent": _Reader.lead,
 }
 
 

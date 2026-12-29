@@ -1,0 +1,1 @@
+- When you resume a paused agent, the agent that has to check its finished work carries on too, instead of staying idle until someone sends it a message.
