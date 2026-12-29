@@ -2,7 +2,7 @@ import { Facet, type Extension } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { cellKeys, type CellMoves } from './widget-cell-keys';
 import { CELL_THEME } from './widget-cell-theme';
-import { cellHighlight } from './theme';
+import { cellHighlight, docScrollMargin } from './theme';
 import { INLINE_MARKDOWN } from './widget-cell-markdown';
 import { cellMarksField } from './widget-cell-comment';
 import { imageContext } from './markdown-image';
@@ -18,6 +18,7 @@ export function cellEditorSetup(host: EditorView, moves: CellMoves, onUpdate: (u
 		imageContext.of(host.state.facet(imageContext)),
 		...host.state.facet(cellEditorExtensions),
 		cellHighlight,
+		docScrollMargin,
 		cellMarksField,
 		EditorView.lineWrapping,
 		EditorView.updateListener.of(onUpdate),
