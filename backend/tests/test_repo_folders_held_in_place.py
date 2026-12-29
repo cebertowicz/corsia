@@ -66,13 +66,17 @@ def test_every_ruled_repository_is_held_in_place(registered, changes):
     assert text.splitlines().count(held(policy.path / ".git")) == 1
 
 
-@pytest.mark.parametrize("missing", [["repo"], ["above", "repo"]], ids=["repository", "parent-too"])
-def test_missing_folders_above_may_be_made_again(registered, missing):
+@pytest.mark.parametrize("missing,file_instead", [
+    (["repo"], False), (["above", "repo"], False), (["above", "repo"], True),
+], ids=["repository", "parent-too", "file-instead-of-parent"])
+def test_only_folders_above_are_held(registered, missing, file_instead):
     policy = registered(source_binding_valid=False, enforcement_error="source binding 'repo' is missing")
     (policy.path / ".git").rmdir()
     policy.path.rmdir()
     if "above" in missing:
         policy.path.parent.rmdir()
+    if file_instead:
+        policy.path.parent.write_text("an ordinary file")
     text = shell_guard.pinned_repo_sandbox_profile("printf probe", str(policy.path), policies=[policy])
     kept = [folder for folder in (policy.path / ".git").parents if folder.name not in missing]
     folders = " ".join(f'(literal "{folder}")' for folder in (policy.path / ".git", *kept))
@@ -83,13 +87,13 @@ def test_missing_folders_above_may_be_made_again(registered, missing):
 def test_a_folder_that_cannot_be_looked_at_is_held(registered, monkeypatch):
     policy = registered()
     above = policy.path.parent
-    lstat = type(above).lstat
+    stat = type(above).stat
 
-    def refuse(path):
+    def refuse(path, **options):
         if path == above:
             raise PermissionError(13, "Permission denied")
-        return lstat(path)
-    monkeypatch.setattr(type(above), "lstat", refuse)
+        return stat(path, **options)
+    monkeypatch.setattr(type(above), "stat", refuse)
     assert held(policy.path / ".git") in shell_guard.pinned_repo_sandbox_profile(
         "printf probe", str(policy.path), policies=[policy],
     ).splitlines()
@@ -206,13 +210,17 @@ def test_real_parent_folder_stays_usable(repository_sandbox):
 
 
 @pytest.mark.integration
-def test_real_missing_parents_can_be_made_again(repository_sandbox):
+@pytest.mark.parametrize("file_instead", [False, True], ids=["gone", "file-instead"])
+def test_real_missing_parents_can_be_made_again(repository_sandbox, file_instead):
     sandbox = repository_sandbox
     gone = sandbox.root / "gone" / "deep"
     sandbox.policy = replace(
         sandbox.policy, path=gone / "repo", source_binding_valid=False,
         enforcement_error="source binding 'repo' is missing",
     )
+    if file_instead:
+        gone.parent.write_text("an ordinary file")
+        sandbox.allowed(f"rm {shlex.quote(str(gone.parent))}")
     sandbox.allowed(f"mkdir -p {shlex.quote(str(gone))}")
     sandbox.denied(f"mkdir {shlex.quote(str(gone / 'repo'))}")
     unchanged((gone / "repo").exists(), False)

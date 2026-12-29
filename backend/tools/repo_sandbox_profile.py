@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISDIR
 
 from infra.project_repo_policy import RepoPolicy
 from tools.base_git_paths import (
@@ -33,15 +34,14 @@ def _git_dir_grant(repo: Path) -> str:
     )
 
 
-def _is_missing(folder: Path) -> bool:
-    """Whether nothing is there; a folder that can't be looked at counts as there."""
+def _is_folder(path: Path) -> bool:
+    """Whether a folder is there; one that can't be looked at counts as there."""
     try:
-        folder.lstat()
-    except FileNotFoundError:
-        return True
-    except OSError:
+        return S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    return False
+    except OSError:
+        return True
 
 
 def _held_in_place(path: Path) -> str:
@@ -49,9 +49,10 @@ def _held_in_place(path: Path) -> str:
 
     The repository's other rules name paths under these folders. The folders' own
     times, mode and attributes stay writable, so ``touch``, ``cp -p`` and
-    ``rsync -a`` still work on them. A folder above that is gone may be made again.
+    ``rsync -a`` still work on them. A folder above that is gone may be made again,
+    and a file in its place may be removed.
     """
-    above = (folder for folder in path.parents if not _is_missing(folder))
+    above = (folder for folder in path.parents if _is_folder(folder))
     folders = " ".join(f'(literal "{sandbox_literal(folder)}")' for folder in (path, *above))
     return f"(deny file-write-create file-write-unlink {folders})"
 
