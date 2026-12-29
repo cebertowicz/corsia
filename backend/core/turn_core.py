@@ -100,12 +100,12 @@ async def bind_preadmitted_turn(
 ) -> None:
     """Bind a runtime to its admitted Turn, then prove the Turn is still open.
 
-    The check before it keeps a start that outlived its stopped Turn from taking
-    the place of the Turn that followed. Checking again once bound means a Stop
-    that ends the Turn either commits before that check, which unbinds and raises
-    here, or after it, when its retirement pass finds this bound owner.
+    Binding first means a Stop that ends the Turn either commits before the
+    check, which unbinds and raises here, or after it, when its retirement
+    pass finds this bound owner. ``bind`` itself refuses to replace a later
+    Turn, in the same step as it binds: a check awaited before it could be
+    out of date by then.
     """
-    await run_in_db(_require_open_turn, thread_id, identity)
     bind(identity)
     try:
         await run_in_db(_require_open_turn, thread_id, identity)

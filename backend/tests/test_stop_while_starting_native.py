@@ -67,18 +67,26 @@ async def native(isolated_db, monkeypatch, tmp_path):
 
 
 def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
-    """Hold the first start that reaches ``point`` until the second event is set."""
+    """Hold the first start that reaches ``point`` until the second event is set.
+
+    ``checked`` holds it with its first answer in hand that its Turn is still open.
+    """
+    from core import turn_core
     from infra import thread_execution
     from ws import turn
 
-    owner, name = {"fenced": (thread_execution, "_dispatch_prepared"), "bind": (turn, "bind_preadmitted_turn")}[point]
+    owner, name = {"fenced": (thread_execution, "_dispatch_prepared"), "bind": (turn, "bind_preadmitted_turn"),
+                   "checked": (turn_core, "run_in_db")}[point]
     real, entered, release = getattr(owner, name), asyncio.Event(), asyncio.Event()
 
     async def held(*args, **kwargs):
-        if not entered.is_set():
-            entered.set()
-            await release.wait()
-        return await real(*args, **kwargs)
+        if entered.is_set() or (point == "checked" and args[0] is not turn_core._require_open_turn):
+            return await real(*args, **kwargs)
+        if point == "checked":
+            answer = await real(*args, **kwargs)
+        entered.set()
+        await release.wait()
+        return answer if point == "checked" else await real(*args, **kwargs)
 
     monkeypatch.setattr(owner, name, held)
     return entered, release
@@ -117,11 +125,14 @@ async def test_the_message_ends_as_its_stop_says(native, monkeypatch, drained, p
 
 
 @pytest.mark.asyncio
-async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(native, monkeypatch, drained):  # noqa: F811
+@pytest.mark.parametrize("point", ["bind", "checked"])
+async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(
+    native, monkeypatch, drained, point,  # noqa: F811
+):
     """The next message is already running when the stopped start wakes; that Turn must stay stoppable."""
     from infra import state
 
-    entered, release = _hold(monkeypatch, "bind")
+    entered, release = _hold(monkeypatch, point)
     native.hold = True
     first = native.send("first")
     await asyncio.wait_for(entered.wait(), HANG_GUARD)
