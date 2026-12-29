@@ -280,7 +280,62 @@ class TestCreateThread:
         assert body["code"] == "local_only_requires_local_model"
         assert body["message"].startswith("local_only_requires_local_model: claude-code/sonnet")
         assert "omlx@local/qwen" in body["message"]
+        assert "X-Corsia-Agent-Remedy" not in response.headers  # over HTTP the body already says it
         assert deleg_db.execute("SELECT COUNT(*) FROM threads WHERE title = 'Escape'").fetchone()[0] == 0
+
+    @pytest.mark.parametrize("start", [
+        {"from_thread_id": "in-project", "project_id": "p"},
+        {"project_id": "p"},
+        {"from_thread_id": "in-project", "spawned_by": "in-project"},
+        {"from_thread_id": "in-project", "thread_kind": "subagent"},
+    ])
+    @pytest.mark.parametrize("model, cloud_off, opened", [
+        ("claude-code/sonnet", 1, False), ("omlx@local/qwen", 1, True), ("claude-code/sonnet", 0, True),
+    ])
+    def test_create_route_keeps_to_the_projects_local_models_only_setting(
+        self, client, deleg_db, monkeypatch, start, model, cloud_off, opened,
+    ):
+        import infra.local_only as local_only
+
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+        deleg_db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('p',?)", (cloud_off,))
+        deleg_db.execute("INSERT INTO threads (id,user_id,project_id,title,created_at,updated_at) "
+                         "VALUES ('in-project','u-test','p','Caller','t','t')")
+        deleg_db.commit()
+        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
+        monkeypatch.setattr(local_only, "_is_cloud", lambda selector, **_kwargs: selector == "claude-code/sonnet")
+        monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ("omlx@local/qwen",))
+
+        response = client.post("/api/delegation/threads", params={"token": _TOKEN},
+                               json={"title": "Started here", "model": model, **start})
+
+        count = deleg_db.execute("SELECT COUNT(*) FROM threads WHERE title='Started here' AND project_id='p'").fetchone()[0]
+        assert (response.status_code, count) == ((200, 1) if opened else (409, 0)), response.text
+        if not opened:
+            assert response.json() == {
+                "code": "local_only_requires_local_model",
+                "message": "local_only_requires_local_model: this project uses local models only, so "
+                           "claude-code/sonnet can't run here. Use a ready local model: omlx@local/qwen. "
+                           "Local workers run one at a time.",
+            }
+
+    def test_create_route_names_a_local_only_caller_before_its_projects_setting(self, client, deleg_db, monkeypatch):
+        import infra.local_only as local_only
+
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+        deleg_db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('p',1)")
+        deleg_db.execute("INSERT INTO threads (id,user_id,project_id,local_only,title,created_at,updated_at) "
+                         "VALUES ('held','u-test','p',1,'Caller','t','t')")
+        deleg_db.commit()
+        monkeypatch.setattr(local_only, "_is_cloud", lambda *_args, **_kwargs: True)
+        monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ("omlx@local/qwen",))
+
+        response = client.post("/api/delegation/threads", params={"token": _TOKEN}, json={
+            "title": "Started here", "model": "claude-code/sonnet", "project_id": "p", "from_thread_id": "held"})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["message"].startswith(
+            "local_only_requires_local_model: claude-code/sonnet can't run here: ")
 
     def test_create_refuses_a_caller_thread_the_user_does_not_own(self, client, deleg_db):
         response = client.post(

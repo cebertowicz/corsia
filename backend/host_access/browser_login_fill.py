@@ -139,8 +139,9 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
     try:
         await asyncio.to_thread(
             partial(saved_login_fills.request_fill, thread_id, login_id, requested_seconds=requested_seconds))
-    except saved_login_fills.FillApprovalNotTheirs as refusal:
-        return refused(str(refusal))  # nothing about another person's login reaches this person, a sign-in step included
+    except (saved_login_fills.FillApprovalNotTheirs, saved_fill_identity.FillLoginOwnSite) as refusal:
+        # Nothing about another person's login, or a sign-in to CORSIA itself, reaches this person as a sign-in step.
+        return refused(str(refusal))
     except saved_login_fills.FillApprovalError as refusal:
         text = declined = no_step = str(refusal)
         # By its type, never by the login read below, which may have changed since: only this refusal names the username.
@@ -208,10 +209,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
     try:
         async with asyncio.timeout_at(deadline):
             await requests.start(endpoint)
-        # Before anything is typed: this document under the filled-field allowlist, and the session under the
-        # saved-sign-in command limit. An unread loader id counts as every document.
-        browser_saved_fills.mark_saved_fill(thread_id, session, loader)
-        status = await _type(cdp, form, thread_id, login, deadline)
+        status = await _type(cdp, form, thread_id, login, deadline, session, loader)
         if status in {"no_grant", "missing"}:
             return status
         try:
@@ -269,14 +267,17 @@ async def _record_unknown(thread_id: str, login: saved_logins.SavedLogin) -> Non
 
 
 async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: str, login: saved_logins.SavedLogin,
-                deadline: float) -> str:
-    """'no_grant' when nothing was read, so nothing was typed; else type_values's status, or 'uncertain'."""
+                deadline: float, session: str | None, loader: str) -> str:
+    """'no_grant' or 'missing' when nothing was read, so nothing was typed; else type_values's status, or 'uncertain'."""
     try:
         text = await asyncio.to_thread(_saved_value, thread_id, login.id)
     except MissingValue:
         return "missing"
     if text is None:
         return "no_grant"
+    # Before anything is typed: this document under the filled-field allowlist, and the session under the
+    # saved-sign-in command limit. An unread loader id counts as every document.
+    browser_saved_fills.mark_saved_fill(thread_id, session, loader)
     try:
         async with asyncio.timeout_at(deadline):
             return await page.type_values(cdp, form, login.username, text)

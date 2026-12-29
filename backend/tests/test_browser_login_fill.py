@@ -23,6 +23,7 @@ from host_access.browser_session_state import BrowserSessionError
 from host_access.browser_shown import SHOWN
 from infra import key_store_values, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
+from infra.settings import set_devices_outside_address
 
 THREAD = "thread-fill"
 SITE = "https://example.com"
@@ -100,7 +101,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         return "ws://127.0.0.1:9/devtools/browser/B"
 
     class Cdp:
-        """The page's CDP connection: it answers only the frame tree, whose document is the current loader."""
+        """The page's CDP connection: it hasn't crashed, and its frame tree's document is the current loader."""
 
         def __init__(self, _endpoint) -> None:
             pass
@@ -112,7 +113,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
             return None
 
         async def call(self, method, **_params):
-            assert method == "Page.getFrameTree"
+            assert method in {"Inspector.enable", "Page.getFrameTree"}
             return {"frameTree": {"frame": {"loaderId": w.loaders[0], "url": f"{SITE}/login"}}}
 
     async def command(_owner, _runtime, _lease, args, _timeout):
@@ -232,6 +233,18 @@ async def test_an_out_of_date_login_gives_the_person_its_sign_in_with_the_approv
 
 
 @pytest.mark.asyncio
+async def test_a_login_for_corsia_itself_is_refused_and_gives_the_person_no_step(world, caplog):
+    world.grants = [False]
+    _out_of_date_for_own_agent(world)
+    await asyncio.to_thread(set_devices_outside_address, "example.com")
+    text = await fill.fill_saved_login(THREAD, world.login_id)
+    assert text == f"The saved login for {SITE} wasn't used: that's CORSIA itself, and the person signs in to CORSIA themselves."
+    assert text.failed and world.owner.declared == [] and not world.typed
+    assert saved_login_fills.listed("person") == []
+    _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [BrowserSessionError(browser_control.DECLARATION_NOT_RECORDED),
                                      BrowserSessionError(browser_control.PASSWORD_PAGE_UNRECORDED), RuntimeError("down")])
 async def test_a_person_step_that_cant_be_recorded_says_so(world, failure):
@@ -251,10 +264,10 @@ async def test_a_step_already_open_on_the_sign_in_page_counts_as_the_persons_ste
 
 
 @pytest.mark.asyncio
-async def test_the_document_and_session_are_marked_and_the_approval_checked_just_before_the_value_is_read(world, caplog):
+async def test_the_document_and_session_are_marked_once_the_value_is_read_and_before_it_is_typed(world, caplog):
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert world.steps[world.steps.index("read") - 1] == "may_fill"
-    assert world.steps[-6:] == ["mark", "may_fill", "read", "may_fill", "type", "submit"]
+    assert world.steps[-6:] == ["may_fill", "read", "may_fill", "mark", "type", "submit"]
     assert world.typed == [(USER, world.sentinel)]
     # The mark names the document checked before typing: only it gets the filled-field allowlist.
     assert browser_saved_fills.saved_fill_session(THREAD, "s1")
@@ -274,13 +287,17 @@ async def test_missing_password_does_not_ask_type_submit_or_record(world, monkey
     assert text == (f"The saved login for {SITE} wasn't filled: its saved password is missing. "
                     'Ask the person to save it again in Settings › Credentials.')
     assert not world.typed and 'submit' not in world.steps and results == []
+    assert not browser_saved_fills.saved_fill_session(THREAD, 's1')  # nothing was filled, so nothing is limited
 
 
 @pytest.mark.asyncio
-async def test_an_approval_that_ends_before_typing_types_nothing(world, caplog):
-    world.grants = [True, False]
+@pytest.mark.parametrize("grants, read", [([True, False], False), ([True, True, False], True)],
+                         ids=["before the read", "during the read"])
+async def test_an_approval_that_ends_before_typing_types_nothing_and_limits_nothing(world, grants, read):
+    world.grants = grants
     text = await fill.fill_saved_login(THREAD, world.login_id)
-    assert text == fill.REFUSED["no_grant"].format(site=SITE) and "read" not in world.steps and not world.typed
+    assert text == fill.REFUSED["no_grant"].format(site=SITE) and not world.typed
+    assert ("read" in world.steps) is read and not browser_saved_fills.saved_fill_session(THREAD, "s1")
 
 
 @pytest.mark.asyncio
@@ -532,6 +549,7 @@ class FrameCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     def session_parents(self, _session_id):
         return {}
@@ -540,7 +558,7 @@ class FrameCdp:
         return await self.call(method, **params)
 
     async def call(self, method, **params):
-        if method == "Target.setAutoAttach":
+        if method in {"Inspector.enable", "Target.setAutoAttach"}:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": int(params["frameId"][1:]) + 1}

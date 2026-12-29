@@ -3,6 +3,7 @@ import { expect, test } from './support/test';
 import { createThread, openAppPastLanding, sidebarThread, waitForWsConnected, TEST_TOKEN } from './support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from './support/mock';
 import { setFocusMode } from './support/focusMode';
+import { landNearEnd } from './support/chatEnd';
 import { closeCommentThread, commentEditor, commentEditorClosed, commentOnMessage, postedComments } from './support/chatComments';
 
 test.use({ seedPerTest: true });
@@ -142,4 +143,10 @@ for (const mode of ['normal', 'focus', 'focus-collapsed'] as const) test(`chat a
   await closeCommentThread(page, surface);
   await expect(row.locator('[data-highlight-dot]')).toHaveCount(0);
   await page.screenshot({ path: path.join(frames, `read-${mode}.png`), animations: 'disabled' });
+  // The control turned from "1 new" into the plain arrow without changing height. Its leaving still moves nobody.
+  await expect(page.getByRole('button', { name: 'Scroll to the bottom' })).toBeVisible();
+  const landing = await landNearEnd(page, 60);
+  expect(landing.arrowAtStart, 'the plain arrow was showing before the scroll').toBe(true);
+  expect(landing.arrowAtEnd, 'the arrow went').toBe(false);
+  expect(landing.farthest, 'the last answer moved after a scroll to 60px from the end').toBeLessThanOrEqual(0.5);
 });

@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler
 import itertools
-import json
 import os
 import re
 from socketserver import ThreadingTCPServer
@@ -23,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.skipif(
 )]
 POPUP = """<button onclick="const w = window.open(''); w.document.open(); w.document.write('<p id=load>load-0.</p>'); w.document.close()">Open</button>"""
 
-NO_CLOCK = "<script>Object.defineProperty(window, 'performance', {value: {}})</script>"
+WHO = "[location.href, document.title, performance.timeOrigin]"
 
 
 @contextmanager
@@ -35,8 +34,7 @@ def _site():
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            clock = NO_CLOCK if "no-clock" in self.path else ""
-            self.wfile.write(f"<!doctype html><title>Same</title>{clock}<p id=load>load-{next(loads)}.</p>{POPUP}".encode())
+            self.wfile.write(f"<!doctype html><title>Same</title><p id=load>load-{next(loads)}.</p>{POPUP}".encode())
 
         def log_message(self, *_args):
             pass
@@ -65,26 +63,34 @@ async def _keep_moving(endpoint):
             await cdp.call("Runtime.evaluate", expression=f"history.replaceState(null, '', '/page?{step}')")
 
 
-async def _throw(endpoint, text):
-    thrower = f"Object.defineProperty(window, 'performance', {{get() {{ throw {json.dumps(text)} }}}}); 1"
+async def _evaluate(endpoint, expression):
     async with browser_cdp.CdpClient(endpoint) as cdp:
-        assert "exceptionDetails" not in await cdp.call("Runtime.evaluate", expression=thrower)
+        said = await cdp.call("Runtime.evaluate", expression=expression, returnByValue=True)
+    assert "exceptionDetails" not in said
+    return said["result"].get("value")
 
 
-@pytest.mark.parametrize("case", ["same address", "address moves", "address with a name", "written popup", "no clock",
-                                  "other tab never answers", "other tab throws the answer"])
+async def _same_title_and_start_time(endpoint, other):
+    """Give both pages the same address, title and start time."""
+    address, title, started = await _evaluate(other, WHO)
+    await _evaluate(endpoint, f"history.replaceState(null, '', {address!r}); document.title = {title!r};"
+                              f" Object.defineProperty(performance, 'timeOrigin', {{value: {started}}}); 1")
+    assert await _evaluate(endpoint, WHO) == [address, title, started]
+
+
+@pytest.mark.parametrize("case", ["same address", "address moves", "address with a name", "written popup",
+                                  "other tab never answers", "same title and start time", "its own breakpoints"])
 async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, case):  # noqa: F811
     thread = "native-own-tab"
     with _site() as site:
         run = partial(native_owner.run, thread, session="existing", notice=False)
         # Chrome lists the name in such an address and agent-browser leaves it out.
         first = site.replace("//", "//someone@") if case == "address with a name" else site
-        mark = "no-clock" if case == "no clock" else ""
-        assert not (await native_owner.run(thread, ["open", f"{first}/page?{mark}"])).startswith("Error:")
+        assert not (await native_owner.run(thread, ["open", f"{first}/page?"])).startswith("Error:")
         if case == "written popup":  # it takes its opener's address, while Chrome lists it as blank; agent-browser moves to it
             assert not (await run(["click", "button"])).startswith("Error:")
         else:
-            assert not (await run(["tab", "new", f"{site}/{'other' if mark else 'page'}?{mark}"])).startswith("Error:")
+            assert not (await run(["tab", "new", f"{site}/page?"])).startswith("Error:")
             assert not (await run(["tab", "t1"])).startswith("Error:")
         own = re.search(r"load-\d+\.", await run(["get", "text", "#load"]))[0]
         # Put the other tab in front, as a click on a tab does, and wait until Chrome's list shows it there.
@@ -104,17 +110,19 @@ async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, 
                 await cdp.call("Runtime.evaluate", expression="setTimeout(() => { for (;;); }, 0); 1")
         [mine] = [endpoint for endpoint, number in numbers.items() if number == own]
         moving = asyncio.create_task(_keep_moving(mine)) if case == "address moves" else None
-        if case == "other tab throws the answer":
-            async with browser_cdp.CdpClient(mine) as cdp:
-                said = (await cdp.call("Runtime.evaluate", expression=browser_cdp_targets.WHICH_DOCUMENT))["result"]["value"]
-            await _throw(other, said)
+        if case == "same title and start time":
+            await _same_title_and_start_time(other, mine)
+        if case == "its own breakpoints":  # They stop a page only while something listens to its scripts, as the resolver does.
+            await _evaluate(mine, "window.passed = 0; setInterval(() => { debugger; passed += 1 }, 20); 1")
         for _ in range(5):
             assert numbers[await native_owner.page_endpoint(thread)] == own
         # A read goes through the page check, which looks at the page the resolver names.
         assert own in await asyncio.wait_for(run(["get", "text", "#load"]), 30)
-        if case == "other tab throws the answer":  # agent-browser doesn't take what a page throws for its answer either
-            await _throw(mine, said)
-            assert browser_cdp._data_field(await command(("eval", browser_cdp_targets.WHICH_DOCUMENT), 10), "result") is None
+        if case == "its own breakpoints":
+            before = await _evaluate(mine, "passed")
+            async with asyncio.timeout(10):
+                while await _evaluate(mine, "passed") <= before:  # the page still runs
+                    await asyncio.sleep(0.05)
         if moving:
             assert not moving.done(), "the address stopped moving"
             moving.cancel()

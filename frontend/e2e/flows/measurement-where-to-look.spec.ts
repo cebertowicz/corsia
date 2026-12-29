@@ -20,7 +20,7 @@ const BODY = {
 	minimum_n: 20,
 	worse: [
 		row('a1', 'Tech Debt', 'agent', 'minutes_per_outcome', 'Minutes per outcome', 'minutes', 0.9, 4.4, 3.62, 65, 1.8, 'Review its recent send-backs and how it asks you.'),
-		row('a2', 'Providers & Inference', 'agent', 'dollars_per_hour', '$ per person-hour of work delivered', 'dollars', 1.1, 1.9, 0.73, 103, 1.5, 'Check which size class and model drive the cost.'),
+		row('a2', 'Pastures & Irrigation', 'agent', 'dollars_per_hour', '$ per person-hour of work delivered', 'dollars', 1.1, 1.9, 0.73, 103, 1.5, 'Check which size class and model drive the cost.'),
 		row('a3', 'Bugs', 'agent', 'first_try', 'First try', 'percent', 0.92, 0.81, -0.12, 52, 0.89, 'Read its last rejected outcomes.'),
 	],
 	improved: [
@@ -48,7 +48,7 @@ async function serve(page: Page, project: { id: string; name: string }, agentId:
 		if (url.pathname.endsWith('/agents')) {
 			const body = agentsBody(project, agentId, agentName, url);
 			const base = { ...body.rows[0], n: 20, agent: { ...body.rows[0].agent, name: 'Infrastructure' }, metrics: { ...body.rows[0].metrics, first_try_acceptance: { ...body.rows[0].metrics.first_try_acceptance, value: 0.9 } } };
-			const more = [['b', 'Self-Improvement Infrastructure', 2, 0.5, 30], ['c', 'Local Inference Optimization', 3, 0.7, 10]] as const;
+			const more = [['b', 'Self-Improvement Infrastructure', 2, 0.5, 30], ['c', 'Local Irrigation Operations', 3, 0.7, 10]] as const;
 			body.rows = [base, ...more.map(([id, name, rank, first, outcomes]) => ({
 				...base, rank, n: outcomes, agent: { ...base.agent, id: `${agentId}-${id}`, name },
 				metrics: { ...base.metrics, first_try_acceptance: { ...base.metrics.first_try_acceptance, value: first } },
@@ -138,7 +138,7 @@ test.describe('@flow:measurement-where-to-look @surface:measurement the Biggest 
 			expect(await agents.locator('thead th').allTextContents(), 'the approved columns, no asks').toEqual([
 				'Agent', 'Outcomes', 'First try', '$ per person-hour of work delivered', 'Change in minutes per outcome, vs the previous window']);
 			const servedNames = await names();
-			expect(servedNames, 'the served order, no column sorted').toEqual(['Self-Improvement Infrastructure', 'Infrastructure', 'Local Inference Optimization']);
+			expect(servedNames, 'the served order, no column sorted').toEqual(['Self-Improvement Infrastructure', 'Infrastructure', 'Local Irrigation Operations']);
 			const selfImprovement = agents.locator('tbody tr').filter({ hasText: 'Self-Improvement Infrastructure' });
 			await expect(selfImprovement.locator('td.n').nth(1)).toContainText('50%');
 			await expect(selfImprovement.locator('td.n').nth(3)).toContainText('-50%');
@@ -146,10 +146,10 @@ test.describe('@flow:measurement-where-to-look @surface:measurement the Biggest 
 			await hourly.click();
 			await expect(hourly.locator('xpath=..')).toHaveAttribute('aria-sort', 'ascending');
 			const ascendingNames = await names();
-			expect(ascendingNames).toEqual(['Self-Improvement Infrastructure', 'Local Inference Optimization', 'Infrastructure']);
+			expect(ascendingNames).toEqual(['Self-Improvement Infrastructure', 'Local Irrigation Operations', 'Infrastructure']);
 			await hourly.click();
 			const descendingNames = await names();
-			expect(descendingNames).toEqual(['Infrastructure', 'Local Inference Optimization', 'Self-Improvement Infrastructure']);
+			expect(descendingNames).toEqual(['Infrastructure', 'Local Irrigation Operations', 'Self-Improvement Infrastructure']);
 			await hourly.click();
 			const resetNames = await names();
 			expect(resetNames, 'a third click returns the served order').toEqual(servedNames);

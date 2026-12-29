@@ -94,12 +94,12 @@ async def _choose(lane, kind, actor):
     if kind == "file":
         await apply_text_async(fork, data.decode("utf-8"))
     text = str(fork["text"])
-    from doceditor.live_comments import candidate_ranges
-    ranges = candidate_ranges(live, fork)
+    from doceditor.live_comments import candidate_places
+    places = candidate_places(live, fork)
     await lane.validate_actor(text, actor)
     publication = await lane.policy(Operation("replace", content=text, actor=actor), text) if lane.policy else None
     if publication is not None:
-        publication = replace(publication, ranges=ranges)
+        publication = replace(publication, **places)
     choice = await _choice_record(lane, pending, fork, current_hash, kind, publication)
     if kind == "file":
         if lane.published:

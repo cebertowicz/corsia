@@ -91,6 +91,74 @@ async def test_failed_clear_closes_and_keeps_journal(tmp_path, monkeypatch, rese
     assert outcomes(reset_records) == ["clear_failed", "browser_closed"]
 
 
+def _two_browsers(profile):
+    """One browser on the saved profile and one on a copy of it, with an owner that runs both."""
+    saved, copy = runtime(profile), runtime(profile)
+    copy.record.profile, copy.record.copy_of, copy.chrome.endpoint = None, profile, "ws://copy"
+    copy.chrome.temporary_profile = f"{profile}-copy"
+    parent = owner(saved)
+    parent._sessions["copy"] = copy
+    return parent, saved, copy
+
+
+@pytest.mark.asyncio
+async def test_two_browsers_are_cleared_side_by_side(tmp_path, monkeypatch, reset_records):
+    """So the wait inside each clear is spent once: neither clear here goes on before the other has begun."""
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, _saved, _copy = _two_browsers(profile)
+    both = asyncio.Barrier(2)
+
+    async def clear(_endpoint, _site):
+        async with asyncio.timeout(5):  # one after another never meets
+            await both.wait()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    parent._close_one.assert_not_awaited()
+    assert not records.pending(profile) and not records.fenced(profile)
+    assert outcomes(reset_records) == ["cleared"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("failing", ["ws://test", "ws://copy"])
+async def test_a_browser_whose_clear_fails_leaves_the_others_clear_to_finish(tmp_path, monkeypatch, reset_records, failing, confirmed):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, saved, copy = _two_browsers(profile)
+    failed = saved if failing == "ws://test" else copy
+    failed.leftover = not confirmed
+    cleared = []
+
+    async def clear(endpoint, _site):
+        if endpoint == failing:
+            raise ConnectionError
+        await asyncio.sleep(0.05)  # still under way when the other browser is closed
+        cleared.append(endpoint)
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert cleared == [({"ws://test", "ws://copy"} - {failing}).pop()]
+    parent._close_one.assert_awaited_once_with(failed)
+    assert "example.com" in records.pending(profile)
+    assert records.fenced(profile) is not confirmed  # a browser not confirmed closed keeps agents out
+    assert outcomes(reset_records) == ["clear_failed"] + ["browser_closed"] * confirmed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("open_still", [{"saved"}, {"copy"}, set()], ids=["saved-open", "copy-open", "both-closed"])
+async def test_agents_stay_out_until_every_browser_whose_clear_failed_is_closed(tmp_path, monkeypatch, reset_records, open_still):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, saved, copy = _two_browsers(profile)
+    saved.leftover, copy.leftover = "saved" in open_still, "copy" in open_still
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", AsyncMock(side_effect=ConnectionError))
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert parent._close_one.await_count == 2
+    assert "example.com" in records.pending(profile)
+    assert records.fenced(profile) is bool(open_still)
+    assert sorted(outcomes(reset_records)) == ["browser_closed"] * (2 - len(open_still)) + ["clear_failed"] * 2
+
+
 @pytest.mark.asyncio
 async def test_oversized_cookie_reply_retains_record_and_fence_when_close_unconfirmed(tmp_path, monkeypatch, reset_records):
     profile = str(tmp_path / "profile")
@@ -625,7 +693,32 @@ async def test_the_fence_stays_while_anything_still_needs_it(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fence_is_lowered(tmp_path, monkeypatch, reset_records):
+@pytest.mark.parametrize("other_is", ["never_started", "starting", "client_ran", "started", "chrome_open"])
+async def test_only_a_session_that_never_started_lets_the_fence_be_lowered(tmp_path, reset_records, other_is):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    item = _fresh(profile)
+    parent = owner(item)
+    other = _fresh(profile)
+    other.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="other", show_window=True,
+                                   terminal_state="running", binding=object() if other_is == "started" else None)
+    if other_is == "starting":
+        await other.command_lock.acquire()
+    elif other_is == "client_ran":
+        other.attempt = object()
+    elif other_is == "chrome_open":
+        other.chrome = SimpleNamespace(endpoint="ws://other", closed=False, frames=None)
+    parent._sessions["other"] = other
+    await cleanup.lift_stranded_fence(parent, item)
+    assert bool(records.fenced(profile)) is (other_is != "never_started")
+    assert "example.com" in records.pending(profile)  # Either way the clear is still owed.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,exited,lowered", [
+    ("death_unverified", False, True), ("resetting", True, True), ("resetting", False, False)])
+async def test_a_holder_whose_close_failed_or_finished_late_is_reaped_before_the_fence_is_lowered(
+        tmp_path, monkeypatch, reset_records, state, exited, lowered):
     from host_access import browser_session_reap
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
@@ -633,8 +726,11 @@ async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fenc
     parent = owner(item)
     stale = runtime(profile)
     stale.record = SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="stale", show_window=True,
-                                   terminal_state="death_unverified")
+                                   terminal_state=state, binding=None)
+    stale.close_acknowledged = True
     parent._sessions["stale"] = stale
+    parent._restart_notices = {}
+    monkeypatch.setattr(browser_session_reap, "_exited", lambda _binding: exited)
     reaped = []
 
     async def reap(owner_arg, target):
@@ -643,4 +739,5 @@ async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fenc
         return True
     monkeypatch.setattr(browser_session_reap, "reap", reap)
     await cleanup.lift_stranded_fence(parent, item)
-    assert reaped == [stale] and not records.fenced(profile)
+    # One still exiting may still hold the site, so the fence stays.
+    assert reaped == ([stale] if lowered else []) and bool(records.fenced(profile)) is not lowered

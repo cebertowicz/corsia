@@ -20,6 +20,7 @@ import psutil
 import pytest
 from host_access import browser_cdp, browser_cli, browser_control, browser_pane, browser_screencast
 from host_access import browser_identity as identity
+from host_access.browser_session_commands import SESSION_RESTARTED
 from host_access.browser_sessions import BrowserSessionError, BrowserSessionOwner
 from ws import browser_clipboard, browser_stream
 from ws.browser_frames import PaneFrames
@@ -292,6 +293,32 @@ async def test_native_browser_success_failure_close_and_reopen(native_owner, tmp
     await owner.close_thread('native')
     await owner.shutdown()
     await owner.shutdown()
+
+
+async def test_native_browser_starts_fresh_once_a_slow_close_has_finished(native_owner, monkeypatch):
+    """The real daemon acknowledges the close and exits on its own after the close stopped waiting (#5245)."""
+    owner = native_owner
+    assert not (await owner.run('native-slow', ['open', 'about:blank'])).startswith('Error:')
+    old = owner._sessions['native-slow']
+    daemon = psutil.Process(old.record.pid)
+
+    async def out_of_time(_runtime):
+        raise asyncio.TimeoutError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(owner, '_wait_closed', out_of_time)
+        with pytest.raises(BrowserSessionError) as slow:
+            await owner.close_thread('native-slow')
+    assert slow.value.recovery == 'pending' and owner._sessions['native-slow'] is old
+    # Nothing here ends the daemon: it exits by itself, inside the owner's own limit for a close.
+    await asyncio.to_thread(daemon.wait, owner.close_timeout)
+
+    answer = await owner.run('native-slow', ['open', 'about:blank'])
+
+    assert not answer.startswith('Error:') and SESSION_RESTARTED in answer
+    assert owner._sessions['native-slow'].record.session != old.record.session
+    assert identity.session_absent(owner.socket_dir, old.record.session)
+    await owner.close_thread('native-slow')
 
 
 async def test_native_launch_gives_pages_fake_capture_devices(native_owner):

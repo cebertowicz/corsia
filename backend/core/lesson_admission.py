@@ -19,11 +19,11 @@ from typing import Any
 
 from core import lesson_case, lesson_files
 from core.lesson_trials import PERMANENT_KINDS, lesson_id, parse_instant
-from core.thread_identity import thread_agent_identity
 from core.placement_decide import Decision, Destination, ThreadPlace
 from core.lesson_trial_targeting import (
     TrialRefused, additive_only, kept_capture, same_case, target, target_from_lesson, target_trials,
 )
+from infra.queries import thread_is_temporary
 
 #: A source a person wrote: citing one does not make the agent's rule theirs.
 HUMAN_KINDS = frozenset({"user", "message"})
@@ -108,8 +108,7 @@ def admit(
     row = db.execute(
         "SELECT spawned_by,agent_enabled,history_epoch FROM threads WHERE id=?", (thread_id,)
     ).fetchone()
-    # A persistent agent may have a spawner; only a temporary worker is refused.
-    if row is None or thread_agent_identity(row)[1]:
+    if row is None or thread_is_temporary(row):
         raise TrialRefused("child-thread", (
             "a temporary worker keeps no trial lessons: return the finding to "
             "your parent in your plan, and leave this entry as it is"

@@ -60,21 +60,23 @@ def _usage_summary(row: dict) -> str:
     )
 
 
-def _ready_alternatives(rows: list[dict]) -> str:
-    """Every row ready on the account its turn would run on; a harness row names no usage, its account does.
+def _ready_rows(rows: list[dict]) -> list[dict]:
+    """Every row whose next turn would run, up to eight.
 
     A second name for a listed model (``alias_of``) is left out, so each model is suggested once.
     """
     from llm.account_catalog import effective_status
 
-    ready = [
-        row["id"] if "runs_on" in row else f"{row['id']} ({_usage_summary(row)})"
-        for row in rows if effective_status(row)[0] == "ready" and not row.get("alias_of")
-    ][:8]
+    return [row for row in rows if effective_status(row)[0] == "ready" and not row.get("alias_of")][:8]
+
+
+def _ready_alternatives(rows: list[dict]) -> str:
+    """The ready rows as a refusal names them; a harness row names no usage, its account does."""
+    ready = [row["id"] if "runs_on" in row else f"{row['id']} ({_usage_summary(row)})" for row in _ready_rows(rows)]
     return "; ".join(ready) if ready else "none"
 
 
-def _scoped_rows(thread_id, project_id, account_id, **kept) -> tuple[list[dict] | None, str | None]:
+def _scoped_rows(thread_id, project_id, account_id, started_by, **kept) -> tuple[list[dict] | None, str | None]:
     """Rows read on the account a scoped dispatch runs on; no scope keeps the workspace Default.
 
     ``kept`` also reads rows left out of the list: ``named=<id>`` one a newer release replaced,
@@ -82,43 +84,44 @@ def _scoped_rows(thread_id, project_id, account_id, **kept) -> tuple[list[dict] 
     """
     from llm.model_status import get_model_status_rows, scoped_status_rows
 
-    if thread_id is None and project_id is None and account_id is None:
+    if thread_id is None and project_id is None and account_id is None and not started_by:
         return get_model_status_rows(**kept), None
     from connections.vendor_accounts import AccountError
 
     try:
         return scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id,
-                                  **kept), None
+                                  started_by=started_by, **kept), None
     except AccountError as exc:
         return None, f"account {account_id!r} cannot be used: {exc}"
 
 
-def dispatch_scope(kwargs: dict, project_id: str | None) -> dict:
-    """Eligibility scope for a dispatch: the account its child binds to.
+def dispatch_scope(kwargs: dict, project_id: str | None, *, started_by: tuple[str | None, ...] = ()) -> dict:
+    """Eligibility scope for a dispatch: the account its child binds to, and the threads it starts from.
 
     ``project_accounts`` resolves it as the binding does (``turn_account``): the
     named account, else the actor project's default, else the workspace Default,
-    checked against the project's allowlist. Only a dispatch with neither a
-    project nor an account keeps the unscoped read.
+    checked against the project's allowlist. ``started_by`` names the threads whose
+    Local only setting or project the child inherits (``inherited_cause``). Only a
+    dispatch with none of the three keeps the unscoped read.
     """
     project = kwargs.get("project_id") or project_id
-    if project is None and kwargs.get("account_id") is None:
+    if project is None and kwargs.get("account_id") is None and not started_by:
         return {}
-    return {"account_id": kwargs.get("account_id"), "project_id": project}
+    return {"account_id": kwargs.get("account_id"), "project_id": project, "started_by": started_by}
 
 
 def caller_dispatch_scope(thread_id: str) -> dict:
     """The scope a delegated child of ``thread_id`` binds to, never the caller's own binding.
 
-    The one place the caller's project becomes a dispatch scope, so the
-    ``model_catalog`` read and eligibility admission agree on the account.
+    The one place the caller becomes a dispatch scope, so the ``model_catalog`` read and
+    eligibility admission agree.
     """
     from connections.account_policy import thread_scope
     from infra.database import get_db
 
     db = get_db()
     try:
-        return dispatch_scope({}, thread_scope(thread_id, db=db)["project_id"])
+        return dispatch_scope({}, thread_scope(thread_id, db=db)["project_id"], started_by=(thread_id,))
     finally:
         db.close()
 
@@ -151,7 +154,7 @@ def _row_to_start(original: dict, canonical: dict, rows: list[dict]) -> tuple[st
 
 def eligible_delegation_row(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
-    account_id: str | None = None, own: bool = False,
+    account_id: str | None = None, started_by: tuple[str | None, ...] = (), own: bool = False,
 ) -> tuple[str | None, dict | None, str | None]:
     """Return the ready catalog id a start uses with its status row, or a repairable no-op refusal.
 
@@ -160,6 +163,7 @@ def eligible_delegation_row(
 
     A thread, project or explicit ``account_id`` scopes the read to the account
     the dispatch will run on; without one, harness rows read the workspace Default.
+    ``started_by`` names the threads a new one starts from, whose local-models-only settings it inherits.
     ``own`` says ``selector`` is the starting chat's own model, not a choice: a Claude Code or
     Codex model that is switched off still starts, as it does for the chat (``resolution._dispatchable``).
     """
@@ -170,6 +174,8 @@ def eligible_delegation_row(
     from infra.database import get_db
     from llm.account_catalog import effective_status, turn_entry
     from llm.harness_catalog import off_only_by_default
+    from llm.locality import LOCALITY_REFUSALS
+    from prompts.cloud_off import local_only_text
 
     db = get_db()
     try:
@@ -180,7 +186,7 @@ def eligible_delegation_row(
     own = own and original is not None and original["harness"] in ("claude-code", "codex")
     if own and original is not None:
         kept["own"] = str(original["id"])
-    rows, account_error = _scoped_rows(thread_id, project_id, account_id, **kept)
+    rows, account_error = _scoped_rows(thread_id, project_id, account_id, started_by, **kept)
     if rows is None:
         return None, None, account_error
     alternatives = _ready_alternatives(rows)
@@ -210,6 +216,10 @@ def eligible_delegation_row(
     if account_id is not None and status_row.get("connection") in ("codex", "claude-code") and (
             selected != account_id and status == "ready"):
         return None, None, f"model {requested!r} does not run{on_account}: it belongs to another vendor."
+    if status_reason in LOCALITY_REFUSALS:
+        # The same policy refuses every cloud row in this scope, so the ready ones left are local.
+        return None, None, local_only_text(
+            start_id, [str(row["id"]) for row in _ready_rows(rows)], cause=str(status_reason))
     if status != "ready":
         reason = status_reason or status or "unknown"
         return None, None, (
@@ -222,10 +232,10 @@ def eligible_delegation_row(
 
 def eligible_delegation_model(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
-    account_id: str | None = None, own: bool = False,
+    account_id: str | None = None, started_by: tuple[str | None, ...] = (), own: bool = False,
 ) -> tuple[str | None, str | None]:
     """``eligible_delegation_row`` without its status row: the ready catalog id a start uses, or a refusal."""
     start_id, _row, refusal = eligible_delegation_row(
-        selector, thread_id=thread_id, project_id=project_id, account_id=account_id, own=own,
+        selector, thread_id=thread_id, project_id=project_id, account_id=account_id, started_by=started_by, own=own,
     )
     return start_id, refusal

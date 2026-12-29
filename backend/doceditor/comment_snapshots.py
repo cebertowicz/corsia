@@ -79,11 +79,6 @@ def read_many(db: sqlite3.Connection, snapshot_ids) -> dict[int, str]:
     return result
 
 
-def read(db: sqlite3.Connection, snapshot_id: int) -> str:
-    """Read an exact version; a broken reference is an error, not a legacy row."""
-    return read_many(db, [snapshot_id])[snapshot_id]
-
-
 def adopt_existing(path: Path, *, artifact_id: str | None = None) -> bytes | None:
     """Read and adopt existing bytes before replacing the file."""
     before = path.read_bytes() if path.exists() else None
@@ -198,7 +193,8 @@ def collect_candidates(db: sqlite3.Connection, snapshot_ids) -> int:
         if snapshot_id is not None:
             count += db.execute(
                 "DELETE FROM doc_comment_snapshots WHERE id=? AND NOT EXISTS "
-                "(SELECT 1 FROM doc_comments WHERE snapshot_id=doc_comment_snapshots.id)",
+                "(SELECT 1 FROM doc_comments WHERE snapshot_id=doc_comment_snapshots.id) AND NOT EXISTS "
+                "(SELECT 1 FROM doc_comment_typed_places WHERE snapshot_id=doc_comment_snapshots.id)",
                 (snapshot_id,),
             ).rowcount
     return count

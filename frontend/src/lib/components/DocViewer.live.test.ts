@@ -20,7 +20,7 @@ vi.mock('$lib/stores/deviceDocument', () => ({ DeviceDocument: class {
 	subscribe(listener: (copy: unknown) => void) { listener(this); return () => {}; }
 } }));
 vi.mock('$lib/stores/deviceRecovery', () => ({ readDeviceRecovery: async () => [] }));
-// Product Experience approved this disclosure exactly as written.
+// The design owner approved this disclosure exactly as written.
 const SNAPSHOT_REFUSAL_MESSAGE = "This tab shows the last saved version of the file. Changes from this browser that weren't saved yet aren't shown here.";
 const target = { instanceId: 'live-viewer', path: '/documents/doc.md', name: 'doc.md', projectId: 'project', threadId: 'thread', artifactId: 'artifact' };
 let component: ReturnType<typeof mount> | undefined;
@@ -163,7 +163,7 @@ describe('composed live viewer', () => {
 		if (code === 'setup_failed') {
 			await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 			const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-			emit('doc_error', { type: 'doc_error', request_id: request.request_id, code, title, message: 'The shared target could not be prepared.' });
+			emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: code, title, message: 'The shared target could not be prepared.' });
 		}
 		await vi.waitFor(() => expect(host.textContent).toContain(title));
 		const opens = wire.frames.filter(frame => frame.type === 'doc_open').length;
@@ -219,7 +219,7 @@ describe('composed live viewer', () => {
 		render();
 		await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 		const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-		emit('doc_error', { type: 'doc_error', request_id: request.request_id, code, title, message });
+		emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: code, title, message });
 		await vi.waitFor(() => expect(host.textContent).toContain(title));
 		const body = host.querySelector('.live-block[role="alert"] p')?.textContent;
 		const shown = withDraft ? 'tab draft' : 'disk copy';
@@ -236,7 +236,7 @@ describe('composed live viewer', () => {
 		expect(buttons.some(button => button.textContent?.trim() === 'Retry')).toBe(code === 'store_unavailable');
 	});
 
-	// Product Experience approved the new-open non-live row exactly as written; it has no actions.
+	// The design owner approved the new-open non-live row exactly as written; it has no actions.
 	it.each(['http', 'ws'] as const)('opens a damaged store (%s answer) non-live and editable with one header row, saving through the legacy route', async transport => {
 		const title = 'Live editing is unavailable for this document.';
 		const message = "Couldn’t read this file’s editing history. You can edit and save it without live editing. Changes kept only in that history or in this browser aren’t shown.";
@@ -281,7 +281,7 @@ describe('composed live viewer', () => {
 		render();
 		await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 		const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-		emit('doc_error', { type: 'doc_error', request_id: request.request_id, code: 'setup_failed',
+		emit('doc_error', { type: 'doc_error', request_id: request.request_id, kind: 'setup_failed',
 			title: 'Setup failed', message: 'The shared target could not be prepared.' });
 		// No draft: the tab shows the file snapshot, so the body is the snapshot disclosure under the server's title.
 		await vi.waitFor(() => expect(host.textContent).toContain('Setup failed'));

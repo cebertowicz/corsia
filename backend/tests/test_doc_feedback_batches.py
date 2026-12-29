@@ -9,7 +9,7 @@ import pytest
 
 from automation.plan_liveness_terminal import on_thread_turn_complete
 from automation.turn_end_effects import record_turn_end
-from doc_feedback_helpers import add_comment, add_person_comment, batches, linked_comment_ids, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, batches, deliver_person_comment, linked_comment_ids, seed_document, seed_thread
 from doceditor import comment_notifications, feedback_batch_core, feedback_batch_edits, feedback_batches
 import infra.database as database
 from infra.database import get_db, write_transaction
@@ -63,7 +63,7 @@ def test_person_reply_announces_at_commit_and_once_after_all_recipient_batches_c
 
         assert len(feedback["batch_ids"]) == 2
         assert frames == [artifact_id]
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
 
         assert frames == [artifact_id, artifact_id]
         assert all(row["state"] == "delivered" for row in batches(db) if row["id"] in feedback["batch_ids"])

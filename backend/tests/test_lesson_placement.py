@@ -30,8 +30,9 @@ import pytest
 from core import lesson_files
 from core.skills_registry import skill_context_sources
 from tests.project_ref_helpers import select_workspace
+from tests.schema_template import new_database
 from tests.test_checkpoint_placement import _add, _drain, _log, _mark, _raw, _repo
-from tests.test_continuity_staging import _db, _seed_thread, _tool_db
+from tests.test_continuity_staging import _connect, _seed_thread, _tool_db
 
 THREAD = "owner"
 PROVENANCE = "lesson.trial_review"
@@ -58,7 +59,8 @@ def env(tmp_path, monkeypatch) -> Env:
     select_workspace(monkeypatch, workspace)
     monkeypatch.setattr("tools.sandbox_config._STATIC_ALLOWED_RW", [workspace.resolve()])
     path = tmp_path / "lessons.db"
-    db = _db(str(path))
+    new_database(path)
+    db = _connect(str(path))
     _seed_thread(db, THREAD)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id=?", (THREAD,))
     db.commit()
@@ -1336,7 +1338,7 @@ def test_serious_correction_subject_requires_permanent_placement(env: Env, tiers
         )
         record_triage(
             env.db, thread_id=THREAD, subject_key=subject, tier=tier, cause="process_gap", new_work="no",
-            went_wrong="It used an old figure.",
+            went_wrong="It used an old figure.", proposed_serious=False,
         )
     env.db.commit()
     reply = _place(env, _entry(env))
@@ -1371,7 +1373,7 @@ async def test_serious_triage_added_after_capture_is_not_lost_on_retry(env: Env)
     )
     record_triage(
         env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no",
-        went_wrong="It used an old figure.",
+        went_wrong="It used an old figure.", proposed_serious=False,
     )
     env.db.execute("UPDATE active_turns SET status='completed' WHERE id='turn-capture'")
     env.db.commit()
@@ -1401,7 +1403,7 @@ def test_revision_keeps_the_original_serious_correction(env: Env) -> None:
     )
     record_triage(
         env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no",
-        went_wrong="It used an old figure.",
+        went_wrong="It used an old figure.", proposed_serious=False,
     )
     env.db.commit()
     reply = _place(env, _entry(env))

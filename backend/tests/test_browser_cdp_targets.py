@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import websockets
 
 from host_access import browser_cdp, browser_cdp_targets, browser_page_watch as page_watch
 from host_access.browser_cli import CommandResult
@@ -62,163 +63,163 @@ def bad_browser(request: pytest.FixtureRequest) -> Iterator[str]:
     yield from _serve(request.param)
 
 
-def _agent_browser(endpoint: str, *answers: str | None, before=lambda: None):
-    """agent-browser's answers: the browser it drives, and which document its active page shows each time it is asked."""
-    left = list(answers)
-
+def _agent_browser(endpoint: str, pages: dict[str, object], *own: str, before=lambda: None, asked=None):
+    """agent-browser: the browser it drives, and a script it runs in the tabs called ``own``, its active page being one of them."""
     async def run(args, _timeout):
         if tuple(args) == ("get", "cdp-url"):
             return CommandResult(0, json.dumps({"data": {"cdpUrl": endpoint}}), "")
-        assert tuple(args) == ("eval", browser_cdp_targets.WHICH_DOCUMENT)
-        await asyncio.sleep(0.05)  # the tabs answer meanwhile
+        [verb, script] = args
+        assert verb == "eval" and script.startswith("0 //# sourceURL=")  # it does nothing in the page
+        name = script.partition("=")[2]
+        if asked is not None:
+            asked.append(name)
         before()
-        said = left.pop(0) if len(left) > 1 else left[0]
-        return CommandResult(1 if said is None else 0, json.dumps({"data": {"result": said}}), "")
+        for page in browser_cdp.CdpClient.connected:
+            if page.name in own:
+                page.runs(name)
+        return CommandResult(0, json.dumps({"data": {"result": 0}}), "")
 
     return run
 
 
 @pytest.fixture
 def pages(monkeypatch):
-    """Stand-in pages by target name: which document each one shows, or what it does when asked."""
-    shows: dict[str, object] = {}
+    """Stand-in tabs by name: what is wrong with each one, if anything. As in Chrome, a tab reports a script it runs only to a
+    connection that has asked by then, and Chrome answers for a tab whose page is stuck."""
+    faults: dict[str, object] = {}
 
     class Page:
-        connected: list[str] = []
-        closing: dict[str, float] = {}  # how long a page's connection takes to close
+        connected: list["Page"] = []
+        sent: list[tuple[str, str]] = []
+        caps: list[int | None] = []
 
-        def __init__(self, endpoint):
+        def __init__(self, endpoint, *, max_size=None):
             self.name = endpoint.rsplit("/", 1)[-1]
+            self.caps.append(max_size)
+            self.socket = self
+            self.said: asyncio.Queue[object] = asyncio.Queue()
+            self.asked = 0
+            self.reports = False
 
         async def __aenter__(self):
-            await asyncio.sleep(0.1)  # longer than agent-browser takes: it is asked only once every tab has been
-            if shows.get(self.name) == "can't be connected to":
+            await asyncio.sleep(0.1)  # longer than agent-browser takes: it must be asked only once every tab is listening
+            if faults.get(self.name) == "can't be connected to":
                 raise OSError("gone")
-            self.connected.append(self.name)
+            self.connected.append(self)
             return self
 
         async def __aexit__(self, *_args):
-            try:
-                if self.name in self.closing:
-                    await asyncio.sleep(self.closing[self.name])
-            finally:
-                self.connected.remove(self.name)
+            self.connected.remove(self)
 
-        async def call(self, method, **params):
-            assert (method, params) == ("Runtime.evaluate", {"expression": browser_cdp_targets.WHICH_DOCUMENT})
-            said = shows.get(self.name)
-            if said == "never answers":
-                await asyncio.Event().wait()
+        def next_request(self):
+            return self.asked + 1
+
+        async def send(self, method, **_params):
+            self.asked += 1
+            self.sent.append((self.name, method))
+            if faults.get(self.name) == "closes as it is asked":
+                raise websockets.ConnectionClosedError(None, None)
+            if method == "Debugger.enable":
+                self.reports = True
+                for url in ("", "corsia-", "https://one.test/app.js"):  # the page's own scripts
+                    self.said.put_nowait({"method": "Debugger.scriptParsed", "params": {"url": url}})
+            self.said.put_nowait({"id": self.asked, "result": {}})
+            return self.asked
+
+        def runs(self, name):
+            if self.reports:
+                self.said.put_nowait({"method": "Debugger.scriptParsed", "params": {"url": name}})
+            if faults.get(self.name) == "closes after it ran":
+                self.said.put_nowait(websockets.ConnectionClosedError(None, None))
+
+        async def recv(self):
+            said = await self.said.get()
             if isinstance(said, Exception):
                 raise said
-            if isinstance(said, dict):
-                return said
-            return {"result": {"value": said}}
+            return json.dumps(said)
 
     monkeypatch.setattr(browser_cdp, "CdpClient", Page)
-    return shows
+    return faults
 
 
-def _tabs(monkeypatch, **tabs):
+def _tabs(monkeypatch, *tabs):
     monkeypatch.setattr(browser_cdp, "page_targets", lambda _endpoint: [
-        {"url": url, "title": "Same", "webSocketDebuggerUrl": f"ws://127.0.0.1/devtools/page/{name}"} for name, url in tabs.items()])
+        {"url": "https://one.test/", "title": "Same", "webSocketDebuggerUrl": f"ws://127.0.0.1/devtools/page/{name}"} for name in tabs])
 
 
-async def _resolve(*said, before=lambda: None):
+async def _resolve(pages, *own, **kwargs):
     async with asyncio.timeout(5):  # in the caller's own task, so nothing the lookup leaves behind can end unseen
-        return await browser_cdp.page_endpoint(_agent_browser("ws://127.0.0.1/devtools/browser/b-1", *said, before=before))
+        return await browser_cdp.page_endpoint(_agent_browser("ws://127.0.0.1/devtools/browser/b-1", pages, *own, **kwargs))
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("other", ["https://one.test 2.5", "never answers", OSError("closed"), "can't be connected to"],
-                         ids=["answers", "never-answers", "closed", "gone"])
-@pytest.mark.parametrize("address", ["https://one.test/", "https://someone@one.test/", "about:blank"])
-async def test_the_sessions_page_is_the_tab_that_shows_its_document_whatever_address_is_listed(monkeypatch, pages, address, other):
-    _tabs(monkeypatch, other="https://one.test/", own=address, last="https://one.test/")
-    pages.update(other=other, own="https://one.test 1.5", last=other)
-    assert await _resolve("https://one.test 1.5") == "ws://127.0.0.1/devtools/page/own"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("said", ["https://one.test 1.5", "https://one.test 9.5"], ids=["changes-after", "changes-before"])
-async def test_a_page_that_changes_documents_while_it_is_looked_for_is_still_the_sessions_page(monkeypatch, pages, said):
-    _tabs(monkeypatch, other="https://one.test/", own="https://one.test/")
-    pages.update(other="https://one.test 2.5", own="https://one.test 1.5")
-    found = await _resolve(said, before=lambda: pages.update(own="https://one.test 9.5"))
-    assert found == "ws://127.0.0.1/devtools/page/own"
-
-
-@pytest.mark.asyncio
-async def test_a_page_that_changes_documents_in_both_rounds_is_still_the_sessions_page(monkeypatch, pages):
-    _tabs(monkeypatch, other="https://one.test/", own="https://one.test/")
-    pages.update(other="https://one.test 2.5", own="https://one.test 1.5")
-    documents = iter(["https://one.test 8.5", "https://one.test 9.5"])
-    found = await _resolve("https://one.test 8.5", "https://one.test 9.5", before=lambda: pages.update(own=next(documents)))
-    assert found == "ws://127.0.0.1/devtools/page/own"
-
-
-@pytest.mark.asyncio
-async def test_a_question_lost_to_a_page_changing_documents_is_answered_by_the_next(monkeypatch, pages):
-    _tabs(monkeypatch, other="https://one.test/", own="https://one.test/")
-    pages.update(other="https://one.test 2.5", own="https://one.test 1.5")
-    assert await _resolve(None, "https://one.test 1.5") == "ws://127.0.0.1/devtools/page/own"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("last", [None, "never answers"], ids=["last-unread", "last-never-answers"])
-@pytest.mark.parametrize("said", ["https://one.test 1.5", None], ids=["no-tab-says-so", "unread"])
-async def test_another_tab_is_never_returned_for_a_page_that_cannot_be_named(monkeypatch, pages, caplog, said, last):
-    _tabs(monkeypatch, other="https://one.test/", last="https://two.test/")
-    pages.update(other="https://one.test 2.5", last=last)
-    with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
-        await _resolve(said)
+@pytest.mark.parametrize("fault", [None, "can't be connected to", "closes as it is asked"], ids=["well", "gone", "closes"])
+async def test_the_sessions_page_is_the_tab_that_ran_agent_browsers_script(monkeypatch, pages, fault):
+    _tabs(monkeypatch, "first", "own", "last")
+    pages.update(first=fault, last=fault)
+    assert await _resolve(pages, "own") == "ws://127.0.0.1/devtools/page/own"
     assert browser_cdp.CdpClient.connected == []
-    assert caplog.messages == [f"browser page lookup refused: 0 of 2 tabs matched, {int(said is not None)} answers from agent-browser"]
 
 
 @pytest.mark.asyncio
-async def test_two_tabs_that_give_the_same_answer_are_refused(monkeypatch, pages, caplog):
-    _tabs(monkeypatch, other="https://one.test/", own="https://one.test/")
-    pages.update(other="https://one.test 1.5", own="https://one.test 1.5")
-    with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
-        await _resolve("https://one.test 1.5")
-    assert caplog.messages == ["browser page lookup refused: 2 of 2 tabs matched, 1 answers from agent-browser"]
-    # One of the two that can't be read the second time doesn't leave the other as the only match.
-    with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
-        await _resolve("https://one.test 1.5", before=lambda: pages.update(own=None))
+@pytest.mark.parametrize("fault", [None, "can't be connected to", "closes as it is asked", "closes after it ran"],
+                         ids=["did-not-run-it", "gone", "closes", "closes-after"])
+async def test_a_tab_is_never_named_because_the_others_are_ruled_out(monkeypatch, pages, caplog, fault):
+    _tabs(monkeypatch, "other", "own")
+    pages.update(own=fault)
+    asked = []
+    with pytest.raises(BrowserSessionError, match="^This page couldn't be checked$"):
+        await _resolve(pages, *(["own"] if fault else []), asked=asked)
+    assert caplog.messages == ["browser page lookup refused: 0 of 2 tabs ran agent-browser's script"]
+    assert len(asked) == 1 and browser_cdp.CdpClient.connected == []
 
 
 @pytest.mark.asyncio
-async def test_what_a_page_throws_is_not_its_answer(monkeypatch, pages):
-    _tabs(monkeypatch, other="https://two.test/", own="https://one.test/")
-    pages.update(other={"result": {"value": "https://one.test 1.5"}, "exceptionDetails": {"text": "Uncaught"}}, own="https://one.test 1.5")
-    assert await _resolve("https://one.test 1.5") == "ws://127.0.0.1/devtools/page/own"
-    pages.update(own="never answers")
+async def test_two_tabs_that_ran_the_script_are_refused(monkeypatch, pages, caplog):
+    _tabs(monkeypatch, "other", "own")
     with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
-        await _resolve("https://one.test 1.5")
+        await _resolve(pages, "other", "own")
+    assert caplog.messages == ["browser page lookup refused: 2 of 2 tabs ran agent-browser's script"]
 
 
 @pytest.mark.asyncio
-async def test_an_answer_counts_before_its_connection_has_closed(monkeypatch, pages):
-    monkeypatch.setattr(browser_cdp.CdpClient, "closing", {"own": 1.0})
-    _tabs(monkeypatch, other="https://one.test/", own="https://one.test/")
-    pages.update(other="https://one.test 2.5", own="https://one.test 1.5")
-    assert await _resolve("https://one.test 1.5") == "ws://127.0.0.1/devtools/page/own"
-    pages.update(other="https://one.test 1.5")
-    with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
-        await _resolve("https://one.test 1.5")
+async def test_each_lookup_uses_a_name_of_its_own(monkeypatch, pages):
+    _tabs(monkeypatch, "other", "own")
+    asked = []
+    for _ in range(3):
+        await _resolve(pages, "own", asked=asked)
+    assert len(set(asked)) == 3 and all(len(name) > 32 for name in asked)
+
+
+@pytest.mark.asyncio
+async def test_listening_never_stops_a_page_at_its_own_breakpoint(monkeypatch, pages):
+    _tabs(monkeypatch, "own", "other")
+    await _resolve(pages, "own")
+    sent = [method for name, method in browser_cdp.CdpClient.sent if name == "own"]
+    assert sent.index("Debugger.setSkipAllPauses") < sent.index("Debugger.enable")
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_thousands_of_scripts_can_be_read(monkeypatch, pages):
+    _tabs(monkeypatch, "own", "other")
+    await _resolve(pages, "own")
+    assert set(browser_cdp.CdpClient.caps) == {browser_cdp.PAGE_PROBE_MAX_MESSAGE}
 
 
 @pytest.mark.asyncio
 async def test_the_lookup_ends_every_connection_it_made(monkeypatch, pages):
-    _tabs(monkeypatch, own="https://one.test/", stuck="https://two.test/")
-    pages.update(own="https://one.test 1.5", stuck="never answers")
-    held = []
-    await _resolve("https://one.test 1.5", before=lambda: held.extend(browser_cdp.CdpClient.connected))
-    assert held == ["stuck"] and browser_cdp.CdpClient.connected == []
+    _tabs(monkeypatch, "other", "own")
     asking = asyncio.Event()
-    lookup = asyncio.create_task(_resolve("https://one.test 8.5", before=asking.set))
-    await asking.wait()
+
+    async def waits(args, _timeout):
+        if tuple(args) == ("get", "cdp-url"):
+            return CommandResult(0, json.dumps({"data": {"cdpUrl": "ws://127.0.0.1/devtools/browser/b-1"}}), "")
+        asking.set()
+        await asyncio.Event().wait()
+
+    lookup = asyncio.create_task(browser_cdp.page_endpoint(waits))
+    await asyncio.wait_for(asking.wait(), 5)
+    assert len(browser_cdp.CdpClient.connected) == 2
     lookup.cancel()
     await asyncio.gather(lookup, return_exceptions=True)
     assert browser_cdp.CdpClient.connected == []
@@ -226,18 +227,17 @@ async def test_the_lookup_ends_every_connection_it_made(monkeypatch, pages):
 
 @pytest.mark.asyncio
 async def test_the_resolver_and_the_watch_see_the_same_pages(browser, pages):
-    pages.update({"tab-2": "https://two.test 1.5"})
     listed = browser_cdp_targets.page_targets(browser)
     assert [page["id"] for page in listed] == ["tab-1", "tab-2", "tab-3", "tab-4"]
     assert page_watch._page_ids(browser, 3) == frozenset({"tab-1", "tab-2", "tab-3", "tab-4"})
     by_endpoint = {page["webSocketDebuggerUrl"]: page["id"] for page in listed}
-    assert by_endpoint[await browser_cdp.page_endpoint(_agent_browser(browser, "https://two.test 1.5"))] == "tab-2"
+    assert by_endpoint[await browser_cdp.page_endpoint(_agent_browser(browser, pages, "tab-2"))] == "tab-2"
 
 
 @pytest.mark.asyncio
 async def test_a_bad_listing_is_refused_for_both(bad_browser):
     with pytest.raises(BrowserSessionError, match=browser_cdp_targets.PAGES_UNREADABLE):
-        await browser_cdp.page_endpoint(_agent_browser(bad_browser, "https://one.test/"))
+        await browser_cdp.page_endpoint(_agent_browser(bad_browser, {}))
     # The watch treats any raise from its page read as "every document is marked" (rule 7 tests).
     with pytest.raises(BrowserSessionError):
         page_watch._page_ids(bad_browser, 3)
@@ -249,6 +249,6 @@ async def test_an_unreachable_browser_is_refused_for_both():
     endpoint = f"ws://127.0.0.1:{server.server_address[1]}/devtools/browser/gone"
     server.server_close()
     with pytest.raises(BrowserSessionError):
-        await browser_cdp.page_endpoint(_agent_browser(endpoint, "https://one.test/"))
+        await browser_cdp.page_endpoint(_agent_browser(endpoint, {}))
     with pytest.raises(BrowserSessionError):
         page_watch._page_ids(endpoint, 1)

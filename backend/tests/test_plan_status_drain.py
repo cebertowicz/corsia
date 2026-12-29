@@ -32,7 +32,7 @@ _PENDING = (
 )
 _ACTIVE = (
     'Current plan status: {{"as_of":"{clock}","current_task":null,"next_step":{{"condition":"ready",'
-    '"detail_read":"plan_read(node_id=\'{first}\')","id":"{first}","reason":"Set aside",'
+    '"detail_read":"plan_read(node_id=\'{first}\')","id":"{first}","reason":"Not started",'
     '"revision":2,"state":"active","title":"First"}},"no_current_task":true,"plan":{{"id":"{plan}",'
     '"revision":{revision},"state":"active"}},"progress":{{"above_cut":{total},"done":0,"later":0,"liveness":"idle","total":{total}}},'
     '"severity":"ready","status_read":"plan_read()"{top}}}'

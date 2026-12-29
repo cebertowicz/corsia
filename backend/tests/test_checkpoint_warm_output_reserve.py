@@ -71,7 +71,7 @@ async def test_cc_warm_fork_without_output_room_corrects_to_cold(monkeypatch):
     async def invoke(request, cancel_event):
         calls.append(request)
         if request.warm_source is not None:
-            await cc_io._exchange(None, request, cancel_event, None, None, [], [], 0.0)
+            await cc_io._exchange(None, request, cancel_event, None, None, [], 0.0)
         return ProviderForkResult("cold body", None)
 
     target = _warm_request("claude-code").target

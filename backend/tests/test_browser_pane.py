@@ -210,15 +210,22 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
     monkeypatch.setattr(browser_pane.browser_cdp, "page_targets", lambda _endpoint: [
         {"url": "https://example.test/current", "webSocketDebuggerUrl": "ws://page.test/current"}])
-    monkeypatch.setattr(browser_pane.browser_cdp, "_ask_document",
-                        lambda target, sent, answers: asyncio.sleep(0, sent.set() or answers.append((target, "https://example.test 1.5"))))
+    monkeypatch.setattr(browser_pane.browser_cdp, "ran_script",
+                        lambda _tab, _name, ready, _listening: asyncio.sleep(0, ready.set() or True))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_mouse_event", recorder("mouse"))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_key_event", recorder("key"))
-    monkeypatch.setattr(browser_pane.browser_cdp, "watch_page_metadata", no_metadata)
-    connected, inputs = [], []
+    monkeypatch.setattr(browser_pane.browser_page_metadata, "watch_page_metadata", no_metadata)
+    connected, inputs, pressed, ahead = [], [], [], []
     pane_connected = browser_control.pane_connected
-    monkeypatch.setattr(browser_control, "pane_connected", lambda *args, **kwargs: connected.append(args) or pane_connected(*args, **kwargs))
-    monkeypatch.setattr(browser_control, "person_input", inputs.append)
+    monkeypatch.setattr(browser_control, "pane_connected", lambda *args, **kwargs: connected.append((*args, kwargs["page"])) or pane_connected(*args, **kwargs))
+
+    def person_input(thread_id, *, typed=False):
+        inputs.append(thread_id)
+        if typed:
+            pressed.append(delivered[-1][2:])
+
+    monkeypatch.setattr(browser_control, "person_input", person_input)
+    monkeypatch.setattr(browser_control, "person_typing", lambda _thread, **_kind: ahead.append(len(delivered)))
     with pytest.raises(WebSocketDisconnect):
         await browser_stream._relay(pane, "thread-1", "user-1")
     # Every person event reached the page target in the order typed, so nothing could overtake
@@ -226,8 +233,12 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
     assert len(screencast.started) == 1
     # Each one is noted for an open password step's re-probe, which uses this pane's own probe.
     assert inputs == ["thread-1"] * len(click + keys)
-    [(_thread, token, _report, probe)] = connected
+    # Each key press asks for a look for a shown password field before the page has the key, and again once it does.
+    assert pressed == [("keyDown", event["key"]) for event in keys if event["eventType"] == "keyDown"]
+    assert ahead == [len(click) + at for at, event in enumerate(keys) if event["eventType"] == "keyDown"]
+    [(_thread, token, _report, probe, page)] = connected
     assert probe.func is browser_pane.password_probe and probe.args == ("thread-1", token)
+    assert page.func is browser_pane.page_target and page.args == ("thread-1", token)
     assert delivered == [
         ("mouse", "ws://page.test/current", "mousePressed", None),
         ("mouse", "ws://page.test/current", "mouseReleased", None),
@@ -243,8 +254,8 @@ async def test_a_pane_resolves_its_page_target_once_through_the_agent_commands_r
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
     monkeypatch.setattr(browser_pane.browser_cdp, "page_targets", lambda endpoint: calls.append(endpoint) or [
         {"url": "https://example.test/current", "webSocketDebuggerUrl": "ws://page.test/current"}])
-    monkeypatch.setattr(browser_pane.browser_cdp, "_ask_document",
-                        lambda target, sent, answers: asyncio.sleep(0, sent.set() or answers.append((target, "https://example.test 1.5"))))
+    monkeypatch.setattr(browser_pane.browser_cdp, "ran_script",
+                        lambda _tab, _name, ready, _listening: asyncio.sleep(0, ready.set() or True))
     browser_pane.clear_page_endpoint("thread-1", "pane-1")
     try:
         assert await browser_pane._page_endpoint("thread-1", "pane-1", "failed") == "ws://page.test/current"

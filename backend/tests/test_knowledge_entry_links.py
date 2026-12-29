@@ -192,20 +192,24 @@ def test_a_link_put_there_after_the_check_is_not_saved_through(folders, kb, exis
 
 @pytest.mark.parametrize("exists", [True, False], ids=["entry", "no_entry_yet"])
 @pytest.mark.parametrize("swapped", ["file", "category"])
+@pytest.mark.parametrize("after", [1, 2], ids=["first_read", "last_read"])
 def test_a_link_put_there_after_the_old_text_was_read_is_not_saved_through(  # noqa: F811
-    folders, kb, monkeypatch, exists, swapped,
+    folders, kb, monkeypatch, after, exists, swapped,
 ):
     away = _away(folders, "other_project")
     entry = kb / "facts" / "linked.md"
     if exists:
         entry.write_text(ENTRY, encoding="utf-8")
-    read = knowledge_base._read
+    read, reads = knowledge_base._read, []
 
     def then_swapped(target):
+        reads.append(target)
         try:
             return read(target)
         finally:
-            if swapped == "file":
+            if len(reads) != after:
+                pass
+            elif swapped == "file":
                 entry.unlink(missing_ok=True)
                 entry.symlink_to(away / "linked.md")
             else:
@@ -216,6 +220,7 @@ def test_a_link_put_there_after_the_old_text_was_read_is_not_saved_through(  # n
     with pytest.raises(PermissionError):
         knowledge_base.write_entry(
             "Linked", "new body", "facts", target=knowledge_base.entry_target("Linked", "facts", ALPHA_AGENT))
+    assert len(reads) == 2
     assert [path.read_text(encoding="utf-8") for path in away.iterdir()] == [ENTRY]
 
 
@@ -258,8 +263,10 @@ def test_a_link_put_there_after_a_check_is_not_read_through(  # noqa: F811
         assert [hit["title"] for hit in found] == ["Own entry"]
 
 
-@pytest.mark.parametrize("text", ["Nothing here.", f"Our {WORD} is closed."], ids=["no_match", "other_match"])
-def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, text):  # noqa: F811
+@pytest.mark.parametrize(("text", "shown"), [
+    ("Nothing here.", {}), (f"Our {WORD} is closed.", {"Before": f"Our {WORD} is closed."}),
+], ids=["no_match", "other_match"])
+def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, text, shown):  # noqa: F811
     """A link that is there only while ripgrep reads shows nothing of what it led to."""
     away = _away(folders, "other_project")
     entry = kb / "facts" / "linked.md"
@@ -280,7 +287,8 @@ def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, tex
             entry.with_suffix(".kept").rename(entry)
 
     monkeypatch.setattr(knowledge_base.subprocess, "run", linked_meanwhile)
-    assert [hit["title"] for hit in knowledge_base.search_entries(WORD, thread_id=ALPHA_AGENT)] == ["Own entry"]
+    found = knowledge_base.search_entries(WORD, thread_id=ALPHA_AGENT)
+    assert {hit["title"]: hit["snippet"] for hit in found} == {"Own entry": f"Our {WORD} note.", **shown}
 
 
 async def test_an_entry_left_out_does_not_use_up_the_limit(folders, kb, searcher):  # noqa: F811

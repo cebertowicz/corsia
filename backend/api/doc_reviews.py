@@ -111,7 +111,8 @@ async def list_reviews(artifact_id: str, thread_id: str | None = None,
     def read():
         db = get_db()
         try:
-            actor = reviews.ReviewActor("user", user["id"], thread_id or "", user["id"], user["name"])
+            # A conductor's in-process read carries no name; the view then looks the requester's up.
+            actor = reviews.ReviewActor("user", user["id"], thread_id or "", user["id"], user.get("name", ""))
             return document_reviews(db, artifact_id, actor)
         finally:
             db.close()

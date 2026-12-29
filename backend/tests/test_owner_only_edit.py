@@ -310,7 +310,7 @@ async def _lane(scope, tmp_path, path, actor, *, direct_user=False):
     from doceditor.live_publication_record import WriteActor
     from doceditor.live_runtime import LiveDocuments
     from doceditor.live_shared_policy import SharedLivePolicy
-    from doceditor.document_save import write_atomic_plain
+    from doceditor.document_file_write import write_atomic_plain
 
     live = await LiveDocument.open(path, tmp_path / "store.sqlite")
     db_path = Path(scope["db"].execute("PRAGMA database_list").fetchone()[2])

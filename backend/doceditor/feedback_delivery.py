@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from doceditor import comment_recipients, image_regions, page_claims
+from doceditor import comment_recipients, image_regions, note_names, page_claims
+from doceditor.feedback_state import USER_AUTHOR_ID
 from doceditor.feedback_withheld import LeftOut
 from infra.passive_changes import append_thread_context_note
 from infra.send_types import SendRejected
@@ -90,7 +91,7 @@ def undelivered_note(
     readable = reason.replace("_", " ")
     artifact_id = str(_value(batch, "artifact_id"))
     artifact = registry_models.get_artifact(artifact_id, db=db)
-    document = (artifact.get("path") or artifact.get("title") or artifact_id) if artifact else artifact_id
+    document = note_names.note_document_name(artifact, artifact_id)
     append_thread_context_note(
         db,
         thread_id=str(_value(batch, "author_id")),
@@ -119,9 +120,9 @@ def _live_document(db, batch: Any, artifact: dict | None, items: list[dict[str, 
     if live_artifact is not None and live_artifact.get("state") == "active":
         db.execute("UPDATE doc_feedback_batches SET artifact_id=? WHERE id=?", (live, _value(batch, "id")))
         return db.execute("SELECT * FROM doc_feedback_batches WHERE id=?", (_value(batch, "id"),)).fetchone(), live_artifact, None
-    if _value(batch, "recipient_id") == "ui":
+    if _value(batch, "recipient_id") == USER_AUTHOR_ID:
         return batch, artifact, None
-    document = (artifact.get("path") or artifact.get("title") or artifact_id) if artifact else artifact_id
+    document = note_names.note_document_name(artifact, artifact_id)
     comment_ids = ", ".join(str(item["id"]) for item in items if item.get("kind") == "comment")
     undelivered_note(
         db, batch,
@@ -151,7 +152,7 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
     batch, artifact, unreachable = _live_document(db, batch, artifact, items)
     if unreachable is not None:
         return unreachable
-    if recipient == "ui":
+    if recipient == USER_AUTHOR_ID:
         return DeliveryResult(outcome="ui")
     stopped = comment_recipients.stopped_replies(
         db, items, recipient,
@@ -180,7 +181,7 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
                 refused.append(item)
         if refused:
             refused_ids = tuple(str(item["id"]) for item in refused)
-            document = (artifact.get("path") or artifact.get("title") or str(_value(batch, "artifact_id"))) if artifact else str(_value(batch, "artifact_id"))
+            document = note_names.note_document_name(artifact, str(_value(batch, "artifact_id")))
             # A Local only refusal can't clear on retry, so the author hears it once and the refused rows
             # leave the batch; a batch left with nothing settles as empty instead of waiting for a retry.
             undelivered_note(db, batch, f"Comment not delivered: {document}, comment {', '.join(refused_ids)}. {refusal}",

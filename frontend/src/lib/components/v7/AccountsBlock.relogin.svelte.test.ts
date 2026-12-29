@@ -17,8 +17,8 @@ const account = (id: string, name: string, patch: Partial<VendorAccount> = {}): 
 });
 
 const personal = account('personal', 'Personal', { is_default: true });
-const signedIn = account('fomrrt1', 'FOMRRT1');
-const signedOut = account('fomrrt2', 'FOMRRT2', { state: 'signed_out' });
+const signedIn = account('garden1', 'GARDEN1');
+const signedOut = account('garden2', 'GARDEN2', { state: 'signed_out' });
 
 function response(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -67,7 +67,7 @@ describe('Sign in again on an account row', () => {
 		serve([personal, signedIn]);
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		await openMenu('fomrrt1');
+		await openMenu('garden1');
 		expect(menuLabels()).toEqual(['Rename', 'Sign out', 'Remove']);
 		expect(document.querySelector('[data-menu-id="sign-in-again"]')).toBeNull();
 		unmount(component);
@@ -77,9 +77,9 @@ describe('Sign in again on an account row', () => {
 		serve([personal, signedOut]);
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		await openMenu('fomrrt2');
+		await openMenu('garden2');
 		expect(menuLabels()).toEqual(['Rename', 'Remove']);
-		expect(document.querySelector('#vendor-account-fomrrt2 .account-signin-action')?.textContent?.trim()).toBe('Sign in');
+		expect(document.querySelector('#vendor-account-garden2 .account-signin-action')?.textContent?.trim()).toBe('Sign in');
 		unmount(component);
 	});
 
@@ -94,41 +94,41 @@ describe('Sign in again on an account row', () => {
 
 	it('says so on the status line when the vendor still has the account signed in', async () => {
 		serve([personal, signedIn]);
-		signin.set({ fomrrt1: { account_id: 'fomrrt1', route: null, status: 'already_signed_in', cause: null } });
+		signin.set({ garden1: { account_id: 'garden1', route: null, status: 'already_signed_in', cause: null } });
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		expect(document.querySelector('#vendor-account-fomrrt1 .signin-state')?.textContent?.trim()).toBe('FOMRRT1 is still signed in. Its model list is up to date.');
-		expect(document.querySelector('#vendor-account-fomrrt1 .signin-state button')).toBeNull();
+		expect(document.querySelector('#vendor-account-garden1 .signin-state')?.textContent?.trim()).toBe('GARDEN1 is still signed in. Its model list is up to date.');
+		expect(document.querySelector('#vendor-account-garden1 .signin-state button')).toBeNull();
 		unmount(component);
 	});
 
 	it('offers Refresh models on a failed model reload, and a good retry replaces the line', async () => {
 		const calls = serve([personal, signedIn]);
-		signin.set({ fomrrt1: { account_id: 'fomrrt1', route: null, status: 'model_refresh_failed', cause: null, ref: 'R-7K2M' } });
+		signin.set({ garden1: { account_id: 'garden1', route: null, status: 'model_refresh_failed', cause: null, ref: 'R-7K2M' } });
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		const row = '#vendor-account-fomrrt1 .signin-state';
-		expect(document.querySelector(row)?.textContent).toContain('FOMRRT1 is still signed in, but its model list couldn’t be reloaded. Use Refresh models to retry. Reference: R-7K2M');
+		const row = '#vendor-account-garden1 .signin-state';
+		expect(document.querySelector(row)?.textContent).toContain('GARDEN1 is still signed in, but its model list couldn’t be reloaded. Use Refresh models to retry. Reference: R-7K2M');
 		const button = document.querySelector<HTMLButtonElement>(row + ' button')!;
 		expect(button.textContent?.trim()).toBe('Refresh models');
 		button.click();
 		flushSync();
 		expect(button.textContent?.trim()).toBe('Refreshing…');
 		expect(button.disabled).toBe(true);
-		await vi.waitFor(() => expect(calls).toContain('POST /api/vendor-accounts/fomrrt1/verify'));
-		await vi.waitFor(() => expect(document.querySelector(row)?.textContent?.trim()).toContain('FOMRRT1 is still signed in. Its model list is up to date.'));
+		await vi.waitFor(() => expect(calls).toContain('POST /api/vendor-accounts/garden1/verify'));
+		await vi.waitFor(() => expect(document.querySelector(row)?.textContent?.trim()).toContain('GARDEN1 is still signed in. Its model list is up to date.'));
 		expect(document.querySelector(row + ' button')).toBeNull();
 		unmount(component);
 	});
 
 	it('does not show an error when a model refresh was superseded', async () => {
 		serve([personal, signedIn], null, { state: 'signed_in', vendor_signed_in: true, model_refresh_ok: null, model_refresh_cause: 'account_refresh_superseded', model_refresh_ref: null });
-		signin.set({ fomrrt1: { account_id: 'fomrrt1', route: null, status: 'model_refresh_failed', cause: null, ref: 'R-7K2M' } });
+		signin.set({ garden1: { account_id: 'garden1', route: null, status: 'model_refresh_failed', cause: null, ref: 'R-7K2M' } });
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		document.querySelector<HTMLButtonElement>('#vendor-account-fomrrt1 .signin-state button')!.click();
+		document.querySelector<HTMLButtonElement>('#vendor-account-garden1 .signin-state button')!.click();
 		await settle();
-		expect(document.querySelector('#vendor-account-fomrrt1 .signin-state')).toBeNull();
+		expect(document.querySelector('#vendor-account-garden1 .signin-state')).toBeNull();
 		unmount(component);
 	});
 });
@@ -142,7 +142,7 @@ describe('Sign in on a signed-out account row', () => {
 		document.body.innerHTML = '';
 	});
 
-	const signInButtons = () => [...document.querySelectorAll<HTMLButtonElement>('#vendor-account-fomrrt2 button')].filter((button) => /^Sign in( again)?$/.test(button.textContent?.trim() ?? ''));
+	const signInButtons = () => [...document.querySelectorAll<HTMLButtonElement>('#vendor-account-garden2 button')].filter((button) => /^Sign in( again)?$/.test(button.textContent?.trim() ?? ''));
 
 	it('sits in the account row beside the name, in the row’s controls slot', async () => {
 		serve([personal, signedOut]);
@@ -152,7 +152,7 @@ describe('Sign in on a signed-out account row', () => {
 		expect(button.textContent?.trim()).toBe('Sign in');
 		expect(button.closest('.account-usage-row .controls')).not.toBeNull();
 		// "Signed out" stays under the name.
-		expect(document.querySelector('#vendor-account-fomrrt2 .account-meta')?.textContent?.trim()).toBe('Signed out');
+		expect(document.querySelector('#vendor-account-garden2 .account-meta')?.textContent?.trim()).toBe('Signed out');
 		unmount(component);
 	});
 
@@ -163,17 +163,17 @@ describe('Sign in on a signed-out account row', () => {
 		['completed', { status: 'completed', cause: null }, 0, null],
 	];
 	it.each(results)('never shows two sign-in buttons on one row once sign-in is %s', async (_name, result, count, label) => {
-		serve([personal, signedOut], { account_id: 'fomrrt2', route: 'browser', ...result });
+		serve([personal, signedOut], { account_id: 'garden2', route: 'browser', ...result });
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
 		expect(signInButtons().map((button) => button.textContent?.trim())).toEqual(['Sign in']);
 		signInButtons()[0].click();
-		await vi.waitFor(() => expect(document.querySelector('#vendor-account-fomrrt2 .signin-state')).not.toBeNull());
+		await vi.waitFor(() => expect(document.querySelector('#vendor-account-garden2 .signin-state')).not.toBeNull());
 		await settle();
 		expect(signInButtons().map((button) => button.textContent?.trim())).toEqual(label ? [label] : []);
 		expect(signInButtons()).toHaveLength(count);
 		// After a failure the slot beside the name is empty: the button is with the cause on the status line.
-		if (_name === 'failed') expect(document.querySelector('#vendor-account-fomrrt2 .account-usage-row .link-target')).toBeNull();
+		if (_name === 'failed') expect(document.querySelector('#vendor-account-garden2 .account-usage-row .link-target')).toBeNull();
 		unmount(component);
 	});
 });
@@ -195,8 +195,8 @@ describe('a settings link to one account', () => {
 		serve([personal, signedIn, signedOut]);
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		requestSettingsSection('providers', 'account-fomrrt2');
-		const target = (): HTMLButtonElement | null => document.querySelector<HTMLButtonElement>('#vendor-account-fomrrt2 [data-link-target] button');
+		requestSettingsSection('providers', 'account-garden2');
+		const target = (): HTMLButtonElement | null => document.querySelector<HTMLButtonElement>('#vendor-account-garden2 [data-link-target] button');
 		await vi.waitFor(() => expect(document.activeElement).toBe(target()));
 		expect(target()?.textContent?.trim()).toBe('Sign in');
 		expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
@@ -208,12 +208,12 @@ describe('a settings link to one account', () => {
 		serve([personal, signedIn, signedOut]);
 		const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 		await settle();
-		requestSettingsSection('providers', 'account-fomrrt1');
-		await vi.waitFor(() => expect(document.activeElement?.id).toBe('vendor-account-fomrrt1'));
+		requestSettingsSection('providers', 'account-garden1');
+		await vi.waitFor(() => expect(document.activeElement?.id).toBe('vendor-account-garden1'));
 		expect(document.querySelector('[role="menu"]')).toBeNull();
 		expect(get(settingsNavigation).anchor).toBeNull();
 		// A menu the person opens themselves starts on its first item.
-		await openMenu('fomrrt1');
+		await openMenu('garden1');
 		expect(document.activeElement?.getAttribute('data-menu-id')).toBe('rename');
 		expect(menuLabels()).toEqual(['Rename', 'Sign out', 'Remove']);
 		unmount(component);

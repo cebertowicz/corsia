@@ -1,11 +1,11 @@
 """Agent model-selection control using the canonical FIFO switch owner."""
 from __future__ import annotations
 
-import json
 from functools import partial
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -44,11 +44,12 @@ class DelegateSetModelTool(Tool):
     async def execute(self, thread_id: str, model: str, reason: str | None = None, **kwargs: Any) -> str:
         from infra.local_only import LocalityRefused
         from tools import delegation
-        from tools.delegation_switch import committed_reply, pending_reply
+        from infra.thread_confinement import Reader
         from thread.model import switch_model
-        from thread.model_state import ModelSwitchConflict, ModelSwitchOutcome, ModelSwitchPreparationError
+        from thread.model_state import ModelSwitchConflict, ModelSwitchPreparationError
+        from thread.model_switch_reply import switch_reply
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         from_thread_id, current = context
@@ -78,8 +79,10 @@ class DelegateSetModelTool(Tool):
             return f"Error: model switch conflict: {exc}"
         except (LocalityRefused, ModelSwitchPreparationError) as exc:
             return f"Error: model switch rejected: {exc}"
-        response = (committed_reply(thread_id, result) if isinstance(result, ModelSwitchOutcome)
-                    else pending_reply(thread_id, new_model, checkpoint_override, result))
+        reply = await switch_reply(thread_id, new_model, checkpoint_override, result, Reader.from_tool(kwargs))
         account_id = kwargs.get("account_id")
-        # The reply names the account the caller chose; ``changed`` alone only says whether the model moved.
-        return response if account_id is None else delegation._json({**json.loads(response), "account_id": account_id})
+        if account_id is not None:
+            # The reply names the account the caller chose; ``changed`` alone only says whether the model moved.
+            reply["account_id"] = account_id
+        text = delegation._json(reply)
+        return ToolResultText(text, failed=True) if reply.get("status") == "failed" else text

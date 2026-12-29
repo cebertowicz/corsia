@@ -24,7 +24,9 @@ jobs:
   browser-native:
     name: Native browser lifecycle
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Of 29 runs on Dec 26 and 27, 2026, the longest green one took 14.9 minutes (run 52117765033). A later one,
+    # 52137595125, was cut off at 15 with its tests passing. 20 is that longest green run plus about a third.
+    timeout-minutes: 20
     env:
       PYTHONPATH: backend
       CORSIA_TEST_MODE: '1'
@@ -116,7 +118,7 @@ jobs:
           # Measured on run 50207621884 at 51c09858d (Ubuntu 24.04 runner): all three journeys 19s together
           # (about 7s, 6s and 6s); the first alone measured 8s on run 46756869276. Bound = 180s (9.5x the three).
           # This aggregate cap preempts up to 122 * 20s bounded calls (2440s), including cleanup.
-          # It permits the 60s faulthandler to fire and is 180/900 of the 15-minute job ceiling.
+          # It permits the 60s faulthandler to fire and is 180/1200 of the 20-minute job ceiling.
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
             CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
             CORSIA_JOURNEY_LOG_DIR="$RUNNER_TEMP/login-journey-logs" env -u CI \
@@ -176,11 +178,11 @@ jobs:
             backend/tests/test_browser_shared_dropdown_e2e.py \
             backend/tests/test_browser_shared_reformat_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/setup-steps.log"
-          # A skip would pass silently; all twenty-four, the saved-login fill's eleven, the saved-item fill's nine, the
+          # A skip would pass silently; all twenty-four, the saved-login fill's twelve, the saved-item fill's nine, the
           # script-sent sign-in's twenty-nine, the agent upload's six, the custom dropdown's one and the reformatted field's two must actually run (the
           # frame click and the off-screen twins run for a same-origin and a cross-site frame, the nested embed for a
           # frame on its wrapper's site and on the page's, the select by ref with the pane closed and open).
-          grep -q " 82 passed" "$RUNNER_TEMP/setup-steps.log"
+          grep -q " 83 passed" "$RUNNER_TEMP/setup-steps.log"
       - name: Verify saved logins stay out of agent output and logs on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'
@@ -207,7 +209,7 @@ jobs:
             backend/tests/test_browser_tab_history_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/site-clear.log"
           # A grant's end clears its site from every running agent browser, throwaway profiles included.
-          grep -q " 62 passed" "$RUNNER_TEMP/site-clear.log"
+          grep -q " 66 passed" "$RUNNER_TEMP/site-clear.log"
       - name: Measure pane speed on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'

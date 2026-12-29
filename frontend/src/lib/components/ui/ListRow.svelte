@@ -5,6 +5,8 @@
 		name?: string;
 		children?: Snippet;
 		meta?: string[];
+		/** The meta line is a failure: a screen reader hears it when it appears. */
+		metaAlert?: boolean;
 		detail?: Snippet;
 		actions?: Snippet;
 		truncate?: boolean;
@@ -12,13 +14,16 @@
 		onclick?: () => void;
 	}
 
-	const { name, children, meta = [], detail, actions, centered = false, truncate = false, onclick }: Props = $props();
+	const { name, children, meta = [], metaAlert = false, detail, actions, centered = false, truncate = false, onclick }: Props = $props();
 </script>
+
+{#snippet parts()}{#each meta as part}<span>{part}</span>{/each}{/snippet}
 
 {#snippet content()}
 	<div class="row-copy">
 		{#if children}{@render children()}{:else if name}<strong class="row-name">{name}</strong>{/if}
-		{#if meta.length}<div class="row-meta">{#each meta as part}<span>{part}</span>{/each}</div>{/if}
+		<!-- Two branches, so a failure arrives as a new element: a role added to a line already there is not reliably announced. -->
+		{#if meta.length && metaAlert}<div class="row-meta" role="alert">{@render parts()}</div>{:else if meta.length}<div class="row-meta">{@render parts()}</div>{/if}
 		{#if detail}<div class="row-detail">{@render detail()}</div>{/if}
 	</div>
 	{#if actions}<div class="row-actions">{@render actions()}</div>{/if}

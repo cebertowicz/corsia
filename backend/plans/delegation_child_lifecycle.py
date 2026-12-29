@@ -119,14 +119,14 @@ def _waits_elsewhere(connection, plan) -> bool:
     Such a worker waits on that event or owner, not on its parent, and the
     parent already hears the wait through the child-watch and child-blocker
     digests. Other ready work left in its plan does not change that (#2637).
-    A wait armed on work below the Later cut counts too: it still fires.
+    A wait armed below the Later cut counts too: it still fires. So does a wait on a resume.
     """
-    from plans import admission, projections
+    from plans import admission, pause_authority, projections
 
     _actionable, projected = projections.actionable_leaves(connection, plan)
     later = projections.later_leaves(connection, str(plan["owner_id"]))
     projected = projected | admission.project_many([(row, plan) for row in later], db=connection)
-    return any(
+    return pause_authority.waits_on_resume(connection, plan, projected) or any(
         cause["kind"] == "waiting" or (cause.get("placed") and cause["kind"] == "blocked")
         for projection in projected.values()
         for cause in projection["causes"]
@@ -271,7 +271,7 @@ def end_open_work(
     pass repeats until the plan holds none, a started step whose own steps
     settled included (``projections.open_delegated_node_ids``).
     """
-    from plans import closure, delegation, projections
+    from plans import closure, delegation, material_events, projections
 
     plan = connection.execute(
         "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=?",
@@ -280,21 +280,19 @@ def end_open_work(
     if plan is None:
         return []
     stranded: list[str] = []
-    while open_ids := projections.open_delegated_node_ids(connection, str(plan["id"])):
-        for node_id in open_ids:
-            own = connection.execute(
-                "SELECT spawned_thread_id FROM plan_nodes WHERE id=?", (node_id,),
-            ).fetchone()["spawned_thread_id"]
-            if own:
-                stranded.append(str(own))
-                delegation.detach_spawned_thread(
-                    node_id, reason=reason, actor_id=actor_id,
-                    provenance=provenance, db=connection,
-                )
-            closure.close_node(
-                node_id, reason=reason, actor_id=actor_id,
-                provenance=provenance, db=connection,
-            )
+    with material_events.telling_run_ends_last(connection, actor_id=actor_id, provenance=provenance):
+        while open_ids := projections.open_delegated_node_ids(connection, str(plan["id"])):
+            for node_id in open_ids:
+                own = connection.execute(
+                    "SELECT spawned_thread_id FROM plan_nodes WHERE id=?", (node_id,),
+                ).fetchone()["spawned_thread_id"]
+                if own:
+                    stranded.append(str(own))
+                    delegation.detach_spawned_thread(
+                        node_id, reason=reason, actor_id=actor_id,
+                        provenance=provenance, db=connection,
+                    )
+                closure.close_node(node_id, reason=reason, actor_id=actor_id, provenance=provenance, db=connection)
     return stranded
 
 

@@ -16,6 +16,8 @@ from requirements_files import requirement_names
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/unit-tests.yml"
+MACOS_WORKFLOW = REPO_ROOT / ".github/workflows/unit-tests-macos.yml"
+INTEGRATION_WORKFLOW = REPO_ROOT / ".github/workflows/integration.yml"
 RUNTIME_REQUIREMENTS = REPO_ROOT / "backend/requirements.txt"
 TEST_REQUIREMENTS = REPO_ROOT / "backend/requirements-test.txt"
 LOCKED_REQUIREMENTS = REPO_ROOT / "backend/requirements.lock"
@@ -28,11 +30,25 @@ RELEVANCE_CONSUMER_JOBS = {
     "code-health.yml": ("file-sizes",),
     "integration.yml": ("integration", "live-reviewer"),
     "lint.yml": ("ruff", "mypy"),
-    "unit-tests.yml": ("backend", "backend-macos", "frontend"),
+    "unit-tests.yml": ("backend", "frontend"),
+    "unit-tests-macos.yml": ("backend-macos",),
 }
 RELEVANCE_PATTERN_ENV = {
     "lint.yml": "LINT_RELEVANCE_PATTERNS",
     "unit-tests.yml": "UNIT_TEST_RELEVANCE_PATTERNS",
+    "unit-tests-macos.yml": "UNIT_TEST_RELEVANCE_PATTERNS",
+}
+# unit tests read or import these paths, so a change to only them must run them
+_UNIT_TEST_PATTERN_CASES = {
+    "must_run": ("backend/module.py", "frontend/app.ts", "frontend/package-lock.json",
+                 ".github/workflows/integration.yml", ".github/workflows/e2e.yml",
+                 "scripts/corsia", "scripts/corsia.d/service.sh", "desktop/scripts/corsia",
+                 "qa/select-tests.mjs", "testdata/link-target-vectors.json", "bulletins/index.json",
+                 "evals/scenarios/canonical/case.yaml", "benchmarks/harbor/proxy.py",
+                 "tools/antipatterns/engine.py", "docs/coordination-models/corsia-default/context/guide.tmpl",
+                 "README.md", "docs/observability.md", "skills/demo/SKILL.md", "skills/demo/corsia.yaml"),
+    "must_skip": ("quality/file-size-limits.json", "docs/activity.png", "infra/github/labels.json",
+                  "pyproject.toml"),
 }
 RELEVANCE_PATTERN_CASES = {
     "antipatterns.yml": {
@@ -44,32 +60,23 @@ RELEVANCE_PATTERN_CASES = {
         "must_skip": ("README.md",),
     },
     "integration.yml": {
-        "must_run": ("backend/module.py", "requirements-test.txt"),
+        "must_run": ("backend/module.py", "backend/requirements-test.txt"),
         "must_skip": ("frontend/app.ts",),
     },
     "lint.yml": {
         "must_run": ("backend/module.py", "tools/check.py", "pyproject.toml"),
         "must_skip": ("frontend/app.ts",),
     },
-    "unit-tests.yml": {
-        # unit tests read or import these paths, so a change to only them must run them
-        "must_run": ("backend/module.py", "frontend/app.ts", "requirements-test.txt", "frontend/package-lock.json",
-                     ".github/workflows/integration.yml", ".github/workflows/e2e.yml",
-                     "scripts/corsia", "scripts/corsia.d/service.sh", "desktop/scripts/corsia",
-                     "qa/select-tests.mjs", "testdata/link-target-vectors.json", "bulletins/index.json",
-                     "evals/scenarios/canonical/case.yaml", "benchmarks/harbor/proxy.py",
-                     "tools/antipatterns/engine.py", "docs/coordination-models/corsia-default/context/guide.tmpl",
-                     "README.md", "docs/observability.md", "skills/demo/SKILL.md", "skills/demo/corsia.yaml"),
-        "must_skip": ("quality/file-size-limits.json", "docs/activity.png", "infra/github/labels.json",
-                      "pyproject.toml"),
-    },
+    "unit-tests.yml": _UNIT_TEST_PATTERN_CASES,
+    "unit-tests-macos.yml": _UNIT_TEST_PATTERN_CASES,
 }
 HISTORICAL_SCENARIO_TESTS = (
     REPO_ROOT / "backend/tests/test_yaml_scenario_loading.py",
     REPO_ROOT / "backend/tests/test_yaml_scenario_solver.py",
 )
 LINUX_RUNNER = "runs-on: ubuntu-24.04"
-MACOS_RUNNER = "runs-on: macos-15"
+# A Mac job whose preflight failed only reports that, so it runs on Linux instead of waiting for a Mac.
+MACOS_RUNNER = "runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}"
 MACOS_ONLY_TESTS = REPO_ROOT / "backend/tests/macos_only_tests.txt"
 # Every job runs on a GitHub-hosted runner. macOS only where a job needs it:
 # the L3 contract suite (Seatbelt + Safehouse) and the macOS-only L1 files.
@@ -96,8 +103,10 @@ BLOCKING_CONTEXTS = {
     "lint.yml": {"mypy (regression gate)"},
     "unit-tests.yml": {
         "Backend unit tests",
-        "Backend unit tests (macOS-only files)",
         "Frontend unit tests",
+    },
+    "unit-tests-macos.yml": {
+        "Backend unit tests (macOS-only files)",
     },
 }
 RELEVANCE_CONSUMER_JOB_COUNTS = {
@@ -105,7 +114,8 @@ RELEVANCE_CONSUMER_JOB_COUNTS = {
     "code-health.yml": 1,
     "integration.yml": 2,
     "lint.yml": 2,
-    "unit-tests.yml": 3,
+    "unit-tests.yml": 2,
+    "unit-tests-macos.yml": 1,
 }
 
 def _macos_only_files() -> list[str]:
@@ -134,14 +144,15 @@ def test_free_threaded_shards_cover_each_test_once() -> None:
 
 def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     workflow = WORKFLOW.read_text()
+    macos_workflow = MACOS_WORKFLOW.read_text()
     relevance_job = _workflow_job(workflow, "relevance")
     backend_job = _workflow_job(workflow, "backend")
-    macos_job = _workflow_job(workflow, "backend-macos")
+    macos_job = _workflow_job(macos_workflow, "backend-macos")
     frontend_job = _workflow_job(workflow, "frontend")
 
     for job in (relevance_job, frontend_job):
         assert LINUX_RUNNER in job
-        assert MACOS_RUNNER not in job
+        assert "macos-15" not in job
     assert LINUX_RUNNER in backend_job
     assert "PYTHON_GIL" not in backend_job.split("    steps:", 1)[0]
     test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
@@ -151,11 +162,16 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert ".venv/bin/python -X gil=0 -m pytest" in macos_job
     assert MACOS_RUNNER in macos_job
     assert LINUX_RUNNER not in macos_job
-    assert "self-hosted" not in workflow
-    assert "hdiutil" not in workflow
+    for path in (WORKFLOW, MACOS_WORKFLOW):
+        text = path.read_text()
+        for forbidden in (
+            "self-hosted", "hdiutil", "/private/tmp/corsia-ci-", "CORSIA_WORKSPACE=$RUNNER_TEMP", "pytest-xdist",
+            "run_with_test_capacity.py", "backend-full-suite", "--maxfail", "BACKEND_SHARDS", "RUNNER_TOOL_CACHE",
+        ):
+            assert forbidden not in text, (path.name, forbidden)
     assert "uv venv --python 3.11 --managed-python --seed .venv-onnx" in backend_job
-    # Both jobs resolve the same free-threaded interpreter (pinned while #3875 is open).
-    free_threaded_venv = "uv venv --python 3.14.10t --managed-python --seed .venv"
+    # Both jobs resolve the same free-threaded interpreter (the one the desktop app bundles).
+    free_threaded_venv = "uv venv --python 3.14.11t --managed-python --seed .venv"
     assert free_threaded_venv in backend_job
     assert "actions/setup-python" not in backend_job
     assert "CORSIA_BACKUP_FREE_FLOOR_BYTES:" in backend_job
@@ -169,14 +185,11 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "Select test root" in backend_job
     assert 'CI_TEST_ROOT=$root' in backend_job
     assert 'root="/dev/shm/corsia-ci-l1"' in backend_job
-    assert "/private/tmp/corsia-ci-" not in workflow
-    assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
     assert "matrix:" not in backend_job
     assert 'WHEEL_CACHE_START' in backend_job
     assert 'backend-test-report-${{ runner.os }}-' in backend_job
     assert "name: Backend unit tests" in backend_job
-    assert "pytest-xdist" not in workflow
     assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
     for letters in ("saweq", "cdguzv", "mlrofkjt"):
@@ -190,9 +203,6 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
-    assert "run_with_test_capacity.py" not in workflow
-    assert "backend-full-suite" not in workflow
-    assert "--maxfail" not in workflow
     assert "--durations=50 --durations-min=0.25" in workflow
     assert '--junitxml="$RUNNER_TEMP/backend-junit-${shard}.xml"' in workflow
     assert "actions/upload-artifact@v4" in workflow
@@ -209,7 +219,6 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "### Backend test shards" in workflow
     assert "Backend aggregate:" in workflow
     assert 'glob("backend-*.log")' in workflow
-    assert "BACKEND_SHARDS" not in workflow
     assert "except (OSError, ET.ParseError)" in workflow
     assert "incomplete_logs = []" in workflow
     assert 'touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"' in workflow
@@ -222,10 +231,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'print(f"::warning::Unable to read {log.name}: {error}")' in workflow
     assert "{len(complete_rows)}/{len(shards)} reports" in workflow
     assert "Test the 3.11 classifier child" in backend_job
-    assert "RUNNER_TOOL_CACHE" not in workflow
 
 
-def test_l3_enables_contract_suite_for_integration_matrix() -> None:
+def test_l3_enables_contract_suite_for_integration_tests() -> None:
     workflow = (
         Path(__file__).resolve().parents[2] / ".github/workflows/integration.yml"
     ).read_text()
@@ -235,7 +243,7 @@ def test_l3_enables_contract_suite_for_integration_matrix() -> None:
     assert "branches: [main, dev]" in workflow
 
 
-def test_blocking_contexts_are_created_for_every_pull_request() -> None:
+def test_blocking_contexts_have_no_path_filter() -> None:
     workflow_root = REPO_ROOT / ".github/workflows"
 
     for filename, contexts in BLOCKING_CONTEXTS.items():
@@ -285,16 +293,41 @@ def test_dev_commits_that_change_source_wheels_save_them_for_every_pull_request(
     concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
     # A shared group would let a later merge cancel the run that saves the wheels.
     assert "github.event_name == 'push' && github.sha" in concurrency
-    for name in ("backend", "backend-macos"):
-        job = _workflow_job(workflow, name)
-        # Saved before the tests, so a failing test does not lose the wheels.
-        assert job.index("uses: actions/cache/save@v4") < job.index("-m pytest"), name
-        # The build commands and interpreter live in the workflow file. Without it in the key, a
-        # change to them would restore the old wheels and pass without its own build ever running.
-        assert (
-            "key: source-wheels-${{ runner.os }}-py3.14t-"
-            "${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}"
-        ) in job, name
+    backend_job = _workflow_job(workflow, "backend")
+    # Saved before the tests, so a failing test does not lose the wheels.
+    assert backend_job.index("uses: actions/cache/save@v4") < backend_job.index("-m pytest")
+    # The build commands and interpreter live in the workflow file. Without it in the key, a
+    # change to them would restore the old wheels and pass without its own build ever running.
+    assert (
+        "key: source-wheels-${{ runner.os }}-py3.14t-"
+        "${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}"
+    ) in backend_job
+
+    macos_workflow = MACOS_WORKFLOW.read_text()
+    macos_triggers = macos_workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+    macos_push = macos_triggers.split("\n  push:\n", 1)[1]
+    assert macos_push.startswith("    branches: [dev]\n    paths:\n")
+    # The same inputs, with the macOS workflow file itself in place of unit-tests.yml.
+    assert re.findall(r"^      - (\S+)$", macos_push, re.MULTILINE) == [
+        "backend/requirements.lock",
+        "backend/requirements.txt",
+        "backend/requirements-test.txt",
+        "backend/requirements_314t.py",
+        ".github/workflows/unit-tests-macos.yml",
+    ]
+    macos_concurrency = macos_workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+    assert "unit-macos-" in macos_concurrency
+    # A shared group would let a later merge cancel the run that saves the wheels.
+    assert "github.event_name == 'push' && github.sha" in macos_concurrency
+    macos_job = _workflow_job(macos_workflow, "backend-macos")
+    # Saved before the tests, so a failing test does not lose the wheels.
+    assert macos_job.index("uses: actions/cache/save@v4") < macos_job.index("-m pytest")
+    # The build commands and interpreter live in the workflow file. Without it in the key, a
+    # change to them would restore the old wheels and pass without its own build ever running.
+    assert (
+        "key: source-wheels-${{ runner.os }}-py3.14t-"
+        "${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests-macos.yml') }}"
+    ) in macos_job
 
 
 def test_live_reviewer_proof_is_a_separate_static_workflow_dispatch_job() -> None:
@@ -580,6 +613,42 @@ def test_relevance_action_fails_closed_and_emits_only_successful_results(tmp_pat
     assert dispatched_output.read_text() == "relevant=true\n"
 
 
+@pytest.mark.parametrize(
+    ("changed_paths", "relevant"),
+    [
+        (("CHANGELOG.md",), "false"),
+        (("CHANGELOG.md", "README.md"), "true"),
+        (("CHANGELOG.md", "backend/module.py"), "true"),
+        (("docs/CHANGELOG.md",), "true"),
+        (("changelog.d/a-note.md",), "false"),
+        (("CHANGELOG.md", "changelog.d/a-note.md"), "false"),
+        (("changelog.d/a-note.md", "backend/module.py"), "true"),
+        (("docs/changelog.d/a-note.md",), "true"),
+        (("CHANGELOG.md", "pyproject.toml"), "false"),
+    ],
+)
+def test_release_notes_do_not_start_the_unit_tests(
+    tmp_path: Path, changed_paths: tuple[str, ...], relevant: str
+) -> None:
+    repo = _scratch_relevance_repo(tmp_path, changed_paths[0])
+    for changed_path in changed_paths[1:]:
+        (repo / changed_path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / changed_path).write_text("another change\n")
+        _run_git(repo, "add", changed_path)
+        _run_git(repo, "commit", "-m", "another change")
+    result, output = _run_relevance_action(
+        repo, tmp_path, base_ref="main", patterns=_relevance_pattern(WORKFLOW.read_text())
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_text() == f"relevant={relevant}\n"
+
+
+def test_docs_drift_runs_the_old_identifier_test_on_every_pull_request() -> None:
+    [job] = yaml.safe_load((REPO_ROOT / ".github/workflows/docs-drift.yml").read_text())["jobs"].values()
+    [step] = [step for step in job["steps"] if "test_legacy_identifier_guard.py" in step.get("run", "")]
+    assert "if" not in step and "continue-on-error" not in step
+
+
 def test_relevance_action_fails_closed_when_diff_fails(tmp_path: Path) -> None:
     repo = _scratch_relevance_repo(tmp_path, "backend/example.py")
     fake_bin = tmp_path / "bin"
@@ -628,7 +697,7 @@ def test_every_workflow_uses_its_hosted_runner() -> None:
     for filename, expected_jobs in LINUX_WORKFLOW_JOBS.items():
         workflow = (workflow_root / filename).read_text()
         assert workflow.count(LINUX_RUNNER) == expected_jobs, filename
-        assert MACOS_RUNNER not in workflow, filename
+        assert "macos-15" not in workflow, filename
 
     for filename, expected_jobs in MACOS_WORKFLOW_JOBS.items():
         workflow = (workflow_root / filename).read_text()
@@ -699,8 +768,9 @@ def test_macos_only_files_run_in_separate_free_threaded_job() -> None:
         assert path.startswith("backend/tests/test_") and path.endswith(".py"), path
 
     workflow = WORKFLOW.read_text()
-    backend_job = workflow.split("  backend-macos:", 1)[0]
-    macos_job = workflow.split("  backend-macos:", 1)[1].split("  frontend:", 1)[0]
+    macos_workflow = MACOS_WORKFLOW.read_text()
+    backend_job = workflow.split("  frontend:", 1)[0]
+    macos_job = macos_workflow.split("  backend-macos:", 1)[1]
     # The main shards exclude these files; the separate macOS job runs them.
     assert "backend/tests/macos_only_tests.txt" in backend_job
     assert 'macos_ignores+=("--ignore=$path")' in backend_job
@@ -709,6 +779,61 @@ def test_macos_only_files_run_in_separate_free_threaded_job() -> None:
     assert "backend/tests/macos_only_tests.txt" in macos_job
     assert '"${files[@]}"' in macos_job
     assert '-m "not integration and not cloud_required"' in macos_job
+
+
+def test_mac_workflows_start_pull_request_tests_only_when_marked_ready() -> None:
+    # A skipped job counts as passed for a required check, so the jobs must not
+    # be created on a push; only the ready_for_review type starts them.
+    for path in (INTEGRATION_WORKFLOW, MACOS_WORKFLOW):
+        workflow = yaml.safe_load(path.read_text())
+        triggers = workflow[True]  # YAML 1.1 reads the key `on` as true
+        assert triggers["pull_request"] == {
+            "branches": ["main", "dev"],
+            "types": ["ready_for_review"],
+        }, path.name
+
+
+def test_mac_jobs_take_a_mac_only_after_a_successful_preflight() -> None:
+    for path, job_names in ((INTEGRATION_WORKFLOW, ("integration", "live-reviewer")), (MACOS_WORKFLOW, ("backend-macos",))):
+        jobs = yaml.safe_load(path.read_text())["jobs"]
+        for job_name in job_names:
+            expression = jobs[job_name]["runs-on"].removeprefix("${{").removesuffix("}}").strip()
+            # `&&` and `||` return an operand here as `and` and `or` do in Python.
+            as_python = expression.replace("&&", "and").replace("||", "or")
+            chosen = {
+                result: eval(as_python.replace("needs.relevance.result", repr(result)), {"__builtins__": {}})
+                for result in ("success", "failure", "cancelled", "skipped")
+            }
+            assert chosen == {
+                "success": "macos-15", "failure": "ubuntu-24.04", "cancelled": "ubuntu-24.04", "skipped": "ubuntu-24.04",
+            }, (path.name, job_name)
+            # Whichever machine runs it, the job's first step still turns the check red.
+            first = jobs[job_name]["steps"][0]
+            assert first["if"] == "${{ needs.relevance.result != 'success' }}", (path.name, job_name)
+            assert first["run"].rstrip().endswith("exit 1"), (path.name, job_name)
+
+
+def test_unit_tests_workflow_has_no_macos_job() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    for job_name, job in workflow["jobs"].items():
+        assert job["runs-on"] == "ubuntu-24.04", job_name
+
+
+def test_macos_workflow_shares_the_unit_test_relevance_pattern() -> None:
+    def pattern(path: Path) -> str:
+        workflow = yaml.safe_load(path.read_text())
+        return workflow["env"]["UNIT_TEST_RELEVANCE_PATTERNS"]
+
+    assert pattern(MACOS_WORKFLOW) == pattern(WORKFLOW)
+
+
+def test_integration_workflow_has_no_push_trigger() -> None:
+    # A push trigger would create the L3 job as skipped on a dev commit, and
+    # skipped counts as passed for a required check.
+    workflow = yaml.safe_load(INTEGRATION_WORKFLOW.read_text())
+    triggers = workflow[True]  # YAML 1.1 reads the key `on` as true
+    assert "push" not in triggers
+    assert set(triggers) == {"pull_request", "workflow_dispatch"}
 
 
 def test_shard_file_filter_drops_only_listed_files(tmp_path: Path) -> None:

@@ -2,19 +2,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import secrets
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Mapping, Sequence, cast
 from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_passkey_dialog, browser_shown
 from host_access.browser_cdp_box import border_rect
-from host_access.browser_cdp_targets import WHICH_DOCUMENT, page_targets
-from host_access.browser_domain import url_domain
-from host_access.browser_session_state import BrowserSessionError, CdpCallError
+from host_access.browser_cdp_targets import page_targets, ran_script
+from host_access.browser_protocol import data_field
+from host_access.browser_session_state import BrowserSessionError, CdpCallError, PageCrashed
 
 RunCommand = Callable[[Sequence[str], float], Awaitable[browser_cli.CommandResult]]
 log = logging.getLogger(__name__)
@@ -62,9 +64,14 @@ class CdpClient:
         self._next_id = 0
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
         self._session_parents: dict[str, dict[int, int]] = {}
         # Every Target.attachedToTarget seen, with the session it attached under (parentSessionId).
         self.attached: list[dict] = []
+        self.detached: set[object] = set()
+        # The sessions that asked for Inspector events, and whether one of them has crashed since or had before.
+        self.inspected: set[str | None] = set()
+        self.crashed = False
 
     def session_parents(self, session_id: str) -> dict[int, int]:
         return self._session_parents.setdefault(session_id, {})
@@ -75,6 +82,8 @@ class CdpClient:
 
     async def send(self, method: str, *, session_id: str | None = None, **params: object) -> int:
         """Send one command without reading its response; the caller's reader receives it."""
+        if method == "Inspector.enable":
+            self.inspected.add(session_id)
         self._next_id += 1
         message: dict[str, object] = {"id": self._next_id, "method": method, "params": params}
         if session_id is not None:
@@ -89,6 +98,7 @@ class CdpClient:
         """One command on the page's session (None) or a flattened child session on this connection."""
         request_id = await self.send(method, session_id=session_id, **params)
         while True:
+            self.require_attached(session_id)
             response = json.loads(await self.socket.recv())
             if response.get("id") != request_id:
                 self._event(response)
@@ -101,10 +111,25 @@ class CdpClient:
                 raise CdpCallError("This page couldn't be checked", str(error.get("message", "")))
             return result
 
+    def require_attached(self, session_id: str | None) -> None:
+        """Fail a question Chrome will send no answer to: its frame has gone, or a page or frame that asked for Inspector
+        events has crashed. After a crash every question here fails, so no failed read is taken for a hidden field.
+
+        Only a frame search reads `session_parents`. A caller that asks for neither keeps its own time limit.
+        """
+        if self.crashed:
+            raise PageCrashed(browser_cdp_frames.PAGE_CHECK_FAILED)
+        if session_id in self.detached and session_id in self._session_parents:
+            raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
+
     def _event(self, event: dict) -> None:
         params, origin = event.get("params", {}), event.get("sessionId")
         if event.get("method") == "Target.attachedToTarget" and isinstance(params, dict):
             self.attached.append({**params, "parentSessionId": origin})
+        elif event.get("method") == "Target.detachedFromTarget" and isinstance(params, dict):
+            self.detached.add(params.get("sessionId"))
+        elif event.get("method") == "Inspector.targetCrashed" and origin in self.inspected:
+            self.crashed = True
         elif event.get("method") == "DOM.setChildNodes" and isinstance(params, dict):
             parents = self.parents if origin is None else self.session_parents(str(origin))
             parent = params.get("parentId")
@@ -119,7 +144,10 @@ class CdpClient:
         return self
 
     async def __aexit__(self, *_: object) -> None:
-        await self.socket.close()
+        try:
+            await self.socket.close()
+        finally:
+            browser_passkey_dialog.connection_closed(self.endpoint)
 
 
 async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]) -> PasswordProbe:
@@ -132,6 +160,7 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
     nodes, never the whole DOM. A field in a frame is visible (or shown) only while each frame element above it is.
     """
     async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
         frame = await cdp.call("Page.getFrameTree")
         loader, host = loader_id(frame), main_host(frame)
         # A node seen on an earlier visit can still resolve to a box after the page navigates away,
@@ -141,6 +170,7 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
         visible = await browser_cdp_frames.shown_keys(documents, current | known_here, _visible)
         shown = await browser_cdp_frames.shown_keys(
             await browser_cdp_frames.shown_documents(documents, visible, test := browser_shown.Shown()), visible, test)
+        await browser_cdp_frames.hear_crash(cdp)  # Fails if the page or a frame crashed during the reads above.
         return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current), shown_nodes=shown,
                              address=browser_own_open.page_address(frame))
 
@@ -159,7 +189,8 @@ async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:
     for node_id in found.get("nodeIds", []):
         node = (await cdp.call("DOM.describeNode", nodeId=protocol_int(node_id), depth=0)).get("node", {})
         if _is_password_input(node) and not await _display_secret(cdp, node):
-            inputs.add(protocol_int(node.get("backendNodeId")))
+            inputs.add(field := protocol_int(node.get("backendNodeId")))
+            cdp.found[field] = node_id
     return inputs
 
 
@@ -228,25 +259,6 @@ def _is_password_input(node: dict) -> bool:
             or bool(_PASSWORD_AUTOCOMPLETE & set(attributes.get("autocomplete", "").split())))
 
 
-async def watch_page_metadata(endpoint: str, report: Callable[[dict], Awaitable[None]]) -> None:
-    """Report main-frame URL and title changes from CDP events until the pane closes."""
-    async with CdpClient(endpoint) as cdp:
-        await cdp.call("Page.enable")
-        await _report_page_metadata(cdp, report)
-        while True:
-            event = json.loads(await cdp.socket.recv())
-            method = event.get("method")
-            params = event.get("params")
-            if not isinstance(params, dict):
-                continue
-            if method == "Page.frameNavigated":
-                frame = params.get("frame")
-                if isinstance(frame, dict) and not frame.get("parentId"):
-                    await _report_page_metadata(cdp, report, frame.get("url"))
-            elif method in {"Page.navigatedWithinDocument", "Page.loadEventFired"}:
-                await _report_page_metadata(cdp, report)
-
-
 async def dispatch_mouse_event(endpoint: str, event: dict) -> None:
     """Send one pane pointer or wheel event through the same CDP target as keys."""
     event_type = event.get("eventType")
@@ -311,77 +323,54 @@ async def dispatch_key_event(endpoint: str, event: dict) -> None:
         await browser_cdp_input.input_call(cdp, "Input.dispatchKeyEvent", **params)
 
 
-async def _report_page_metadata(cdp: CdpClient, report: Callable[[dict], Awaitable[None]], url: object = None) -> None:
-    """Read page metadata in direct response to a CDP navigation event, never by polling."""
-    if not isinstance(url, str):
-        tree = await cdp.call("Page.getFrameTree")
-        url = tree.get("frameTree", {}).get("frame", {}).get("url")
-    if not isinstance(url, str):
-        return
-    try:
-        title_result = await cdp.call("Runtime.evaluate", expression="document.title", returnByValue=True, silent=True)
-        title = title_result.get("result", {}).get("value")
-    except BrowserSessionError:
-        title = None
-    await report({"type": "browser_metadata", "url": url, "domain": url_domain(url),
-                  "title": title if isinstance(title, str) else None})
-
-
 async def page_endpoint(run: RunCommand) -> str:
-    """The one resolver of a session's shared page target, for agent commands, probes and the pane: every tab, then
-    agent-browser, is asked which document it shows, twice at most, and the one tab with its answer is the page."""
+    """The one resolver of a session's shared page target, for agent commands, probes and the pane: agent-browser runs an empty
+    script under a name made up for this lookup, and Chrome says which tab ran it. Nothing a page can set or read takes part."""
     endpoint = await browser_endpoint(run, "This page couldn't be checked")
-    asking: list[asyncio.Task[None]] = []
-    answers: list[tuple[str, object]] = []
-    said: set[object] = set()
+    tabs = [tab for page in await asyncio.to_thread(page_targets, endpoint) if (tab := str(page.get("webSocketDebuggerUrl"))).startswith("ws")]
+    name = f"corsia-{secrets.token_hex(16)}"
+    ready = [asyncio.Event() for _ in tabs]
+    clients: list[CdpClient] = []
+    listening = [asyncio.create_task(ran_script(CdpClient(tab, max_size=PAGE_PROBE_MAX_MESSAGE), name, each, clients))
+                 for tab, each in zip(tabs, ready)]
     try:
-        for _ in range(2):
-            tabs = [tab for page in await asyncio.to_thread(page_targets, endpoint)
-                    if isinstance(tab := page.get("webSocketDebuggerUrl"), str) and tab.startswith("ws")]
-            sent = [asyncio.Event() for _ in tabs]
-            asking += [asyncio.create_task(_ask_document(tab, each, answers)) for tab, each in zip(tabs, sent)]
-            await asyncio.gather(*(each.wait() for each in sent))
-            said.add(_data_field(await run(("eval", WHICH_DOCUMENT), 10), "result"))
-            own = {tab for tab, answer in answers if answer in said - {None}}  # A page answers in order: a silent one isn't taken.
-            if len(own) == 1:
-                return own.pop()
+        await asyncio.gather(*(each.wait() for each in ready))
+        await run(("eval", f"0 //# sourceURL={name}"), 10)
+        for cdp in clients:  # Chrome's own process answers this, so a tab that is stuck does too, and after what it reported.
+            with contextlib.suppress(websockets.WebSocketException):
+                await cdp.send("Target.getTargetInfo")
+        own = [tab for tab, ran in zip(tabs, await asyncio.gather(*listening)) if ran]
     finally:
-        for task in asking:
+        for task in listening:
             task.cancel()
-        await asyncio.gather(*asking, return_exceptions=True)
-    log.warning("browser page lookup refused: %d of %d tabs matched, %d answers from agent-browser", len(own), len(tabs), len(said - {None}))
+        await asyncio.gather(*listening, return_exceptions=True)
+    if len(own) == 1:
+        return own[0]
+    log.warning("browser page lookup refused: %d of %d tabs ran agent-browser's script", len(own), len(tabs))
     raise BrowserSessionError("This page couldn't be checked")
-
-
-async def _ask_document(target: str, sent: asyncio.Event, answers: list[tuple[str, object]]) -> None:
-    """Add ``target``'s answer to ``answers`` as it arrives, before the connection closes; ``sent`` is set once it is asked."""
-    try:
-        async with CdpClient(target) as cdp:
-            sent.set()  # The call sends before anything waiting on this can run.
-            said = await cdp.call("Runtime.evaluate", expression=WHICH_DOCUMENT)  # What a page throws is no answer.
-            answers.append((target, None if "exceptionDetails" in said else said.get("result", {}).get("value")))
-    except (BrowserSessionError, OSError, websockets.WebSocketException):
-        return  # It closed or can't be read.
-    finally:
-        sent.set()
 
 
 async def browser_endpoint(run: RunCommand, refusal: str) -> str:
     """The session's browser-level CDP endpoint, refused with the caller's own wording."""
-    endpoint = _data_field(await run(("get", "cdp-url"), 10), "cdpUrl")
+    endpoint = data_field(await run(("get", "cdp-url"), 10), "cdpUrl")
     if endpoint is None or not endpoint.startswith("ws"):
         raise BrowserSessionError(refusal)
     return endpoint
 
 
-def _data_field(result: browser_cli.CommandResult, key: str) -> str | None:
-    data = browser_cli.json_object(result.stdout).get("data")
-    value = data.get(key) if isinstance(data, dict) else None
-    return value if not result.returncode and isinstance(value, str) else None
-
-
 async def _visible(cdp: browser_cdp_frames.Session, node: int) -> bool:
-    rect = await border_rect(cdp, backendNodeId=node)
+    """Whether a node has a box with room in it. One this check found itself must still be in the page, or the check fails.
+
+    Chrome says "no box" both of a hidden node and of one that has left. One known only from an earlier check may have left.
+    A node that had left before Chrome handed it back still answers by its nodeId, but Chrome then names a parent 0. That isn't
+    always above the node itself (a shadow root's host), so any parent 0 fails the check, an unrelated element's included.
+    """
+    rect = await border_rect(cdp, strict=node in cdp.found, backendNodeId=node)
+    if rect is None and node in cdp.found:
+        if 0 in cdp.parents.values():
+            raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
+        # Fails for a node that has left, and for one whose frame shows another document (DOM.describeNode answers for that one).
+        await cdp.call("DOM.resolveNode", nodeId=protocol_int(cdp.found[node]))
     return rect is not None and rect["width"] > 0 and rect["height"] > 0
 
 

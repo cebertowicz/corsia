@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 
@@ -82,40 +83,49 @@ async def _steer_claimed(batch: ClaimedBatch, live, thread_row: dict, target) ->
         nonlocal write_observed
         write_observed = True
 
-    await fence_batch_write(
-        batch,
-        attempt_id=attempt_id,
-        started_at=utc_now_iso(),
-    )
-    _begin_event_buffer(live)
+    # A Turn can't end while it owns a fenced input, so its earlier output, which may
+    # hold its end, finishes first; its later output waits for this input's outcome.
+    earlier = _begin_event_buffer(live)
     try:
-        accepted = await live.session.steer(
-            rendered.content,
-            on_write_observed=on_write,
-            on_drain_confirmed=lambda: None,
-            input_context=(
-                batch.anchor_message_id, projected_input_tokens(rendered, target),
-            ),
-            **({"media_projection": media} if media is not None else {}),
+        if earlier is not None:
+            await asyncio.wait({earlier})
+        if _LIVE.get(batch.thread_id) is not live:
+            # That output ended the Turn, which gave this input back to the queue.
+            await _broadcast(batch)
+            return False
+        await fence_batch_write(
+            batch,
+            attempt_id=attempt_id,
+            started_at=utc_now_iso(),
         )
-        if accepted is not True:
-            log.warning(
-                "codex live inbox delivery declined thread_id=%s "
-                "reason=provider_declined accepted=%r",
-                batch.thread_id, accepted,
+        try:
+            accepted = await live.session.steer(
+                rendered.content,
+                on_write_observed=on_write,
+                on_drain_confirmed=lambda: None,
+                input_context=(
+                    batch.anchor_message_id, projected_input_tokens(rendered, target),
+                ),
+                **({"media_projection": media} if media is not None else {}),
             )
-            error = RuntimeError("Codex declined the current safe boundary")
-            await _settle_failure(batch, attempt_id, False, error)
-            return False
-        await run_in_db(settle_batch_write, attempt_id, outcome="accepted")
-        await _broadcast(batch)
-    except BaseException as error:
-        proved_no_write = await _settle_failure(
-            batch, attempt_id, write_observed, error,
-        )
-        if proved_no_write:
-            return False
-        raise
+            if accepted is not True:
+                log.warning(
+                    "codex live inbox delivery declined thread_id=%s "
+                    "reason=provider_declined accepted=%r",
+                    batch.thread_id, accepted,
+                )
+                error = RuntimeError("Codex declined the current safe boundary")
+                await _settle_failure(batch, attempt_id, False, error)
+                return False
+            await run_in_db(settle_batch_write, attempt_id, outcome="accepted")
+            await _broadcast(batch)
+        except BaseException as error:
+            proved_no_write = await _settle_failure(
+                batch, attempt_id, write_observed, error,
+            )
+            if proved_no_write:
+                return False
+            raise
     finally:
         await _release_event_buffer(live)
     try:

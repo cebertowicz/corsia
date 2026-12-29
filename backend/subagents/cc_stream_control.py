@@ -1,4 +1,4 @@
-"""Claude Code stream-json control requests."""
+"""Claude Code stream-json control requests, and the checks before a user frame."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import logging
 from dataclasses import dataclass
 
 from automation.turn_end_effects import TurnEndEffects, deliver_turn_end_after
+from infra.shutdown_claims import closing_refusal, shutting_down
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +118,33 @@ def observe_terminal_event(session, task: asyncio.Task[object | None]) -> None:
         )
         return
     session._terminal_driver = start_terminal_driver(session, terminal)
+
+
+def require_running(session) -> None:
+    """Refuse a frame the exited process can no longer read."""
+    if session._proc.returncode is not None:
+        if session._closing and shutting_down():
+            # This process ended it, so nothing was written and no exit is coming to wait for:
+            # the input is a cancellation, not a dead process's failure.
+            raise closing_refusal("CCStreamSession terminated before provider write")
+        if session._reader_error is not None:
+            raise RuntimeError(str(session._reader_error)) from session._reader_error
+        raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={session._proc.returncode})")
+
+
+async def require_frame_write(session) -> None:
+    """Check the session's account off the event loop, then that it can still take the frame.
+
+    Stop, a close or an exit may land during the check, so both are looked at after it. A closing
+    session reports no exit, so it must not raise the error whose handler waits for one.
+    """
+    from infra.db_async import run_in_db
+    from subagents.vendor_write_admission import require_session_write
+
+    await run_in_db(require_session_write, session, "claude-code")
+    if session._closing:
+        raise closing_refusal("CCStreamSession terminated before provider write")
+    require_running(session)
 
 
 async def interrupt(session) -> bool:

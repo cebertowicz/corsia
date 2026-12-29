@@ -1,17 +1,21 @@
 """The one reader of the agent's browser's page targets, shared by the page resolver and the capture's page watch, and
-what tells one of those pages from another at the same address."""
+how the resolver learns which of those pages ran a script."""
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
 
+import websockets
+
 from host_access.browser_session_state import BrowserSessionError
 
+if TYPE_CHECKING:
+    from host_access.browser_cdp import CdpClient
+
 PAGES_UNREADABLE = "This page couldn't be checked"
-# Tells one page from another: its site, which a page can't change, and when its document started, or its address where
-# the page has put something else in performance's place. Never shown to anyone.
-WHICH_DOCUMENT = "location.origin + ' ' + (window.performance?.timeOrigin ?? location.href)"
 # Chrome's own page that a site clear opens for a moment and reads (browser_stored_sites). It is nobody's tab.
 # Not the page that shows the list, /content/all: that one also asks for it itself, and an answer doesn't say to whom.
 # Chrome ignores the mark after the question mark. It tells this page from one a person has open.
@@ -38,3 +42,25 @@ def page_targets(endpoint: str, timeout: float = 3) -> list[dict]:
         raise BrowserSessionError(PAGES_UNREADABLE)
     return [target for target in targets
             if isinstance(target, dict) and target.get("type") == "page" and not is_settings_page(target)]
+
+
+async def ran_script(tab: CdpClient, name: str, ready: asyncio.Event, listening: list[CdpClient]) -> bool:
+    """Whether Chrome reports that ``tab``, not yet connected, ran the script called ``name``, before it answers the one request
+    the caller sends next to each of ``listening``.
+
+    ``ready`` is set once the tab has been asked to report, or can't be: a page takes requests in the order they were sent, so
+    it reports what agent-browser asks of it after that. A tab that closes or can't be read ran nothing, as far as this says."""
+    try:
+        async with tab as cdp:
+            await cdp.send("Debugger.setSkipAllPauses", skip=True)  # First: listening must never stop a page at its own breakpoint.
+            await cdp.send("Debugger.enable")
+            last, ran = cdp.next_request(), False
+            listening.append(cdp)
+            ready.set()
+            while (said := json.loads(await cdp.socket.recv())).get("id") != last:
+                ran = ran or said.get("method") == "Debugger.scriptParsed" and said["params"].get("url") == name
+            return ran
+    except (OSError, websockets.WebSocketException):
+        return False
+    finally:
+        ready.set()

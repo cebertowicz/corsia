@@ -32,7 +32,15 @@ _KEEP_SIGNIN_NEXT = {
     ),
     "github_executable_missing": "install, then check; the account may be fine, so keep its sign-in",
 }
+_OWN_CLI = "ask the person to install GitHub CLI on this computer"
 _CHECK_NEXT = "check, which reads the account again; it may be fine, so keep its sign-in"
+
+
+def _cli_is_pinned() -> bool:
+    """Whether CORSIA has a GitHub CLI for this computer; without one, only a copy the person installs can work."""
+    from tools.managed_runtime import pinned_executable_path
+
+    return pinned_executable_path("gh") is not None
 
 
 def _signed_in_next(cause: str | None) -> str:
@@ -42,6 +50,8 @@ def _signed_in_next(cause: str | None) -> str:
     """
     if cause in _DEAD_SIGNIN:
         return _REPLACE_SIGNIN_NEXT
+    if cause == "github_executable_missing" and not _cli_is_pinned():
+        return f"{_OWN_CLI}, then check; the account may be fine, so keep its sign-in"
     return _KEEP_SIGNIN_NEXT.get(cause or "", _CHECK_NEXT)
 
 
@@ -52,6 +62,9 @@ def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
         return signin | {"next": _PROMPT_NEXT}
     if cause == "vendor_login_failed":
         return signin | {"next": _LOGIN_FAILURE_NEXT}
+    if cause == "github_executable_missing" and not _cli_is_pinned():
+        # No sign-in started, so there is none to check.
+        return signin | {"next": f"{_OWN_CLI}, then connect"}
     return signin
 
 
@@ -101,7 +114,8 @@ async def _install() -> dict[str, Any]:
     try:
         binary = await asyncio.to_thread(ensure_runtime, "gh")
     except ManagedRuntimeError as error:
-        return {"state": "failed", "reason": str(error)}
+        failed = {"state": "failed", "reason": str(error)}
+        return failed if _cli_is_pinned() else failed | {"next": f"{_OWN_CLI}, then check"}
     return {
         "state": "installed",
         "binary": str(binary.with_name("gh")),

@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import { createViewerSuggestionHistory } from './docViewerSuggestionHistory.svelte';
 
-const mocks = vi.hoisted(() => ({ flush: vi.fn(), seed: vi.fn(), transition: vi.fn(), comments: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ flush: vi.fn(), seed: vi.fn(), transition: vi.fn(), comments: vi.fn(), toast: vi.fn(), recorded: vi.fn() }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ flushDraft: mocks.flush, seedDraft: mocks.seed }));
+vi.mock('$lib/stores/recordedVersions', () => ({ versionRecorded: mocks.recorded }));
 vi.mock('$lib/stores/docComments', () => ({ loadComments: mocks.comments }));
 vi.mock('$lib/api/commentSuggestions', async (importActual) => ({
 	...await importActual<typeof import('$lib/api/commentSuggestions')>(),
@@ -18,7 +19,7 @@ describe('viewer suggestion history', () => {
 	it('holds suggestion controls until the server result and comments have settled', async () => {
 		let finish!: () => void;
 		mocks.flush.mockResolvedValue(true);
-		mocks.transition.mockResolvedValue({ text: 'old', revision: 'revision' });
+		mocks.transition.mockResolvedValue({ text: 'old', revision: 'revision', version: 'v1' });
 		mocks.comments.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
 		const setBusy = vi.fn();
 		const history = createViewerSuggestionHistory({ target: () => target, artifact: () => 'artifact', unavailable: () => false, isLive: () => false, accept: vi.fn(), setText: vi.fn(), setBusy, reload: vi.fn() });
@@ -31,6 +32,7 @@ describe('viewer suggestion history', () => {
 		expect(history.busy).toBe(false);
 		expect(setBusy.mock.calls).toEqual([[true], [false]]);
 		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision');
+		expect(mocks.recorded).toHaveBeenCalledExactlyOnceWith('/doc.md');
 	});
 
 	const FIXED = 'Couldn’t change the suggestion. Reload and try again.';
@@ -93,6 +95,7 @@ describe('viewer suggestion history', () => {
 		const { history, reload } = setup();
 		expect(await history.change(entry, 'new', 'old')).toBe(true);
 		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision');
+		expect(mocks.recorded).not.toHaveBeenCalled();
 		expect(mocks.toast).not.toHaveBeenCalled();
 		expect(reload).toHaveBeenCalledOnce();
 		expect(error).toHaveBeenCalledOnce();

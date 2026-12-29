@@ -545,7 +545,7 @@ describe('BrowserLeaf agent presence', () => {
 	const marker = () => host.querySelector<HTMLElement>('.agent-field-marker');
 
 	beforeEach(() => {
-		threads.set([{ id: 'thread', title: 'Documents & Artifacts' } as Thread]);
+		threads.set([{ id: 'thread', title: 'Drawings & Archivists' } as Thread]);
 	});
 
 	afterEach(() => threads.set([]));
@@ -557,7 +557,7 @@ describe('BrowserLeaf agent presence', () => {
 		socket.receive({ type: 'browser_agent', age_ms: 0, field: null, label: null });
 		flushSync();
 		expect([ring(), seam()]).toEqual([true, true]);
-		expect(host.querySelector('.agent-seam button')!.getAttribute('aria-label')).toBe('Documents & Artifacts');
+		expect(host.querySelector('.agent-seam button')!.getAttribute('aria-label')).toBe('Drawings & Archivists');
 
 		socket.receive({ type: 'browser_password_page', visible: true });
 		flushSync();
@@ -588,8 +588,8 @@ describe('BrowserLeaf agent presence', () => {
 		expect(marker()!.classList.contains('shown')).toBe(true);
 		expect(marker()!.classList.contains('above')).toBe(false);
 		expect([marker()!.style.left, marker()!.style.top]).toEqual(['46px', '35px']);
-		expect(marker()!.getAttribute('aria-label')).toBe('Documents & Artifacts is filling this field');
-		expect(marker()!.getAttribute('title')).toBe('Documents & Artifacts is filling this field');
+		expect(marker()!.getAttribute('aria-label')).toBe('Drawings & Archivists is filling this field');
+		expect(marker()!.getAttribute('title')).toBe('Drawings & Archivists is filling this field');
 		expect(marker()!.textContent!.trim()).toBe('D');
 
 		socket.receive({ type: 'browser_agent', age_ms: 0, field: null, label: null });
@@ -855,15 +855,30 @@ describe('BrowserLeaf reconnect', () => {
 		socket.drop();
 		flushSync();
 		expect(buttons()).toEqual(['Reconnect']);
-		vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 502, text: async () => 'no page' } as Response);
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{"detail": "Browser URL must be http or https"}', { status: 422 }));
 		submit('https://example.test/next');
 		flushSync();
 		expect(buttons()).toEqual([]);
-		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL'));
+		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL: Browser URL must be http or https'));
 		expect(buttons()).toEqual(['Retry']);
 		expect(host.querySelector('.browser-page.ended')).not.toBeNull();
 		setVisible(true);
 		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
+	it('shows the server\'s reference beside a failure of its own, until the status says something else', async () => {
+		const { socket } = render();
+		socket.drop();
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{"detail": "Something went wrong in CORSIA. Try again.", "reference": "K7Q2ZD"}', { status: 500 }));
+		submit('https://example.test/next');
+		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL: Something went wrong in CORSIA. Try again.'));
+		expect(host.querySelector('.page-status .reference')?.textContent).toBe('Reference: K7Q2ZD');
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{"detail": "Browser URL must be http or https"}', { status: 422 }));
+		submit('ftp://example.test');
+		flushSync();
+		expect(status()).toBe('Opening');
+		await vi.waitFor(() => expect(status()).toContain('Browser URL must be http or https'));
+		expect(host.querySelector('.page-status .reference')).toBeNull();
 	});
 });
 

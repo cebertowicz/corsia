@@ -9,8 +9,8 @@ import re
 
 import pytest
 
-from doc_feedback_helpers import add_comment, seed_document, seed_thread
-from doceditor import comment_recipients, feedback_batches
+from doc_feedback_helpers import add_comment, deliver_person_comment, seed_document, seed_thread
+from doceditor import comment_recipients
 from doceditor.writer_line_text import SINCE_LIMIT, wake_text
 from infra.database import get_db
 from tools.documents import DocCommentsListTool
@@ -46,13 +46,13 @@ def _person_threads(db, artifact_id: str, count: int) -> list[str]:
         db.execute("UPDATE doc_comments SET body=? WHERE id=?", ("prior " * 140, root["id"]))
         db.commit()
         roots.append(root["id"])
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     for root_id in roots:
         reply, feedback = add_comment(
             db, artifact_id, author_kind="user", author_id=None, author="Person", parent_id=root_id)
         comment_recipients.save_tags(db, reply, ["owner"])
         db.commit()
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return roots
 
 
@@ -67,7 +67,8 @@ def test_a_writer_turn_names_a_call_that_reads_the_rest_of_the_thread(page):
     root, _ = add_comment(db, artifact_id, author_id="other")
     replies = [add_comment(db, artifact_id, author_id="other", parent_id=root["id"])[0]["id"]
                for _ in range(SINCE_LIMIT + 1)]
-    saved = {"root_id": root["id"], "artifact_id": artifact_id, "saved_at": root["created_at"], "ops": "[]"}
+    saved = {"root_id": root["id"], "artifact_id": artifact_id, "saved_at": root["created_at"], "ops": "[]",
+             "agent_thread_id": "owner"}
 
     [thread] = _threads_read(wake_text(db, saved))
 

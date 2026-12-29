@@ -99,7 +99,7 @@
 		...(accountBusy ? [{ label: 'Starting CORSIA', state: 'busy' as const }] : []),
 	]);
 	const localRow = $derived(setupLocalRow({ source: local, pick: localPick.pick, eligible, downloading, preparing: localPreparing || localBusy || localPick.pick?.state === 'checking', ready: localReady, startError: localStartError, startFix, startReference: localStartReference, freeDisk: status.free_disk_gb,
-		cloudReady, confirmingStop: confirmLocalStop, turnOffFailed: localOffFailed, stopFailed: localStopFailed, start: () => void startLocal(), stop: () => void stopLocal(), check: () => void checkLocal(),
+		cloudReady, confirmingStop: confirmLocalStop, turnOffFailed: localOffFailed, stopFailed: localStopFailed, start: () => void startLocal(), stop: () => void stopLocal(true), check: () => void checkLocal(),
 		confirmStop: (next) => { confirmLocalStop = next; if (next) localStopFailed = undefined; }, turnOff: () => void turnOffLocal() }));
 	const aiRows = $derived.by((): AiRow[] => {
 		const rows = CLI_VENDORS.filter((vendor) => cliSignedIn(vendor) || cliPicked(vendor)).map((vendor): AiRow => {
@@ -222,11 +222,11 @@
 		} catch { localStartError = 'other'; startFix = LOCAL_START_NETWORK_FAILURE; }
 		finally { localBusy = false; }
 	}
-	async function stopLocal() {
+	async function stopLocal(deleteFiles = false) {
 		if (!get(token)) { await apiFetch('/api/setup/local-download/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); return; }
 		localStopFailed = undefined;
 		// Nothing changed when it fails, and the download's own poll keeps the row current.
-		try { await cancelLocalDownload(); } catch (caught) { localStopFailed = { reference: (caught as { reference?: string }).reference }; return; }
+		try { await cancelLocalDownload(deleteFiles); } catch (caught) { localStopFailed = { reference: (caught as { reference?: string }).reference }; return; }
 		await refreshSources();
 	}
 	async function turnOffLocal() {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from core.fork_types import (
 )
 from core.fork_codex_root import boundary_prefix_bytes, registered_rollout as _registered_rollout
 from core.fork_capture import warm_capture_refused
+from infra.db_async import run_in_db
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +279,7 @@ async def _run_app_server_fork(
     kind: ForkKind,
 ) -> ProviderForkResult:
     from core.fork_codex_context import CodexForkContext, frozen_context_tokens
+    from core.fork_tools import over_room_reply
     from core.token_estimation import measure_request
 
     if source is None:
@@ -298,7 +301,9 @@ async def _run_app_server_fork(
     async def tool_boundary(reply, usage=None):
         if usage is not None:
             context.record_receipt(usage)
-        fits = context.fits if reply is None else context.accept_tool_result(reply)
+        fits = context.fits if reply is None else context.release_tool_result(
+            reply, partial(over_room_reply, kind, request),
+        )
         if not fits:
             capture.truncate()
         return fits
@@ -322,7 +327,8 @@ async def _run_app_server_fork(
         if event.get("kind") != "call_usage" or event.get("turn_id") == session.active_turn_id:
             await capture.on_event(event)
 
-    session = _fork_session(
+    session = await run_in_db(
+        _fork_session,
         request,
         source,
         source_home=source_home,
@@ -351,7 +357,7 @@ async def invoke_fork(
     """Run one disposable fork through the Codex process."""
     if request.target.harness != "codex":
         raise TypeError("Codex adapter requires a Codex target")
-    request = admit_fork(request)
+    request = await run_in_db(admit_fork, request)
     source = request.warm_source
     if source is not None and not isinstance(source, CodexWarmSource):
         raise TypeError(f"Codex {kind.name} received another harness's warm source")

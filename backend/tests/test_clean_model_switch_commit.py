@@ -117,11 +117,11 @@ def race_commit(monkeypatch, use_database):
 
 def _file_switch(tmp_path, monkeypatch, *, add_tool: bool = False):
     path = tmp_path / "switch.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
     setup = sqlite3.connect(path)
     setup.row_factory = sqlite3.Row
-    from infra.schema import SCHEMA_SQL
-
-    setup.executescript(SCHEMA_SQL)
     setup.execute(
         "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
         "VALUES ('thread-1','user-1','native/source','t0','t0')"
@@ -380,11 +380,11 @@ async def test_public_switch_accepts_a_running_turn_without_opening_checkpoint(
     from thread.model import switch_model
 
     path = tmp_path / "public-switch.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
     setup = sqlite3.connect(path)
     setup.row_factory = sqlite3.Row
-    from infra.schema import SCHEMA_SQL
-
-    setup.executescript(SCHEMA_SQL)
     setup.execute(
         "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
         "VALUES ('thread-1','user-1','native/source','t0','t0')"

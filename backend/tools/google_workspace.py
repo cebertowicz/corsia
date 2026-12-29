@@ -34,7 +34,7 @@ _NAME_AN_ACCOUNT = gws_messages.ACCOUNT.replace("{addresses}", "{choices}")
 _REFUSALS = Refusals(
     client.NOT_CONNECTED, google_accounts.NONE_AVAILABLE, _NAME_AN_ACCOUNT, _NAME_AN_ACCOUNT,
 )
-_PATH_FLAGS = ("--upload", "--output")
+_PATH_FLAGS = ("--upload", "--output", "-o")
 
 
 def _account(selector: object, thread_id: object) -> dict:
@@ -42,6 +42,23 @@ def _account(selector: object, thread_id: object) -> dict:
         selector, thread_id, providers=(GOOGLE_PROVIDER,), usable_for=google_accounts.usable,
         refusals=_REFUSALS, error_type=client.GoogleError,
     )
+
+
+def _file_word_refusal(args: list[str]) -> str | None:
+    """The answer when ``args`` holds one of gws's own words for a local file, else None.
+
+    Files go in ``upload`` and ``output`` only. The words are those of the pinned gws (``tools.gws_release``).
+    """
+    for word in args:
+        if word == "+upload":
+            return gws_messages.UPLOAD_HELPER
+        if word == "+push":
+            return gws_messages.PUSH_HELPER
+        if word.startswith(_PATH_FLAGS):
+            return gws_messages.PATHS
+        if word.partition("=")[0] == "--attach" or word.startswith("-a"):
+            return gws_messages.MAIL
+    return None
 
 
 def _refused(text: str) -> ToolResultText:
@@ -105,8 +122,8 @@ class GoogleWorkspaceTool(Tool):
             return _refused(gws_messages.BAD_ARGS)
         if "auth" in args:
             return _refused(gws_messages.NO_PREVIEW)
-        if any(word.startswith(_PATH_FLAGS) for word in args):
-            return _refused(gws_messages.PATHS)
+        if refusal := _file_word_refusal(args):
+            return _refused(refusal)
         try:
             account = await run_in_db(_account, kwargs.get("account"), kwargs.get("_thread_id"))
             upload = await self._workspace_path(kwargs.get("upload"), for_write=False)
