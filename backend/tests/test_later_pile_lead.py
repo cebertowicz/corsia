@@ -209,6 +209,23 @@ def test_an_ask_its_own_agent_set_aside_stays_there(db, rank, ask):  # noqa: F81
     assert db.execute("SELECT COUNT(*) FROM ask_places WHERE lead_place IS NOT NULL").fetchone()[0] == 0
 
 
+
+def test_a_pull_up_its_agents_later_holds_back_still_ends_the_leads_own_later(db, rank):  # noqa: F811
+    """The lead's last word was Today, so its older Later must not hold the ask once the agent is back on it."""
+    asked = _task_ask(db)
+    key = asked["key"]
+    rank("place", key=_shown(rank, key), place="later", reason=WHY)
+    _due(db, key, _day(12))
+    _park(db, asked)
+    shown = f"{key}@{ask_place.probe(db, 'user', key).version}"
+    answer = rank("place", key=shown, place="today", reason=WHY)
+    assert answer == f"Placed: {key} stays in Later: its agent set this work aside."
+    _park(db, asked, later=False)
+    ask_place.asker_due(db, "user", key, due=None, clear_due=True, asker_id="owner")
+    db.commit()
+    assert [place for place, _ in _views(rank, key)] == ["today", "today"]
+
+
 # --- when a set-aside stops counting -----------------------------------------------------------
 
 

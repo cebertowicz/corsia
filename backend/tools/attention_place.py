@@ -80,12 +80,13 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
             if refused := _stands(bare, row, to, today):
                 return f'Error: {refused}'
             # A pull-up has nothing to bring forward while the ask waits in its own agent's Later. Stored,
-            # it would act on the day that agent brings it back, on a judgment made before.
-            if (row['lead_place'] is not None if to == 'clear'
-                    else to == 'later' or not waits_for_its_agent(tx, user_id, found.rows[bare], row, ask)):
+            # it would act on the day that agent brings it back, on a judgment made before. It still ends
+            # the lead's own Later, which would act on an older one.
+            held = to == 'today' and waits_for_its_agent(tx, user_id, found.rows[bare], row, ask)
+            side = None if held or to == 'clear' else to
+            if side or row['lead_place'] == 'later' or (to == 'clear' and row['lead_place']):
                 row = ask_place.lead_move(
-                    tx, row, ask, None if to == 'clear' else to, lead_id=thread_id, until=until,
-                    reason=None if to == 'clear' else reason.strip(),
+                    tx, row, ask, side, lead_id=thread_id, until=until, reason=reason.strip() if side else None,
                     source=ask_place.Source(agent_thread_id=thread_id, project_id=standing.project_id))
     if not same:
         return _changed(bare, read_list(db, thread_id, user_id, standing.list_project, only={bare}))
