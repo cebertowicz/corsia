@@ -9,15 +9,17 @@ the same words somewhere else. An accept knows exactly what it changes, so that 
 3. ``Moves.store`` keeps those places in the transaction that records the decision. It replaces what a listing
    concluded from the texts alone if one ran in between.
 
-A suggestion whose words an accept changed is kept as an empty place in the version it was made on
-(``comment_snapshots.taken_out``). It has no words to change until exactly that version is back.
+A suggestion whose words an accept changed is taken: it keeps an empty place in the version it was made on
+(``comment_snapshots.taken_out``), and the accept's receipt names it. The same text can come back made of other
+words, so only undoing that accept (``give_back``) or moving the suggestion by hand gives it words to change again.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,8 +28,10 @@ from doceditor.comment_anchoring import anchored_threads
 from doceditor.quote_anchor import anchor_context
 from infra.database import get_db
 
-# One accepted change: the code-point range it replaces in the text before it, and the new words.
-Change = tuple[int, int, str]
+# One accepted change: the code-point range it replaces in the text before it, the new words, and its suggestion.
+Change = tuple[int, int, str, str]
+# The suggestions each accepted one took, with how often each had been moved by hand.
+Took = Mapping[str, Mapping[str, int]]
 _PLACE_FIELDS = ("from_off", "to_off", "anchor_prefix", "anchor_suffix", "orphaned", "text_changed")
 
 
@@ -105,7 +109,7 @@ def bring_up_to_date(artifact_id: str, rows: list[dict[str, Any]], text: str, *,
 
 def _steps(before: str, changes: Sequence[Change]) -> list[tuple[str, int]]:
     steps, position = [], 0
-    for start, end, words in changes:
+    for start, end, words, _identifier in changes:
         steps += [("retain", live_text.utf16_length(before[position:start])),
                   ("delete", live_text.utf16_length(before[start:end])), ("insert", live_text.utf16_length(words))]
         position = end
@@ -122,13 +126,19 @@ class Moves:
     """Where one accept puts the comments that were placed in the text it changed.
 
     ``kept`` are places in ``after``. ``taken`` are the suggestions whose words the accept changed, each an empty
-    place in ``before``. ``seen`` is how often a person or agent had moved each comment: a later move wins.
+    place in ``before``; ``took`` says which accepted suggestion took each, for the receipt. ``seen`` is how often a
+    person or agent had moved each comment: a later move wins.
     """
     before: str
     after: str
     kept: tuple[dict[str, Any], ...]
     taken: tuple[dict[str, Any], ...]
+    took: Took
     seen: dict[str, int]
+
+    def hashes(self) -> tuple[str, str]:
+        """What the receipt knows the text before and after the accept by."""
+        return hashlib.sha256(self.before.encode()).hexdigest(), hashlib.sha256(self.after.encode()).hexdigest()
 
     def store(self, connection: sqlite3.Connection, artifact_id: str) -> None:
         """Keep these places, inside the transaction that records the decision."""
@@ -151,13 +161,13 @@ class Moves:
         comment_snapshots.collect_candidates(connection, [before_id, after_id])
 
 
-def through(artifact_id: str, before: str, after: str, changes: Sequence[Change], accepted: Collection[str]) -> Moves:
+def through(artifact_id: str, before: str, after: str, changes: Sequence[Change]) -> Moves:
     """Where the comments placed in ``before`` belong in ``after``, which is ``before`` with ``changes``.
 
-    ``changes`` are in text order and don't overlap; ``accepted`` are the suggestions they apply, whose words are
-    theirs to take (an accepted insertion keeps its words, and later ones go after it). Any other suggestion whose
-    words changed, even in part, is ``taken``: the same words elsewhere are not the ones it was made on. A plain
-    comment whose words changed keeps the place it had, and the next listing judges it.
+    ``changes`` are in text order and don't overlap, and their suggestions' words are theirs to take (an accepted
+    insertion keeps its words, and later ones go after it). Any other suggestion a change touches, even in part, is
+    ``taken``: the same words, there or elsewhere, are not the ones it was made on. A plain comment whose words
+    changed keeps the place it had, and the next listing judges it.
     """
     db = get_db()
     try:
@@ -169,26 +179,39 @@ def through(artifact_id: str, before: str, after: str, changes: Sequence[Change]
         db.close()
     spans = [(row["from_off"], row["to_off"]) for row in rows]
     old_index, new_index = snapshot_showing.TextIndex(before), snapshot_showing.TextIndex(after)
+    accepted: dict[str, dict[str, int]] = {identifier: {} for *_change, identifier in changes}
     kept, taken = [], []
     for row, old, new in zip(rows, spans, live_text.follow_steps(spans, _steps(before, changes))[0]):
         words = _words(old_index, old)
-        if words and _words(new_index, new) == words:
+        if not words:
+            continue  # A stored place that can't be read in its own version: the next listing judges it.
+        start, end = old_index.cp_at_u16(old[0]), old_index.cp_at_u16(old[1])
+        taker = next((identifier for first, last, _words, identifier in changes if first < end and last > start), None)
+        if (taker is not None and row["replacement"] is not None and row["decision"] != "accepted"
+                and row["id"] not in accepted):
+            taken.append({"id": row["id"], "from_off": old[0], "to_off": old[0], "anchor_text": row["anchor_text"],
+                          "anchor_prefix": row["anchor_prefix"], "anchor_suffix": row["anchor_suffix"]})
+            accepted[taker][row["id"]] = row["anchor_moves"]
+        elif _words(new_index, new) == words:
             prefix, suffix = anchor_context(after, *new) or ("", "")
             kept.append({"id": row["id"], "from_off": new[0], "to_off": new[1], "anchor_text": row["anchor_text"],
                          "anchor_prefix": prefix, "anchor_suffix": suffix})
-        elif row["replacement"] is not None and row["decision"] != "accepted" and row["id"] not in accepted:
-            taken.append({"id": row["id"], "from_off": old[0], "to_off": old[0], "anchor_text": row["anchor_text"],
-                          "anchor_prefix": row["anchor_prefix"], "anchor_suffix": row["anchor_suffix"]})
     moved = {place["id"] for place in (*kept, *taken)}
-    return Moves(before, after, tuple(kept), tuple(taken),
+    return Moves(before, after, tuple(kept), tuple(taken), accepted,
                  {row["id"]: row["anchor_moves"] for row in rows if row["id"] in moved})
 
 
-def give_back(connection: sqlite3.Connection, artifact_id: str, text: str) -> None:
-    """Give the suggestions made on exactly ``text`` the words an accept had taken, now that an undo has put it back."""
-    version = comment_snapshots.find(connection, text)
-    rows = connection.execute("SELECT * FROM doc_comments WHERE artifact_id=? AND snapshot_id=? AND from_off=to_off",
-                              (artifact_id, version)).fetchall()
+def give_back(connection: sqlite3.Connection, artifact_id: str, text: str, took: Took) -> None:
+    """Give the suggestions an accept took their words again, now that undoing it has put ``text`` back.
+
+    One moved by hand since then is no longer that accept's to give back, even if a later accept took it again.
+    """
+    seen = {identifier: moves for taken in took.values() for identifier, moves in taken.items()}
+    if not seen:
+        return
+    rows = connection.execute(
+        "SELECT * FROM doc_comments WHERE artifact_id=? AND snapshot_id=? AND id IN (SELECT value FROM json_each(?))",
+        (artifact_id, comment_snapshots.find(connection, text), json.dumps(list(seen)))).fetchall()
     comments.update_positions(artifact_id, [
         {"id": row["id"], "from_off": row["from_off"], "to_off": comment_snapshots.end_before_taken(dict(row))}
-        for row in rows if comment_snapshots.taken_out(dict(row))], db=connection)
+        for row in rows if comment_snapshots.taken_out(dict(row)) and row["anchor_moves"] == seen[row["id"]]], db=connection)

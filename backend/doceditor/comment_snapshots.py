@@ -30,7 +30,8 @@ def taken_out(comment: dict) -> bool:
     """Whether an accept took this suggestion's words: its place is empty in the version it was made on.
 
     Every other writer of a version checks that the place holds the quote (``invalid_reason``), so an empty one
-    means only this. The words are its own again when the document is exactly that version, and nowhere else.
+    means only this. Its words come back when that accept is undone (``accepted_places.give_back``) or someone moves
+    it, and in no other way: the same text can be made of other words.
     """
     return (comment.get('snapshot_id') is not None and comment.get('from_off') is not None
             and comment['from_off'] == comment.get('to_off') and bool(comment.get('anchor_text')))

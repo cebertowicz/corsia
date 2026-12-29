@@ -172,7 +172,7 @@ def validate_decision_reason(reason: str | None) -> str | None:
 def record_decision(
     comment_id: str, *, decision: str, decided_by: str,
     decided_by_thread_id: str | None, reason: str | None = None, db=None,
-    hashes: tuple[str, str] | None = None, moves: accepted_places.Moves | None = None,
+    moves: accepted_places.Moves | None = None,
 ) -> dict[str, Any]:
     """Record one decision, with where it put the document's comments, and return the decided row."""
     reason = validate_decision_reason(reason)
@@ -184,9 +184,9 @@ def record_decision(
             decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
             decided_at=decided_at,
         )
-        if hashes is not None:
-            suggestion_history.record_history(connection, decision_event_id, row["artifact_id"], [row], *hashes)
         if moves is not None:
+            suggestion_history.record_history(
+                connection, decision_event_id, row["artifact_id"], [row], *moves.hashes(), moves.took)
             moves.store(connection, row["artifact_id"])
         feedback_suggestion_decisions.record_suggestion_decisions(
             connection, [row], decision=DECISIONS[decision], decided_by=decided_by,
@@ -295,7 +295,6 @@ async def _decide_suggestion(
             "before deciding it again.",
         )
     live_receipt = None
-    hashes = None
     moves = None
     if decision == "accept":
         from doceditor.live_suggestions import accept_live
@@ -306,21 +305,20 @@ async def _decide_suggestion(
             span = applied_span(comment, document_text)
             updated_text = splice_suggestion(document_text, comment, span)
             moves = await run_in_db(accepted_places.through, artifact["id"], document_text, updated_text,
-                                    [(*span, comment["replacement"])], (comment_id,))
+                                    [(*span, comment["replacement"], comment_id)])
             await write(
                 artifact["path"], updated_text, project_id,
                 f"Accepted suggestion {comment_id} from {comment['author']}",
                 hashlib.sha256(document_text.encode()).hexdigest(),
                 str(comment["author"]) if comment["author_kind"] == "user" else None, (comment_id,),
             )
-            hashes = (hashlib.sha256(document_text.encode()).hexdigest(), hashlib.sha256(updated_text.encode()).hexdigest())
 
     def _record():
         db = get_db()
         try:
             return record_decision(
                 comment_id, decision=decision, decided_by=decided_by,
-                decided_by_thread_id=actor_thread_id, reason=reason, db=db, hashes=hashes, moves=moves,
+                decided_by_thread_id=actor_thread_id, reason=reason, db=db, moves=moves,
             )
         finally:
             db.close()

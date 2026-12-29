@@ -138,8 +138,8 @@ def _splice_all(document_text: str, changes: list[tuple[int, int, dict[str, Any]
 
 def moves_of(artifact_id: str, source: str, text: str, changes: list[tuple[int, int, dict[str, Any]]]) -> accepted_places.Moves:
     """Where a batch's changes put the document's other comments."""
-    return accepted_places.through(artifact_id, source, text, [(start, end, row["replacement"]) for start, end, row in changes],
-                                   {row["id"] for _start, _end, row in changes})
+    return accepted_places.through(
+        artifact_id, source, text, [(start, end, row["replacement"], row["id"]) for start, end, row in changes])
 
 
 def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, list[str], list[dict[str, str]]]:
@@ -227,7 +227,7 @@ def _record_batch(
             if moves is not None:
                 suggestion_history.record_history(
                     connection, decision_event_id, decided_rows[0]["artifact_id"], decided_rows,
-                    *(hashlib.sha256(text.encode()).hexdigest() for text in (moves.before, moves.after)))
+                    *moves.hashes(), moves.took)
                 moves.store(connection, decided_rows[0]["artifact_id"])
             by_author: dict[str | None, list[dict[str, Any]]] = {}
             for row in decided_rows:

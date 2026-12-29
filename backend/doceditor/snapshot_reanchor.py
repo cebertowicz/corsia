@@ -78,8 +78,11 @@ def persist_client_positions(db, artifact_id: str, text: str | None, requested: 
         'SELECT * FROM doc_comments WHERE artifact_id=? AND id IN (SELECT value FROM json_each(?))',
         (artifact_id, json.dumps(list(requested_ids))),
     )}
+    # A page places a taken suggestion by comparing texts, which can't tell its words from the same words elsewhere.
+    taken = {identifier for identifier, comment in comments.items() if comment_snapshots.taken_out(comment)}
+    requested = [update for update in requested if str(update.get('id', '')) not in taken]
     candidates = {identifier: dict(comment) for identifier, comment in comments.items()
-                  if comment.get('snapshot_id') is not None}
+                  if comment.get('snapshot_id') is not None and identifier not in taken}
     invalid_source = set()
     if text is not None and candidates:
         try:
@@ -154,15 +157,8 @@ def resolve_versioned(threads: list[dict], text: str, db=None, *, versions=None,
             if comment['parent_id'] or comment['review'] or not comment['anchor_text']:
                 continue
             if comment_snapshots.taken_out(comment):
-                back = versions[snapshot_id] == text
-                comment['orphaned'] = not back and not comment.get('decision')
-                if back:
-                    expected_anchor = tuple(comment.get(field) for field in _ANCHOR_FIELDS)
-                    comment['to_off'] = comment_snapshots.end_before_taken(comment)
-                    versioned_updates.append({
-                        'id': comment['id'], 'from_off': comment['from_off'], 'to_off': comment['to_off'],
-                        'expected_snapshot_id': snapshot_id, 'expected_anchor': expected_anchor})
-                elif detached_point:
+                comment['orphaned'] = not comment.get('decision')
+                if detached_point:
                     point = _map_spans(versions[snapshot_id], text, [(comment['from_off'], comment['to_off'])])[0][0]
                     comment['from_off'] = comment['to_off'] = point
                 continue
