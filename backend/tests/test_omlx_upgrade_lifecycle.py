@@ -37,7 +37,7 @@ async def test_stop_during_internal_stop_keeps_stop_intent(isolated_db, monkeypa
     life = omlx_supervisor._life["seat"]
     stopping = asyncio.Event()
 
-    async def held_stop(_cfg):
+    async def held_stop(_cfg, _keep_reason):
         stopping.set()
         await asyncio.Event().wait()
 
