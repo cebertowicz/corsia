@@ -16,6 +16,7 @@ from codex_runtime_fixtures import _make_mock_app_session, _reset_runtime
 from test_feed_account_check_off_event_loop import HANG_GUARD, _until
 from test_stop_during_first_check_by_sender import NOT_DELIVERED, _send_as_agent
 from test_stop_while_starting import (  # noqa: F401 - shared record of what the chat was told
+    FIRST,
     POINTS,
     _hello,
     _limit_stop,
@@ -96,22 +97,36 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", FIRST)
 @pytest.mark.parametrize("stop", [_person_stop, _limit_stop])
 @pytest.mark.parametrize("point", POINTS)
-async def test_the_stop_decides_what_happens_to_the_message_and_the_sender_is_told(
-    main_db, codex, shown, monkeypatch, drained, point, stop,  # noqa: F811
+async def test_the_stop_decides_what_happens_to_the_message_and_the_chat_goes_on(
+    main_db, codex, shown, monkeypatch, drained, point, stop, first,  # noqa: F811
 ):
+    from core.stop_causes import being_stopped
+    from infra.send_service import send_thread_input
     from subagents import live_registry
+    from subagents.codex_runtime_state import _LIVE
+
+    def stop_reached_the_start() -> bool:
+        live = _LIVE.get("main-1")
+        bound = live is not None and live.corsia_turn is not None
+        return live.checkpoint_wait_scope.stop_requested if bound else being_stopped(turn_id)
+
+    def delivered() -> set[str]:
+        return {row[0] for row in main_db.execute(
+            "SELECT id FROM messages WHERE thread_id='main-1' AND delivery_state='delivered'")}
 
     monkeypatch.setattr(codex, "_LOOP", asyncio.get_running_loop())  # the app sets this at startup
-    monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
+    if first == FIRST[0]:
+        monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
     entered, release = _hold(monkeypatch, point)
     call = _send_as_agent(main_db)
     await asyncio.wait_for(entered.wait(), HANG_GUARD)
     turn_id = main_db.execute("SELECT id FROM active_turns WHERE thread_id='main-1'").fetchone()["id"]
 
     stopping = asyncio.create_task(stop(turn_id))
-    await _until(lambda: _turn_ended(main_db, turn_id))
+    await _until(lambda: _turn_ended(main_db, turn_id) or (first == FIRST[1] and stop_reached_the_start()))
     release.set()
     await asyncio.wait({call, stopping}, timeout=HANG_GUARD)
 
@@ -119,7 +134,12 @@ async def test_the_stop_decides_what_happens_to_the_message_and_the_sender_is_to
     if stop is _person_stop:
         assert call.result().startswith(NOT_DELIVERED), call.result()
         assert _hello(main_db)["delivery_state"] == "cancelled"
-    else:  # no limit is in force here, so the message may already have run again
+        chat = dict(main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone())
+        await asyncio.wait_for(
+            send_thread_input("main-1", chat, "next", input_id="next", native_mode="event"), HANG_GUARD)
+        await _until(lambda: "next" in delivered())
+    else:  # no limit is in force here, so the chat carries on at once, with the message or the notice to continue
         assert not call.result().startswith("Error"), call.result()
+        await _until(delivered)
         assert _hello(main_db)["delivery_state"] in {"queued", "delivered"}
     await _until(lambda: shown(main_db))
