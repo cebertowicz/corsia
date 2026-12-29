@@ -250,18 +250,20 @@ def test_a_real_server_answers_while_its_log_cannot_be_written_and_quits_with_ev
         [sys.executable, *command, "0"],
         cwd=BACKEND, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
-    output, emptied = bytearray(), threading.Event()
+    # Replaced, never resized: without the GIL, a bytearray can't grow while the loop below copies it.
+    output, emptied = b"", threading.Event()
     emptied.set()
 
     def read() -> None:
+        nonlocal output
         while emptied.wait(60) and (chunk := os.read(process.stdout.fileno(), 65536)):
-            output.extend(chunk)
+            output += chunk
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     try:
         deadline = time.monotonic() + 45
-        while not (listening := re.search(rb"Uvicorn running on http://127\.0\.0\.1:(\d+) ", bytes(output))):
+        while not (listening := re.search(rb"Uvicorn running on http://127\.0\.0\.1:(\d+) ", output)):
             assert process.poll() is None, "the server exited before it was ready"
             assert time.monotonic() < deadline, "the server did not become ready"
             time.sleep(0.2)
