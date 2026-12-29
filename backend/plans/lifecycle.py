@@ -11,7 +11,8 @@ does not undo it.
 What a plan can do depends on the plans it delegated to: a step whose worker is
 paused is not work its owner can do. So a resume brings back every plan first,
 then collects what workers returned while a plan could not be told, and only
-then decides what each one starts (#5168).
+then decides what each one starts (#5168). The agent above the resumed plan was
+not paused with it, so only its wake is decided again (#5218).
 
 Resuming restores what the pause stopped, not more (#2325). A worker that was
 not working when the cascade paused it (no running Turn, no liveness wake
@@ -31,6 +32,7 @@ import json
 
 from automation import plan_liveness
 from automation.continuation import triggers
+from core.stop_causes import USER_STOP_REASON
 import plans.admission as admission
 import plans.delegation as delegation
 import plans.errors as errors
@@ -96,6 +98,7 @@ def transition(
         for row in carried:
             if str(row["id"]) not in quiet_ids:
                 _restart(row, provenance=CASCADE_PROVENANCE, **common)
+        _wake_lead(plan, db=db)
 
     projected = service._plan_from_row(service._plan_row(db, plan_id))
     return {
@@ -167,6 +170,30 @@ def _restart(
         causing_executor=causing_executor, db=db,
     )
     plan_liveness.on_turn_complete(plan["owner_id"], db=db)
+
+
+def _wake_lead(plan, *, db) -> None:
+    """Decide the wake of the agent a resumed plan works for.
+
+    A step whose worker is paused is not work its owner can do, so a Turn that
+    ended during the pause dropped the owner's wake with the step still open.
+    An agent whose last Turn was stopped, or failed with no retry, stays idle
+    until it is written to: the resume of its worker is not that message.
+    """
+    from automation.plan_liveness_terminal import ends_retries
+
+    lead = db.execute(
+        """SELECT p.owner_id, last.status, last.error FROM plans p
+           LEFT JOIN active_turns last ON last.turn_order=(
+             SELECT MAX(turn_order) FROM active_turns WHERE thread_id=p.owner_id)
+           WHERE p.id=? AND p.owner_kind='thread' AND p.state='active'""",
+        (plan["parent_plan_id"],),
+    ).fetchone()
+    if lead is None or (lead["status"], lead["error"]) == ("cancelled", USER_STOP_REASON):
+        return
+    if lead["status"] == "error" and ends_retries(db, lead["owner_id"], lead["error"] or ""):
+        return
+    plan_liveness.on_turn_complete(lead["owner_id"], db=db)
 
 
 def archive_ended_owner(thread_id: str, *, reason: str, provenance: str, db) -> None:

@@ -1,0 +1,1 @@
+- When a pull request merges, CORSIA no longer deletes its worktree right away if the worktree holds files that were never added to Git. Those files now get the usual seven days. Before, they were deleted with the worktree.

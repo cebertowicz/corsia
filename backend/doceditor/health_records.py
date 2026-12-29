@@ -26,9 +26,9 @@ _CHUNK = 500
 
 #: Why a snapshot stopped identifying its bytes when the words really are gone. ``unplaced`` is a live
 #: publication's own: the re-anchor pass found no place for the root in the new text, which is what the
-#: browser already shows that root as. The two other reasons one goes (``ambiguous``,
-#: ``text_unavailable``) mean the server could not tell, so those rows are left out rather than called
-#: text gone.
+#: browser already shows that root as. The other reasons one goes are left out rather than called text
+#: gone: ``placed`` means its words were found, and ``ambiguous`` and ``text_unavailable`` mean the server
+#: could not tell.
 _GONE = frozenset({"quote_mismatch", "offset_out_of_range", "boundary", "unplaced"})
 
 
