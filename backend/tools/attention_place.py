@@ -75,8 +75,8 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
             return f'Error: {standing.refused}'
         if not placed(tx, thread_id, user_id, [found.rows[bare]]):
             return f'Error: {_UNKNOWN.format(key=bare)}'
-        # The page's own version, words the ask's marker doesn't cover included: a draft edited or a
-        # comment read since the check above is a change too.
+        # The page's own version, words the ask's marker doesn't cover included: a comment read
+        # since the check above is a change too.
         same = version == version_now(tx, thread_id, found.rows[bare], ask)
         if same:
             row = ask_place.sides(tx, user_id, bare, ask.instance)

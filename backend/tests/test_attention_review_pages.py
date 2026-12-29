@@ -187,11 +187,13 @@ def test_a_page_stands_when_the_sweep_writes_beside_it_and_goes_with_a_new_lead(
         assert _review(rank) == text.NO_REVIEW and _state(db).review_pages is None
 
 
-def test_a_draft_that_cannot_be_read_is_left_off_and_never_counted_as_read(db, sweep, rank):  # noqa: F811
-    """With no words there is nothing to judge, and an ask that looked empty could be set aside."""
-    key, draft = _task_ask(db)["key"], _draft(db, b"\xff\xfe\x00")
-    sweep()
-    assert [one.split("@")[0] for page in _read_all(rank) for one in _keys(page)] == [key]
+def test_a_draft_is_never_on_a_review_page_nor_counted_as_read(db, sweep, rank):  # noqa: F811
+    draft = _draft(db)
+    assert sweep() == []  # a list of drafts alone opens no review
+    key = _task_ask(db)["key"]
+    assert sweep(minutes=1) == ["lead"]
+    pages = _read_all(rank)
+    assert [one.split("@")[0] for page in pages for one in _keys(page)] == [key] and draft not in "\n".join(pages)
     assert draft not in _state(db).review_basis and key in _state(db).review_basis
 
 

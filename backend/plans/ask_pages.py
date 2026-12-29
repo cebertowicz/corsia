@@ -21,8 +21,8 @@ from prompts import ask_review as text
 #: (``core.tool_result_projection``); the difference is room for the reference line added to it.
 PAGE_TOKENS = 4_000
 
-#: A block's section, first in its order. ``LATE`` holds asks an earlier page couldn't show.
-FILES, ASKS, NOTES, LATE = "0", "1", "2", "3"
+#: A block's section, first in its order.
+FILES, ASKS, NOTES = "0", "1", "2"
 _FRAME = "\n".join((
     text.PAGE_TODAY.format(today="2026-12-30"), text.PAGE_ASKS.format(page=9999, of=9999),
     max(text.PAGE_NEXT_REVIEW, text.PAGE_NEXT_ARRIVALS, key=len).format(page=9999),

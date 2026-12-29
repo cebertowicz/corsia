@@ -141,20 +141,6 @@ def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  #
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("raw", [b"To: a@example.com\nSubject: Hi\n\nHello, and please hurry", b"\xff\xfe\x00"])
-def test_a_draft_edited_meanwhile_is_read_again_first(db, rank, meanwhile, raw):  # noqa: F811
-    """The person's own edit leaves the draft's saved revision as it was, and so does one that can't be read."""
-    from infra import config
-
-    key = _draft(db)
-    shown = _shown(rank, key)
-    meanwhile(lambda: (Path(config.WORKSPACE) / "drafts" / "note.eml").write_bytes(raw))
-    answer = rank("place", key=shown, place="later", reason=WHY)
-    assert answer.startswith(f"Error: {key} changed since you read it. ")
-    assert ("please hurry" in answer) is (b"hurry" in raw)
-    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
-
-
 @pytest.mark.parametrize("to", ["later", "clear"])
 def test_a_comment_read_meanwhile_sends_the_lead_back_to_the_page(db, rank, meanwhile, monkeypatch, to):  # noqa: F811
     """Reading the older of two comments changes what the page says, not the task or its newest comment."""
@@ -242,16 +228,14 @@ def test_a_new_comment_brings_a_set_aside_comment_task_back_and_reading_one_does
     assert _views(rank, key) == [("today", None)] * 2
 
 
-def test_a_draft_its_agent_set_aside_is_answered_where_the_list_shows_it(db, rank):  # noqa: F811
+def test_a_draft_its_agent_set_aside_is_not_the_leads_to_move(db, rank):  # noqa: F811
     from infra import config
 
     key = _draft(db)
     plan = service.ensure_plan("thread", "owner", db=db).id
     node = service.add_node(plan, kind="task", title="Send note", acceptance_criteria="Sent", db=db).id
     _ask(db, plan, node, _document(db, str(config.WORKSPACE / "drafts" / "note.eml")))
-    _due(db, key, _day(12))
     shown = _shown(rank, key)
     _node_op(db, plan, node, "edit", later=True, reason="Waits behind the release")
-    assert rank("place", key=shown, place="today", reason="Blocks the release") == (
-        f"Placed: {key} stays in Later: its agent set this work aside.")
+    assert rank("place", key=shown, place="today", reason="Blocks the release").startswith("Error: Unknown key ")
     assert [(place, reason["by"]) for place, reason in _views(rank, key)] == [("later", "agent")] * 2

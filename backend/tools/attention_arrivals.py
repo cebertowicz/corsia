@@ -2,17 +2,15 @@
 
 The pages are a review's (``tools.attention_review``): the priorities files, then each new ask with its
 own text, cut the same way and served one call at a time. Keys the notes named that need no judging are
-listed once after them, and an ask whose words opened only partway through the read comes last.
-``plans.ask_arrivals`` keeps which notes are read.
+listed once after them. ``plans.ask_arrivals`` keeps which notes are read.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 from loguru import logger
 from infra.database import write_transaction
-from plans.public import ask_arrivals, ask_pages
+from plans.public import ask_arrivals, ask_pages, ask_review
 from prompts import ask_review as text
 from tools.attention_review import page_ahead, page_text, priorities, read_list
 
@@ -32,28 +30,24 @@ def read_arrivals(db, thread_id: str, user_id: str, project_id: str | None, scop
         return text.NO_PRIORITIES
     upto, named = ask_arrivals.noted(db, thread_id, scope, after=read.arrivals_upto or 0,
                                      through=state['upto'] if state else None)
-    keys = list(dict.fromkeys([*read.owed, *named]))
+    keys = [key for key in named if ask_review.lead_places(key)]
     if not keys:
+        if named:  # notes with nothing for a lead to place count as read
+            with write_transaction(db, scope='activity_arrivals_page') as tx:
+                ask_arrivals.turn_page(tx, user_id, scope, read=read, lead_id=thread_id, upto=upto, marks=None)
         return text.NO_ARRIVALS
     if refusal := page_ahead(number, marks):
         return refusal
     found = read_list(db, thread_id, user_id, project_id, only=set(keys))
     mine = {block.order[-1] for block in found.asks}
-    unjudged = _unjudged([key for key in keys if key not in found.unreadable], found.waiting, mine)
-    if not marks and not mine and not unjudged:
-        return text.NO_ARRIVALS  # only asks whose words can't be opened: the next read tries them again
-    late = ask_arrivals.late(state)
-    asks = [replace(ask, order=(ask_pages.LATE, f'{late[key]:05d}', key)) if (key := ask.order[-1]) in late else ask
-            for ask in found.asks]
-    served = ask_pages.cut([*(files if mine else []), *sorted([*asks, *unjudged], key=lambda block: block.order)],
-                           marks, number)
+    unjudged = _unjudged(keys, found.waiting, mine)
+    served = ask_pages.cut([*(files if mine else []), *found.asks, *unjudged], marks, number)
     if number <= len(marks):
         return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_ARRIVALS)
     with write_transaction(db, scope='activity_arrivals_page') as tx:
         recorded = ask_arrivals.turn_page(
             tx, user_id, scope, read=read, lead_id=thread_id, upto=upto,
-            marks=None if served.after is None else [*marks, served.after],
-            unread=[key for key in keys if key in found.unreadable])
+            marks=None if served.after is None else [*marks, served.after])
     if not recorded:  # only a new lead's own read moves this one's
         return text.ARRIVALS_FAILED.format(page=number, cause='other reads of it were under way')
     logger.info('activity arrivals page scope={} page={} of={} asks={}', scope, number, served.of, len(mine))

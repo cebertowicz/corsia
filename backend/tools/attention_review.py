@@ -108,7 +108,6 @@ class Listed:
     rows: dict[str, dict[str, Any]]  # the list's own row behind each
     sources: dict[str, Any]  # and what its source said (``plans.ask_place_sources.SourceAsk``)
     waiting: frozenset[str]  # every key on the list, another lead's too
-    unreadable: frozenset[str]  # this lead's, but its text couldn't be opened, so it isn't shown for judging
 
 
 def read_list(db, thread_id: str, user_id: str, project_id: str | None, *, only: set[str] | None = None) -> Listed:
@@ -121,13 +120,9 @@ def read_list(db, thread_id: str, user_id: str, project_id: str | None, *, only:
         mine = [row for row in placed(db, thread_id, user_id, rows) if only is None or row['key'] in only]
         asks = read_asks(db, user_id, [row['key'] for row in mine])
         live = live_words(db, thread_id, mine, asks)
-        unreadable = frozenset(key for key, words in live.items() if words.text is None)
-        if unreadable:
-            logger.warning('activity asks left off the page: draft unreadable keys={}', sorted(unreadable))
-        shown = [row for row in mine if row['key'] not in unreadable]
-        blocks = _blocks(db, thread_id, user_id, shown, asks, live)
-    return Listed(blocks, {row['key']: row for row in shown}, {row['key']: asks[row['key']] for row in shown},
-                  frozenset(row['key'] for row in rows), unreadable)
+        blocks = _blocks(db, thread_id, user_id, mine, asks, live)
+    return Listed(blocks, {row['key']: row for row in mine}, {row['key']: asks[row['key']] for row in mine},
+                  frozenset(row['key'] for row in rows))
 
 
 def _blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], asks: dict,

@@ -280,27 +280,24 @@ def test_a_lead_with_no_priorities_file_moves_nothing(db, rank):  # noqa: F811
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 
-def test_a_draft_that_cannot_be_read_is_not_moved_from_the_plain_read(db, rank):  # noqa: F811
-    """The plain read lists it by title, and no page shows it: nobody judged its words."""
-    key = _draft(db, b"\xff\xfe\x00")
-    assert rank("place", key=_shown(rank, key), place="later", reason=WHY).startswith("Error: Unknown key ")
-    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
-
-
-def test_a_draft_the_person_edited_is_read_again_before_it_is_placed(db, rank):  # noqa: F811
-    """His edit is on the page but not in the draft's marker, so it changes the key and never brings a draft back."""
-    from infra import config
-
+def test_a_lead_never_moves_a_draft_and_the_person_and_its_agent_still_do(db, rank):  # noqa: F811
     key = _draft(db)
-    note, old = Path(config.WORKSPACE) / "drafts" / "note.eml", _shown(rank, key)
-    note.write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello, and please hurry")
-    answer = rank("place", key=old, place="later", reason=WHY)
-    now = _shown(rank, key)
-    assert now != old and answer.startswith(f"Error: {key} changed since you read it. ")
-    assert f"key {now}, " in answer and answer.endswith('text: "Hello, and please hurry"')
-    assert rank("place", key=now, place="later", reason=WHY).startswith("Placed: ")
-    note.write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello again")
-    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+    refused = f"Error: Unknown key {key!r}. Copy the key exactly as the page shows it."
+    moves = (("later", WHY), ("today", "Blocks the release"), ("clear", None))
+    for to, reason in moves:
+        assert rank("place", key=_shown(rank, key), place=to, reason=reason) == refused
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0 and rank.sent == []
+
+    _due(db, key, _day(12))
+    due = {"by": "asker", "reason": "due", "date": _day(12)}
+    assert [(place, {name: reason[name] for name in due}) for place, reason in _views(rank, key)] == [("later", due)] * 2
+    ask_place.person_move(db, "user", key, "later")
+    db.commit()
+    stored = [tuple(row) for row in db.execute("SELECT * FROM ask_places")]
+    for to, reason in moves:
+        assert rank("place", key=_shown(rank, key), place=to, reason=reason) == refused
+    assert [tuple(row) for row in db.execute("SELECT * FROM ask_places")] == stored
+    assert [(place, reason["by"]) for place, reason in _views(rank, key)] == [("later", "person")] * 2
 
 
 def test_a_draft_that_is_not_an_email_leaves_the_rest_of_the_list_readable(db, rank):  # noqa: F811

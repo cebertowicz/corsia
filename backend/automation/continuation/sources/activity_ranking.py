@@ -95,7 +95,8 @@ def _note_new_items(read_db, db, user_id: str, project_id: str | None, thread_id
         return
     # Stamp the whole queue, so a key that leaves and returns is new again.
     keys = json.dumps(sorted(row['key'] for row in rows))
-    judge = f' {ARRIVALS_NOTE}' if ask_review.has_priorities(read_db, thread_id) else ''
+    judged = any(map(ask_review.lead_places, new_keys)) and ask_review.has_priorities(read_db, thread_id)
+    judge = f' {ARRIVALS_NOTE}' if judged else ''
     with write_transaction(db, scope='activity_rank_nudge') as tx:
         # Another sweep may have nudged this scope while the queue was read.
         if _last_nudge(tx, user_id, scope) != last_note:

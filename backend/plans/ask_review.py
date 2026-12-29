@@ -66,6 +66,11 @@ def basis(db, user_id: str, keys: Collection[str]) -> list[str]:
     return sorted(f"{key}@{ask.version}" for key, ask in read_asks(db, user_id, keys).items())
 
 
+def lead_places(key: str) -> bool:
+    """Whether a lead places this kind of ask. An email draft is moved only by the person or its own agent."""
+    return not key.startswith("draft:")
+
+
 def placed_by(db, user_id: str, lead_id: str, rows: list[dict[str, Any]], *,
               documents: DocumentWords) -> list[dict[str, Any]]:
     """The rows this lead places, as it may read them: their own project's lead is this one, and
@@ -77,7 +82,7 @@ def placed_by(db, user_id: str, lead_id: str, rows: list[dict[str, Any]], *,
         leads[project_id] = ranker is not None and ranker["thread_id"] == lead_id
     shown = withheld_projection.for_activity(rows, recipient=lead_id, db=db, documents=documents)
     return [read for row, read in zip(rows, shown, strict=True)
-            if leads[row["source"].get("project_id")] and read["title"] == row["title"]]
+            if lead_places(row["key"]) and leads[row["source"].get("project_id")] and read["title"] == row["title"]]
 
 
 def sweep(read_db, db, *, user_id: str, scope: str, lead_id: str, rows: list[dict[str, Any]],

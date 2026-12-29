@@ -1,10 +1,9 @@
 """The words on a lead's page that can change while their ask's own marker stays the same.
 
-A set-aside ask returns to Today when its marker changes (``plans.ask_place_sources``): a draft when its
-agent saves it, a comment task when a comment arrives, a document's review when it is asked for again. What
-the lead reads is wider: the draft as it is now, the person's own edits included, the comments still waiting,
-and every open request on the document. So the version on such an ask's key covers those words too, and
-``place`` refuses one whose words moved on after the lead read them.
+A set-aside ask returns to Today when its marker changes (``plans.ask_place_sources``): a comment task when
+a comment arrives, a document's review when it is asked for again. What the lead reads is wider: the comments
+still waiting, and every open request on the document. So the version on such an ask's key covers those words
+too, and ``place`` refuses one whose words moved on after the lead read them.
 """
 from __future__ import annotations
 
@@ -12,25 +11,21 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
-from connections.mail.email_document import parse_document
-from doceditor.document_scope import revision
 from doceditor.person_comment_attention import waiting
 from plans.public import Withheld, open_asks_sql
 
 
 @dataclass(frozen=True)
 class LiveWords:
-    """An ask's words as they read now; ``text`` is None for a draft that can't be opened or parsed."""
+    """An ask's words as they read now, and the marker that covers them."""
 
-    text: str | None
+    text: str
     marker: str | None
 
 
 def live_words(db, thread_id: str, rows: list[dict[str, Any]], asks: Mapping[str, Any]) -> dict[str, LiveWords]:
     """Those of ``rows`` whose words their marker doesn't cover, as this lead may read them."""
-    found = {row['key']: _draft(row, asks[row['key']]) for row in rows if row['kind'] == 'draft' and row.get('open')}
-    found.update({row['key']: LiveWords(None, asks[row['key']].marker)
-                  for row in rows if row['kind'] == 'draft' and not row.get('open')})
+    found: dict[str, LiveWords] = {}
     documents = {row['key']: artifact for row in rows
                  if row['kind'] == 'task' and (artifact := (row.get('detail') or {}).get('comment_artifact_id'))}
     if documents:
@@ -51,28 +46,14 @@ def live_words(db, thread_id: str, rows: list[dict[str, Any]], asks: Mapping[str
 def shown_version(ask, live: LiveWords | None) -> str | None:
     """The version on the ask's key: its marker's, or its live words' where it has them.
 
-    A draft that still reads as its agent saved it, or a document asked about once, has the same version either way.
+    A document asked about once has the same version either way.
     """
     return (ask if live is None else replace(ask, marker=live.marker)).version
 
 
 def version_now(db, thread_id: str, row: dict[str, Any], ask) -> str | None:
-    """The version ``row``'s key would show if its page were read now; None for a draft that can't be read."""
-    live = live_words(db, thread_id, [row], {row['key']: ask}).get(row['key'])
-    return None if live is not None and live.text is None else shown_version(ask, live)
-
-
-def _draft(row: dict[str, Any], ask) -> LiveWords:
-    from tools.action_gate import _read_bytes
-
-    raw = _read_bytes(row['open']['path'])
-    if raw is None:
-        return LiveWords(None, ask.marker)
-    try:
-        parsed = parse_document(raw.decode('utf-8'))
-    except (UnicodeError, ValueError):
-        parsed = None
-    return LiveWords(parsed['body'] if parsed else None, revision(raw))
+    """The version ``row``'s key would show if its page were read now."""
+    return shown_version(ask, live_words(db, thread_id, [row], {row['key']: ask}).get(row['key']))
 
 
 def _comments(db, thread_id: str, artifact_ids: set[str]) -> dict[str, list[str]]:

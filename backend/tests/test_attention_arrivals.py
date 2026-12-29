@@ -120,51 +120,29 @@ def test_a_page_read_again_is_the_same_and_one_too_far_is_refused(db, sweep, ran
     assert _arrivals(rank, page=9) == text.PAGE_AHEAD.format(page=9, next=4)
 
 
-def test_a_draft_that_cannot_be_read_is_named_nowhere(db, sweep, rank):  # noqa: F811
-    """It is this lead's and still waiting, so neither line at the end of the read is true of it."""
-    [key], draft = _tasks(db, 1), _draft(db, b"\xff\xfe\x00")
+def test_a_draft_is_never_on_the_new_items_page(db, sweep, rank):  # noqa: F811
+    """It is this lead's list and still waiting, so neither line at the end of the read is true of it."""
+    [key], draft = _tasks(db, 1), _draft(db)
     sweep()
+    assert draft in _notes(db)[0][1]["new_keys"]
     pages = _read_all(rank)
     assert _asks(pages) == [key] and draft not in "\n".join(pages)
 
 
-def test_a_draft_that_could_not_be_read_is_shown_once_it_can(db, sweep, rank):  # noqa: F811
-    """Its note is behind the read by then, so the read itself still owes it."""
-    from infra import config
-
-    [key], draft = _tasks(db, 1), _draft(db, b"\xff\xfe\x00")
+def test_notes_that_name_only_drafts_are_read_once(db, sweep, rank):  # noqa: F811
+    """The note doesn't ask for a read that would be empty, and one made anyway covers it for good."""
+    draft = _draft(db)
     sweep()
-    assert _asks(_read_all(rank)) == [key]
-    assert _arrivals(rank) == _arrivals(rank) == text.NO_ARRIVALS
-    note = Path(config.WORKSPACE) / "drafts" / "note.eml"
-    note.write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello")
-    pages = _read_all(rank)
-    assert _asks(pages) == [draft] and 'text: "Hello"' in "\n".join(pages)
+    [(summary, details)] = _notes(db)
+    assert details["new_keys"] == [draft] and text.ARRIVALS_NOTE not in summary
     assert _arrivals(rank) == text.NO_ARRIVALS
-
-
-@pytest.mark.parametrize("left", ["asks", "notes"])
-def test_a_draft_that_opens_mid_read_is_shown_before_the_read_ends(db, sweep, rank, left):  # noqa: F811
-    """Its own place is behind the pages already read by then, and the journal cursor moves with the last page."""
-    from infra import config
-
-    draft, keys = _draft(db, b"\xff\xfe\x00"), _tasks(db, 60 if left == "asks" else 1)
-    sweep()
-    if left == "notes":  # enough asks that have gone to fill pages of their own after the asks
-        [(_, details)] = _notes(db)
-        gone = [f"task:{n:032x}" for n in range(900)]
-        db.execute("UPDATE context_change_journal SET details_json=? WHERE json_extract(details_json,'$.kind')='activity_rank'",
-                   (json.dumps({**details, "new_keys": [*details["new_keys"], *gone]}),))
-        db.commit()
-    section = {"asks": "1", "notes": "2"}[left]
-    pages = [_arrivals(rank)]
-    while _stored(db).under_way("lead")["marks"][-1][0][0] != section or len(pages) < 2:
-        pages.append(_arrivals(rank))
-    assert draft not in _asks(pages) and _stored(db).arrivals_upto is None
-    (Path(config.WORKSPACE) / "drafts" / "note.eml").write_bytes(b"To: a@example.com\nSubject: Hi\n\nHello")
-    pages += _read_all(rank)
-    assert _asks(pages) == [*keys, draft] and '"Hello"' in pages[-1]
-    assert _stored(db).arrivals_upto and _arrivals(rank) == text.NO_ARRIVALS
+    covered = _stored(db)
+    assert covered.arrivals_upto and covered.arrivals_pages is None
+    assert ask_arrivals.noted(db, "lead", "project", after=covered.arrivals_upto, through=None)[1] == []
+    assert _arrivals(rank) == text.NO_ARRIVALS and _stored(db) == covered
+    new = _tasks(db, 1)
+    sweep(minutes=1)
+    assert _asks(_read_all(rank)) == new
 
 
 def _stored(db) -> ask_arrivals.Arrivals:  # noqa: F811
@@ -211,11 +189,13 @@ def test_another_leads_ask_and_a_withheld_one_are_not_this_leads_to_place(scene,
     if sealed:
         db.execute("UPDATE projects SET conductor_thread_id=NULL")
         _cloud_off(db)
-    keys = sorted(row["key"] for row in listed(db, USER, None))
+    noted = [row["key"] for row in listed(db, USER, None)]
+    keys = sorted(key for key in noted if not key.startswith("draft:"))
+    assert len(keys) < len(noted)
     db.execute("INSERT INTO activity_rank_nudges(user_id,scope,last_enqueued_at) VALUES (?,'workspace','2026-01-01')",
                (USER,))
     append_thread_context_note(db, thread_id="agent", summary="new",
-                               details=ask_arrivals.note_details("workspace", keys))
+                               details=ask_arrivals.note_details("workspace", noted))
     db.commit()
     file = agent_priorities_files("agent", workspace=Path(config.WORKSPACE), db=db)[0]
     file.parent.mkdir(parents=True, exist_ok=True)

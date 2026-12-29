@@ -22,17 +22,12 @@ class Arrivals:
     """One scope's stored arrivals read; every field None before the first."""
 
     arrivals_upto: int | None = None  # the newest note a finished read covered
-    arrivals_pages: str | None = None  # the read under way, and the asks earlier ones couldn't show
+    arrivals_pages: str | None = None  # the read under way
 
     def under_way(self, lead_id: str) -> dict[str, Any] | None:
         """This lead's own unfinished read; a list's new lead starts its own from the first page."""
         state = json.loads(self.arrivals_pages) if self.arrivals_pages else None
-        return state if state and state["marks"] is not None and state["lead"] == lead_id else None
-
-    @property
-    def owed(self) -> list[str]:
-        """Keys a finished read passed over because their words couldn't be opened; each read tries them again."""
-        return json.loads(self.arrivals_pages).get("owed", []) if self.arrivals_pages else []
+        return state if state and state["lead"] == lead_id else None
 
 
 def stored(db, user_id: str, scope: str) -> Arrivals:
@@ -42,11 +37,6 @@ def stored(db, user_id: str, scope: str) -> Arrivals:
         (user_id, scope),
     ).fetchone()
     return Arrivals(*row) if row else Arrivals()
-
-
-def late(state: dict[str, Any] | None) -> dict[str, int]:
-    """The keys a page of this read couldn't show, each with the last such page's number."""
-    return (state or {}).get("late", {})
 
 
 def note_details(scope: str, keys: list[str]) -> dict[str, Any]:
@@ -67,25 +57,18 @@ def noted(db, lead_id: str, scope: str, *, after: int, through: int | None) -> t
 
 
 def turn_page(tx, user_id: str, scope: str, *, read: Arrivals, lead_id: str, upto: int,
-              marks: list[list[Any]] | None, unread: list[str]) -> bool:
+              marks: list[list[Any]] | None) -> bool:
     """Record the pages served; None for ``marks`` when that was the last one, which ends the read.
 
-    ``unread`` is what couldn't be shown when this page was read. One that opens later in the same read
-    is shown after everything else (``late``), since its own place may be behind the pages served; one
-    that still can't be shown on the last page is owed to the next read.
     False, with nothing written, when the read moved since the caller looked at it.
     """
     if stored(tx, user_id, scope) != read:
         return False
     ended = marks is None
-    owed = unread if ended else read.owed
-    state = {"lead": lead_id, "upto": upto, "marks": marks, "owed": owed}
-    if marks is not None:
-        # By the page it was last missing from: always past the mark that page left.
-        state["late"] = {**late(read.under_way(lead_id)), **dict.fromkeys(unread, len(marks))}
+    state = {"lead": lead_id, "upto": upto, "marks": marks}
     tx.execute(
         "UPDATE activity_rank_nudges SET arrivals_upto=?, arrivals_pages=? WHERE user_id=? AND scope=?",
         (upto if ended else read.arrivals_upto,
-         json.dumps(state) if owed or not ended else None, user_id, scope),
+         None if ended else json.dumps(state), user_id, scope),
     )
     return True
