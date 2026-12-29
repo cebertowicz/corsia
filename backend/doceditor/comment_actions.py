@@ -20,7 +20,6 @@ from weakref import WeakValueDictionary
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
-from doceditor.comment_anchoring import resolve_threads
 from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
 from doceditor.quote_anchor import _cp_at_u16, reanchor
@@ -92,21 +91,28 @@ def suggestion_edit_span(comment: dict[str, Any], span: tuple[int, int]) -> tupl
 
 
 def insertion_position(comment: dict[str, Any], document_text: str, point: int) -> int:
-    """Move past the older accepted insertions after the same quote whose text stands at ``point``.
+    """Skip accepted older insertions still contiguous after the same quote.
 
-    An accepted row's stored place can be its quote, its added text, or out of date, so its place is
-    resolved again here. One that stands after another occurrence of the quote is not counted.
+    Words the document holds once have one place, so an insertion after them stands there, however old its stored
+    place is. Only where the words repeat does the sibling's own stored place have to tell which ones it follows.
     """
     key = (comment.get("created_at", ""), comment["id"])
-    older = [dict(row) for row in comment["_accepted_insertions"]
-             if (row.get("created_at", ""), row["id"]) < key and row.get("anchor_text") == comment.get("anchor_text")]
-    resolve_threads(older, document_text)
-    for sibling in sorted(older, key=lambda row: (row.get("created_at", ""), row["id"])):
-        added = sibling["replacement"]
-        place = _cp_at_u16(document_text, sibling["from_off"]) if sibling.get("from_off") is not None else None
-        elsewhere = place is not None and place != point and document_text.startswith(added, place)
-        if not elsewhere and document_text.startswith(added, point):
-            point += len(added)
+    anchor_end = point
+    repeated = document_text.find(comment["anchor_text"]) != document_text.rfind(comment["anchor_text"])
+    for sibling in sorted(comment["_accepted_insertions"], key=lambda row: (row.get("created_at", ""), row["id"])):
+        if (sibling.get("created_at", ""), sibling["id"]) >= key:
+            break
+        if sibling.get("anchor_text") != comment.get("anchor_text"):
+            continue
+        try:
+            if repeated and suggestion_span(sibling, document_text)[1] != anchor_end:
+                continue
+        except CommentActionError:
+            continue
+        replacement = sibling["replacement"]
+        if not document_text.startswith(replacement, point):
+            break
+        point += len(replacement)
     return point
 
 
