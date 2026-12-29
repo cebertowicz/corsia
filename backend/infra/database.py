@@ -26,7 +26,8 @@ log = logging.getLogger(__name__)
 
 _thread_local = threading.local()
 # No lock: a connection's finalizer can interrupt any thread here and would wait for a lock that thread
-# holds. Touch this only through single list calls, which nothing can run inside.
+# holds. Use only append, remove, len and list(): on Python 3.11 a finalizer can also run inside
+# .copy() or a slice, after it has read the length, and the copy comes out wrong.
 _all_connections: list[sqlite3.Connection] = []
 
 CONNECTION_BUSY_TIMEOUT_MS = 5000
@@ -286,7 +287,7 @@ def shutdown_pool(reconfigure: Callable[[], None] | None = None) -> None:
     def close() -> None:
         listed = len(_all_connections)
         close_thread_db()
-        for conn in retire_connections(_all_connections.copy()):
+        for conn in retire_connections(list(_all_connections)):
             _release_connection(conn)
         if not listed:
             wal = "no checkpoint run"

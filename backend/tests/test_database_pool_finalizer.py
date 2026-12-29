@@ -1,5 +1,6 @@
 """A connection's finalizer can run inside any pool step, in any thread, and never blocks it (#5706)."""
 
+import gc
 import sqlite3
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from infra import database
+from infra.db_connection import ThreadConnectionLifetime
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -68,6 +70,42 @@ def test_a_finalizer_inside_a_pool_step_lets_it_finish(tmp_path, step):
     except subprocess.TimeoutExpired:
         pytest.fail(f"{step}: never finished, because a finalizer inside it waits for its own thread")
     assert child.stdout.split() == ["finished"], child.stderr
+
+
+def test_a_finalizer_inside_the_pool_close_copy_leaves_it_whole(monkeypatch):
+    """On Python 3.11 a collection can start inside the copy itself; later versions wait until it is done."""
+    ended, second, third = (sqlite3.connect(":memory:", check_same_thread=False) for _ in range(3))
+    monkeypatch.setattr(database, "_all_connections", [ended, second, third])
+    copies, unused = [], []
+
+    def collect_at_the_next_allocation():
+        gc.collect()
+        unused.extend([] for _ in range(200))  # takes the spare lists, so the copy has to allocate its own
+        cycle = [ThreadConnectionLifetime(ended, database._release_connection)]
+        cycle.append(cycle)
+        gc.set_threshold(1)
+        del cycle
+        gc.enable()
+
+    def keep_copy(connections):
+        gc.disable()
+        copies.append(connections)
+        return []
+
+    monkeypatch.setattr(database, "close_thread_db", collect_at_the_next_allocation)
+    monkeypatch.setattr(database, "retire_connections", keep_copy)
+    monkeypatch.setattr(database, "checkpoint_wal", lambda _path: True)
+    threshold = gc.get_threshold()
+    gc.disable()
+    try:
+        database.shutdown_pool()
+    finally:
+        gc.set_threshold(*threshold)
+        gc.enable()
+
+    assert copies in ([[second, third]], [[ended, second, third]])
+    for connection in (ended, second, third):
+        connection.close()
 
 
 def test_threads_racing_to_close_a_connection_close_it_once(monkeypatch):
