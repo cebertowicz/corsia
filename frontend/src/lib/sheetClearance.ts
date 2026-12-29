@@ -110,10 +110,10 @@ export function placeAboveSheet(scroller: HTMLElement, text: { top: number; bott
 
 /**
  * What moved a sheet: it opened; the keyboard rose (`rise`); the page or the visible area shifted under it (`shift`); the field in it
- * grew by `grew` px as the reader wrote (`write`); or only what it holds changed (`content`): a reply landing however it was sent, the
+ * grew by `grew` px as the reader wrote, in a sheet `from` px tall until then (`write`); or only what it holds changed (`content`): a reply landing however it was sent, the
  * field emptying, a status line, the keyboard falling.
  */
-export type SheetMove = { cause: 'open' | 'rise' | 'shift' | 'content' } | { cause: 'write'; grew: number };
+export type SheetMove = { cause: 'open' | 'rise' | 'shift' | 'content' } | { cause: 'write'; grew: number; from: number };
 
 /**
  * Keeps `text` (viewport coordinates) and the sheet apart after `move`. Opening, the keyboard and the reader's own writing may scroll the
@@ -131,7 +131,7 @@ export function keepTextClear(panel: HTMLElement, move: SheetMove, scroller: HTM
 	if (move.cause !== 'content') {
 		if (capped) {
 			if (move.cause !== 'open') resizeAtOnce(panel);
-			capSheetAboveText(panel, size, move.cause === 'shift' ? standing(text.bottom) : move.cause === 'write' ? panel.offsetHeight + move.grew : Infinity);
+			capSheetAboveText(panel, size, move.cause === 'shift' ? standing(text.bottom) : move.cause === 'write' ? Math.max(standing(text.bottom), move.from + move.grew) : Infinity);
 		}
 		moved = placeAboveSheet(scroller, text, { top: regionTop, sheetTop: restingTop(panel) ?? before }, move.cause === 'open');
 	}

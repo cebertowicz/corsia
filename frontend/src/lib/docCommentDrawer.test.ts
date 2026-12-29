@@ -110,6 +110,8 @@ describe('onSheetMoved', () => {
 		const observed = new Set<Element>();
 		vi.stubGlobal('ResizeObserver', class { constructor(seen: () => void) { resized = seen; } observe(el: Element) { observed.add(el); } unobserve(el: Element) { observed.delete(el); } disconnect() { observed.clear(); } });
 		const panel = document.createElement('div'), reveal = vi.fn();
+		let sheetTall = 300;
+		Object.defineProperty(panel, 'offsetHeight', { get: () => sheetTall });
 		const addField = (height: number) => {
 			const field = document.createElement('textarea');
 			let tall = height;
@@ -126,6 +128,7 @@ describe('onSheetMoved', () => {
 			panel, field, observed, said, stop, viewport, addField, settle,
 			/** The sheet changes size for something it holds. */
 			resize: async () => { resized(); await settle(); },
+			holds: (tall: number) => { sheetTall = tall; },
 			write: async (tall: number) => { tallness(tall); resized(); await settle(); },
 			visible: async (height: number, offsetTop = 0) => { const event = height === viewport.height ? 'scroll' : 'resize'; Object.assign(viewport, { height, offsetTop }); viewport.dispatchEvent(new Event(event)); await settle(); },
 			transcriptMoves: async () => { document.dispatchEvent(new Event(TRANSCRIPT_MOVED)); await settle(); },
@@ -153,7 +156,17 @@ describe('onSheetMoved', () => {
 		sheet.said();
 		expect(sheet.observed.has(sheet.field)).toBe(true);
 		await sheet.write(61);
-		expect(sheet.said()).toEqual([{ cause: 'write', grew: 21 }]);
+		expect(sheet.said()).toEqual([{ cause: 'write', grew: 21, from: 300 }]);
+		sheet.stop();
+	});
+
+	it('says how tall the sheet was before the writing, though a reply made it taller in the same frame', async () => {
+		const sheet = await watched();
+		sheet.said();
+		sheet.holds(415);
+		await sheet.write(61);
+		await sheet.write(82);
+		expect(sheet.said()).toEqual([{ cause: 'write', grew: 21, from: 300 }, { cause: 'write', grew: 21, from: 415 }]);
 		sheet.stop();
 	});
 
@@ -172,7 +185,7 @@ describe('onSheetMoved', () => {
 		await sheet.resize();
 		tags.remove();
 		await sheet.resize();
-		expect(sheet.said()).toEqual([{ cause: 'write', grew: 120 }, { cause: 'content' }]);
+		expect(sheet.said()).toEqual([{ cause: 'write', grew: 120, from: 300 }, { cause: 'content' }]);
 		sheet.stop();
 	});
 

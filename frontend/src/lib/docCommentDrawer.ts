@@ -106,7 +106,7 @@ export function onSheetMoved(panel: HTMLElement | null, reveal?: (move: SheetMov
 		const field = panel.querySelector('textarea'), box = field?.closest<HTMLElement>('[data-reply-composer], .composer') ?? field;
 		// The agents to tag open in the box, above the field: opening them is the reader's own act, as a new line is.
 		const tags = box?.querySelector<HTMLElement>('.mention-region')?.offsetHeight ?? 0;
-		return { height: viewport?.height ?? 0, offset: viewport?.offsetTop ?? 0, box, written: (field?.offsetHeight ?? 0) + tags };
+		return { height: viewport?.height ?? 0, offset: viewport?.offsetTop ?? 0, tall: panel.offsetHeight, box, written: (field?.offsetHeight ?? 0) + tags };
 	};
 	let frame = 0, seen: ReturnType<typeof look> | null = null, transcript = false;
 	const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => schedule());
@@ -114,7 +114,7 @@ export function onSheetMoved(panel: HTMLElement | null, reveal?: (move: SheetMov
 		if (!seen) return { cause: 'open' };
 		if (now.height < seen.height) return { cause: 'rise' };
 		if (now.height === seen.height && now.offset !== seen.offset) return { cause: 'shift' };
-		if (now.box && now.box === seen.box && now.written > seen.written) return { cause: 'write', grew: now.written - seen.written };
+		if (now.box && now.box === seen.box && now.written > seen.written) return { cause: 'write', grew: now.written - seen.written, from: seen.tall };
 		return { cause: transcript ? 'shift' : 'content' };
 	};
 	const place = () => {
