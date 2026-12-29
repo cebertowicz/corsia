@@ -207,11 +207,16 @@ def _judges(db, lead_id: str) -> bool:
 
 
 def has_priorities(db, lead_id: str) -> bool:
-    """Whether a priorities file ranks this lead's work: without one it has nothing to judge an ask against."""
-    from registry.priorities_ownership import agent_priorities_files, priorities_file_exists
+    """Whether a priorities file ranks this lead's work: without one it has nothing to judge an ask against.
 
-    return any(map(priorities_file_exists,
-                   agent_priorities_files(lead_id, workspace=Path(config.WORKSPACE), db=db)))
+    Every one of them is opened: ``OSError`` when any can't be, since the lead can't judge by the rest alone.
+    """
+    from registry.priorities_ownership import read_priorities_files
+
+    try:
+        return bool(read_priorities_files(lead_id, workspace=Path(config.WORKSPACE), db=db))
+    except UnicodeError as error:
+        raise OSError("a priorities file is not text") from error
 
 
 def named(path: Path) -> str:

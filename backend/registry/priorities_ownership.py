@@ -91,10 +91,13 @@ def _priorities_places(thread_id: str, *, workspace: Path, db) -> list[tuple[Pat
         return []
     file, real = Path("context") / "PRIORITIES.md", root.resolve()
     places = [(root / file, real / file)] if project_id else []
+    own = real / ".threads" / str(thread_id)
     try:
-        places.append((resolve_thread_root(root, str(thread_id)) / file, real / ".threads" / str(thread_id) / file))
-    except (ValueError, OSError):
+        places.append((resolve_thread_root(root, str(thread_id)) / file, own / file))
+    except ValueError:
         pass
+    except OSError:  # it can't be checked: kept, so a caller's own check of the file says so
+        places.append((own / file, own / file))
     return places
 
 

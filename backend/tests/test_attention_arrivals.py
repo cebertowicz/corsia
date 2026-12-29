@@ -189,6 +189,66 @@ def test_new_items_are_noted_when_the_priorities_folder_is_closed(
     assert len([line for line in log_warnings if "does not ask for judging" in line]) == 1
 
 
+@pytest.mark.parametrize("closed", ["every agent's folder", "the lead's", "the project's", "a file", "not text"])
+def test_a_lead_never_judges_by_the_priorities_it_can_open_alone(
+    db, sweep, rank, monkeypatch, log_warnings, closed,  # noqa: F811
+):
+    """The project and the lead each have a file and one can't be opened, whichever comes first."""
+    from automation.continuation.sources import activity_ranking
+    from infra import config
+    from registry.priorities_ownership import agent_priorities_files
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    monkeypatch.setattr(activity_ranking.logger, "exception", lambda *_args: None)
+    projects, own = agent_priorities_files("lead", workspace=Path(config.WORKSPACE), db=db)
+    own.parent.mkdir(parents=True)
+    own.write_text("1. The lead's own line\n")
+    [key] = _tasks(db, 1)
+    shut = {"every agent's folder": own.parents[2], "the lead's": own.parent, "the project's": projects.parent,
+            "a file": own}.get(closed)
+    if shut is None:
+        own.write_bytes(b"\xff\xfe\xff")
+    else:
+        mode = shut.stat().st_mode
+        shut.chmod(0)
+    unopened = "a priorities file could not be opened"
+    try:
+        assert sweep() == [] and unopened in _arrivals(rank)
+        [(summary, details)] = _notes(db)
+        assert details["new_keys"] == [key] and text.ARRIVALS_NOTE not in summary
+        for to in ("later", "today", "clear"):  # the ordinary read gives a version and opens no priorities
+            said = rank("place", key=_shown(rank, key), place=to, reason=WHY if to != "clear" else None)
+            assert said == text.PLACE_UNCHECKED
+        assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+    finally:
+        if shut is not None:
+            shut.chmod(mode)
+    own.write_text("1. The lead's own line\n")
+    assert sweep(minutes=2) == ["lead"]
+    assert "Ship the release" in (page := rank("read", review=True)) and "The lead's own line" in page
+    assert rank("place", key=_shown(rank, key), place="later", reason=WHY).startswith(f"Placed: {key} is in Later.")
+
+
+def test_an_open_review_says_when_the_leads_own_priorities_cannot_be_opened(db, sweep, rank):  # noqa: F811
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    from infra import config
+    from registry.priorities_ownership import agent_priorities_files
+
+    _tasks(db, 1)
+    assert sweep() == ["lead"]
+    own = agent_priorities_files("lead", workspace=Path(config.WORKSPACE), db=db)[1]
+    own.parent.mkdir(parents=True)
+    agents = own.parents[2]
+    agents.chmod(0)
+    try:
+        assert "a priorities file could not be opened" in rank("read", review=True)
+    finally:
+        agents.chmod(0o700)
+    assert "Ship the release" in rank("read", review=True)
+
+
 def test_notes_that_name_only_drafts_are_read_once(db, sweep, rank):  # noqa: F811
     """The note doesn't ask for a read that would be empty, and one made anyway covers it for good."""
     draft = _draft(db)

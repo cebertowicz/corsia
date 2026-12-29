@@ -310,7 +310,7 @@ def test_a_lead_whose_priorities_folder_is_closed_is_told_so_and_moves_nothing(d
 
 def test_a_lead_never_moves_a_draft_and_the_person_and_its_agent_still_do(db, rank):  # noqa: F811
     key = _draft(db)
-    refused = f"Error: {key} is an email draft. Only the person or its own agent moves one."
+    refused = f"Error: {key} is an email draft. Only the person or its own agent moves one. Leave it where it is."
     assert key in [item["key"] for item in json.loads(rank("read"))["items"]]  # ranked, with no version to place it by
     moves = (("later", WHY), ("today", "Blocks the release"), ("clear", None))
     for to, reason in moves:

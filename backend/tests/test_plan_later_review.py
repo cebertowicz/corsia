@@ -10,7 +10,10 @@ trigger row or schedule row holds any of it.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from automation.continuation.sources.later_review import LaterReviewSource
 from plans import later_review, lifecycle, service, status, status_cursor, wake_currency
@@ -194,6 +197,43 @@ def test_project_priorities_written_after_review_count_as_changed(db, tmp_path, 
     assert priorities_written_after("owner", reviewed, workspace=workspace, db=db) == []
     os.utime(priorities, (at + 60, at + 60))
     assert priorities_written_after("owner", reviewed, workspace=workspace, db=db)
+
+
+@pytest.mark.parametrize("closed", ["every agent's folder", "the agent's", "the project's"])
+def test_a_closed_priorities_folder_is_logged_and_the_other_file_still_counts(db, tmp_path, monkeypatch, closed):
+    """The weekly review goes on as for a file nobody changed, whichever of the two can't be checked."""
+    from loguru import logger
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    monkeypatch.setattr("infra.config.WORKSPACE", str(tmp_path))
+    root = tmp_path / "projects" / "proj"
+    plan = owner_plan(db)
+    _below_cut(db, plan.id, "Someday")
+    _reviewed_once(db, plan.id)
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Proj','t','t')")
+    db.execute("UPDATE threads SET project_id='proj' WHERE id='owner'")
+    projects, own = root / "context/PRIORITIES.md", root / ".threads/owner/context/PRIORITIES.md"
+    for file in (projects, own):
+        file.parent.mkdir(parents=True)
+        file.write_text("1. Ship the release\n")
+    now = datetime.fromisoformat(service._now()).timestamp()
+    seen, shut = {"every agent's folder": (projects, root / ".threads"), "the agent's": (projects, own.parent),
+                  "the project's": (own, projects.parent)}[closed]
+    for file in (projects, own):
+        os.utime(file, (now - 3600, now - 3600))
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    mode = shut.stat().st_mode
+    try:
+        shut.chmod(0)
+        assert _top_empties_again(db, plan.id) == []
+        assert [line for line in lines if "priorities file" in line and "PermissionError" in line]
+        os.utime(seen, (now + 3600, now + 3600))
+        assert _top_empties_again(db, plan.id) == [plan.id]
+    finally:
+        shut.chmod(mode)
+        logger.remove(sink)
 
 
 def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypatch):

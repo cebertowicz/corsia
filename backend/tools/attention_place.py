@@ -32,7 +32,7 @@ PLACES = ('later', 'today', 'clear')
 _VERSIONED = re.compile(r'^(.+)@([0-9a-f]{8})$')
 _GONE = "{key} is no longer waiting on the person, so there's nothing to place."
 _UNKNOWN = 'Unknown key {key!r}. Copy the key exactly as the page shows it.'
-_DRAFT = '{key} is an email draft. Only the person or its own agent moves one.'
+_DRAFT = '{key} is an email draft. Only the person or its own agent moves one. Leave it where it is.'
 _CHANGED = '{key} changed since you read it. Read its page again, then place it.'
 
 
