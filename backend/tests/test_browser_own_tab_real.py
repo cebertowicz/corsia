@@ -14,7 +14,8 @@ from threading import Thread
 
 import pytest
 
-from host_access import browser_cdp, browser_cdp_targets, browser_session_commands
+from host_access import browser_cdp, browser_cdp_targets, browser_control, browser_session_commands, browser_tab_script
+from host_access.browser_session_state import BrowserSessionError
 from tests.test_browser_native import native_owner  # noqa: F401 - fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -26,13 +27,14 @@ WHO = "[location.href, document.title, performance.timeOrigin]"
 
 
 @contextmanager
-def _site():
+def _site(*headers):
     loads = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
             self.send_response(200)
-            self.send_header("Content-Type", "text/html")
+            for name, value in (("Content-Type", "text/html"), *headers):
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(f"<!doctype html><title>Same</title><p id=load>load-{next(loads)}.</p>{POPUP}".encode())
 
@@ -131,3 +133,64 @@ async def test_the_sessions_page_is_the_tab_agent_browser_acts_on(native_owner, 
         if moving:
             assert not moving.done(), "the address stopped moving"
             moving.cancel()
+
+
+async def test_a_script_runs_on_the_checked_tab(native_owner, monkeypatch):  # noqa: F811
+    thread = "native-checked-tab"
+    with _site() as site:
+        run = partial(native_owner.run, thread, session="existing", notice=False)
+        assert not (await native_owner.run(thread, ["open", f"{site}/page?"])).startswith("Error:")
+        runtime = await native_owner._admit(thread, lease_id=None, show_window=None, session="existing")
+        command = partial(browser_session_commands._command, native_owner, runtime, None)
+        checked = await native_owner.page_endpoint(thread)
+        own, check, moved = await _number(checked), browser_control.check_page_access, []
+
+        async def check_then_move(*args, **kwargs):
+            access = await check(*args, **kwargs)
+            if not moved:
+                moved.append((await command(("tab", "new", f"{site}/page?"), 10)).returncode)
+            return access
+
+        monkeypatch.setattr(browser_control, "check_page_access", check_then_move)
+        assert await asyncio.wait_for(run(["eval", "document.getElementById('load').textContent"]), 30) == own
+        assert moved == [0]
+        assert await native_owner.page_endpoint(thread) != checked, "agent-browser is still on the tab that was checked"
+
+
+@pytest.mark.parametrize("when, headers", [
+    ("before its document is compared", []),
+    ("after its document is compared", []),  # Chrome keeps the old page for Back, and names its script context differently
+    ("after its document is compared", [("Cache-Control", "no-store")]),
+], ids=["before its document is compared", "after its document is compared", "after it, and Chrome keeps no old page"])
+async def test_a_script_never_runs_in_a_document_that_came_after_the_check(native_owner, monkeypatch, when, headers):  # noqa: F811
+    thread = "native-checked-document"
+    with _site(*headers) as site:
+        run = partial(native_owner.run, thread, session="existing", notice=False)
+        assert not (await native_owner.run(thread, ["open", f"{site}/page?"])).startswith("Error:")
+        checked = await native_owner.page_endpoint(thread)
+        own, moved = await _number(checked), []
+
+        async def move():
+            async with browser_cdp.CdpClient(checked) as cdp:
+                await cdp.call("Page.navigate", url=f"{site}/page?next")
+            async with asyncio.timeout(10):
+                while await _number(checked) in (None, own):
+                    await asyncio.sleep(0.05)
+            moved.append(True)
+
+        where, name = ((browser_control, "check_page_access") if when.startswith("before") else (browser_tab_script, "_context"))
+        before = getattr(where, name)
+
+        async def then_move(*args, **kwargs):
+            found = await before(*args, **kwargs)
+            if not moved:
+                await move()
+            return found
+
+        monkeypatch.setattr(where, name, then_move)
+        script = ["eval", "document.title = 'ran'; document.getElementById('load').textContent"]
+        with pytest.raises(BrowserSessionError) as refused:
+            await asyncio.wait_for(run(script), 30)
+        assert (moved, refused.value.may_have_run) == ([True], False)
+        assert await _evaluate(checked, "document.title") == "Same", "the script ran in the document that came after"
+        assert await asyncio.wait_for(run(script), 30) not in (own, ""), "the next script reads the page that shows now"

@@ -16,7 +16,7 @@ import pytest
 from fastapi import WebSocketDisconnect
 
 from host_access import browser_fill_marks, browser_login_capture as capture, browser_pane, browser_session_commands, browser_steps
-from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
+from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle, browser_tab_script
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
 from host_access.browser_shown import _ON_NODE, SHOWN
@@ -719,12 +719,15 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
     async def check_page_access(*_args, **_kwargs):
         return PageAccess(None, False)
 
-    async def run_admitted(_runtime, _ran, **_kwargs):
+    async def ran(*_args):
         for loader in loads:
             page.navigate(loader)
         if run is not None:
             await run()
-        return CommandResult(0, answer, ""), False
+        return CommandResult(0, answer, "")
+
+    async def run_admitted(*_args, **_kwargs):
+        return await ran(), False
 
     async def finished(*_args):
         marked_at_finish.append(dict(capture._state(THREAD).marks))
@@ -733,9 +736,11 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
     monkeypatch.setattr(browser_session_commands.browser_control, "check_page_access", check_page_access)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "has_pane", lambda _thread: False)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "page_command_finished", finished)
+    monkeypatch.setattr(browser_tab_script, "_evaluate", ran)
     owner = SimpleNamespace(_run_admitted=run_admitted, _model_result=lambda _result, _record: "ok",
-                            session_identity=lambda _thread: "session-1")
-    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser"),
+                            session_identity=lambda _thread: "session-1", _active_commands=0,
+                            _assert_admitted=lambda _runtime, _lease_id: None)
+    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser"), command_lock=asyncio.Lock(),
                               record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
                                                      shared=False, site_profile=None))
 
