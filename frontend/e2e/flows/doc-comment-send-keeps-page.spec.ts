@@ -206,28 +206,34 @@ for (const { size, at, reply: length } of REPLIES) {
 	});
 }
 
-test('a reply that lands while the next one is being typed leaves the page where it is', async ({ page, request }, info) => {
-	test.skip(info.project.name !== 'chromium-mobile');
-	test.setTimeout(90_000);
-	const field = await openThread(page, request, { width: 393, height: 852 }, 0.25);
-	let land = () => {};
-	const held = new Promise<void>((done) => { land = done; });
-	await page.route('**/api/artifacts/*/comments', async (route) => {
-		if (route.request().method() === 'POST') await held;
-		await route.continue();
+/** `slow`: the answer is held until the reader has typed on; `quick`: it comes at once, and the sheet is still settling as the reader types. */
+for (const answer of ['slow', 'quick'] as const) {
+	test(`a ${answer} answer to a reply, with the next one being typed, leaves the page where it is`, async ({ page, request }, info) => {
+		test.skip(info.project.name !== 'chromium-mobile');
+		test.setTimeout(90_000);
+		const field = await openThread(page, request, { width: 393, height: 852 }, 0.25);
+		let land = () => {}, posts = 0;
+		const held = new Promise<void>((done) => { land = done; });
+		// The address carries a query.
+		await page.route('**/api/artifacts/*/comments*', async (route) => {
+			if (route.request().method() === 'POST') { posts += 1; if (answer === 'slow') await held; }
+			await route.continue();
+		});
+		await field.fill(LONG_REPLY);
+		await pageAtRest(page);
+		const farthestMove = await watchWord(page, 'proseword');
+		await page.getByRole('button', { name: 'Send reply' }).click();
+		await field.pressSequentially(' and', { delay: 30 });
+		await expect(page.locator('.ct-reply')).toHaveCount(answer === 'slow' ? 0 : 1);
+		land();
+		await field.pressSequentially(' the next', { delay: 30 });
+		await expect(page.locator('.ct-reply')).toHaveCount(1);
+		expect(posts, 'replies that went through the held address').toBe(1);
+		const farthest = await farthestMove();
+		await page.screenshot({ path: info.outputPath(`typed-on-${answer}.png`), animations: 'disabled' });
+		expect(farthest, 'pixels the word moved from Send on').toBeLessThanOrEqual(1);
 	});
-	await field.fill(LONG_REPLY);
-	await pageAtRest(page);
-	const farthestMove = await watchWord(page, 'proseword');
-	await page.getByRole('button', { name: 'Send reply' }).click();
-	await field.pressSequentially(' and the next', { delay: 30 });
-	land();
-	await field.pressSequentially(' one, still being typed', { delay: 30 });
-	await expect(page.locator('.ct-reply')).toHaveCount(1);
-	const farthest = await farthestMove();
-	await page.screenshot({ path: info.outputPath('typed-on.png'), animations: 'disabled' });
-	expect(farthest, 'pixels the word moved from Send on').toBeLessThanOrEqual(1);
-});
+}
 
 test('bringing the keyboard up again after a reply lifts the text back above the sheet', async ({ page, request }, info) => {
 	test.skip(info.project.name !== 'chromium-mobile');

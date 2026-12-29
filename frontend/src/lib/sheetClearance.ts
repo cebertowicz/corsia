@@ -78,33 +78,40 @@ export function liftSheetCap(panel: HTMLElement): void {
 	panel.style.removeProperty('--drawer-text-cap');
 }
 
-/** Sheets a reply was sent from, each with whether that reply's answer is drawn yet; gone once the reader goes on (`readerWentOn`). */
-const sent = new WeakMap<HTMLElement, { drawn: boolean }>();
+/** Sheets a reply was sent from, each with whether the sheet has settled with that reply's answer yet; gone once the reader goes on (`readerWentOn`). */
+const sent = new WeakMap<HTMLElement, { settled: boolean }>();
+
+/** Frames a sheet keeps one height before it counts as settled: the thread redraws, the new size is seen, and the watcher acts on it, one frame each. */
+const STILL_FRAMES = 3;
 
 /**
  * The reader sent a reply from this sheet: the sheet changes size as the reply joins the thread and its field empties, and the page stays
  * where it is through that, even when the sheet then covers the text (`onSheetMoved`). Call what it returns once the server has answered.
- * Until that answer is drawn, a few frames later, nothing the reader does ends it: a reply can land while the next one is being typed.
- * After that, writing in the sheet ends it.
+ * Until the sheet has settled with that answer (it grows and shrinks over many frames), nothing the reader does ends it: a reply can land
+ * while the next one is being typed. After that, writing in the sheet ends it.
  */
 export function sentFromSheet(panel: HTMLElement | null): () => void {
 	if (!panel) return () => {};
-	const send = { drawn: false };
+	const send = { settled: false };
 	sent.set(panel, send);
-	const after = (frames: number, then: () => void): void => { if (frames) requestAnimationFrame(() => after(frames - 1, then)); else then(); };
-	// The thread redraws, the sheet's size is seen to change, and the watcher acts on it: one frame each.
-	return () => after(3, () => {
-		send.drawn = true;
+	let height = NaN, still = 0;
+	const look = (): void => {
+		const now = panel.getBoundingClientRect().height;
+		still = now === height ? still + 1 : 0;
+		height = now;
+		if (still < STILL_FRAMES) { requestAnimationFrame(look); return; }
+		send.settled = true;
 		panel.addEventListener('input', () => { if (sent.get(panel) === send) sent.delete(panel); }, { once: true });
-	});
+	};
+	return look;
 }
 
 /** Whether a reply sent from this sheet still keeps the page where it is. */
 export const sheetSent = (panel: HTMLElement): boolean => sent.has(panel);
 
-/** The reader did something of their own that moves the sheet (brought the keyboard up): a send whose answer is drawn no longer keeps the page still. */
+/** The reader did something of their own that moves the sheet (brought the keyboard up): a send the sheet has settled after no longer keeps the page still. */
 export function readerWentOn(panel: HTMLElement): void {
-	if (sent.get(panel)?.drawn) sent.delete(panel);
+	if (sent.get(panel)?.settled) sent.delete(panel);
 }
 
 const roomAdded = new WeakMap<HTMLElement, string>();

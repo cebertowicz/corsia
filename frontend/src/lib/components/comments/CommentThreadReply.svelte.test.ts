@@ -52,7 +52,7 @@ describe('CommentThread reply field', () => {
 	});
 
 	it.each([['stored', () => Promise.resolve()], ['refused', () => Promise.reject(new Error('no'))]])(
-		'keeps its sheet marked as sent from until a reply that is %s is drawn and the next one is typed', async (_name, answer) => {
+		'keeps its sheet marked as sent from until a reply that is %s is settled and the next one is typed', async (_name, answer) => {
 			const { onReply } = render();
 			host.classList.add('drawer-panel');
 			let finish = () => {};

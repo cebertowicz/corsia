@@ -140,7 +140,7 @@ describe('onSheetMoved', () => {
 				sizeTo: async (height: number) => { viewport.height = height; viewport.dispatchEvent(new Event('resize')); await settle(); },
 				transcriptMoves: async () => { document.dispatchEvent(new Event(TRANSCRIPT_MOVED)); await settle(); },
 				write: () => field.dispatchEvent(new Event('input', { bubbles: true })),
-				drawn: async () => { for (let i = 0; i < 4; i += 1) await frame(); },
+				settled: async () => { for (let i = 0; i < 5; i += 1) await frame(); },
 			};
 		}
 
@@ -150,7 +150,7 @@ describe('onSheetMoved', () => {
 			answered();
 			await sheet.sizeTo(800);
 			await sheet.transcriptMoves();
-			await sheet.drawn();
+			await sheet.settled();
 			await sheet.grow();
 			expect(sheet.reveal).not.toHaveBeenCalled();
 			sheet.write();
@@ -169,11 +169,27 @@ describe('onSheetMoved', () => {
 			sheet.stop();
 		});
 
+		it('leaves the page still for what is typed while the sheet is still changing size with the answer', async () => {
+			const sheet = await watched();
+			let height = 700;
+			sheet.panel.getBoundingClientRect = () => ({ height } as DOMRect);
+			sentFromSheet(sheet.panel)();
+			for (let i = 0; i < 12; i += 1) { height -= 10; await frame(); }
+			sheet.write();
+			await sheet.grow();
+			expect(sheet.reveal).not.toHaveBeenCalled();
+			await sheet.settled();
+			sheet.write();
+			await sheet.grow();
+			expect(sheet.reveal.mock.calls).toEqual([[false]]);
+			sheet.stop();
+		});
+
 		it('keeps the text in view when the keyboard comes up again before anything is written', async () => {
 			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
 			answered();
 			await sheet.sizeTo(800);
-			await sheet.drawn();
+			await sheet.settled();
 			expect(sheet.reveal).not.toHaveBeenCalled();
 			await sheet.sizeTo(500);
 			await sheet.transcriptMoves();
@@ -195,7 +211,7 @@ describe('onSheetMoved', () => {
 		it('does not let an earlier reply end a later one', async () => {
 			const sheet = await watched();
 			sentFromSheet(sheet.panel)();
-			await sheet.drawn();
+			await sheet.settled();
 			sentFromSheet(sheet.panel);
 			sheet.write();
 			await sheet.grow();
