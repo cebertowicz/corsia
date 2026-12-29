@@ -266,6 +266,65 @@ async def test_a_pane_resolves_its_page_target_once_through_the_agent_commands_r
         browser_pane.clear_page_endpoint("thread-1", "pane-1")
 
 
+class LookupOwner:
+    """The session owner, holding every page lookup until it is told the answer."""
+
+    def __init__(self):
+        self.lookups = []
+
+    async def page_endpoint(self, _thread_id):
+        self.lookups.append(asyncio.get_running_loop().create_future())
+        return await self.lookups[-1]
+
+
+async def _started(owner, count):
+    async with asyncio.timeout(2):
+        while len(owner.lookups) < count:
+            await asyncio.sleep(0)
+    for _ in range(5):  # long enough for one lookup too many to show
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_panes_streams_that_start_together_share_one_lookup(monkeypatch):
+    owner = LookupOwner()
+    monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
+    try:
+        for error in ("The page went", None):  # a lookup that failed is not kept: the next one asks again
+            streams = [asyncio.create_task(browser_pane._page_endpoint("thread-1", "pane-1", f"stream {n}")) for n in range(3)]
+            await _started(owner, 1)
+            assert len(owner.lookups) == 1
+            if error:
+                owner.lookups.pop().set_exception(BrowserSessionError(error))
+                said = await asyncio.gather(*streams, return_exceptions=True)
+                assert [str(refused) for refused in said] == ["stream 0", "stream 1", "stream 2"]
+            else:
+                owner.lookups[0].set_result("ws://page.test/current")
+                assert await asyncio.gather(*streams) == ["ws://page.test/current"] * 3
+        assert browser_pane.page_target("thread-1", "pane-1") == "ws://page.test/current"
+    finally:
+        browser_pane.clear_page_endpoint("thread-1", "pane-1")
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_from_before_a_tab_change_is_not_kept_for_the_pane(monkeypatch):
+    owner = LookupOwner()
+    monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
+    try:
+        before = asyncio.create_task(browser_pane._page_endpoint("thread-1", "pane-1", "failed"))
+        await _started(owner, 1)
+        browser_pane.clear_page_endpoint("thread-1", "pane-1")
+        after = asyncio.create_task(browser_pane._page_endpoint("thread-1", "pane-1", "failed"))
+        await _started(owner, 2)
+        owner.lookups[1].set_result("ws://page.test/new")
+        assert await after == "ws://page.test/new"
+        owner.lookups[0].set_result("ws://page.test/old")
+        await before
+        assert browser_pane.page_target("thread-1", "pane-1") == "ws://page.test/new"
+    finally:
+        browser_pane.clear_page_endpoint("thread-1", "pane-1")
+
+
 @pytest.mark.asyncio
 async def test_a_pane_leaving_mid_read_lets_the_running_command_finish(monkeypatch):
     # Cancelling a running command resets the shared session, so a pane that leaves while its endpoint

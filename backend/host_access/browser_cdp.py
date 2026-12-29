@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Mapping, Sequence, cast
 from urllib.parse import urlparse
@@ -35,6 +36,9 @@ BROWSER_CALL_TIMEOUT = 5.0
 # Chrome 152, 323-362 bytes a row (12,000 to 100,000 rows, 0- and 40-character attributes). 400 bytes x 160,000
 # rows covers any list a person works through; a page past it closes the socket (1009) and stays refused.
 PAGE_PROBE_MAX_MESSAGE = 400 * 160_000
+# How long page_endpoint waits for each thing it asks: at most this for the browser's address, and twice this for its script and the
+# open tabs' answers before and after it, together.
+PAGE_QUESTION_TIMEOUT = 10.0
 
 
 @dataclass(frozen=True)
@@ -57,9 +61,10 @@ class PasswordProbe:
 class CdpClient:
     """Small request/response CDP client; the session owner supplies its endpoint."""
 
-    def __init__(self, endpoint: str, *, max_size: int | None = 2**20, logger: logging.Logger | None = None) -> None:
+    def __init__(self, endpoint: str, *, max_size: int | None = 2**20, open_timeout: float | None = 3,
+                 logger: logging.Logger | None = None) -> None:
         self.endpoint = endpoint
-        self._max_size = max_size
+        self._max_size, self._open_timeout = max_size, open_timeout
         # Silent unless a caller passes a logger, so websocket frame contents never reach a log.
         self._logger = logger or SILENT
         self._next_id = 0
@@ -170,7 +175,8 @@ class CdpClient:
                         parents[node_id] = parent
 
     async def __aenter__(self) -> CdpClient:
-        self.socket = await websockets.connect(self.endpoint, max_size=self._max_size, open_timeout=3, close_timeout=1, logger=self._logger)
+        self.socket = await websockets.connect(self.endpoint, max_size=self._max_size, open_timeout=self._open_timeout,
+                                                close_timeout=1, logger=self._logger)
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -305,31 +311,43 @@ async def page_endpoint(run: RunCommand) -> str:
     script under a name made up for this lookup, and Chrome says which tab ran it. Nothing a page can set or read takes part."""
     endpoint = await browser_endpoint(run, "This page couldn't be checked")
     tabs = [tab for page in await asyncio.to_thread(page_targets, endpoint) if (tab := str(page.get("webSocketDebuggerUrl"))).startswith("ws")]
-    name = f"corsia-{secrets.token_hex(16)}"
-    ready = [asyncio.Event() for _ in tabs]
-    clients: list[CdpClient] = []
-    listening = [asyncio.create_task(ran_script(CdpClient(tab, max_size=PAGE_PROBE_MAX_MESSAGE), name, each, clients))
-                 for tab, each in zip(tabs, ready)]
-    try:
-        await asyncio.gather(*(each.wait() for each in ready))
-        await run(("eval", f"0 //# sourceURL={name}"), 10)
-        for cdp in clients:  # Chrome's own process answers this, so a tab that is stuck does too, and after what it reported.
-            with contextlib.suppress(websockets.WebSocketException):
-                await cdp.send("Target.getTargetInfo")
-        own = [tab for tab, ran in zip(tabs, await asyncio.gather(*listening)) if ran]
-    finally:
-        for task in listening:
-            task.cancel()
-        await asyncio.gather(*listening, return_exceptions=True)
+    own = await _tabs_that_ran_a_script(run, tabs)
     if len(own) == 1:
         return own[0]
     log.warning("browser page lookup refused: %d of %d tabs ran agent-browser's script", len(own), len(tabs))
     raise BrowserSessionError("This page couldn't be checked")
 
 
+async def _tabs_that_ran_a_script(run: RunCommand, tabs: Sequence[str]) -> list[str]:
+    """The ``tabs`` Chrome reports ran an empty script of agent-browser's. One that hasn't answered in time ran nothing, as far as
+    this says."""
+    name = f"corsia-{secrets.token_hex(16)}"
+    ready = [asyncio.Event() for _ in tabs]
+    clients: list[CdpClient] = []
+    listening = [asyncio.create_task(ran_script(CdpClient(tab, max_size=None, open_timeout=None), name, each, clients))
+                 for tab, each in zip(tabs, ready)]
+    try:
+        asked = time.monotonic()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.gather(*(each.wait() for each in ready)), PAGE_QUESTION_TIMEOUT)
+        await run(("eval", f"0 //# sourceURL={name}"), PAGE_QUESTION_TIMEOUT)
+        for cdp in clients:  # Chrome's own process answers this, so a tab that is stuck does too, and after what it reported.
+            with contextlib.suppress(websockets.WebSocketException):
+                await cdp.send("Target.getTargetInfo")
+        # A tab that never began to listen has nothing to say, and must not use up the time of one that has.
+        if heard := [task for task, each in zip(listening, ready) if each.is_set()]:
+            left = asked + 2 * PAGE_QUESTION_TIMEOUT - time.monotonic()
+            await asyncio.wait(heard, timeout=max(min(left, PAGE_QUESTION_TIMEOUT), 0))
+        return [tab for tab, task in zip(tabs, listening) if task.done() and task.result()]
+    finally:
+        for task in listening:
+            task.cancel()
+        await asyncio.gather(*listening, return_exceptions=True)
+
+
 async def browser_endpoint(run: RunCommand, refusal: str) -> str:
     """The session's browser-level CDP endpoint, refused with the caller's own wording."""
-    endpoint = data_field(await run(("get", "cdp-url"), 10), "cdpUrl")
+    endpoint = data_field(await run(("get", "cdp-url"), PAGE_QUESTION_TIMEOUT), "cdpUrl")
     if endpoint is None or not endpoint.startswith("ws"):
         raise BrowserSessionError(refusal)
     return endpoint

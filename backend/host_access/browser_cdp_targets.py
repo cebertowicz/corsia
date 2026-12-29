@@ -10,7 +10,7 @@ from urllib.request import urlopen
 
 import websockets
 
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, CdpCallError
 
 if TYPE_CHECKING:
     from host_access.browser_cdp import CdpClient
@@ -48,19 +48,21 @@ async def ran_script(tab: CdpClient, name: str, ready: asyncio.Event, listening:
     """Whether Chrome reports that ``tab``, not yet connected, ran the script called ``name``, before it answers the one request
     the caller sends next to each of ``listening``.
 
-    ``ready`` is set once the tab has been asked to report, or can't be: a page takes requests in the order they were sent, so
-    it reports what agent-browser asks of it after that. A tab that closes or can't be read ran nothing, as far as this says."""
+    ``ready`` is set once Chrome has passed on the request to report, or can't be asked: a page takes requests in the order they
+    reach it, so it reports what agent-browser asks of it after that. Chrome's own process says so, by answering the request sent
+    next: a stuck page never answers its own. A tab that closes or can't be read ran nothing, as far as this says."""
     try:
         async with tab as cdp:
             await cdp.send("Debugger.setSkipAllPauses", skip=True)  # First: listening must never stop a page at its own breakpoint.
             await cdp.send("Debugger.enable")
+            await cdp.call("Target.getTargetInfo")
             last, ran = cdp.next_request(), False
             listening.append(cdp)
             ready.set()
             while (said := json.loads(await cdp.socket.recv())).get("id") != last:
                 ran = ran or said.get("method") == "Debugger.scriptParsed" and said["params"].get("url") == name
             return ran
-    except (OSError, websockets.WebSocketException):
+    except (OSError, websockets.WebSocketException, CdpCallError):
         return False
     finally:
         ready.set()

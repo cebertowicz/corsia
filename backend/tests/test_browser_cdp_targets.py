@@ -91,11 +91,11 @@ def pages(monkeypatch):
     class Page:
         connected: list["Page"] = []
         sent: list[tuple[str, str]] = []
-        caps: list[int | None] = []
+        limits: list[tuple[int | None, float | None]] = []
 
-        def __init__(self, endpoint, *, max_size=None):
+        def __init__(self, endpoint, *, max_size=2**20, open_timeout=3):
             self.name = endpoint.rsplit("/", 1)[-1]
-            self.caps.append(max_size)
+            self.limits.append((max_size, open_timeout))
             self.socket = self
             self.said: asyncio.Queue[object] = asyncio.Queue()
             self.asked = 0
@@ -119,12 +119,26 @@ def pages(monkeypatch):
             self.sent.append((self.name, method))
             if faults.get(self.name) == "closes as it is asked":
                 raise websockets.ConnectionClosedError(None, None)
+            fault = faults.get(self.name)
+            if fault == "never answers" or fault == "stops answering" and self.asked > 3:
+                return self.asked
+            if fault == "slow to listen":  # Chrome takes what this connection sent only later
+                asyncio.get_running_loop().call_later(0.2, self.takes, method, self.asked)
+            else:
+                self.takes(method, self.asked)
+            return self.asked
+
+        def takes(self, method, request):
             if method == "Debugger.enable":
                 self.reports = True
                 for url in ("", "corsia-", "https://one.test/app.js"):  # the page's own scripts
                     self.said.put_nowait({"method": "Debugger.scriptParsed", "params": {"url": url}})
-            self.said.put_nowait({"id": self.asked, "result": {}})
-            return self.asked
+            self.said.put_nowait({"id": request, "result": {}})
+
+        async def call(self, method):
+            request = await self.send(method)
+            while json.loads(await self.recv()).get("id") != request:
+                pass
 
         def runs(self, name):
             if self.reports:
@@ -200,10 +214,38 @@ async def test_listening_never_stops_a_page_at_its_own_breakpoint(monkeypatch, p
 
 
 @pytest.mark.asyncio
-async def test_a_page_with_thousands_of_scripts_can_be_read(monkeypatch, pages):
+async def test_a_tab_is_listened_to_with_no_limit_on_connecting_or_on_a_message(monkeypatch, pages):
     _tabs(monkeypatch, "own", "other")
     await _resolve(pages, "own")
-    assert set(browser_cdp.CdpClient.caps) == {browser_cdp.PAGE_PROBE_MAX_MESSAGE}
+    assert browser_cdp.CdpClient.limits == [(None, None)] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_script_runs_only_once_chrome_has_taken_the_request_to_listen(monkeypatch, pages):
+    _tabs(monkeypatch, "other", "own")
+    pages.update(own="slow to listen")
+    assert await _resolve(pages, "own") == "ws://127.0.0.1/devtools/page/own"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["never answers", "stops answering"])
+async def test_a_tab_that_never_answers_ends_the_wait_at_the_lookups_own_limit(monkeypatch, pages, fault):
+    monkeypatch.setattr(browser_cdp, "PAGE_QUESTION_TIMEOUT", 0.5, raising=False)
+    _tabs(monkeypatch, "other", "own")
+    pages.update(own=fault)
+    with pytest.raises(BrowserSessionError, match="^This page couldn't be checked$"):
+        await _resolve(pages)
+    assert browser_cdp.CdpClient.connected == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["never answers", "stops answering"])
+async def test_another_tab_that_gives_no_answer_does_not_hide_the_one_that_ran_it(monkeypatch, pages, fault):
+    monkeypatch.setattr(browser_cdp, "PAGE_QUESTION_TIMEOUT", 1, raising=False)
+    _tabs(monkeypatch, "other", "own")
+    pages.update(other=fault, own="slow to listen")
+    assert await _resolve(pages, "own") == "ws://127.0.0.1/devtools/page/own"
+    assert browser_cdp.CdpClient.connected == []
 
 
 @pytest.mark.asyncio

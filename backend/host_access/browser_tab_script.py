@@ -41,9 +41,12 @@ async def run(owner: Any, runtime: Any, endpoint: str, script: str, *, document:
 
 async def _evaluate(endpoint: str, script: str, document: str | None, timeout: float) -> CommandResult:
     connected = started = False
+    answer: dict | None = None
+    address: str | None = None
     try:
-        # No size limit on the answer: agent-browser sets none, and what the agent reads is cut to length later.
-        async with asyncio.timeout(timeout), CdpClient(endpoint, max_size=None) as tab:
+        # No size limit on the answer: agent-browser sets none, and what the agent reads is cut to length later. Connecting has
+        # the command's own time.
+        async with asyncio.timeout(timeout), CdpClient(endpoint, max_size=None, open_timeout=None) as tab:
             connected = True
             where = {} if document is None else {"uniqueContextId": await _context(tab, document)}
             started = True
@@ -54,11 +57,12 @@ async def _evaluate(endpoint: str, script: str, document: str | None, timeout: f
             raise _never_ran() from exc
         return _failed(f"CDP error (Runtime.evaluate): {exc.reason}")
     except (OSError, TimeoutError, WebSocketException) as exc:
-        if connected and isinstance(exc, TimeoutError):
-            return CommandResult(-1, "", "", timed_out=True)
-        if not started:
-            raise _never_ran() from exc
-        return _failed(f"CDP error (Runtime.evaluate): {_TAB_GONE}")
+        if answer is None:  # Once the script has answered, its answer stands, whether or not the address could be read in time.
+            if connected and isinstance(exc, TimeoutError):
+                return CommandResult(-1, "", "", timed_out=True)
+            if not started:
+                raise _never_ran() from exc
+            return _failed(f"CDP error (Runtime.evaluate): {_TAB_GONE}")
     if isinstance(thrown := answer.get("exceptionDetails"), dict):
         error = thrown.get("exception")
         said = error.get("description") if isinstance(error, dict) else None

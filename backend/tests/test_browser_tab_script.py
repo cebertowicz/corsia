@@ -31,7 +31,7 @@ class Owner:
 
 
 @asynccontextmanager
-async def _tab(answer, *, on_script=None, leaves=False, shows="document-1", contexts=CONTEXTS):
+async def _tab(answer, *, on_script=None, leaves=False, names_address=True, shows="document-1", contexts=CONTEXTS):
     """A tab's DevTools connection that gives ``answer`` to a script; the messages it was sent are in ``asked``.
 
     It shows the document ``shows``, and names ``contexts`` before it answers Runtime.enable, as Chrome does."""
@@ -59,7 +59,7 @@ async def _tab(answer, *, on_script=None, leaves=False, shows="document-1", cont
             if message["method"] == "Page.getFrameTree":
                 tree = {"frame": {"id": "frame-1", "loaderId": shows, "url": ADDRESS}}
                 await socket.send(json.dumps({"id": message["id"], "result": {"frameTree": tree}}))
-            else:
+            elif names_address or message["method"] != "Target.getTargetInfo":
                 await socket.send(json.dumps({"id": message["id"], "result": {"targetInfo": {"url": ADDRESS}}}))
 
     async with websockets.serve(serve, "127.0.0.1", 0) as server:
@@ -126,6 +126,14 @@ async def test_a_tab_that_closes_after_its_answer_keeps_the_answer_and_names_no_
     async with _tab(_value("closed"), leaves=True) as (endpoint, _asked):
         result, _unfinished = await _run(Owner(), endpoint)
     assert json.loads(result.stdout)["data"] == {"origin": None, "result": "closed"}
+
+
+@pytest.mark.asyncio
+async def test_a_script_that_answered_keeps_its_answer_when_the_time_ends_before_the_address_is_read():
+    async with _tab(_value("sent"), names_address=False) as (endpoint, asked):
+        result, _unfinished = await _run(Owner(), endpoint, timeout=0.5)
+    assert (result.timed_out, json.loads(result.stdout)["data"]) == (False, {"origin": None, "result": "sent"})
+    assert len(_scripts(asked)) == 1
 
 
 @pytest.mark.asyncio
