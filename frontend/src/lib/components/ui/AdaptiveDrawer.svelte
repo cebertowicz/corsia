@@ -243,7 +243,7 @@
 		height: var(--doc-visual-viewport-height, 100dvh);
 	}
 	.follow-keyboard .drawer-panel {
-		max-height: min(max(min(82dvh, calc(var(--doc-visual-viewport-height, 100dvh) - max(16px, var(--safe-top)))), min(var(--drawer-least), calc(var(--doc-visual-viewport-height, 100dvh) - var(--space-2)))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
+		max-height: min(max(min(82dvh, calc(var(--doc-visual-viewport-height, 100dvh) - max(16px, var(--safe-top)))), min(var(--drawer-least), calc(var(--doc-visual-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
 	}
 	.drawer-motion {
 		width: 100%;

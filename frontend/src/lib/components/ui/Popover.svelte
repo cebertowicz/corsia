@@ -132,10 +132,12 @@
 		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
 		const key = sideKey ?? anchor;
 		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; }
-		// Clamping an editor whose anchor has scrolled out would cap it at zero height, taking Send with it: leave that surface to the placement below.
-		if (clearAnchor && !(engaged && (rect.bottom < area.top || rect.top > area.bottom)) && (placement === 'pointer' || placement === 'bottom' || placement === 'bottom-end' || (rect.right + gap + width > area.right - gap && rect.left - gap - width < area.left + gap))) {
-			const above = Math.max(0, rect.top - area.top - 2 * gap);
-			const below = Math.max(0, area.bottom - rect.bottom - 2 * gap);
+		// Clamping an editor whose anchor has scrolled out would cap it at zero height, taking Send with it: leave that surface to the placement below,
+		// which keeps it inside the canvas. A canvas too short for a new comment's box would cut it there, so that box takes the rule here, with no room beside its passage.
+		const away = engaged && (rect.bottom < area.top || rect.top > area.bottom);
+		if (clearAnchor && (!away || area.bottom - area.top - 2 * gap < least) && (placement === 'pointer' || placement === 'bottom' || placement === 'bottom-end' || (rect.right + gap + width > area.right - gap && rect.left - gap - width < area.left + gap))) {
+			const above = away ? 0 : Math.max(0, rect.top - area.top - 2 * gap);
+			const below = away ? 0 : Math.max(0, area.bottom - rect.bottom - 2 * gap);
 			// A card opened at a click keeps the pointer rule: below the line whenever it fits there.
 			rememberedSide ??= (placement === 'pointer' && height <= below) || below >= above ? 'below' : 'above';
 			const room = rememberedSide === 'above' ? above : below;
@@ -149,8 +151,8 @@
 			// A new comment's box holds from the moment it opens, focused or not. A passage that fills the canvas leaves no room
 			// beside it, so the box covers the passage's end instead: at the canvas's foot, above `avoidRect` while it fits there.
 			// A canvas too short for its field and buttons is the one case where it reaches past the canvas: down over what is under
-			// it, never up over the header, and never out of the window. When even that is short, its own padding gives first, then
-			// the space around it; below that it scrolls.
+			// it, never up over the header, and never out of the window. When even that is short, its own padding gives first,
+			// down to 4 px (--space-1, the smallest step between a surface and what it holds), then the space around it; below that it scrolls.
 			// Short by no more than the padding under its buttons, it stays beside the passage and that padding gives.
 			const give = field ? Math.max(0, least - room) : 0;
 			if (give > inset) {
