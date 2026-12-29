@@ -101,7 +101,7 @@ Agents can drive a headless Chrome. Each CORSIA account has one saved browser pr
 - The profile, which holds its cookies, is in the hard floor: no agent shell can read it directly, leased or not ([the indirect route](host-access.md#what-no-lease-opens)).
 - Pages it visits are not screened.
 - It identifies as an ordinary Chrome browser to sites.
-- In this browser, CORSIA doesn't fill in a [saved login](../reference/glossary.md) for, or a saved item (another secret you saved, such as an API key) on, a page at `localhost` on the ports CORSIA uses, or at the **Outside address** saved under **Devices** in Settings (`backend/infra/own_sites.py`).
+- In this browser, CORSIA doesn't fill in a [saved login](../reference/glossary.md) for, or a saved item (another secret you saved, such as an API key) on, a page at `localhost` on the ports CORSIA uses, or at the **Outside address** saved under **Let other devices connect** in **Settings → System** (`backend/infra/own_sites.py`).
 
 Sign out of anything agents shouldn't use, or don't sign in from the shared browser.
 
