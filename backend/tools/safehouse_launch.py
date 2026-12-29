@@ -6,7 +6,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 
-from infra.platform_paths import SOURCE_STATE_DIRECTORY, app_metadata_dir
+from infra.platform_paths import SOURCE_STATE_DIRECTORY, app_metadata_dir, legacy_state_root
 from tools.host_path_resolution import canonical
 from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.private_runtime_files import MCP_ENVELOPE_DIR, private_runtime_dir
@@ -14,9 +14,11 @@ from tools.protected_path_rules import ancestor_pins
 from tools.sandbox_git import sandbox_any_case
 
 # CORSIA's own folders outside the live state folder. Held equal to start_fresh.rs,
-# adoption.rs, state_move.rs and scripts/corsia-backup-db by a test.
+# adoption.rs, state_move.rs, unfinished_setup.rs and scripts/corsia-backup-db by a test.
 START_FRESH_FOLDER = "CORSIA backups"
 ADOPTED_FOLDER = "adopted"
+EARLIER_APP_FOLDER = "earlier-app-folder"
+DISCARDED_STATE_FOLDER = "state.discarded"
 DATABASE_BACKUPS_FOLDER = "backups/corsia"
 
 
@@ -81,6 +83,9 @@ def _corsia_folder_rules(home: Path) -> list[str]:
         home / DATABASE_BACKUPS_FOLDER,
         app_dir / SOURCE_STATE_DIRECTORY,
         app_dir / ADOPTED_FOLDER,
+        app_dir / EARLIER_APP_FOLDER,
+        app_dir / DISCARDED_STATE_FOLDER,
+        legacy_state_root(home=home),
     ))
     above = ancestor_pins(folders, (Path("/"),), (Path("/"),))
     return [

@@ -9,13 +9,17 @@ import sys
 
 import pytest
 
-from infra.platform_paths import SOURCE_STATE_DIRECTORY
+from infra.platform_paths import LEGACY_FOLDER, SOURCE_STATE_DIRECTORY, STATE_DIRECTORY
 
 REPO = Path(__file__).resolve().parents[2]
 APP = Path("Library/Application Support/CORSIA")
 START_FRESH = Path("CORSIA backups")
 DATABASE_BACKUPS = Path("backups/corsia")
-FOLDERS = (START_FRESH, DATABASE_BACKUPS, APP / SOURCE_STATE_DIRECTORY, APP / "adopted")
+BEFORE_THE_MOVE = APP.with_name(LEGACY_FOLDER) / STATE_DIRECTORY
+FOLDERS = (
+    START_FRESH, DATABASE_BACKUPS, APP / SOURCE_STATE_DIRECTORY, APP / "adopted",
+    APP / "earlier-app-folder", APP / "state.discarded", BEFORE_THE_MOVE,
+)
 # A Mac's disk usually takes any letter case, and a folder keeps the one it was made with.
 OTHER_CASE = (Path("corsia Backups"), Path("Backups/corsia"), APP / "Source-State", APP / "Adopted")
 
@@ -74,6 +78,8 @@ def test_the_profile_names_the_folders_the_code_that_fills_them_uses():
     start_fresh = (source / "start_fresh.rs").read_text(encoding="utf-8")
     adoption = (source / "adoption.rs").read_text(encoding="utf-8")
     state_move = (source / "state_move.rs").read_text(encoding="utf-8")
+    first_run = (source / "first_run.rs").read_text(encoding="utf-8")
+    unfinished_setup = (source / "unfinished_setup.rs").read_text(encoding="utf-8")
     script = (REPO / "scripts" / "corsia-backup-db").read_text(encoding="utf-8")
 
     assert re.findall(r'^pub const BACKUPS_FOLDER: &str = "([^"]*)";$', start_fresh, re.M) == [
@@ -86,6 +92,13 @@ def test_the_profile_names_the_folders_the_code_that_fills_them_uses():
     assert re.findall(r'let adopted = paths\.app_dir\.join\("([^"]*)"\);', state_move) == [
         safehouse_launch.ADOPTED_FOLDER
     ]
+    assert re.findall(r'^const EARLIER_FOLDER: &str = "([^"]*)";$', state_move, re.M) == [
+        safehouse_launch.EARLIER_APP_FOLDER
+    ]
+    assert re.findall(r'^const DISCARDED_STATE: &str = "([^"]*)";$', unfinished_setup, re.M) == [
+        safehouse_launch.DISCARDED_STATE_FOLDER
+    ]
+    assert re.findall(r'^pub\(crate\) const LEGACY_STATE_FOLDER: &str = "([^"]*)";$', first_run, re.M) == [LEGACY_FOLDER]
     assert re.findall(r'"Application Support" / "CORSIA" / "([^"]*)"$', script, re.M) == [SOURCE_STATE_DIRECTORY]
     assert re.findall(r'^BACKUP_DIR="\$HOME/([^"]*)"$', script, re.M) == [safehouse_launch.DATABASE_BACKUPS_FOLDER]
 
