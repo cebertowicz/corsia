@@ -165,6 +165,24 @@ def test_only_a_missing_backups_folder_of_the_persons_own_may_be_made(home):
     assert _kept(_profile(home, home / APP / "state"), home / "backups")
 
 
+def test_a_place_that_cannot_be_looked_at_is_kept(monkeypatch, home):
+    shut = home / "backups"
+
+    def refusing(call):
+        def wrapped(path, *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and Path(path) == shut:
+                raise PermissionError(1, "Operation not permitted", str(path))
+            return call(path, *args, **kwargs)
+        return wrapped
+
+    for name in ("lstat", "stat", "readlink"):
+        monkeypatch.setattr(os, name, refusing(getattr(os, name)))
+    profile = _profile(home, home / APP / "state")
+
+    assert _kept(profile, shut)
+    assert _closed(profile, shut / "corsia" / "kept")
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS sandbox")
 @pytest.mark.parametrize("folder", (*FOLDERS, *OTHER_CASE), ids=str)
 def test_a_local_app_cannot_read_change_or_move_each_folder(home, folder):

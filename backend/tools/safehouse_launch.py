@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from infra.platform_paths import APP_FOLDER, LEGACY_FOLDER, SOURCE_STATE_DIRECTORY, STATE_DIRECTORY
-from tools.host_path_resolution import canonical, links_followed
+from tools.host_path_resolution import canonical, is_missing, links_followed
 from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.private_runtime_files import MCP_ENVELOPE_DIR, private_runtime_dir
 from tools.protected_path_rules import ancestor_pins
@@ -94,7 +94,7 @@ def _corsia_folder_rules(home: Path) -> list[str]:
     links = frozenset().union(*(links_followed(path) for path in written))
     kept = {*links, *ancestor_pins((*folders, *links), (Path("/"),), (Path("/"),))}
     backups = canonical((home / DATABASE_BACKUPS_FOLDER).parent)
-    may_be_made = {backups} if backups in kept and not os.path.lexists(backups) else set()
+    may_be_made = {backups} if backups in kept and is_missing(backups) else set()
 
     def named(path: Path) -> str:
         return f'(regex #"^{sandbox_any_case(path)}$")'
