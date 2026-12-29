@@ -318,11 +318,11 @@ class _LivePage:
             "SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
         self._comments = comments
 
-    def anchor(self, text, start, end):
+    def anchor(self, text, start, end, replacement=None):
         row, _ = self._comments.create_with_status(
             self.artifact_id, body="", author="author", author_kind="agent",
             author_thread_id=self.actor, anchor_text=text, from_off=start, to_off=end,
-            db=self.scope["db"])
+            replacement=replacement, db=self.scope["db"])
         self.entry.live.track_range(row["id"], start, end)
         return row["id"]
 

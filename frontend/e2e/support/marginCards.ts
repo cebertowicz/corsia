@@ -44,9 +44,9 @@ export async function expectMarginColumnUp(page: Page) {
 	await expect(page.locator('.canvas-comment-drawer.margin [data-margin-card]').first()).toBeVisible();
 }
 
-/** Seeds the document and, on a desktop, widens the canvas so it has room for the column. */
-export async function open(page: Page, request: APIRequestContext, { wide = true }: { wide?: boolean } = {}) {
-	const doc = await openSuggestionDocument(page, request, TEXT, ITEMS, { splitWidth: wide ? 5000 : 540 });
+/** Seeds the document and, on a desktop, widens the canvas so it has room for the column. `items` seeds other threads than the shared six. */
+export async function open(page: Page, request: APIRequestContext, { wide = true, items = ITEMS }: { wide?: boolean; items?: typeof ITEMS } = {}) {
+	const doc = await openSuggestionDocument(page, request, TEXT, items, { splitWidth: wide ? 5000 : 540 });
 	await expect(page.locator('.cm-scroller')).toBeVisible();
 	if (wide) {
 		await widen(page, doc);
