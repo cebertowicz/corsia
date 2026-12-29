@@ -29,6 +29,8 @@ from tests.background_tasks_helpers import drained  # noqa: F401 - shared fixtur
 POINTS = ["prepare", "fenced", "start", "bind", "fit"]
 # A Stop gives the runtime a bounded time to end the Turn, then saves the end itself.
 FIRST = ["stop saves first", "start goes on first"]
+# The sent message and any copy of it. The stand-in's reply repeats the text, so the role tells them apart.
+SENT = "thread_id='main-1' AND role='user' AND content LIKE '%hello%'"
 
 
 def _account_used(percent: int) -> None:
@@ -80,9 +82,7 @@ async def _limit_stop(turn_id: str):
 
 
 def _hello(db):
-    return db.execute(
-        "SELECT delivery_state,seq,target_model FROM messages "
-        "WHERE thread_id='main-1' AND content LIKE '%hello%'").fetchone()
+    return db.execute(f"SELECT delivery_state,seq,target_model FROM messages WHERE {SENT}").fetchone()
 
 
 def _turn_ended(db, turn_id: str) -> bool:
@@ -104,8 +104,8 @@ def shown(monkeypatch):
         return real(thread_id, payload, **kwargs)
 
     def as_saved(db) -> bool:
-        row = db.execute("SELECT id,delivery_state,write_outcome,delivery_revision FROM messages "
-                         "WHERE thread_id='main-1' AND content LIKE '%hello%'").fetchone()
+        row = db.execute(
+            f"SELECT id,delivery_state,write_outcome,delivery_revision FROM messages WHERE {SENT}").fetchone()
         return {key: last.get(row["id"], {}).get(key) for key in row.keys()} == dict(row)
 
     monkeypatch.setattr(state, "broadcast_to_thread", record)
@@ -195,7 +195,7 @@ async def test_a_message_retried_while_uncertain_is_delivered_once(
         return await real(*args, **kwargs)
 
     async def press_retry():
-        sent = main_db.execute("SELECT id FROM messages WHERE thread_id='main-1' AND content LIKE '%hello%'").fetchone()
+        sent = main_db.execute(f"SELECT id FROM messages WHERE {SENT}").fetchone()
         monkeypatch.setattr(send_service, "send_thread_input", held)
         presses.append(asyncio.create_task(retry_thread_delivery_now("main-1", sent["id"], "steve")))
         await asyncio.wait_for(pressed.wait(), HANG_GUARD)
@@ -205,7 +205,7 @@ async def test_a_message_retried_while_uncertain_is_delivered_once(
 
     def states():
         return sorted(row[0] for row in main_db.execute(
-            "SELECT delivery_state FROM messages WHERE thread_id='main-1' AND content LIKE '%hello%'"))
+            f"SELECT delivery_state FROM messages WHERE {SENT}"))
 
     await starting(point, _limit_stop, before_stop=lambda: _account_used(100), once_stopped=press_retry)
     if copy_saved.endswith("delivered"):
@@ -247,8 +247,7 @@ async def test_a_message_returned_after_a_model_switch_took_effect_runs_on_the_n
 
     assert not answer.startswith("Error"), answer
     returned = main_db.execute(
-        "SELECT delivery_state,seq,target_model FROM messages WHERE thread_id='main-1' "
-        "AND (id='note' OR content LIKE '%hello%')")
+        f"SELECT delivery_state,seq,target_model FROM messages WHERE (thread_id='main-1' AND id='note') OR ({SENT})")
     assert [tuple(row) for row in returned] == [("queued", None, "claude-code/sonnet")] * 2
     _account_used(10)
     await _until(lambda: _hello(main_db)["delivery_state"] == "delivered")
