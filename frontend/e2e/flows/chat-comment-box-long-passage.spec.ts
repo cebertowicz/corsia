@@ -185,18 +185,21 @@ test.describe('by touch, on a phone', () => {
 		await page.locator(`[data-message-id="${id}"] .long-message-body`).evaluate((element) => { const range = document.createRange(); range.selectNodeContents(element); getSelection()!.removeAllRanges(); getSelection()!.addRange(range); });
 		await page.locator('.sel-comment').tap();
 		await commentEditor(page).fill('Which phone?');
+		/** The field, Cancel and Comment are whole and can be pressed at both ends. */
+		const whole = () => expect.poll(() => page.locator('.comment-dialog').evaluate((element) => [...element.querySelectorAll('textarea, .actions button')].map((part) => {
+			const at = part.getBoundingClientRect();
+			return at.height >= 44 && at.bottom <= innerHeight && [at.top + 2, at.bottom - 2].every((y) => part.contains(document.elementFromPoint(at.left + at.width / 2, y)));
+		}))).toEqual([true, true, true]);
 		for (const [width, height] of [[393, 220], [393, 180], [667, 180]] as const) {
 			await page.setViewportSize({ width, height });
-			await expect.poll(() => page.locator('.comment-dialog').evaluate((element) => [...element.querySelectorAll('textarea, .actions button')].map((part) => {
-				const at = part.getBoundingClientRect();
-				return at.height >= 44 && at.bottom <= innerHeight && [at.top + 2, at.bottom - 2].every((y) => part.contains(document.elementFromPoint(at.left + at.width / 2, y)));
-			}))).toEqual([true, true, true]);
+			await whole();
 		}
 		// Under a phone's status bar or notch, a sheet that takes more than its usual share still stops below it.
 		for (const [width, height, inset] of [[393, 220, 47], [393, 180, 24]] as const) {
 			await page.setViewportSize({ width, height });
 			await page.evaluate((inset) => document.documentElement.style.setProperty('--safe-top', `${inset}px`), inset);
 			await expect.poll(() => page.locator('.drawer-panel').evaluate((element) => Math.round(element.getBoundingClientRect().top))).toBeGreaterThanOrEqual(inset);
+			await whole();
 		}
 	});
 });

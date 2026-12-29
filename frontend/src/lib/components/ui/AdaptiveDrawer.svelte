@@ -255,8 +255,8 @@
 		--drawer-drag-y: 0px;
 		/* How far the grabber is pulled up while the sheet can grow: the sheet grows with it, up to its full height. */
 		--drawer-pull: 0px;
-		/* Set inline on the panel: the room a phone sheet leaves for the text it was opened from (capSheetAboveText), and the height it needs in a window too short for its usual share (keepAboveSheet). */
-		--drawer-text-cap: 100dvh; --drawer-least: 0px;
+		/* Set inline on the panel: the room a phone sheet leaves for the text it was opened from (capSheetAboveText), and the height it needs in a window too short for its usual share (keepAboveSheet). What the window lacks of that height, the space around the grabber gives up. */
+		--drawer-text-cap: 100dvh; --drawer-least: 0px; --drawer-give: clamp(0px, var(--drawer-least) - (var(--doc-visual-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))), 14px);
 		width: 100%;
 		max-height: min(82dvh, calc(100dvh - max(16px, var(--safe-top))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
 		display: flex;
@@ -291,12 +291,12 @@
 		flex: none;
 		display: flex;
 		flex-direction: column;
-		padding: 8px 12px 0;
+		padding: calc(8px - var(--drawer-give, 0px) / 2) 12px 0;
 	}
 	.drawer-drag-region {
 		display: grid;
 		place-items: start center;
-		padding-bottom: 8px;
+		padding-bottom: calc(8px - var(--drawer-give, 0px) / 2);
 		cursor: grab;
 	}
 	.drawer-panel :global([data-drawer-handle]) { touch-action: none; }
