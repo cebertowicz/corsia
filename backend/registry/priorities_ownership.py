@@ -1,14 +1,13 @@
 """Person ownership for project and agent priorities documents."""
 from __future__ import annotations
 
-import os
-import stat
 from datetime import datetime
 from pathlib import Path
 
 from loguru import logger
 
 from core.workspace_layout import ABSENT_ERRNOS
+from tools.filesystem_effects import open_bound_text
 
 
 def _at_priorities_location(path: Path, root: Path, *, project: bool) -> bool:
@@ -39,22 +38,33 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
     and a file reached through a link is not one of them, wherever the link leads.
     """
     return [path for path, place in _priorities_places(thread_id, workspace=workspace, db=db)
-            if path.resolve(strict=False) == place]
+            if _in_place(path, place)]
 
 
 def read_priorities_files(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, str]]:
-    """Those files that exist, each with its text, read only from its own place."""
+    """Those files that exist, each with its text, read only from its own place.
+
+    A link put there after the check is refused, not followed: that raises ``OSError``, as a file
+    that can't be opened does, so no caller takes it for a missing file.
+    """
     found = []
     for path, place in _priorities_places(thread_id, workspace=workspace, db=db):
-        if path.resolve(strict=False) != place or not path.is_file():
+        if not _in_place(path, place) or not path.is_file():
             continue
-        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as file:
-            # A link put there since the check above opens another file than the one at this place.
-            opened = os.fstat(file.fileno())
-            if (stat.S_ISREG(opened.st_mode) and path.resolve(strict=False) == place
-                    and os.path.samestat(opened, os.lstat(place))):
+        try:
+            with open_bound_text(place) as (file, _stat):
                 found.append((path, file.read()))
+        except FileNotFoundError:
+            continue
     return found
+
+
+def _in_place(path: Path, place: Path) -> bool:
+    """Whether nothing on the way to this priorities location is a link leading elsewhere."""
+    try:
+        return path.resolve(strict=False) == place
+    except RuntimeError:  # a link that loops, before Python 3.13
+        return False
 
 
 def _priorities_places(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, Path]]:

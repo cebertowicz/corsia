@@ -228,29 +228,71 @@ def test_another_agents_priorities_are_never_read_through_a_link(db, sweep, rank
 
 
 def test_a_link_put_in_place_as_the_file_is_opened_is_not_read(db, sweep, rank, monkeypatch):  # noqa: F811
-    """What was opened is checked, not only what was there before."""
-    from registry import priorities_ownership
+    """The link is there for the open and every look at the file after it, and gone whenever the path is resolved."""
+    import os
+    from pathlib import Path
 
     _tasks(db, 1)
     sweep()
     own = sweep.priorities
-    kept, away = own.parent.with_name("kept"), own.parents[1] / "away"
+    folder, kept, away = own.parent, own.parent.with_name("kept"), own.parents[1] / "away"
     away.mkdir()
     (away / own.name).write_text("1. The other agent's own work\n")
-    opened = priorities_ownership.os.open
+    opened, resolved, swaps = os.open, Path.resolve, []
+
+    def link():
+        if not folder.is_symlink():
+            folder.rename(kept)
+            folder.symlink_to(away, target_is_directory=True)
+
+    def unlink():
+        if folder.is_symlink():
+            folder.unlink()
+            kept.rename(folder)
 
     def swapped(path, *args, **kwargs):
-        if not str(path).endswith(own.name):
-            return opened(path, *args, **kwargs)
-        own.parent.rename(kept)
-        own.parent.symlink_to(away, target_is_directory=True)
+        if os.path.basename(path) in (folder.name, own.name):
+            swaps.append(path)
+            link()
+        return opened(path, *args, **kwargs)
+
+    def put_back(path, *args, **kwargs):
+        unlink()
         try:
-            return opened(path, *args, **kwargs)
+            return resolved(path, *args, **kwargs)
         finally:
-            own.parent.unlink()
-            kept.rename(own.parent)
-    monkeypatch.setattr(priorities_ownership.os, "open", swapped)
-    assert "other agent" not in rank("read", review=True)
+            if swaps:
+                link()
+
+    with monkeypatch.context() as racing:
+        racing.setattr(os, "open", swapped)
+        racing.setattr(os, "supports_dir_fd", os.supports_dir_fd | {swapped})
+        racing.setattr(Path, "resolve", put_back)
+        answer = rank("read", review=True)
+    assert swaps and answer == text.PAGE_FAILED.format(page=1, cause="a priorities file could not be opened")
+    unlink()
+    assert "1. Ship the release" in _review(rank)
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_priorities_link_that_loops_counts_as_no_file(db, sweep, rank, linked):  # noqa: F811
+    """It opens nothing, and the sweep that runs every minute goes on (its fixture fails on any error)."""
+    from datetime import datetime, timezone
+
+    from infra import config
+    from registry.priorities_ownership import priorities_written_after
+
+    _tasks(db, 1)
+    assert sweep() == ["lead"]
+    own = sweep.priorities
+    own.unlink()
+    if linked == "folder":
+        own.parent.rmdir()
+    loop = own if linked == "file" else own.parent
+    loop.symlink_to(loop)
+    assert sweep(days=8) == [] and rank("read", review=True) == text.NO_PRIORITIES
+    long_ago = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    assert priorities_written_after("lead", long_ago, workspace=config.WORKSPACE, db=db) == []
 
 
 def test_a_page_never_gives_old_words_a_new_version(scene, monkeypatch):  # noqa: F811
