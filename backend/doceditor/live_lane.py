@@ -21,6 +21,8 @@ from doceditor.live_publication_record import Publication, WriteActor
 from doceditor.live_text import apply_text_async, clone
 from doceditor.live_operation import (EditRefused as EditRefused, FileUnreadable, LaneRefused, Operation,
                                       TextEdit as TextEdit, WriteResult, is_ordinary_refusal)
+from doceditor.suggestion_history import mark_accepts
+from infra.db_async import run_in_db
 
 if TYPE_CHECKING:
     from doceditor.live_backpressure import PublicationGate
@@ -312,6 +314,8 @@ class DocumentLane:
         writer = await agent_author(operation.actor, operation.kind)
         if publication is not None:
             publication = replace(publication, **places, typed=operation.kind == "flush")
+        if accepted:
+            await run_in_db(mark_accepts, self.artifact_id, list(accepted), prior_hash, file_hash(text.encode("utf-8")))
         record = await record_candidate(self.live, fork, prior_hash, publication, operation)
         await _checkpoint("record")
         try:

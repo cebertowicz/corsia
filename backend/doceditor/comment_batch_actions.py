@@ -8,16 +8,17 @@ records every decision in one write. Every batch path shares ``_accept_batch`` a
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from doceditor import accept_writes, comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
-    DECISIONS, DocumentWriter, _record_decision_row, accept_lock, already_applied, insertion_position, splice_suggestion,
-    suggestion_edit_span, suggestion_span, validate_decision_reason,
+    DECISIONS, DocumentWriter, _record_decision_row, accept_lock, insertion_position, splice_suggestion, suggestion_span,
+    suggestion_edit_span, validate_decision_reason,
 )
 from doceditor.comment_permissions import check_decider, owner_row
 from doceditor.doc_text import read_suggestion_text
@@ -78,8 +79,7 @@ def _still_open_with_siblings(artifact_id: str, rows: list[dict]) -> list[dict]:
 def _reread_open(db, artifact_id: str, rows: list[dict]) -> list[dict]:
     """Read only the chosen rows, then every insertion quote's accepted siblings in one query, never the whole document.
 
-    Two queries whatever the batch, and one more for each of them that meets a row an accept or an undo left open with
-    its event; each binds one parameter per id or quote, within SQLite's 32,766.
+    Two queries whatever the batch; each binds one parameter per id or quote, within SQLite's 32,766.
     """
     if not rows:
         return []
@@ -92,7 +92,6 @@ def _reread_open(db, artifact_id: str, rows: list[dict]) -> list[dict]:
     }
     fresh = [{**row, **current[row["id"]]} for row in rows if row["id"] in current]
     fresh = [row for row in fresh if is_pending_suggestion(row)]
-    suggestion_history.attach_unfinished(db, fresh)
     insertions = [row for row in fresh if row.get("insert_after")]
     siblings = store.accepted_insertions(artifact_id, list(dict.fromkeys(row["anchor_text"] for row in insertions)), db=db)
     for row in insertions:
@@ -132,15 +131,6 @@ def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, li
     return text, [row["id"] for _start, _end, row, _span in winners], skipped
 
 
-def batch_edit(
-    rows: list[dict[str, Any]], document_text: str,
-) -> tuple[str, list[str], list[dict[str, str]], list[str]]:
-    """``_batch_text`` for the rows whose text isn't in the document yet; the last list is the accepted ones that are."""
-    applied = [row["id"] for row in rows if already_applied(row, document_text)]
-    text, accepted, skipped = _batch_text([row for row in rows if row["id"] not in set(applied)], document_text)
-    return text, [*applied, *accepted], skipped, applied
-
-
 def _drop_edit_feedback(artifact_id: str, text: str) -> None:
     db = get_db()
     try:
@@ -168,56 +158,60 @@ def _accepted_user_author(rows: list[dict[str, Any]], accepted_ids: list[str]) -
 async def _accept_batch(
     artifact: dict[str, Any], project_id: str | None, rows: list[dict[str, Any]],
     actor_thread_id: str | None, *, user_id: str, write: DocumentWriter, suggestion_accept: bool = False,
-) -> tuple[dict[str, Any], suggestion_history.Accept]:
-    """Apply a batch through the live lane, or write it to disk when none is open; the second value is what to settle.
+) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any] | None, tuple[str, str] | None]:
+    """Apply a batch through the live lane, or write it to disk when none is open.
 
     With ``suggestion_accept`` the write is not the person's own edit, so no edit feedback of
     theirs is left behind: the live lane drops it as it publishes, a plain write drops it here.
     """
     from doceditor.live_suggestions import accept_live
-    done = await accept_live(
+    receipt = await accept_live(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, suggestion_accept=suggestion_accept)
-    if done is not None:
-        return done, accept_writes.settling(rows, done["accepted"], done["event_id"], undoable=False)
+    if receipt is not None:
+        return receipt["text"], receipt["accepted"], receipt["skipped"], receipt, None
     source = await run_off_db(read_suggestion_text, artifact["path"])
-    text, accepted, skipped, applied = batch_edit(rows, source)
-    event_id, saved = None, None
-    if len(accepted) > len(applied):
-        written = tuple(row_id for row_id in accepted if row_id not in set(applied))
+    held = suggestion_history.already_in(
+        await run_in_db(suggestion_history.marked_texts, [row["id"] for row in rows]), source)
+    text, accepted, skipped = _batch_text([row for row in rows if row["id"] not in held], source)
+    hashes = None
+    if accepted:
+        hashes = suggestion_history.text_hash(source), suggestion_history.text_hash(text)
+        await run_in_db(suggestion_history.mark_accepts, artifact["id"], [*held, *accepted], *hashes)
         authors = ", ".join(dict.fromkeys(row["author"] for row in rows))
-        event_id, saved = await accept_writes.write_file(
-            artifact, [row for row in rows if row["id"] in set(written)], source, text,
-            lambda after, before_sha256: write(
-                artifact["path"], after, project_id, f"Accepted {len(written)} suggestions from {authors}",
-                before_sha256, _accepted_user_author(rows, list(written)), written),
-            several=True)
+        suggestion_author = _accepted_user_author(rows, accepted)
+        receipt = await write(
+            artifact["path"], text, project_id, f"Accepted {len(accepted)} suggestions from {authors}",
+            hashes[0], suggestion_author, tuple(accepted),
+        )
         if suggestion_accept:
-            with accept_writes.refused_when_unsaved("unrecorded", accepted, several=True):
-                await run_in_db(_drop_edit_feedback, artifact["id"], text)
-    revision = saved.get("revision") if saved else accept_writes.text_hash(text) if applied else None
-    return ({"accepted": accepted, "skipped": skipped, "text": text, "revision": revision},
-            accept_writes.settling(rows, accepted, event_id, undoable=True))
+            await run_in_db(_drop_edit_feedback, artifact["id"], text)
+    # A receipt holds the text before and after exactly its own suggestions, so finishing an earlier accept leaves none.
+    return text, [*held, *accepted], skipped, receipt, None if held else hashes
 
 
 def _record_batch(
     comment_ids: list[str], decision: str, *, decided_by: str, actor_thread_id: str | None, reason: str | None,
-    accept: suggestion_history.Accept,
+    hashes: tuple[str, str] | None = None,
 ) -> str:
     """Record one decision on every id in one transaction, returning its shared event id."""
     db = get_db()
     try:
         with write_transaction(db, scope="record_suggestion_decisions") as connection:
             decided_at = utc_now()
-            decision_event_id = accept.event_id
+            decision_event_id = uuid.uuid4().hex
             decided_rows = [
                 _record_decision_row(
                     connection, comment_id, decision=decision, decided_by=decided_by,
-                    decided_by_thread_id=actor_thread_id, decision_event_id=accept.event_of(comment_id),
+                    decided_by_thread_id=actor_thread_id, decision_event_id=decision_event_id,
                     decided_at=decided_at, bulk=True,
                 )
                 for comment_id in comment_ids
             ]
-            suggestion_history.settle_accept(connection, accept, decided_rows)
+            if hashes is not None:
+                suggestion_history.record_history(
+                    connection, decision_event_id, decided_rows[0]["artifact_id"], decided_rows, *hashes)
+            if decision == "accept":
+                suggestion_history.clear_marks(connection, comment_ids)
             by_author: dict[str | None, list[dict[str, Any]]] = {}
             for row in decided_rows:
                 by_author.setdefault(row.get("author_thread_id"), []).append(row)
@@ -242,10 +236,9 @@ async def _decide_batch(
         current = await run_in_db(_still_open_with_siblings, artifact["id"], rows)
         if decision == "reject":
             if current:
-                ids = [row["id"] for row in current]
                 await run_in_db(
-                    _record_batch, ids, decision, decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason,
-                    accept=accept_writes.rejecting(current))
+                    _record_batch, [row["id"] for row in current], decision,
+                    decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason)
             return {"accepted": [], "skipped": [], "text": None, "revision": None}
         return await _accept_and_record(
             artifact, project_id, current, decision, user_id=user_id, decided_by=decided_by,
@@ -259,19 +252,26 @@ async def _accept_and_record(
 ) -> dict[str, Any]:
     if not rows:
         return {"accepted": [], "skipped": [], "text": None, "revision": None}
-    done, accept = await _accept_batch(
+    text, accepted, skipped, receipt, hashes = await _accept_batch(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, write=write,
         suggestion_accept=suggestion_accept)
-    accepted, event_id = done["accepted"], None
+    event_id = None
     if accepted:
-        with accept_writes.refused_when_unsaved("unrecorded", accepted, several=True):
+        try:
             event_id = await run_in_db(
                 _record_batch, accepted, decision,
-                decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason, accept=accept)
+                decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason, hashes=hashes)
+        except sqlite3.Error as exc:
+            raise CommentActionError(
+                "unrecorded", f"The edit was applied to the document, but the decision could not be recorded ({exc}). "
+                "The suggestions now read as stale; reject them to close them.",
+            ) from exc
     return {
-        **{key: done[key] for key in ("accepted", "skipped", "text", "revision")},
-        # Finishing an earlier accept has no undo: no receipt holds the text before it.
-        **({"decision_event_id": event_id} if event_id and not accept.earlier else {}),
+        "accepted": accepted,
+        "skipped": skipped,
+        "text": text,
+        "revision": receipt.get("revision") if receipt else None,
+        **({"decision_event_id": event_id} if event_id else {}),
     }
 
 

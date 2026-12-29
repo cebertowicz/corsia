@@ -10,12 +10,13 @@ document save lives in the API layer, which this module does not import.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 from weakref import WeakValueDictionary
 
-from doceditor import accept_writes, comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_validation import validate_create as validate_create
@@ -61,6 +62,10 @@ def accept_lock(artifact_id: str) -> asyncio.Lock:
     return lock
 
 
+
+
+
+
 def suggestion_span(comment: dict[str, Any], document_text: str) -> tuple[int, int]:
     """Resolve one suggestion's code-point span, or refuse it as stale."""
     if comment.get("replacement") is None:
@@ -101,8 +106,6 @@ def insertion_position(comment: dict[str, Any], document_text: str, point: int) 
             continue
         replacement = sibling["replacement"]
         if not document_text.startswith(replacement, point):
-            if not sibling.get("decision"):
-                continue  # Its accept stopped before the text was written.
             break
         point += len(replacement)
     return point
@@ -120,20 +123,6 @@ def applied_text(comment: dict[str, Any], document_text: str) -> str:
     if comment.get("insert_after"):
         start = end = insertion_position(comment, document_text, start)
     return splice_suggestion(document_text, comment, (start, end))
-
-
-def already_applied(comment: dict[str, Any], document_text: str) -> bool:
-    """Whether an earlier accept put this suggestion's text in the document without its decision being saved.
-
-    Its receipt says so by the document's hash, or because a save found the text there before replacing it. Otherwise
-    the accept stopped before writing it, or the text was put back as it was, and it is applied as any suggestion is.
-    A file changed outside CORSIA before any save leaves no proof, and is treated the same.
-    """
-    receipt = comment.get("_unfinished_accept")
-    if not receipt:
-        return False
-    current = accept_writes.text_hash(document_text)
-    return current != receipt["before"] and (receipt["landed"] or current == receipt["after"])
 
 
 def _record_decision_row(
@@ -177,20 +166,22 @@ def validate_decision_reason(reason: str | None) -> str | None:
 def record_decision(
     comment_id: str, *, decision: str, decided_by: str,
     decided_by_thread_id: str | None, reason: str | None = None, db=None,
-    accept: suggestion_history.Accept | None = None,
+    hashes: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Record one decision and return the decided row. ``accept`` names the receipts this decision settles."""
+    """Record one decision and return the decided row."""
     reason = validate_decision_reason(reason)
     decided_at = utc_now()
-    decision_event_id = accept.event_id if accept else uuid.uuid4().hex
+    decision_event_id = uuid.uuid4().hex
     with write_transaction(db, scope="record_doc_suggestion_decision") as connection:
         row = _record_decision_row(
             connection, comment_id, decision=decision, decided_by=decided_by,
-            decided_by_thread_id=decided_by_thread_id,
-            decision_event_id=accept.event_of(comment_id) if accept else decision_event_id, decided_at=decided_at,
+            decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
+            decided_at=decided_at,
         )
-        if accept is not None:
-            suggestion_history.settle_accept(connection, accept, [row])
+        if hashes is not None:
+            suggestion_history.record_history(connection, decision_event_id, row["artifact_id"], [row], *hashes)
+        if decision == "accept":
+            suggestion_history.clear_marks(connection, [comment_id])
         feedback_suggestion_decisions.record_suggestion_decisions(
             connection, [row], decision=DECISIONS[decision], decided_by=decided_by,
             decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
@@ -218,8 +209,7 @@ def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
     The two ways a decided suggestion re-opens:
 
     - Re-open (this patch): re-opening a rejected suggestion clears its decision. An
-      accepted one cannot re-open, because its edit is already in the text. Its event id stays:
-      it may name an accept that stopped with the text in (``suggestion_history``).
+      accepted one cannot re-open, because its edit is already in the text.
     - Reply (``comments.create_with_status``): the first reply to a suggestion its
       decision closed re-opens it and keeps the decision (``comment_closure.closed_by_decision``). A
       thread a person resolved stays resolved whatever replies follow, as for any comment.
@@ -239,7 +229,7 @@ def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
             "be re-opened. Suggest again to change the text.",
         )
     return {**fields, "decision": None, "decided_by": None,
-            "decided_by_thread_id": None, "decided_at": None,
+            "decided_by_thread_id": None, "decided_at": None, "decision_event_id": None,
             "decided_in_bulk": None}
 
 
@@ -250,8 +240,10 @@ async def decide_suggestion(
 ) -> dict[str, Any]:
     """Accept or reject one suggestion; the single path every adapter calls.
 
-    Accept stores its receipt, writes the applied text, then records the decision (``accept_writes``). When
-    an earlier accept already put the text in, only the decision is recorded.
+    Accept writes the applied text through ``write`` first and records the
+    decision only after the write succeeds. If recording then fails, the error
+    says the edit was applied, never success; accepting again then only records the
+    decision while the document is unchanged (``suggestion_history``).
     """
     if decision not in DECISIONS:
         raise CommentActionError("decision", "decision must be accept or reject")
@@ -284,7 +276,6 @@ async def _decide_suggestion(
             if decision == "accept" and comment.get("insert_after"):
                 comment["_accepted_insertions"] = store.accepted_insertions(
                     comment["artifact_id"], [comment["anchor_text"]], db=db)[comment["anchor_text"]]
-            suggestion_history.attach_unfinished(db, [comment])
             return comment, artifact, owner[1] if owner else None
         finally:
             db.close()
@@ -298,43 +289,44 @@ async def _decide_suggestion(
             f"This suggestion was already {comment['decision']}. Re-open a rejected suggestion "
             "before deciding it again.",
         )
-    event_id = document = None
+    live_receipt = None
+    hashes = None
     if decision == "accept":
         from doceditor.live_suggestions import accept_live
-        document = await accept_live(artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
-        if document is not None:
-            event_id = document["event_id"]
-        else:
-            text = await run_off_db(read_suggestion_text, artifact["path"])
-            if already_applied(comment, text):
-                document = {"text": text, "revision": accept_writes.text_hash(text), "server_saved": True}
-            else:
-                event_id, _ = await accept_writes.write_file(
-                    artifact, [comment], text, applied_text(comment, text),
-                    lambda after, before_sha256: write(
-                        artifact["path"], after, project_id, f"Accepted suggestion {comment_id} from {comment['author']}",
-                        before_sha256, str(comment["author"]) if comment["author_kind"] == "user" else None, (comment_id,)),
-                    several=False)
-    accept = (accept_writes.settling([comment], [comment_id], event_id, undoable=document is None)
-              if decision == "accept" else accept_writes.rejecting([comment]))
+        live_receipt = await accept_live(artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
+        if live_receipt is None:
+            document_text = await run_off_db(read_suggestion_text, artifact["path"])
+            marked = await run_in_db(suggestion_history.marked_texts, [comment_id])
+            if comment_id not in suggestion_history.already_in(marked, document_text):
+                updated_text = applied_text(comment, document_text)
+                hashes = suggestion_history.text_hash(document_text), suggestion_history.text_hash(updated_text)
+                await run_in_db(suggestion_history.mark_accepts, artifact["id"], [comment_id], *hashes)
+                await write(
+                    artifact["path"], updated_text, project_id,
+                    f"Accepted suggestion {comment_id} from {comment['author']}", hashes[0],
+                    str(comment["author"]) if comment["author_kind"] == "user" else None, (comment_id,),
+                )
 
     def _record():
         db = get_db()
         try:
             return record_decision(
                 comment_id, decision=decision, decided_by=decided_by,
-                decided_by_thread_id=actor_thread_id, reason=reason, db=db, accept=accept,
+                decided_by_thread_id=actor_thread_id, reason=reason, db=db, hashes=hashes,
             )
         finally:
             db.close()
 
-    if decision == "reject":
-        return await run_in_db(_record)
-    with accept_writes.refused_when_unsaved("unrecorded", [comment_id], several=False):
+    try:
         row = await run_in_db(_record)
-    if include_document:
-        if document is not None:
-            row["_document"] = document
-        if accept.earlier:
-            row["decision_event_id"] = None  # No receipt holds the text before this accept, so there is no undo.
+    except sqlite3.Error as exc:
+        if decision != "accept":
+            raise
+        raise CommentActionError(
+            "unrecorded",
+            f"The edit was applied to the document, but the decision could not be recorded ({exc}). "
+            "The suggestion now reads as stale; reject it to close it.",
+        ) from exc
+    if live_receipt is not None and include_document:
+        row["_live_receipt"] = live_receipt
     return row

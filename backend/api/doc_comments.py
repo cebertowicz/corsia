@@ -304,9 +304,9 @@ async def decide_comment(comment_id: str, token: str, body: CommentDecision):
         raise document_save_http_exception(exc) from exc
     if body.all_from_author:
         return {**row, **saved}
-    document = row.pop("_document", None)
-    if document is not None:
-        saved.update({key: document[key] for key in ("text", "revision", "server_saved")})
+    receipt = row.pop("_live_receipt", None)
+    if receipt is not None:
+        saved.update(text=receipt["text"], revision=receipt["revision"], server_saved=receipt["server_saved"])
     return {"comment": row, **saved}
 
 

@@ -5,8 +5,7 @@ import logging
 from typing import Any
 
 from doceditor import comment_snapshots, comments, snapshot_reanchor, typed_places
-from doceditor.comment_anchoring import attach_stopped_accepts, keep_acceptable, resolve_threads
-from infra.database import get_db
+from doceditor.comment_anchoring import resolve_threads
 from infra.db_async import run_in_db
 from doceditor.live_text import clone, follow_spans, utf16_slice
 
@@ -167,22 +166,11 @@ async def follow_move(live, row: dict[str, Any], count: int) -> None:
         live.track_range(row["id"], placed["from_off"], placed["to_off"])
 
 
-def _rows(artifact_id: str, db=None) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    connection = db or get_db()
-    try:
-        rows, moves = comments.list_with_moves(artifact_id, db=connection)
-        attach_stopped_accepts(connection, rows)
-        return rows, moves
-    finally:
-        if db is None:
-            connection.close()
-
-
 def _rows_and_versions(artifact_id: str):
     """Read rows, typed places and the versions of both consistently under SQLite write admission."""
     from infra.database import write_transaction
     with write_transaction(None, scope='comment_versions_read') as db:
-        rows, moves = _rows(artifact_id, db)
+        rows, moves = comments.list_with_moves(artifact_id, db=db)
         places = typed_places.read(db, artifact_id)
         versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*rows, *places.values()]
                                                     if row.get('snapshot_id') is not None))
@@ -199,7 +187,7 @@ async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
     if reload:
         rows, moves, versions, places = await run_in_db(_rows_and_versions, artifact_id)
     else:
-        rows, moves = await run_in_db(_rows, artifact_id)
+        rows, moves = await run_in_db(comments.list_with_moves, artifact_id)
     moved = {identifier for identifier, count in live.moves.items() if count > moves.get(identifier, 0)}
     for identifier, count in moves.items():
         if count > live.moves.get(identifier, 0):
@@ -227,11 +215,8 @@ async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
         if (row.get("orphaned") and row["id"] not in live.ranges.keys() | moved and row["from_off"] is not None
                 and row["from_off"] == row["to_off"] and live.fits(row["from_off"], row["to_off"])):
             live.track_range(row["id"], row["from_off"], row["to_off"])
-    # Only what is reported changes: the point the replaced text collapsed to stays tracked as a detached one.
-    named = {row["id"] for row in placed} | keep_acceptable(rows, live.text)
     return {"ranges": [{"id": row["id"], "from_off": live.ranges[row["id"]][0],
-                        "to_off": live.ranges[row["id"]][1]} for row in rows
-                       if row["id"] in named and row["id"] in live.ranges],
+                        "to_off": live.ranges[row["id"]][1]} for row in placed if row["id"] in live.ranges],
             "states": [{"id": row["id"], "orphaned": bool(row.get("orphaned")),
                         "text_changed": bool(row.get("text_changed"))} for row in rows],
             "digest": live.digest, "vector": live.doc.get_state()}

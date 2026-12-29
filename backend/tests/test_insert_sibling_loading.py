@@ -6,7 +6,7 @@ from doceditor import comments
 from doceditor.comment_batch_actions import _reread_open
 
 _COLUMNS = ("id", "artifact_id", "parent_id", "anchor_text", "from_off", "to_off", "anchor_prefix", "anchor_suffix",
-            "replacement", "insert_after", "decision", "decision_event_id", "resolved", "review", "created_at", "anchor_moves")
+            "replacement", "insert_after", "decision", "resolved", "review", "created_at", "anchor_moves")
 
 
 def comments_db(*rows: dict) -> sqlite3.Connection:
@@ -15,7 +15,7 @@ def comments_db(*rows: dict) -> sqlite3.Connection:
     db.execute(f"CREATE TABLE doc_comments ({', '.join(_COLUMNS)})")
     for row in rows:
         values = {"parent_id": None, "from_off": 0, "to_off": 7, "anchor_prefix": "", "anchor_suffix": "\n",
-                  "insert_after": 0, "decision": None, "decision_event_id": None, "resolved": 0, "review": 0, "anchor_moves": 0, **row}
+                  "insert_after": 0, "decision": None, "resolved": 0, "review": 0, "anchor_moves": 0, **row}
         db.execute(f"INSERT INTO doc_comments VALUES ({','.join('?' * len(_COLUMNS))})", [values[c] for c in _COLUMNS])
     return db
 

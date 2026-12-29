@@ -18,7 +18,7 @@ from doceditor.doc_text import read_doc_text
 from doceditor.document_scope import UI_THREAD
 from doceditor.feedback_suggestion_decisions import stranded_note
 from doceditor.note_names import actor_name
-from doceditor.quote_anchor import replacement_stands
+from doceditor.quote_anchor import reanchor
 from doceditor.suggestion_overlap import is_pending_suggestion
 from infra.database import write_transaction
 
@@ -36,7 +36,13 @@ def _applied(row: dict, text: str) -> bool:
         # Accepting an insertion leaves its quoted anchor in place. A missing anchor
         # therefore cannot be explained by applying this suggestion.
         return False
-    return replacement_stands(row, text)
+    if row["replacement"]:
+        return reanchor(
+            text, row["replacement"], from16=row["from_off"], to16=row["to_off"],
+            prefix=row.get("anchor_prefix"), suffix=row.get("anchor_suffix"),
+        ) is not None
+    around = (row.get("anchor_prefix") or "") + (row.get("anchor_suffix") or "")
+    return bool(around) and around in text
 
 
 def note_stranded_suggestions(db, artifact, *, actor_thread_id: str | None) -> None:

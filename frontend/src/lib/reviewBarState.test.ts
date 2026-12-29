@@ -5,7 +5,6 @@ import { createReviewBarState, documentAskOf, resetReviewBarForTests } from './r
 import { answerSubmitted, submittedAnswers } from './stores/cardAnswers';
 import { token } from './stores/sessionToken';
 import { ReviewRefusal, type ReviewBarRead } from './api/reviewBar';
-import { SuggestionRefused } from './api/commentSuggestions';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn(), answerReview: vi.fn() }));
 vi.mock('./api/reviewBar', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
@@ -145,24 +144,5 @@ describe('documentAskOf', () => {
 		for (const phase of ['answered', 'stale'] as const) expect(documentAskOf({ read, phase }, false)).toBeNull();
 		expect(documentAskOf({ read: null, phase: 'ask' }, false)).toBeNull();
 		expect(documentAskOf({ read: { ...read, ask_raised: false }, phase: 'ask' }, false)).toBeNull();
-	});
-});
-
-describe('an accept that fails before the approval', () => {
-	const said = 'Couldn’t accept the suggestions. Try again.';
-	it.each([
-		['one that could not be recorded', new SuggestionRefused(`${said} Reference: AB12CD`, 409, 'unrecorded'), `${said} Reference: AB12CD`],
-		['one that could not be started', new SuggestionRefused(`${said} Reference: AB12CD`, 409, 'unavailable'), `${said} Reference: AB12CD`],
-		['any other refusal', new SuggestionRefused('The document changed.', 409, 'stale'), said],
-		['a dropped connection', new TypeError('Failed to fetch'), said],
-	])('says the reference only when the server gave one: %s', async (_name, error, words) => {
-		vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		api.fetchReviewBar.mockResolvedValue(read);
-		const state = createReviewBarState();
-		state.setTarget('doc-1');
-		await state.load();
-		expect(await state.acceptBefore(state.pressed()!, () => Promise.reject(error))).toBeNull();
-		state.sayFailure();
-		expect(state.failure).toBe(words);
 	});
 });

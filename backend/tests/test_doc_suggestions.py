@@ -398,7 +398,7 @@ async def test_accept_reports_an_applied_but_unrecorded_edit(integration_client,
             suggestion["id"], "accept", user_id=user_id, decided_by="u",
             actor_thread_id=None, write=write)
     assert refused.value.kind == "unrecorded"
-    assert refused.value.message.startswith("Couldn’t accept this suggestion. Try again. Reference: ")
+    assert refused.value.message.startswith("The edit was applied to the document")
     assert len(writes) == 1
 
 

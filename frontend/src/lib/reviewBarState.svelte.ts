@@ -3,7 +3,6 @@ import {
 	answerReview, ReviewRefusal,
 	type FeedbackCounts, type ReviewAnswer, type ReviewBarRead, type ReviewVerdict,
 } from '$lib/api/reviewBar';
-import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import type { DocumentAsk } from '$lib/stores/documentBar';
 import { personStepAsk } from '$lib/components/comments/commentTask';
 import { createReviewBarRetry } from '$lib/reviewBarRetry';
@@ -21,8 +20,6 @@ export interface PressedAsk { artifactId: string; holdIds: string[]; raisedAt: s
 
 export const SEND_FAILED = "Couldn’t send. Try again.";
 export const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
-/** The refusals of an accept that could not be saved: the server's sentence is `ACCEPT_FAILED` with its log line's reference. */
-const UNSAVED_ACCEPT = ['unavailable', 'unrecorded'];
 export const NOTE_NEEDED = 'Say what should change.';
 export const DRAFT_OPEN = 'Finish or discard your comment first';
 
@@ -141,8 +138,7 @@ export function createReviewBarState() {
 		try {
 			return (await accept()) ?? 0;
 		} catch (error) {
-			const unsaved = error instanceof SuggestionRefused && UNSAVED_ACCEPT.includes(error.kind ?? '');
-			fail(ask, unsaved ? error.message : ACCEPT_FAILED, error);
+			fail(ask, ACCEPT_FAILED, error);
 			return null;
 		} finally {
 			acceptingFor.delete(id);

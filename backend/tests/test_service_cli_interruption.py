@@ -22,7 +22,11 @@ from service_script_fixtures import fake_checkout
 # One program behind every stand-in, sharing its state as files in one folder.
 # The server is a real process, so a stop really signals it and waits for it.
 _STAND_IN = r'''
-import json, os, plistlib, signal, subprocess, sys, time
+import signal
+# Die of Ctrl-C as the real programs do. Python's own handler can absorb it while
+# exiting, and Bash then drops the signal and goes on.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+import json, os, plistlib, subprocess, sys, time
 from pathlib import Path
 
 root, name, args = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
@@ -56,6 +60,20 @@ def start_server():
         time.sleep(0.01)
 
 
+def stay_until_signalled():
+    """Mark this point and keep running until the test has sent its signal.
+
+    Bash can drop a Ctrl-C that lands just as a helper or its $(...) exits. If no
+    signal comes, end the whole command, so the test can't signal a later wait.
+    """
+    (root / "reached").touch()
+    deadline = time.monotonic() + 60
+    while not (root / "signalled").exists():
+        if time.monotonic() > deadline:
+            os.killpg(0, signal.SIGKILL)
+        time.sleep(0.02)
+
+
 def finish_despite_ctrl_c():
     """Exit normally on Ctrl-C, as a program does that is already on its way out."""
     sys.stdout.flush()
@@ -67,10 +85,11 @@ def finish_despite_ctrl_c():
 
 def server_main():
     def stop(*_):
-        if read("teardown") == "slow":
-            (root / "reached").touch()
-        else:
+        if read("teardown") != "slow":
             os._exit(0)
+        # Without a service manager the command waits in `sleep`, which marks the point itself.
+        if read("managed"):
+            (root / "reached").touch()
 
     signal.signal(signal.SIGTERM, stop)
     (root / "ready").touch()
@@ -136,8 +155,7 @@ def curl():
     if url.endswith("/api/system/stop-local-model"):
         if read("local_model") == "fails":
             sys.exit(22)
-        (root / "reached").touch()
-        time.sleep(3)
+        stay_until_signalled()
     held = read("held")
     if "operation_id=" in url and method in read("unanswered").split():
         sys.exit(28)
@@ -149,8 +167,8 @@ def curl():
             releases.write(held + "\n")
         (root / "held").unlink()
     elif method == "GET":
-        if held and read("active") != "0" and not read("finishing"):
-            (root / "reached").touch()
+        if held and read("active") != "0" and not read("finishing") and not (root / "reached").exists():
+            stay_until_signalled()
         print(json.dumps({
             "active": bool(held), "activeProcesses": int(read("active")),
             "operation_id": held or None, "status": "in_flight" if held else None,
@@ -163,8 +181,7 @@ def curl():
             for key in ("held", "operation"):
                 (root / key).write_text(operation)
             if read("start") == "slow":
-                (root / "reached").touch()
-                time.sleep(3)
+                stay_until_signalled()
         print(json.dumps({"ok": True, "operation_id": operation}), end="\n200")
         if read("finishing") == "start":
             finish_despite_ctrl_c()
@@ -198,6 +215,8 @@ def date():
 def sleep():
     if read("finishing") == "sleep":
         finish_despite_ctrl_c()
+    if read("teardown") == "slow":
+        stay_until_signalled()
     time.sleep(0.2)
 
 
@@ -307,6 +326,7 @@ class _Install:
                 process.send_signal(signum)
             else:
                 os.killpg(process.pid, signum)
+            self.put("signalled", "yes")
             status = process.wait(timeout=30)
         finally:
             # A helper outlives a shell that was signalled alone. Left running, it

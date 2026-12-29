@@ -1,8 +1,12 @@
 """Build one lane operation's candidate text on a fork of the live document."""
 from __future__ import annotations
 
+import json
+
 from doceditor.live_document import file_hash
 from doceditor.live_text import apply_text_async, clone
+from doceditor.suggestion_history import already_in, marked_texts
+from infra.db_async import run_in_db
 
 
 async def build_candidate(live, operation):
@@ -12,17 +16,16 @@ async def build_candidate(live, operation):
     hash, taken here from the doc in hand rather than by decoding the state.
     """
     from doceditor.live_lane import EditRefused, LaneRefused
+    if operation.kind == "accept":
+        # Read before the document is copied: typing can land while this waits.
+        marked = await run_in_db(marked_texts, [json.loads(value)["id"] for value in operation.suggestions])
     fork = clone(live.doc.get_update())
     accepted, skipped, receipt = (), (), None
     author = None
     if operation.kind == "accept":
-        from doceditor.live_suggestions import receipts_now, suggestion_text
-        operation = await receipts_now(live, operation)
-        before = live.text
-        text, accepted, skipped, new = suggestion_text(live, operation)
+        from doceditor.live_suggestions import suggestion_text
+        text, accepted, skipped = suggestion_text(live, operation, already_in(marked, live.text))
         await apply_text_async(fork, text)
-        if new and operation.before_accept is not None:
-            await operation.before_accept(before, text, new)
     elif operation.kind == "write":
         base = live.bases.get(operation.base_hash)
         if base is None:

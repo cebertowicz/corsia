@@ -89,9 +89,7 @@ def adopt_existing(path: Path, *, artifact_id: str | None = None) -> bytes | Non
 
 def adopt_before_write(path, *, before: bytes | str | None = None, artifact_id: str | None = None,
                        verify_text=None) -> None:
-    """Best-effort adoption before a file or position write; never refuse the write.
-
-    The replaced text is also the last proof of an accept that stopped (``suggestion_history.note_landed``)."""
+    """Best-effort adoption before a file or position write; never refuse the write."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -102,7 +100,6 @@ def adopt_before_write(path, *, before: bytes | str | None = None, artifact_id: 
     db = None
     try:
         from infra.database import get_db, write_transaction
-        from doceditor import suggestion_history
         from registry import service
 
         db = get_db()
@@ -111,19 +108,14 @@ def adopt_before_write(path, *, before: bytes | str | None = None, artifact_id: 
             if artifact is None:
                 return
             artifact_id = artifact['id']
-
-        def replaced() -> bytes:
-            data = before if before is not None else path.read_bytes()
-            return data if isinstance(data, bytes) else data.encode()
-
-        suggestion_history.note_landed(db, artifact_id, lambda: hashlib.sha256(replaced()).hexdigest())
         row = db.execute(
             'SELECT artifact_id FROM doc_comments WHERE artifact_id=? AND parent_id IS NULL '
             'AND review=0 AND snapshot_id IS NULL LIMIT 1', (artifact_id,),
         ).fetchone()
         if row is None:
             return
-        text = before if isinstance(before, str) else replaced().decode('utf-8')
+        data = before if before is not None else path.read_bytes()
+        text = data.decode('utf-8') if isinstance(data, bytes) else data
         with write_transaction(db, scope='adopt_comment_before_write'):
             if verify_text is not None:
                 verify_text()

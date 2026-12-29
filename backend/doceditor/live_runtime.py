@@ -14,7 +14,6 @@ from uuid import uuid4
 from doceditor.live_failure_record import SetupFailure
 
 from doceditor.document_save import validate_live_write
-from doceditor.comment_snapshots import adopt_before_write
 from doceditor.live_text_write import write_live_text
 from doceditor import live_events
 from doceditor.live_damage import DamageSave
@@ -234,7 +233,6 @@ class LiveDocuments:
                 raise
             policy = SharedLivePolicy(live, owner=self)
             def replace_file(text, prior_hash, operation):
-                adopt_before_write(path, before=live.on_disk[1], artifact_id=artifact_id)
                 recorded = write_live_text(path, text, prior_hash, operation)
                 return file_hash(text.encode("utf-8")), recorded
             async def writer(text, prior_hash, operation=None):

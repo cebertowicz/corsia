@@ -11,8 +11,9 @@ import { raiseAsk } from '../support/reviewAsk';
 import { settled } from '../support/reviewFixtures';
 
 /**
- * An accept whose text reaches the document but whose decision can't be saved: a trigger on the isolated database
- * refuses it. Accept pressed again never puts the text in twice, and finishes once the database takes the decision.
+ * Accepts the isolated database refuses to save, by a trigger. When the decision is refused, the text is already in the
+ * document: Accept pressed again on the unchanged document never puts it in twice, and finishes once the database takes
+ * the decision. When the mark before the write is refused, the document is untouched and the next Accept works.
  */
 const BODY = [
 	'---\nname: failed-accept\ndescription: A disposable guide.\n---',
@@ -31,11 +32,16 @@ const KINDS = [
 ];
 const count = (text: string, part: string) => text.split(part).length - 1;
 
-function refuseDecisions(on: boolean): void {
-	isolatedDb(['connection.execute(sys.argv[2])'], on
-		? "CREATE TRIGGER e2e_refuse_accept BEFORE UPDATE OF decision ON doc_comments WHEN NEW.decision='accepted' BEGIN SELECT RAISE(ABORT,'e2e refused the decision'); END"
-		: 'DROP TRIGGER IF EXISTS e2e_refuse_accept');
+const REFUSED = {
+	decision: "BEFORE UPDATE OF decision ON doc_comments WHEN NEW.decision='accepted'",
+	mark: 'BEFORE INSERT ON doc_suggestion_history',
+};
+
+function refuse(what: keyof typeof REFUSED): void {
+	isolatedDb(['connection.execute(sys.argv[2])'],
+		`CREATE TRIGGER e2e_refuse_accept ${REFUSED[what]} BEGIN SELECT RAISE(ABORT,'e2e refused the ${what}'); END`);
 }
+const allow = () => isolatedDb(['connection.execute(sys.argv[2])'], 'DROP TRIGGER IF EXISTS e2e_refuse_accept');
 
 for (const editing of ['live', 'plain'] as const) {
 	for (const { kind, index, marker } of KINDS) {
@@ -72,7 +78,16 @@ for (const editing of ['live', 'plain'] as const) {
 				expect(count(fs.readFileSync(doc.docPath, 'utf8'), marker), `in the file ${when}`).toBe(1);
 			};
 			try {
-				refuseDecisions(true);
+				if (index === 0) {
+					const before = fs.readFileSync(doc.docPath, 'utf8');
+					refuse('mark');
+					expect(await press()).toBe(500);
+					await expect(page.getByText('Something went wrong in CORSIA. Try again.').first()).toBeVisible();
+					await shot('0-mark-refused');
+					expect(fs.readFileSync(doc.docPath, 'utf8'), 'the file is untouched').toBe(before);
+					allow();
+				}
+				refuse('decision');
 				for (const [name, when] of [['1-refused', 'after the first refusal'], ['2-refused-again', 'after the second']]) {
 					expect(await press()).toBe(409);
 					await shot(`${name}-as-answered`);
@@ -80,13 +95,13 @@ for (const editing of ['live', 'plain'] as const) {
 					await shot(name);
 					await once(when);
 				}
-				refuseDecisions(false);
+				allow();
 				expect(await press()).toBe(200);
 				await expect(doc.row(id), 'its card leaves the open comments').toHaveCount(0);
 				await once('once accepted');
 				await shot('3-accepted');
 			} finally {
-				refuseDecisions(false);
+				allow();
 			}
 		});
 	}
@@ -112,17 +127,17 @@ test('@flow:document-suggestions an Approve whose decisions were not saved is fi
 		}
 	};
 	try {
-		refuseDecisions(true);
+		refuse('decision');
 		await approve.click();
-		await expect(page.getByText(/Couldn’t accept the suggestions\. Try again\. Reference: \w{6}/).first()).toBeVisible();
+		await expect(page.getByText('Couldn’t accept the suggestions. Try again.').first()).toBeVisible();
 		await shot('1-refused');
 		await once();
-		refuseDecisions(false);
+		allow();
 		await approve.click();
 		await expect(approve).toHaveCount(0);
 		await once();
 		await shot('2-approved');
 	} finally {
-		refuseDecisions(false);
+		allow();
 	}
 });
