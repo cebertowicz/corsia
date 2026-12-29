@@ -276,6 +276,8 @@ async def _accept_under_lock(
     live = await transition.consume_cold_transition(live)
     if live is None:
         return None
+    # Nothing waits from here to the bind. Stop may have abandoned this start, and the next Turn have its handle.
+    _LIVE.require_held(transition.thread_id, transition.held_lock)
     return await _accept_confirming_resume(transition, live, acceptance)
 
 

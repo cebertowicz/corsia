@@ -15,9 +15,10 @@ from infra.db_async import run_in_db
 from infra.input_sequencing import sequence_attempt
 from infra.queries import thread_unavailable_reason
 from infra.send_types import SendRejected
-from infra.shutdown_claims import shutdown_before_write
+from infra.shutdown_claims import keeps_unwritten_input
 from infra.thread_inputs import ClaimedBatch
 from infra.vendor_login import without_login_sql
+from infra.write_fence_undo import lift_batch_fence, settle_proved_unwritten
 
 T = TypeVar("T")
 
@@ -77,24 +78,6 @@ def begin_batch_write(
                 raise RuntimeError(
                     f"input write claim changed before dispatch: {item.message_id}"
                 )
-
-
-def lift_batch_fence(
-    batch: ClaimedBatch,
-    *,
-    attempt_id: str,
-    db: sqlite3.Connection | None = None,
-) -> None:
-    """Undo a committed begin that never reached dispatch, keeping the Turn's claim."""
-    with write_transaction(db, scope="lift_batch_fence") as connection:
-        lifted = connection.execute(
-            "UPDATE messages SET delivery_attempt_id=NULL,write_started_at=NULL "
-            "WHERE thread_id=? AND active_turn_id=? AND delivery_attempt_id=? "
-            "AND delivery_state='queued' AND write_outcome IS NULL",
-            (batch.thread_id, batch.turn_id, attempt_id),
-        ).rowcount
-        if lifted not in (0, len(batch.items)):
-            raise RuntimeError(f"input write fence changed before lift: {attempt_id}")
 
 
 async def fence_batch_write(
@@ -183,10 +166,12 @@ def settle_batch_write(
     outcome: str,
     error: str | BaseException | None = None,
     no_write_state: str = "failed",
+    may_be_sent: bool = False,
     db: sqlite3.Connection | None = None,
 ) -> tuple[str, ...]:
     """Settle one fenced batch without inferring whether bytes were written.
 
+    An input that ``may_be_sent`` keeps the "ambiguous" a Stop has already saved for it.
     Returns the ids it ended ``failed``, for the caller to drive the report owner after commit.
     """
     if outcome not in {"accepted", "proved_no_write", "ambiguous"}:
@@ -210,6 +195,10 @@ def settle_batch_write(
             if len(settled) == len(rows) and all(
                 str(row["write_outcome"]) == outcome for row in rows
             ):
+                return ()
+            if outcome == "proved_no_write" and all(row["write_outcome"] == "ambiguous" for row in rows):
+                if not may_be_sent:
+                    settle_proved_unwritten(connection, rows)
                 return ()
             raise RuntimeError(f"provider write attempt settled inconsistently: {attempt_id}")
         if outcome == "accepted":
@@ -351,11 +340,13 @@ async def _settle_evidence(
         outcome = "ambiguous"
     else:
         outcome = "proved_no_write"
+    cancelled = outcome == "proved_no_write" and isinstance(error, asyncio.CancelledError)
     failed = await _write(
         settle_batch_write,
         attempt_id,
         outcome=outcome,
-        error=error,
+        error=None if cancelled else error,
+        no_write_state="cancelled" if cancelled else "failed",
         db=db,
     )
     if outcome == "proved_no_write" and not evidence.proved_no_write:
@@ -383,9 +374,10 @@ async def dispatch_fenced_batch(
     except BaseException as error:
         if evidence.turn_owned or isinstance(error, GeneratorExit):  # discarded: startup recovery settles it
             raise
-        if shutdown_before_write(error, evidence):
-            await _write(lift_batch_fence, batch, attempt_id=attempt_id, db=db)
-            raise
+        if isinstance(error, asyncio.CancelledError) and not (evidence.accepted or evidence.ambiguous):
+            keep = keeps_unwritten_input(batch.turn_id)
+            if await _write(lift_batch_fence, batch, attempt_id=attempt_id, keep=keep, db=db):
+                raise
         await _settle_evidence(attempt_id, evidence, error, db=db)
         raise
     if evidence.turn_owned:

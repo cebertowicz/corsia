@@ -15,19 +15,6 @@ CORSIA_FAULT_REASON = "corsia_fault"
 #: A Turn a person, or a system caller acting as one, stopped: no plan reminder may restart its agent.
 USER_STOP_REASON = "stopped"
 
-# The running Turns a Stop has been asked to end; each matters only until its Turn ends.
-_USER_STOPS: set[str] = set()
-
-
-def mark_user_stop(turn_id: str) -> None:
-    """Record, before any runtime is asked, that a user's Stop is ending this Turn."""
-    _USER_STOPS.add(turn_id)
-
-
-def clear_user_stop(turn_id: str) -> None:
-    """Forget the Stop of a Turn that has ended."""
-    _USER_STOPS.discard(turn_id)
-
 
 class PlanLimitStop(Exception):
     """A system Stop at the plan limit: its inputs return to the queue, not cancelled."""
@@ -36,6 +23,31 @@ class PlanLimitStop(Exception):
 
     def __init__(self) -> None:
         super().__init__(PLAN_LIMIT_REASON)
+
+
+# The running Turns a Stop has been asked to end, and its cause; each matters only until its Turn ends.
+_STOPS: dict[str, PlanLimitStop | None] = {}
+
+
+def mark_stop(turn_id: str, cause: PlanLimitStop | None = None) -> None:
+    """Record, before any runtime is asked, that a Stop is ending this Turn; a user's Stop (no cause) wins."""
+    if cause is None or turn_id not in _STOPS:
+        _STOPS[turn_id] = cause
+
+
+def clear_stop(turn_id: str) -> None:
+    """Forget the Stop of a Turn that has ended."""
+    _STOPS.pop(turn_id, None)
+
+
+def being_stopped(turn_id: str) -> bool:
+    """Whether a Stop is ending this Turn now."""
+    return turn_id in _STOPS
+
+
+def plan_limit_stop(turn_id: str) -> PlanLimitStop | None:
+    """The plan-limit Stop now ending this Turn, whose unwritten input goes back to the queue."""
+    return _STOPS.get(turn_id)
 
 
 class ContextOverflowEnd(Exception):
@@ -63,11 +75,13 @@ class CorsiaFaultEnd(Exception):
 def terminal_cause(turn_id: str, outcome: str, error):
     """Whether a user's Stop ended this Turn, the error left to act on, and the reason to store.
 
-    The Stop wins whichever path commits the cancel: a plan limit that ends a
-    stopped Turn must not queue its input again.
+    A Stop's own cause wins whichever path commits the cancel, and a user's Stop wins over a
+    plan limit: the stopped Turn must not queue its input again.
     """
-    if outcome == "cancelled" and turn_id in _USER_STOPS:
-        return True, None, USER_STOP_REASON
+    if outcome == "cancelled" and turn_id in _STOPS:
+        error = _STOPS[turn_id]
+        if error is None:
+            return True, None, USER_STOP_REASON
     return False, error, str(error) if error is not None else None
 
 
