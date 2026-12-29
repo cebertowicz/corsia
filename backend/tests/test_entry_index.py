@@ -47,6 +47,26 @@ def test_a_path_is_followed_once_and_apart_from_the_path_as_written(tmp_path, mo
     assert index.touched(str(link), follow=True) == ((root, root / "draft"),)
 
 
+@pytest.mark.parametrize("met", ["itself", "written another way", "as a folder"])
+@pytest.mark.parametrize("was_link", [True, False])
+def test_a_path_keeps_where_it_first_led_when_a_link_comes_or_goes(tmp_path, was_link, met):
+    """A cleanup reads the registry again with one index; a Keep must not come and go between readings."""
+    root = tmp_path.resolve() / "working"
+    kept, path = root / "kept", root.parent / "path"
+    kept.mkdir(parents=True)
+    path.symlink_to(kept) if was_link else path.touch()
+    index = EntryIndex()
+    index.include([(root, kept)])
+    first = {"itself": str(path), "written another way": f"{path.parent}//path", "as a folder": f"{path}/x"}[met]
+    expected = ((root, kept),) if was_link else ()
+    assert index.touched(first, follow=True) == expected
+
+    path.unlink()
+    path.touch() if was_link else path.symlink_to(kept)
+    index.include([(root, root / "new")])
+    assert index.touched(str(path), follow=True) == expected
+
+
 def _followed(locations, path):
     """The rule a followed path keeps: where it leads is at, under, or above an entry in its work area."""
     leads = Path(path).expanduser().resolve(strict=False)

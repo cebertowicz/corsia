@@ -92,8 +92,13 @@ class EntryIndex:
             leads = resolve_with_memo(folder, self.memo)
             inside = dict.fromkeys(location for place in (leads, *leads.parents) for location in self._at.get(place, ()))
             known = self._folders[folder] = (os.path.join(leads, ''), tuple(inside))
-        leaf = known[0] + name
-        return None if leaf in self._places or os.path.islink(leaf) else known[1]
+        leaf, plain = known[0] + name, Path(path)
+        leads = self.memo.get(plain)
+        if leads is None:
+            if os.path.islink(leaf):
+                return None
+            leads = self.memo[plain] = Path(leaf)  # as the full lookup remembers it
+        return known[1] if str(leads) == leaf and leaf not in self._places else None
 
     def _spellings(self, path: str | Path, follow: bool) -> list[Path]:
         leads = [resolve_with_memo(path, self.memo)] if follow else []

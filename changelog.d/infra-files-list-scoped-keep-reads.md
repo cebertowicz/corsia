@@ -1,1 +1,1 @@
-- A chat's Files list opens faster when CORSIA holds many files. In a test with 10,000 files from other chats, it opened in 0.2 seconds instead of 0.5.
+- CORSIA puts together a chat's Files list faster when it holds many files. In a test with 10,000 files from other chats, that step took 0.2 seconds instead of 0.5.
