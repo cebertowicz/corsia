@@ -91,23 +91,19 @@ def suggestion_edit_span(comment: dict[str, Any], span: tuple[int, int]) -> tupl
 
 
 def insertion_position(comment: dict[str, Any], document_text: str, point: int) -> int:
-    """Skip accepted older insertions still contiguous after the same quote.
-
-    Words the document holds once have one place, so an insertion after them stands there, however old its stored
-    place is. Only where the words repeat does the sibling's own stored place have to tell which ones it follows.
-    """
+    """Skip accepted older insertions still contiguous after the same quote."""
     key = (comment.get("created_at", ""), comment["id"])
     anchor_end = point
-    repeated = document_text.find(comment["anchor_text"]) != document_text.rfind(comment["anchor_text"])
     for sibling in sorted(comment["_accepted_insertions"], key=lambda row: (row.get("created_at", ""), row["id"])):
         if (sibling.get("created_at", ""), sibling["id"]) >= key:
             break
         if sibling.get("anchor_text") != comment.get("anchor_text"):
             continue
         try:
-            if repeated and suggestion_span(sibling, document_text)[1] != anchor_end:
-                continue
+            sibling_span = suggestion_span(sibling, document_text)
         except CommentActionError:
+            continue
+        if sibling_span[1] != anchor_end:
             continue
         replacement = sibling["replacement"]
         if not document_text.startswith(replacement, point):
