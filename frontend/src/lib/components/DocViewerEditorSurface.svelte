@@ -127,7 +127,7 @@
 	// editor sits in the same wrapper either way, so editing the header never remounts it. `readAttempt` counts the
 	// person's retries of a failed read; each one reads the draft's context again.
 	let readAttempt = $state(0);
-	let context = $state<{ artifactId: string; read: EmailDraftContext } | null>(null);
+	let context = $state<{ artifactId: string; read: EmailDraftContext; ended: boolean } | null>(null);
 	const LOADING: EmailDraftContext = { status: 'loading', conversation: [], notes: [], attachments: [] };
 	const draft = $derived(artifactId ? $emailDraftHeaders[artifactId] ?? null : null);
 	const emailDraftId = $derived(draft ? artifactId : null);
@@ -136,26 +136,25 @@
 		readAttempt;
 		if (!id) { context = null; return; }
 		let current = true;
-		context = { artifactId: id, read: untrack(() => context)?.artifactId === id ? { ...untrack(() => context)!.read, status: 'loading' } : LOADING };
-		void fetchEmailDraftContext(id).then((read) => { if (current) context = { artifactId: id, read }; });
+		// Read once, so nothing above the text comes or goes while the draft stays open, whatever its send does.
+		const ended = untrack(() => draft?.state === 'sent' || draft?.state === 'discarded');
+		context = { artifactId: id, ended, read: untrack(() => context)?.artifactId === id ? { ...untrack(() => context)!.read, status: 'loading' } : LOADING };
+		void fetchEmailDraftContext(id).then((read) => { if (current) context = { artifactId: id, ended, read }; });
 		return () => { current = false; };
 	});
-	// Until the read above restarts for a draft just switched to, `context` is still the last draft's.
-	const email = $derived<EmailDraftContext | null>(!context ? null : context.artifactId === artifactId ? context.read : draft ? LOADING : null);
+	const email = $derived<EmailDraftContext | null>(context?.read ?? null);
 	const attachments = $derived(email?.attachments ?? []);
 	// Which entries the send would refuse is the server's reading of the header (refusedEntries says how an edit it
 	// hasn't read is shown).
 	const rereads = $derived(!!liveText);
-	let refusedIn = $state<{ artifactId: string | null; entries: string[] }>({ artifactId: null, entries: [] });
-	const refused = $derived(refusedIn.artifactId === artifactId ? refusedIn.entries : []);
+	let refused = $state<string[]>([]);
 	$effect(() => {
 		// The server reads the header with plain line breaks, as the editor draws it; `value` is the file's own text.
 		const recipients = currentRecipients(draft?.header, headerLayout(parseStored(value).text.split('\n')).text);
-		refusedIn = { artifactId: artifactId ?? null, entries: draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [] };
+		refused = draft ? refusedEntries(untrack(() => refused), recipients, rereads) : [];
 	});
-	// Only a draft that can still be sent has anything to act on: a sent reply is itself the conversation's newest email.
-	const sendable = $derived((draft?.state ?? 'open') === 'open');
-	const loudLines = $derived(email ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
+	// The lines are for the moment before Send. A sent reply is itself the conversation's newest email, so it would warn about itself.
+	const loudLines = $derived(email && !context?.ended ? [newerEmailsLine(newerEmails(email)), notFullAddressLine(refused)].filter((line): line is string => !!line) : []);
 	const emailHeader = $derived<EmailHeaderOptions | null>(email ? {
 		quiet: email.notes,
 		answered: email.answered ?? null,
@@ -238,7 +237,7 @@
 		<DocLoadState state={docState} name={documentName} {onRetry} />
 	{:else}
 		<div class="doc-body" class:email-scroll={email}>
-			{#if email}{#key artifactId}<EmailNotes lines={loudLines} {sendable} />{/key}{/if}
+			{#if email}<EmailNotes lines={loudLines} />{/if}
 			{@render editorBlock()}
 			{#if email && (email.conversation.length || email.status !== 'ready')}
 				<EmailConversation messages={email.conversation} repliedTo={repliedToId(email)} status={email.status} reason={email.reason} reference={email.reference} detail={email.detail} onretry={() => readAttempt += 1} />
