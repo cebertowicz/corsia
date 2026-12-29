@@ -1,6 +1,7 @@
 """An agent's shell keeps the person's tools first and finds CORSIA's Python, Node, uv and gh after them."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.turn_core import TurnIdentity
+from host_access.managed_runtime import LONG_RUNNING_MAX_LIFETIME_SECONDS
 import tools.agent_shell_tools as agent_shell_tools
 from tools import managed_runtime, shell as shell_module, shell_host_run
 from tools.managed_runtime import ManagedRuntimeDownloadError
@@ -115,7 +117,61 @@ def test_package_caches_are_writable_and_never_the_runtime_folder_or_home(home):
     assert set(agent_shell_tools.CACHE_ENV_NAMES) <= set(shell_env_pass_names().split(","))
     other = safehouse_subprocess_env("thread-2")
     assert all(env[name] == other[name] for name in agent_shell_tools.CACHE_ENV_NAMES)
-    assert caches == [Path(tempfile.gettempdir()) / "corsia-agent-cache" / name for name in ("npm", "pip", "uv")]
+    assert [cache.name for cache in caches] == ["npm", "pip", "uv"]
+    assert {cache.parent.parent for cache in caches} == {Path(tempfile.gettempdir()) / "corsia-agent-cache"}
+
+
+# macOS's own setting (CLEAN_FILES_OLDER_THAN_DAYS in com.apple.bsd.dirhelper.plist).
+_CLEANER_AGE = timedelta(days=3)
+_MIDNIGHT = datetime(2026, 12, 28, tzinfo=timezone.utc)
+
+
+def _uv_cache_at(monkeypatch, moment: datetime) -> Path:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz)
+
+    monkeypatch.setattr(agent_shell_tools, "datetime", Clock, raising=False)
+    return Path(safehouse_subprocess_env("thread-1")["UV_CACHE_DIR"])
+
+
+def _clean_temp_files(root: Path, now: datetime) -> None:
+    """What macOS's temp cleaner does: old files go, their folders stay."""
+    for path in root.rglob("*"):
+        if path.is_file() and now.timestamp() - path.stat().st_mtime > _CLEANER_AGE.total_seconds():
+            path.unlink()
+
+
+def test_a_shell_never_gets_a_cache_the_temp_cleaner_has_emptied(home, monkeypatch):
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(home))
+    cached = _uv_cache_at(monkeypatch, _MIDNIGHT) / "archive-v0" / "abc" / "demo-1.0.dist-info" / "METADATA"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("Name: demo\n")
+    os.utime(cached, (_MIDNIGHT.timestamp(),) * 2)
+    later = _MIDNIGHT + _CLEANER_AGE + timedelta(hours=1)
+    _clean_temp_files(home, later)
+    assert cached.parent.is_dir() and not cached.exists()  # the hollow package uv takes for a whole one
+    cache = _uv_cache_at(monkeypatch, later)
+    assert [path for path in cache.rglob("*.dist-info") if not (path / "METADATA").is_file()] == []
+
+
+def test_the_longest_command_ends_before_the_cleaner_can_reach_its_cache(home, monkeypatch):
+    first, last = _MIDNIGHT, _MIDNIGHT + timedelta(days=1) - timedelta(seconds=1)
+    folder = _uv_cache_at(monkeypatch, first)
+    # Shells share a folder all day, and the next day's first shell starts another.
+    assert _uv_cache_at(monkeypatch, last) == folder != _uv_cache_at(monkeypatch, last + timedelta(seconds=1))
+    # The oldest file is written as the day starts; the last command to get the folder may run this long.
+    oldest_in_use = last + timedelta(seconds=LONG_RUNNING_MAX_LIFETIME_SECONDS) - first
+    assert oldest_in_use < _CLEANER_AGE
+
+
+def test_linux_keeps_one_cache_folder(home, monkeypatch):
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(agent_shell_tools, "app_bundle_root", lambda: None)
+    root = Path(tempfile.gettempdir()) / "corsia-agent-cache"
+    assert _uv_cache_at(monkeypatch, _MIDNIGHT) == root / "uv"
+    assert _uv_cache_at(monkeypatch, _MIDNIGHT + timedelta(days=30)) == root / "uv"
 
 
 async def _prefetched(monkeypatch, ensure) -> None:

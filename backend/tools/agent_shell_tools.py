@@ -9,9 +9,11 @@ through managed_runtime; installs and caches land in places a shell may write.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
+import platform
 import tempfile
 
 from infra.platform_paths import app_bundle_root
@@ -58,8 +60,18 @@ def readable_dirs() -> list[Path]:
 
 
 def agent_cache_dir() -> Path:
-    """Package cache root shared by agent shells, outside the runtime folder and home."""
-    return Path(tempfile.gettempdir()) / "corsia-agent-cache"
+    """Package cache root shared by agent shells, outside the runtime folder and home.
+
+    macOS deletes temp files neither read nor written for 3 days but keeps their folders, and uv
+    then fails on a package whose folder is there and whose files are gone. So on a Mac each UTC
+    day has its own root: a command keeps the one it started with and is stopped after 24 hours,
+    so no root is still in use when its files reach that age. A Linux shell's temp folder is
+    CORSIA's own, which nothing empties by age.
+    """
+    root = Path(tempfile.gettempdir()) / "corsia-agent-cache"
+    if platform.system() != "Darwin":
+        return root
+    return root / datetime.now(timezone.utc).date().isoformat()
 
 
 def _path_entries(path: str) -> list[str]:
