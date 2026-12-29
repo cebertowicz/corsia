@@ -441,6 +441,20 @@ describe('Popover', () => {
 				expect(top).toBe(478);
 				expect(cap).toBe(114);
 			});
+			it('stays by the passage when only the padding under its buttons is short, and leaves it for the foot of the canvas past that', async () => {
+				const padded = document.head.appendChild(document.createElement('style'));
+				padded.textContent = '.popover { padding: 12px; }';
+				try {
+					// 102 is the least it needs, with 12 of that under its buttons: 97 is left under the first passage, 89 under the second.
+					const near = await boxIn(new DOMRect(500, 0, 520, 600), new DOMRect(520, 10, 300, 477), 100);
+					expect(near).toEqual({ top: 495, cap: 97 });
+					expect(document.body.querySelector<HTMLElement>('.popover')!.style.paddingBlock).toBe('12px 7px');
+					unmount(component!); component = null; host.remove();
+					const past = await boxIn(new DOMRect(500, 0, 520, 600), new DOMRect(520, 10, 300, 485), 100);
+					expect(past.top + 170).toBe(600 - 8);
+					expect(document.body.querySelector<HTMLElement>('.popover')!.style.paddingBlock).toBe('');
+				} finally { padded.remove(); }
+			});
 		});
 		it('still follows a scroll the document caused when focus is on a button in the card, as a jump or step does', async () => {
 			let reading: DOMRect | null = new DOMRect(520, 100, 20, 20);

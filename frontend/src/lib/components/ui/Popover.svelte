@@ -151,7 +151,9 @@
 			// A canvas too short for its field and buttons is the one case where it reaches past the canvas: down over what is under
 			// it, never up over the header, and never out of the window. When even that is short, its own padding gives first, then
 			// the space around it; below that it scrolls.
-			if (field && least > room) {
+			// Short by no more than the padding under its buttons, it stays beside the passage and that padding gives.
+			const give = field ? Math.max(0, least - room) : 0;
+			if (give > inset) {
 				if (avoided) raised = Math.max(raised, area.bottom - avoided.top);
 				const foot = area.bottom - (band - raised >= floor ? raised : 0) - gap;
 				const view = window.visualViewport, windowBottom = (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight);
@@ -178,7 +180,7 @@
 			const fittedHeight = Math.min(height, room);
 			const top = rememberedSide === 'above' ? rect.top - gap - fittedHeight : rect.bottom + gap;
 			const left = Math.max(area.left + gap, Math.min(under, area.right - width - gap));
-			style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${room}px);`;
+			style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${room}px);${give ? ` padding-block: ${inset}px ${inset - give}px;` : ''}`;
 			if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 			return;
 		}
