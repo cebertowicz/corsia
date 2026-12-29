@@ -14,6 +14,7 @@ from infra.project_repo_policy import RepoPolicy, UnsupportedPinnedRepo
 from tools import git_command_shape
 from tools import repo_sandbox_profile
 from tools import shell_guard
+from tools.host_path_policy import ProtectedHostPathPolicy
 from tests.test_worktree_folder_sandbox import (  # noqa: F401
     protect_base, repository_sandbox, unchanged,
 )
@@ -129,6 +130,35 @@ def test_git_data_kept_elsewhere_is_held_in_place_too(registered, tmp_path, monk
     ])
     text = shell_guard.pinned_repo_sandbox_profile("printf probe", str(policy.path), policies=[policy])
     assert held(elsewhere) in text.splitlines()
+
+
+@pytest.mark.parametrize("folders", [
+    [], ["known_hosts"], ["known_hosts.old"], ["known_hosts", "known_hosts.old"],
+], ids=["files", "current", "old", "both"])
+def test_the_ssh_host_list_is_granted_only_as_a_file(registered, tmp_path, monkeypatch, folders):
+    home = tmp_path.resolve() / "home"
+    ssh = home / ".ssh"
+    ssh.mkdir(parents=True)
+    names = ["known_hosts", "known_hosts.old"]
+    policies = []
+    for name in folders:
+        (ssh / name / "repo" / ".git").mkdir(parents=True)
+        policies.append(registered(path=ssh / name / "repo", repo_name=name))
+    if "known_hosts" not in folders:
+        (ssh / "known_hosts").write_text("host key\n")  # known_hosts.old stays missing: it may be made
+    monkeypatch.setattr(
+        shell_guard, "current_protected_host_path_policy",
+        lambda **_: ProtectedHostPathPolicy(home, tmp_path / "state"),
+    )
+    monkeypatch.setattr(shell_guard, "_safehouse_executable", lambda: tmp_path / "safehouse")
+    text = shell_guard.execution_envelope_profile(
+        "printf probe", tmp_path, tmp_path / "profile.sb", leased=False, policies=policies,
+    )
+    granted = " ".join(f'(literal "{ssh / name}")' for name in names if name not in folders)
+    grants = [line for line in text.splitlines() if line.startswith("(allow file-write* ")]
+    assert grants == ([f"(allow file-write* {granted})"] if granted else [])
+    for policy in policies:
+        assert held(policy.path / ".git") in text.splitlines()
 
 
 def test_an_unruled_repository_adds_nothing(registered):
