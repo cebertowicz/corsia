@@ -114,17 +114,17 @@ class TestThreadList:
     def test_list_threads_reads_every_row_in_one_packed_step(self, integration_client, monkeypatch):
         """The sidebar read steps once, and returns exactly what a per-row fetch returns."""
         from api import threads as threads_api
-        from infra.database import get_db
+        from infra.database import get_db, write_transaction
         from infra.local_only import add_local_only_payload_fields
+        from infra.queries import insert_message
 
         sids = [
             integration_client.post(f"/api/threads?token={_TOKEN}", json={"title": title}).json()["thread_id"]
             for title in ("Packed one", 'Packed "two" é 😀')
         ]
-        for content in ("first", "latest " + "x" * 120):
-            integration_client.post(
-                f"/api/threads/{sids[0]}/system-message?token={_TOKEN}", json={"content": content},
-            )
+        with write_transaction(None, scope="test_system_rows") as db:
+            for content in ("first", "latest " + "x" * 120):
+                insert_message(sids[0], "system", content, None, db=db)
         reads = []
         packed = threads_api.fetch_all
 

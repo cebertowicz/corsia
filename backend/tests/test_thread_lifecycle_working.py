@@ -140,6 +140,14 @@ def test_before_any_start_it_sweeps_a_finished_helpers_folder(db, workspace, lan
     assert sweep(db, workspace, now + 60 * DAY).working_files_trimmed == 1 and not theirs.exists()
 
 
+def test_it_leaves_the_folder_of_a_helper_once_made_a_standing_agent(db, workspace, lane, helpers):  # noqa: F811
+    db.execute("UPDATE threads SET agent_responsibility='Keeps the books', agent_status='inactive' WHERE id='helper'")
+    db.commit()
+    theirs = make_file(helpers / "old.txt")
+    now = datetime.now(timezone.utc)
+    assert sweep(db, workspace, now + 60 * DAY).working_files_trimmed == 0 and theirs.exists()
+
+
 def test_a_later_start_for_everything_ends_it_14_days_after_that(db, workspace, lane, helpers):  # noqa: F811
     own, theirs = make_file(lane / "old.txt"), make_file(helpers / "old.txt")
     begun = datetime.now(timezone.utc)

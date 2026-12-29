@@ -63,6 +63,29 @@ def archived(reason, **fields):
     return lambda db: add(db, lifecycle_state="archived", archived_reason=reason, **fields)
 
 
+def demote(db, text="Keeps the books"):
+    """As a demotion leaves an agent: off the roster and inactive, with its responsibility text unless since cleared.
+
+    The roster writer stores a responsibility given to a thread left disabled as the same row.
+    """
+    db.execute(
+        "UPDATE threads SET agent_enabled=0, agent_responsibility=?, agent_status='inactive' WHERE id=?", (text, HELPER),
+    )
+    db.commit()
+
+
+def demoted_after_retiring(db, text="Keeps the books"):
+    settled(db)
+    demote(db, text)
+
+
+def stopped_after_demotion(db):
+    add(db)
+    demote(db)
+    assert archive_stopped_worker(db, HELPER, why="not needed")
+    db.commit()
+
+
 KINDS = {
     "a helper whose job settled": (settled, 7),
     "a helper its starter stopped": (stopped, 7),
@@ -73,6 +96,9 @@ KINDS = {
     "a helper archived for no stated reason": (archived(None), 14),
     "a standing agent": (lambda db: add(db, agent_enabled=1), 14),
     "a standing agent archived as settled": (archived("assignment_settled", agent_enabled=1), 14),
+    "a retired helper made a standing agent, then demoted": (demoted_after_retiring, 14),
+    "a demoted agent its starter then stopped": (stopped_after_demotion, 14),
+    "a demoted agent whose responsibility text was cleared": (lambda db: demoted_after_retiring(db, ""), 14),
     "a chat a person opened": (archived("assignment_settled", spawned_by=None), 14),
     "a folder with no thread row": (lambda db: None, 14),
 }

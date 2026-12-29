@@ -137,14 +137,12 @@ def deleg_db(tmp_path, monkeypatch):
     seed_signed_in_defaults(conn)  # no ambient login: each harness has a signed-in Default
     conn.commit()
     from core import agent as agent_mod
-    from infra import settings as settings_mod
     import llm.model_status as model_status
     monkeypatch.setattr(model_status, "_cloud_providers_active", lambda: {"anthropic"})
     import api.delegation as deleg
     import api.delegation_model as deleg_model
     import infra.delegation_markers as delegation_markers
     import infra.fresh_threads as fresh_threads
-    import infra.delegation as deleg_resolve
     fake_native_agent = SimpleNamespace(
         max_tokens=0,
         tools=SimpleNamespace(get_definitions=lambda: []),
@@ -165,8 +163,6 @@ def deleg_db(tmp_path, monkeypatch):
         "get_agent",
         AsyncMock(return_value=fake_native_agent),
     )
-    monkeypatch.setattr(deleg_resolve, "get_setting", settings_mod.get_setting)
-    monkeypatch.setattr(deleg_resolve, "set_setting", settings_mod.set_setting)
     from infra import db_async
     for pool in ("_pool", "_read_pool", "_bulk_pool"):
         monkeypatch.setattr(db_async, pool, _InlineExecutor())

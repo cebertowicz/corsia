@@ -57,7 +57,7 @@ Signing in to Microsoft grants `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWri
 
 ## Other mail hosts
 
-iCloud, Yahoo and similar hosts connect with an app password you create at the host. It is stored in the key store and grants whatever the host gives app passwords, usually full mail access.
+iCloud, Yahoo and similar hosts connect with an app password you create at the host. It is stored in the key store and grants whatever the host gives app passwords, usually full mail access. If the host's certificate comes from your own authority, a Mac has to be told to trust it: see [Certificate authorities](network.md#outbound).
 
 ## Messages
 
