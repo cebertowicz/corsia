@@ -1,3 +1,5 @@
+import { restingTop } from '$lib/cm/visible-region';
+
 /** The page kept between the text a sheet was opened from and the sheet's top edge, and between that text and the top of the visible page. */
 export const SHEET_GAP = 16;
 /** The tallest pressed highlight, in lines, that a sheet keeps whole above itself; a taller one keeps only the pressed line. */
@@ -10,14 +12,13 @@ const MIN_SHEET = 200;
 /**
  * Lets a bottom sheet rise only as far as leaves room above it for the text it was opened from (`height` tall, with a gap each side), under
  * the top of the visible page (`regionTop`). The sheet's own content scrolls. A sheet that is shorter than the room is not changed.
- * Idempotent: it depends only on the sheet's bottom edge, never on where the page is scrolled. Callers skip a sheet the reader pulled
- * up (`sheetRaised`), so it stays up.
+ * Callers skip a sheet the reader pulled up (`sheetRaised`), so it stays up. `atMost` holds it lower than that room.
  */
-export function capSheetAboveText(panel: HTMLElement, text: { height: number; regionTop: number }): void {
+export function capSheetAboveText(panel: HTMLElement, text: { height: number; regionTop: number }, atMost = Infinity): void {
 	const backdrop = panel.closest<HTMLElement>('[data-adaptive-drawer]');
 	if (!backdrop) return;
 	const room = backdrop.getBoundingClientRect().bottom - (text.regionTop + SHEET_GAP + text.height + SHEET_GAP);
-	const cap = Math.max(MIN_SHEET, Math.floor(room)), kept = heightKept.get(panel);
+	const cap = Math.max(MIN_SHEET, Math.floor(Math.min(room, atMost))), kept = heightKept.get(panel);
 	panel.style.setProperty('--drawer-text-cap', `${kept === undefined ? cap : Math.min(cap, kept)}px`);
 }
 
@@ -35,6 +36,11 @@ export function holdSheetHeight(panel: HTMLElement | null): void {
 	const cap = panel.getBoundingClientRect().height - (Number.parseFloat(panel.style.getPropertyValue('--drawer-pull')) || 0);
 	heightKept.set(panel, cap);
 	panel.style.setProperty('--drawer-text-cap', `${cap}px`);
+	resizeAtOnce(panel);
+}
+
+/** The sheet takes a new cap at once, not over its height transition, so what is measured next is where it rests. */
+function resizeAtOnce(panel: HTMLElement): void {
 	panel.style.transition = 'none';
 	requestAnimationFrame(() => requestAnimationFrame(() => panel.style.removeProperty('transition')));
 }
@@ -78,42 +84,6 @@ export function liftSheetCap(panel: HTMLElement): void {
 	panel.style.removeProperty('--drawer-text-cap');
 }
 
-/** Sheets a reply was sent from, each with whether the sheet has settled with that reply's answer yet; gone once the reader goes on (`readerWentOn`). */
-const sent = new WeakMap<HTMLElement, { settled: boolean }>();
-
-/** Frames a sheet keeps one height before it counts as settled: the thread redraws, the new size is seen, and the watcher acts on it, one frame each. */
-const STILL_FRAMES = 3;
-
-/**
- * The reader sent a reply from this sheet: the sheet changes size as the reply joins the thread and its field empties, and the page stays
- * where it is through that, even when the sheet then covers the text (`onSheetMoved`). Call what it returns once the server has answered.
- * Until the sheet has settled with that answer (it grows and shrinks over many frames), nothing the reader does ends it: a reply can land
- * while the next one is being typed. After that, writing in the sheet ends it.
- */
-export function sentFromSheet(panel: HTMLElement | null): () => void {
-	if (!panel) return () => {};
-	const send = { settled: false };
-	sent.set(panel, send);
-	let height = NaN, still = 0;
-	const look = (): void => {
-		const now = panel.getBoundingClientRect().height;
-		still = now === height ? still + 1 : 0;
-		height = now;
-		if (still < STILL_FRAMES) { requestAnimationFrame(look); return; }
-		send.settled = true;
-		panel.addEventListener('input', () => { if (sent.get(panel) === send) sent.delete(panel); }, { once: true });
-	};
-	return look;
-}
-
-/** Whether a reply sent from this sheet still keeps the page where it is. */
-export const sheetSent = (panel: HTMLElement): boolean => sent.has(panel);
-
-/** The reader did something of their own that moves the sheet (brought the keyboard up): a send the sheet has settled after no longer keeps the page still. */
-export function readerWentOn(panel: HTMLElement): void {
-	if (sent.get(panel)?.settled) sent.delete(panel);
-}
-
 const roomAdded = new WeakMap<HTMLElement, string>();
 
 /**
@@ -121,19 +91,53 @@ const roomAdded = new WeakMap<HTMLElement, string>();
  * on each side: not at all when it is there already, else centred in that space (from its first line when it is taller than the space).
  * A line near the end of a scroll area cannot be lifted without room below it, so the missing room is added to the scroller's bottom
  * padding until `giveBackRoom`. `opening` is the sheet's first placement; a later movement (the keyboard, the sheet's content settling)
- * only lifts text out from under the sheet, so a scroll the reader chose is not undone. The one placement and the one room-below
+ * only lifts text out from under the sheet, so a scroll the reader chose is not undone. Returns how far it scrolled. The one placement and the one room-below
  * mechanism, for the chat transcript and the document alike.
  */
-export function placeAboveSheet(scroller: HTMLElement, text: { top: number; bottom: number }, band: { top: number; sheetTop: number }, opening: boolean): void {
+export function placeAboveSheet(scroller: HTMLElement, text: { top: number; bottom: number }, band: { top: number; sheetTop: number }, opening: boolean): number {
 	const top = band.top + SHEET_GAP, bottom = band.sheetTop - SHEET_GAP, room = bottom - top, height = text.bottom - text.top;
-	if (room <= 0 || (text.top >= top && text.bottom <= bottom) || (!opening && text.bottom <= bottom)) return;
+	if (room <= 0 || (text.top >= top && text.bottom <= bottom) || (!opening && text.bottom <= bottom)) return 0;
 	const move = height > room ? text.top - top : text.top + height / 2 - (top + room / 2);
 	const missing = move - (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
 	if (missing > 0) {
 		if (!roomAdded.has(scroller)) roomAdded.set(scroller, scroller.style.paddingBottom);
 		scroller.style.paddingBottom = `${parseFloat(getComputedStyle(scroller).paddingBottom) + Math.ceil(missing)}px`;
 	}
+	const from = scroller.scrollTop;
 	scroller.scrollTop += move;
+	return scroller.scrollTop - from;
+}
+
+/**
+ * What moved a sheet: it opened; the keyboard rose (`rise`); the page or the visible area shifted under it (`shift`); the field in it
+ * grew by `grew` px as the reader wrote (`write`); or only what it holds changed (`content`): a reply landing however it was sent, the
+ * field emptying, a status line, the keyboard falling.
+ */
+export type SheetMove = { cause: 'open' | 'rise' | 'shift' | 'content' } | { cause: 'write'; grew: number };
+
+/**
+ * Keeps `text` (viewport coordinates) and the sheet apart after `move`. Opening, the keyboard and the reader's own writing may scroll the
+ * page to lift the text out from under the sheet. What the sheet holds never does: from each placement on, the sheet may grow only as far
+ * as the text where it stands, and its content scrolls inside it. `capped` is false for a sheet whose height is its own (a comment being
+ * written). Text the reader scrolled under the sheet is left there. Returns how far the page scrolled.
+ */
+export function keepTextClear(panel: HTMLElement, move: SheetMove, scroller: HTMLElement, text: { top: number; bottom: number }, regionTop: number, capped: boolean): number {
+	const bottom = panel.closest('[data-adaptive-drawer]')?.getBoundingClientRect().bottom;
+	const before = restingTop(panel);
+	if (bottom === undefined || before === null || sheetRaised(panel)) return 0;
+	const size = { height: text.bottom - text.top, regionTop };
+	const standing = (at: number) => bottom - at - SHEET_GAP;
+	let moved = 0;
+	if (move.cause !== 'content') {
+		if (capped) {
+			if (move.cause !== 'open') resizeAtOnce(panel);
+			capSheetAboveText(panel, size, move.cause === 'shift' ? standing(text.bottom) : move.cause === 'write' ? panel.offsetHeight + move.grew : Infinity);
+		}
+		moved = placeAboveSheet(scroller, text, { top: regionTop, sheetTop: restingTop(panel) ?? before }, move.cause === 'open');
+	}
+	const stands = text.bottom - moved;
+	if (capped && stands <= (restingTop(panel) ?? before)) capSheetAboveText(panel, size, standing(stands));
+	return moved;
 }
 
 /** Gives back the room `placeAboveSheet` added below the scroller, once the sheet it was for is gone. */

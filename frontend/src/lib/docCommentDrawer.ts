@@ -3,7 +3,7 @@ import { prefersReducedMotion } from '$lib/stores/viewport';
 import { ms } from '$lib/popoverMotion';
 import type { DocComment } from '$lib/stores/docCommentProjection';
 import { pendingSuggestion } from '$lib/docCanvasComments';
-import { readerWentOn, sheetHeld, sheetSent, TRANSCRIPT_MOVED } from '$lib/sheetClearance';
+import { sheetHeld, TRANSCRIPT_MOVED, type SheetMove } from '$lib/sheetClearance';
 
 /** Anchor the list to the bottom of the row holding its entry, retaining the entry's horizontal position. */
 export function listAnchorRect(entry: HTMLElement | null): DOMRect | null {
@@ -93,40 +93,53 @@ export function presence(report: (shown: boolean) => void) {
 }
 
 /**
- * Calls `reveal(true)` once a sheet has come up and `reveal(false)` whenever it then moves or changes size (the keyboard rising or
- * falling under a followKeyboard sheet, its content settling) or the transcript beneath it is moved by the keyboard (`TRANSCRIPT_MOVED`), in the next frame so the layout it reads is current. The caller decides
- * what a movement needs: it must not undo a scroll the reader chose. While the reader's drag on the grabber holds the sheet
- * (`sheetHeld`), nothing is called: the call waits until the sheet settles, then runs once against where it rests. What a sent
- * reply does to the sheet doesn't call it either (`sheetSent`), the keyboard falling included: Send leaves the page still. The keyboard
- * rising is the reader's own act, so that always does. Returns the stop; with no sheet or nothing to call, there is nothing to watch.
+ * Calls `reveal` once a sheet has come up and whenever it then moves or changes size, saying which it was (`SheetMove`), in the next
+ * frame so the layout it reads is current. What moved is read from the layout, never from what was pressed earlier: a reply can land
+ * long after its press, on its own or from elsewhere. While the reader's drag on the grabber holds the sheet (`sheetHeld`), nothing is
+ * called: the call waits until the sheet settles, then runs once against where it rests. Returns the stop; with no sheet or nothing to
+ * call, there is nothing to watch.
  */
-export function onSheetMoved(panel: HTMLElement | null, reveal?: (opening: boolean) => void): () => void {
+export function onSheetMoved(panel: HTMLElement | null, reveal?: (move: SheetMove) => void): () => void {
 	if (!panel || !reveal) return () => {};
 	const viewport = panel.ownerDocument.defaultView?.visualViewport;
-	let frame = 0, opening = true, seen = viewport?.height ?? 0;
+	const look = () => {
+		const field = panel.querySelector('textarea'), box = field?.closest<HTMLElement>('[data-reply-composer], .composer') ?? field;
+		// The agents to tag open in the box, above the field: opening them is the reader's own act, as a new line is.
+		const tags = box?.querySelector<HTMLElement>('.mention-region')?.offsetHeight ?? 0;
+		return { height: viewport?.height ?? 0, offset: viewport?.offsetTop ?? 0, box, written: (field?.offsetHeight ?? 0) + tags };
+	};
+	let frame = 0, seen: ReturnType<typeof look> | null = null, transcript = false;
+	const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => schedule());
+	const what = (now: ReturnType<typeof look>): SheetMove => {
+		if (!seen) return { cause: 'open' };
+		if (now.height < seen.height) return { cause: 'rise' };
+		if (now.height === seen.height && now.offset !== seen.offset) return { cause: 'shift' };
+		if (now.box && now.box === seen.box && now.written > seen.written) return { cause: 'write', grew: now.written - seen.written };
+		return { cause: transcript ? 'shift' : 'content' };
+	};
 	const place = () => {
 		if (sheetHeld(panel)) return schedule();
-		const height = viewport?.height ?? 0, risen = height < seen;
-		seen = height;
-		if (!opening && !risen && sheetSent(panel)) return;
-		if (risen) readerWentOn(panel);
-		reveal(opening);
-		opening = false;
+		const now = look(), move = what(now);
+		// The box being written in grows inside a sheet that holds its height, so it is watched itself.
+		if (now.box !== seen?.box) { if (seen?.box) observer?.unobserve(seen.box); if (now.box) observer?.observe(now.box); }
+		seen = now;
+		transcript = false;
+		reveal(move);
 	};
 	const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place); };
-	const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule);
+	// The keyboard settling under a focused editor changes the transcript's own padding, moving the passage without the sheet moving.
+	const moved = () => { transcript = true; schedule(); };
 	observer?.observe(panel);
 	viewport?.addEventListener('resize', schedule);
 	viewport?.addEventListener('scroll', schedule);
-	// The keyboard settling under a focused editor changes the transcript's own padding, moving the passage without the sheet moving.
-	panel.ownerDocument.addEventListener(TRANSCRIPT_MOVED, schedule);
+	panel.ownerDocument.addEventListener(TRANSCRIPT_MOVED, moved);
 	schedule();
 	return () => {
 		cancelAnimationFrame(frame);
-		panel.ownerDocument.removeEventListener(TRANSCRIPT_MOVED, schedule);
 		observer?.disconnect();
 		viewport?.removeEventListener('resize', schedule);
 		viewport?.removeEventListener('scroll', schedule);
+		panel.ownerDocument.removeEventListener(TRANSCRIPT_MOVED, moved);
 	};
 }
 

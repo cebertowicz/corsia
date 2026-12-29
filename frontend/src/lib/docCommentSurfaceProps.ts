@@ -6,6 +6,7 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 import type { CommentAnchor, CommentSurfaceState } from '$lib/docCommentSurfaceState.svelte';
 import type { DocFeedback } from '$lib/docFeedback.svelte';
 import type { ReviewBarState } from '$lib/reviewBarState.svelte';
+import type { SheetMove } from '$lib/sheetClearance';
 
 /** What DocCommentSurface takes; `resolvedOpen` is bindable. */
 export interface DocCommentSurfaceProps {
@@ -76,7 +77,7 @@ export interface DocCommentSurfaceProps {
 	/** The sheet controller's modal presence, including its closing scrim. */
 	onSheetModalChange?: (open: boolean) => void;
 	/** Asks the editor to keep the draft's text, or the text a thread sheet was opened from, clear of the sheet, now and whenever it moves. */
-	onRevealDraft?: (opening: boolean) => void; onRevealCard?: (opening: boolean, panel: HTMLElement | null) => void;
+	onRevealDraft?: (move: SheetMove) => void; onRevealCard?: (move: SheetMove, panel: HTMLElement | null) => void;
 	/** A new comment is being written over the margin column: the column stays, its cards where they were, with the composer beside the text. */
 	draftOverColumn?: boolean;
 	/** Changes each time the reader opens something (the surface state's count of picks, drafts and lists). */

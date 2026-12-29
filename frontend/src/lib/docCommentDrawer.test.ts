@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickedOpener, listAnchorRect, onSheetMoved, openerFocus, presence, scrollListToCard, writingField } from './docCommentDrawer';
-import { sentFromSheet, TRANSCRIPT_MOVED } from './sheetClearance';
+import { TRANSCRIPT_MOVED } from './sheetClearance';
 
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
@@ -101,133 +101,122 @@ describe('presence', () => {
 });
 
 describe('onSheetMoved', () => {
-	it('asks to open once the sheet is up, then to move when it resizes or the visual viewport moves, one frame later', async () => {
-		const viewport = new EventTarget();
+	const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+	/** A watched sheet, already placed, whose reply field is on screen above a keyboard: 500 px of the page are visible. */
+	async function watched() {
+		const viewport = Object.assign(new EventTarget(), { height: 500, offsetTop: 0 });
 		vi.stubGlobal('visualViewport', viewport);
+		let resized = () => {};
+		const observed = new Set<Element>();
+		vi.stubGlobal('ResizeObserver', class { constructor(seen: () => void) { resized = seen; } observe(el: Element) { observed.add(el); } unobserve(el: Element) { observed.delete(el); } disconnect() { observed.clear(); } });
 		const panel = document.createElement('div'), reveal = vi.fn();
-		const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+		const addField = (height: number) => {
+			const field = document.createElement('textarea');
+			let tall = height;
+			Object.defineProperty(field, 'offsetHeight', { get: () => tall });
+			panel.append(field);
+			return { field, tallness: (now: number) => { tall = now; } };
+		};
+		const { field, tallness } = addField(40);
 		const stop = onSheetMoved(panel, reveal);
-		await frame(); await frame();
-		expect(reveal.mock.calls).toEqual([[true]]);
-		viewport.dispatchEvent(new Event('resize'));
-		await frame(); await frame();
-		viewport.dispatchEvent(new Event('scroll'));
-		await frame(); await frame();
-		expect(reveal.mock.calls).toEqual([[true], [false], [false]]);
-		stop();
-		viewport.dispatchEvent(new Event('resize'));
-		await frame(); await frame();
-		expect(reveal).toHaveBeenCalledTimes(3);
+		const settle = async () => { await frame(); await frame(); };
+		await settle();
+		const said = () => { const moves = reveal.mock.calls.map(([move]) => move); reveal.mockClear(); return moves; };
+		return {
+			panel, field, observed, said, stop, viewport, addField, settle,
+			/** The sheet changes size for something it holds. */
+			resize: async () => { resized(); await settle(); },
+			write: async (tall: number) => { tallness(tall); resized(); await settle(); },
+			visible: async (height: number, offsetTop = 0) => { const event = height === viewport.height ? 'scroll' : 'resize'; Object.assign(viewport, { height, offsetTop }); viewport.dispatchEvent(new Event(event)); await settle(); },
+			transcriptMoves: async () => { document.dispatchEvent(new Event(TRANSCRIPT_MOVED)); await settle(); },
+		};
+	}
+
+	it('says a sheet opened, once, in the frame after it is up', async () => {
+		const sheet = await watched();
+		expect(sheet.said()).toEqual([{ cause: 'open' }]);
+		sheet.stop();
 	});
 
-	describe('after a reply is sent from the sheet', () => {
-		const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-		/** A watched sheet, already placed, whose reply field is on screen above a keyboard. `sizeTo` is the visible height; `grow`, the sheet changing size. */
-		async function watched() {
-			const viewport = Object.assign(new EventTarget(), { height: 500 });
-			vi.stubGlobal('visualViewport', viewport);
-			let grown = () => {};
-			vi.stubGlobal('ResizeObserver', class { constructor(seen: () => void) { grown = seen; } observe() {} disconnect() {} });
-			const panel = document.createElement('div'), field = document.createElement('textarea'), reveal = vi.fn();
-			panel.append(field);
-			const stop = onSheetMoved(panel, reveal);
-			await frame(); await frame();
-			reveal.mockClear();
-			const settle = async () => { await frame(); await frame(); };
-			return {
-				panel, reveal, stop,
-				grow: async () => { grown(); await settle(); },
-				sizeTo: async (height: number) => { viewport.height = height; viewport.dispatchEvent(new Event('resize')); await settle(); },
-				transcriptMoves: async () => { document.dispatchEvent(new Event(TRANSCRIPT_MOVED)); await settle(); },
-				write: () => field.dispatchEvent(new Event('input', { bubbles: true })),
-				settled: async () => { for (let i = 0; i < 5; i += 1) await frame(); },
-			};
-		}
+	it('says only what the sheet holds changed when a reply lands, however it was sent, and when the field empties', async () => {
+		const sheet = await watched();
+		await sheet.write(200);
+		sheet.said();
+		await sheet.write(40);
+		await sheet.resize();
+		expect(sheet.said()).toEqual([{ cause: 'content' }, { cause: 'content' }]);
+		sheet.stop();
+	});
 
-		it('leaves the page still while the sheet changes size and the keyboard falls, until the reader writes again', async () => {
-			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
-			await sheet.grow();
-			answered();
-			await sheet.sizeTo(800);
-			await sheet.transcriptMoves();
-			await sheet.settled();
-			await sheet.grow();
-			expect(sheet.reveal).not.toHaveBeenCalled();
-			sheet.write();
-			await sheet.grow();
-			expect(sheet.reveal.mock.calls).toEqual([[false]]);
-			sheet.stop();
-		});
+	it('says how much the reader wrote when the field grows, also inside a sheet that keeps its size', async () => {
+		const sheet = await watched();
+		sheet.said();
+		expect(sheet.observed.has(sheet.field)).toBe(true);
+		await sheet.write(61);
+		expect(sheet.said()).toEqual([{ cause: 'write', grew: 21 }]);
+		sheet.stop();
+	});
 
-		it('leaves the page still when the reply lands while the next one is being typed', async () => {
-			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
-			sheet.write();
-			answered();
-			sheet.write();
-			await sheet.grow();
-			expect(sheet.reveal).not.toHaveBeenCalled();
-			sheet.stop();
-		});
+	it('takes the agents to tag opening in the box for the reader writing, and their closing for content', async () => {
+		const sheet = await watched();
+		const box = document.createElement('div'), tags = document.createElement('div');
+		box.dataset.replyComposer = '';
+		sheet.panel.append(box);
+		box.append(sheet.field);
+		await sheet.resize();
+		sheet.said();
+		expect(sheet.observed.has(box)).toBe(true);
+		tags.className = 'mention-region';
+		Object.defineProperty(tags, 'offsetHeight', { value: 120 });
+		box.prepend(tags);
+		await sheet.resize();
+		tags.remove();
+		await sheet.resize();
+		expect(sheet.said()).toEqual([{ cause: 'write', grew: 120 }, { cause: 'content' }]);
+		sheet.stop();
+	});
 
-		it('leaves the page still for what is typed while the sheet is still changing size with the answer', async () => {
-			const sheet = await watched();
-			let height = 700;
-			sheet.panel.getBoundingClientRect = () => ({ height } as DOMRect);
-			sentFromSheet(sheet.panel)();
-			for (let i = 0; i < 12; i += 1) { height -= 10; await frame(); }
-			sheet.write();
-			await sheet.grow();
-			expect(sheet.reveal).not.toHaveBeenCalled();
-			await sheet.settled();
-			sheet.write();
-			await sheet.grow();
-			expect(sheet.reveal.mock.calls).toEqual([[false]]);
-			sheet.stop();
-		});
+	it('does not take a field that replaces another for writing', async () => {
+		const sheet = await watched();
+		sheet.said();
+		sheet.field.remove();
+		const next = sheet.addField(120);
+		await sheet.resize();
+		expect(sheet.said()).toEqual([{ cause: 'content' }]);
+		expect([...sheet.observed]).toEqual([sheet.panel, next.field]);
+		sheet.stop();
+	});
 
-		it('keeps the text in view when the keyboard comes up again before anything is written', async () => {
-			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
-			answered();
-			await sheet.sizeTo(800);
-			await sheet.settled();
-			expect(sheet.reveal).not.toHaveBeenCalled();
-			await sheet.sizeTo(500);
-			await sheet.transcriptMoves();
-			expect(sheet.reveal.mock.calls).toEqual([[false], [false]]);
-			sheet.stop();
-		});
+	it('tells the keyboard rising from its falling, whatever way the page slides as it falls', async () => {
+		const sheet = await watched();
+		await sheet.visible(400, 200);
+		sheet.said();
+		await sheet.visible(852, 0);
+		expect(sheet.said()).toEqual([{ cause: 'content' }]);
+		await sheet.visible(500, 100);
+		expect(sheet.said()).toEqual([{ cause: 'rise' }]);
+		sheet.stop();
+	});
 
-		it('keeps the text in view for a keyboard that comes up while the reply is on its way, and stays still as it lands', async () => {
-			const sheet = await watched(), answered = sentFromSheet(sheet.panel);
-			await sheet.sizeTo(800);
-			await sheet.sizeTo(500);
-			expect(sheet.reveal.mock.calls).toEqual([[false]]);
-			answered();
-			await sheet.grow();
-			expect(sheet.reveal).toHaveBeenCalledOnce();
-			sheet.stop();
-		});
+	it('says the page shifted when the visible area slides at the same height, or the keyboard moved the transcript', async () => {
+		const sheet = await watched();
+		sheet.said();
+		await sheet.visible(500, 120);
+		await sheet.transcriptMoves();
+		expect(sheet.said()).toEqual([{ cause: 'shift' }, { cause: 'shift' }]);
+		sheet.stop();
+	});
 
-		it('does not let an earlier reply end a later one', async () => {
-			const sheet = await watched();
-			sentFromSheet(sheet.panel)();
-			await sheet.settled();
-			sentFromSheet(sheet.panel);
-			sheet.write();
-			await sheet.grow();
-			expect(sheet.reveal).not.toHaveBeenCalled();
-			sheet.stop();
-		});
-
-		it('still places another comment opened in the same sheet', async () => {
-			const sheet = await watched();
-			sentFromSheet(sheet.panel);
-			sheet.stop();
-			const next = onSheetMoved(sheet.panel, sheet.reveal);
-			await frame(); await frame();
-			expect(sheet.reveal.mock.calls).toEqual([[true]]);
-			next();
-		});
+	it('says nothing more once stopped, and opens anew for the next comment in the same sheet', async () => {
+		const sheet = await watched();
+		sheet.said();
+		sheet.stop();
+		await sheet.visible(400);
+		expect(sheet.said()).toEqual([]);
+		const next = vi.fn(), stop = onSheetMoved(sheet.panel, next);
+		await sheet.settle();
+		expect(next.mock.calls).toEqual([[{ cause: 'open' }]]);
+		stop();
 	});
 
 	it('watches nothing without a sheet or something to call', async () => {

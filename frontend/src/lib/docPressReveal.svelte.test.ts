@@ -3,14 +3,14 @@ import { flushSync } from 'svelte';
 import { EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
-const { pressSpan, visibleRegion, releasePlace, capSheetAboveText, placeAboveSheet, giveBackRoom } = vi.hoisted(() => ({
-	pressSpan: vi.fn(), visibleRegion: vi.fn(), releasePlace: vi.fn(), capSheetAboveText: vi.fn(), placeAboveSheet: vi.fn(), giveBackRoom: vi.fn(),
+const { pressSpan, visibleRegion, restingTop, releasePlace, keepTextClear, giveBackRoom } = vi.hoisted(() => ({
+	pressSpan: vi.fn(), visibleRegion: vi.fn(), restingTop: vi.fn(), releasePlace: vi.fn(), keepTextClear: vi.fn(), giveBackRoom: vi.fn(),
 }));
 vi.mock('$lib/cm/comment-marks', () => ({ pressSpan }));
-vi.mock('$lib/cm/visible-region', () => ({ visibleRegion }));
+vi.mock('$lib/cm/visible-region', () => ({ visibleRegion, restingTop }));
 vi.mock('$lib/documentReadingPlace', () => ({ releasePlace }));
-// The real raised-sheet record, so the test pulls a sheet up as AdaptiveDrawer does; the cap and the placement are watched.
-vi.mock('$lib/sheetClearance', async (actual) => ({ ...(await actual<typeof import('$lib/sheetClearance')>()), capSheetAboveText, placeAboveSheet, giveBackRoom }));
+// The real raised-sheet record, so the test pulls a sheet up as AdaptiveDrawer does; what keeps the text clear is watched.
+vi.mock('$lib/sheetClearance', async (actual) => ({ ...(await actual<typeof import('$lib/sheetClearance')>()), keepTextClear, giveBackRoom }));
 
 import { liftSheetCap, sheetCapped, sheetRaised } from '$lib/sheetClearance';
 import { createSheetDrag } from '$lib/sheetDrag.svelte';
@@ -39,22 +39,21 @@ function setup() {
 afterEach(() => {
 	stop?.(); stop = null;
 	vi.clearAllMocks();
-	for (const watched of [placeAboveSheet, capSheetAboveText, visibleRegion]) watched.mockReset();
+	for (const watched of [keepTextClear, visibleRegion, restingTop]) watched.mockReset();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
 describe('createPressReveal', () => {
-	it('caps the sheet above the pressed text and puts that text in the band above the sheet, from where the press landed', () => {
+	it('keeps the sheet and the pressed text apart, from where the press landed', () => {
 		pressSpan.mockReturnValue(span);
 		visibleRegion.mockReturnValue({ scroller, band: { top: 100, bottom: 500 } });
 		const panel = document.createElement('div');
 		const { reveal } = setup();
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
-		reveal.revealCard(true, panel);
+		reveal.revealCard({ cause: 'open' }, panel);
 		expect(pressSpan).toHaveBeenCalledWith(view, { from: 10, to: 30 }, 12);
-		expect(capSheetAboveText).toHaveBeenCalledWith(panel, span);
-		expect(placeAboveSheet).toHaveBeenCalledWith(scroller, span, { top: 100, sheetTop: 500 }, true);
+		expect(keepTextClear).toHaveBeenCalledWith(panel, { cause: 'open' }, scroller, span, 100, true);
 		expect(releasePlace).toHaveBeenCalledWith(view);
 	});
 
@@ -64,15 +63,13 @@ describe('createPressReveal', () => {
 		const panel = document.createElement('div');
 		const { reveal } = setup();
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
-		reveal.revealCard(true, panel);
-		expect(placeAboveSheet).toHaveBeenCalledTimes(1);
+		reveal.revealCard({ cause: 'open' }, panel);
+		expect(keepTextClear).toHaveBeenCalledTimes(1);
 		liftSheetCap(panel);
 		// The sheet's growth (its ResizeObserver tick), then the keyboard opening under Reply (a visual viewport resize): each re-runs the reveal.
-		reveal.revealCard(false, panel);
-		visibleRegion.mockReturnValue({ scroller, band: { top: 100, bottom: 300 } });
-		reveal.revealCard(false, panel);
-		expect(capSheetAboveText).toHaveBeenCalledTimes(1);
-		expect(placeAboveSheet).toHaveBeenCalledTimes(1);
+		reveal.revealCard({ cause: 'content' }, panel);
+		reveal.revealCard({ cause: 'rise' }, panel);
+		expect(keepTextClear).toHaveBeenCalledTimes(1);
 		expect(releasePlace).toHaveBeenCalledTimes(1);
 	});
 
@@ -85,7 +82,7 @@ describe('createPressReveal', () => {
 		panel.getBoundingClientRect = () => ({ top: 702, bottom: 852, left: 0, right: 393, width: 393, height: 150, x: 0, y: 702, toJSON: () => ({}) });
 		const { reveal } = setup();
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
-		reveal.revealCard(true, panel);
+		reveal.revealCard({ cause: 'open' }, panel);
 		// The grabber as AdaptiveDrawer wires it for a sheet with no half detent.
 		const onExpand = vi.fn(() => liftSheetCap(panel));
 		let drag!: ReturnType<typeof createSheetDrag>;
@@ -99,17 +96,15 @@ describe('createPressReveal', () => {
 		expect(sheetRaised(panel)).toBe(false);
 		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe('500px');
 		// The keyboard opens under Reply: the band above the sheet shrinks and the reveal runs again.
-		visibleRegion.mockReturnValue({ scroller, band: { top: 100, bottom: 300 } });
-		reveal.revealCard(false, panel);
-		expect(placeAboveSheet).toHaveBeenCalledTimes(2);
-		expect(placeAboveSheet).toHaveBeenLastCalledWith(scroller, span, { top: 100, sheetTop: 300 }, false);
+		reveal.revealCard({ cause: 'rise' }, panel);
+		expect(keepTextClear).toHaveBeenCalledTimes(2);
+		expect(keepTextClear).toHaveBeenLastCalledWith(panel, { cause: 'rise' }, scroller, span, 100, true);
 	});
 
 	it('moves nothing while the reader pulls the grabber up, step by step, nor once a short pull settles back', async () => {
 		// The real placement and cap here, so the document's scroll position, its added room below and the sheet's cap are what is checked.
 		const actual = await vi.importActual<typeof import('$lib/sheetClearance')>('$lib/sheetClearance');
-		placeAboveSheet.mockImplementation(actual.placeAboveSheet);
-		capSheetAboveText.mockImplementation(actual.capSheetAboveText);
+		keepTextClear.mockImplementation(actual.keepTextClear);
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const resized: ResizeObserverCallback[] = [];
 		vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { resized.push(callback); } observe() {} disconnect() {} });
@@ -128,6 +123,7 @@ describe('createPressReveal', () => {
 		let sheetTop = 500;
 		pressSpan.mockReturnValue(span);
 		visibleRegion.mockImplementation(() => ({ scroller: doc, band: { top: 100, bottom: sheetTop } }));
+		restingTop.mockImplementation(() => sheetTop);
 		const backdrop = document.createElement('div');
 		backdrop.setAttribute('data-adaptive-drawer', '');
 		backdrop.getBoundingClientRect = () => new DOMRect(0, 0, 393, 852);
@@ -136,17 +132,18 @@ describe('createPressReveal', () => {
 		document.body.append(backdrop);
 		const { reveal } = setup();
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
-		const stopMoved = onSheetMoved(panel, (opening) => reveal.revealCard(opening, panel));
+		const stopMoved = onSheetMoved(panel, (move) => reveal.revealCard(move, panel));
 		flush();
 		const cap = panel.style.getPropertyValue('--drawer-text-cap');
-		expect(cap).toBe(`${852 - (100 + 16 + 21 + 16)}px`);
-		const capped = capSheetAboveText.mock.calls.length;
+		// The sheet may grow as far as the text where it stands (its bottom at 321).
+		expect(cap).toBe(`${852 - (321 + 16)}px`);
+		const kept = keepTextClear.mock.calls.length;
 		const pull = () => { resized.forEach((callback) => callback([], {} as ResizeObserver)); flush(); };
 		const still = (held = true) => {
 			expect(doc.scrollTop).toBe(900);
 			expect(doc.style.paddingBottom).toBe('24px');
 			expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe(cap);
-			if (held) expect(capSheetAboveText).toHaveBeenCalledTimes(capped);
+			if (held) expect(keepTextClear).toHaveBeenCalledTimes(kept);
 		};
 		const drag = createSheetDrag({ expandable: () => true, panel: () => panel, onExpand: () => liftSheetCap(panel), onDismiss: vi.fn() });
 		const handle = document.createElement('div');
@@ -169,7 +166,7 @@ describe('createPressReveal', () => {
 		vi.advanceTimersByTime(300);
 		flush();
 		still(false);
-		expect(placeAboveSheet).toHaveBeenCalledTimes(2);
+		expect(keepTextClear).toHaveBeenCalledTimes(2);
 		expect(sheetRaised(panel)).toBe(false);
 		stopMoved();
 		backdrop.remove();
@@ -190,7 +187,7 @@ describe('createPressReveal', () => {
 			reveal = createPressReveal({ highlights: () => [{ id: 'c1', from: 10, to: 21 }], view: () => view, coveredBySheet: () => true, scrollTo: vi.fn(), draft: () => null, sheetUp: () => true });
 		});
 		reveal.notePress(['c1'], new MouseEvent('click', { detail: 1 }));
-		reveal.revealCard(true, document.createElement('div'));
+		reveal.revealCard({ cause: 'open' }, document.createElement('div'));
 		stopRoot();
 		expect(pressSpan).toHaveBeenCalledWith(view, { from: 8, to: 19 }, 12);
 	});
@@ -198,16 +195,26 @@ describe('createPressReveal', () => {
 	it('places nothing for a comment that was not opened by a press, and forgets a press once its sheet is gone, giving back the room it added', () => {
 		pressSpan.mockReturnValue(span);
 		visibleRegion.mockReturnValue({ scroller, band: { top: 100, bottom: 500 } });
-		const { reveal, state } = setup();
-		reveal.revealCard(true, null);
-		expect(placeAboveSheet).not.toHaveBeenCalled();
+		const { reveal, state } = setup(), panel = document.createElement('div');
+		reveal.revealCard({ cause: 'open' }, panel);
+		expect(keepTextClear).not.toHaveBeenCalled();
 		reveal.notePress(['c1']);
-		reveal.revealCard(true, null);
-		expect(placeAboveSheet).toHaveBeenCalledTimes(1);
+		reveal.revealCard({ cause: 'open' }, panel);
+		expect(keepTextClear).toHaveBeenCalledTimes(1);
 		state.sheetUp = false; flushSync();
 		expect(giveBackRoom).toHaveBeenCalledWith(scroller);
 		state.sheetUp = true; flushSync();
-		reveal.revealCard(true, null);
-		expect(placeAboveSheet).toHaveBeenCalledTimes(1);
+		reveal.revealCard({ cause: 'open' }, panel);
+		expect(keepTextClear).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves the document the place it holds when only what the sheet holds changed', () => {
+		pressSpan.mockReturnValue(span);
+		visibleRegion.mockReturnValue({ scroller, band: { top: 100, bottom: 500 } });
+		const { reveal } = setup(), panel = document.createElement('div');
+		reveal.notePress(['c1']);
+		reveal.revealCard({ cause: 'content' }, panel);
+		expect(keepTextClear).toHaveBeenCalledWith(panel, { cause: 'content' }, scroller, span, 100, true);
+		expect(releasePlace).not.toHaveBeenCalled();
 	});
 });

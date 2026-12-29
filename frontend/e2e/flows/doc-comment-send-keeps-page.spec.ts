@@ -1,4 +1,5 @@
 import { test } from '../support/test';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { enterDocumentEdit } from '../support/documentReading';
@@ -8,7 +9,8 @@ import { setDebugVersionOverlay } from '../support/heldComments';
 /**
  * Sending a comment leaves the page where the reader has it: on a word low in a table cell taller than the window, on a line the
  * pane's edge cuts, late in a paragraph that starts above the view, after the reader scrolled away from the text while writing, and
- * after a long comment. So does sending a reply from a phone's sheet, also while the next one is being typed.
+ * after a long comment. So does a reply from a phone's sheet, whenever it lands. The keyboard and the reader's own writing still lift
+ * the text above the sheet.
  */
 const filler = (label: string) => Array.from({ length: 24 }, (_, i) => `Paragraph ${label}${i} with ordinary text in it.`).join('\n\n');
 const tallCell = Array.from({ length: 180 }, (_, i) => `word${i} and some more`).join(' ');
@@ -181,6 +183,15 @@ async function pageAtRest(page: Page) {
 	}, { intervals: [400] }).toBe(true);
 }
 
+/** How far the word is above the sheet, in pixels (below 0: covered), and how much of the newest reply shows inside the sheet. */
+async function sheetRoom(page: Page) {
+	const word = (await placeOf(page, 'proseword'))!;
+	return page.locator('.drawer-panel').last().evaluate((panel, y) => {
+		const reply = [...panel.querySelectorAll('.ct-reply')].at(-1)?.getBoundingClientRect(), body = panel.querySelector('.drawer-body')!.getBoundingClientRect();
+		return { above: Math.round(panel.getBoundingClientRect().top - y), reply: reply ? Math.round(Math.min(reply.bottom, body.bottom) - Math.max(reply.top, body.top)) : 0 };
+	}, word.y);
+}
+
 const LONG_REPLY = Array.from({ length: 12 }, (_, i) => `Reply line ${i}`).join('\n');
 
 /** The sheet resizes as the reply joins the thread; at 320 the short reply's sheet ends up over the text. */
@@ -202,7 +213,11 @@ for (const { size, at, reply: length } of REPLIES) {
 		await expect(field).toHaveValue('');
 		const farthest = await farthestMove();
 		await page.screenshot({ path: info.outputPath(`replied-${size.width}-${length}.png`), animations: 'disabled' });
+		const room = await sheetRoom(page);
+		console.log(`ROOM ${size.width} ${length} ${JSON.stringify(room)}`);
 		expect(farthest, 'pixels the word moved from Send on').toBeLessThanOrEqual(1);
+		expect(room.above, 'pixels the word is above the sheet').toBeGreaterThan(0);
+		expect(room.reply, 'pixels of the sent reply that show in the sheet').toBeGreaterThan(20);
 	});
 }
 
@@ -253,4 +268,79 @@ test('bringing the keyboard up again after a reply lifts the text back above the
 		return Math.round(sheet.y - word.y);
 	}, { message: 'pixels the word is above the sheet' }).toBeGreaterThan(0);
 	await page.screenshot({ path: info.outputPath('keyboard-up.png'), animations: 'disabled' });
+});
+
+test('a reply that fails to post and goes later on its own leaves the page where it is', async ({ page, request }, info) => {
+	test.skip(info.project.name !== 'chromium-mobile');
+	test.setTimeout(90_000);
+	const size = { width: 320, height: 640 };
+	const field = await openThread(page, request, size, 0.6);
+	let posts = 0;
+	await page.route('**/api/artifacts/*/comments*', async (route) => {
+		if (route.request().method() === 'POST' && (posts += 1) === 1) await route.abort();
+		else await route.continue();
+	});
+	await field.fill(LONG_REPLY);
+	await pageAtRest(page);
+	await page.getByRole('button', { name: 'Send reply' }).click();
+	await expect.poll(() => posts).toBe(1);
+	await pageAtRest(page);
+	await expect(page.locator('.ct-reply')).toHaveCount(0);
+	// The reader brings the keyboard up and puts it away while the reply waits.
+	for (const height of [440, size.height]) { await page.setViewportSize({ ...size, height }); await pageAtRest(page); }
+	const farthestMove = await watchWord(page, 'proseword');
+	// Coming back to the app is what sends a waiting reply.
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect(page.locator('.ct-reply')).toHaveCount(1);
+	const farthest = await farthestMove();
+	await page.screenshot({ path: info.outputPath('sent-later.png'), animations: 'disabled' });
+	const room = await sheetRoom(page);
+	console.log(`ROOM later ${JSON.stringify(room)}`);
+	expect(farthest, 'pixels the word moved as the waiting reply landed').toBeLessThanOrEqual(1);
+	expect(room.above, 'pixels the word is above the sheet').toBeGreaterThan(0);
+});
+
+test('opening the agents to tag in a new comment lifts the text above the sheet', async ({ page, request }, info) => {
+	test.skip(info.project.name !== 'chromium-mobile');
+	test.setTimeout(90_000);
+	for (const name of ['Tag one', 'Tag two', 'Tag three', 'Tag four']) {
+		const id = await createThread(request, `${name} ${Date.now()}`);
+		const agent = await request.patch(`/api/agents/${id}`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` }, data: { active: true, responsibility: 'Reviews the document.' } });
+		expect(agent.ok(), await agent.text()).toBeTruthy();
+	}
+	await page.setViewportSize({ width: 393, height: 852 });
+	await setDebugVersionOverlay(request, false);
+	await openLiveDocument(page, await seedLiveDocument(request, 'tags-keep', DOC), 'Paragraph a0 with ordinary text in it.');
+	await scrollWordTo(page, 'proseword', 0.6);
+	const spot = (await placeOf(page, 'proseword'))!;
+	await page.mouse.dblclick(spot.x, spot.y);
+	await page.locator('.sel-comment').click();
+	await page.getByPlaceholder('Comment, or @ to tag an agent').pressSequentially('@');
+	await expect(page.getByRole('listbox', { name: 'Agents to tag' })).toBeVisible();
+	await expect.poll(async () => (await sheetRoom(page)).above, { message: 'pixels the word is above the sheet' }).toBeGreaterThan(0);
+	await pageAtRest(page);
+	expect((await sheetRoom(page)).above, 'pixels the word stays above the sheet').toBeGreaterThan(0);
+	await page.screenshot({ path: info.outputPath('tags.png'), animations: 'disabled' });
+});
+
+test('the visible area sliding under a sheet after a reply keeps the text above the sheet', async ({ page, request }, info) => {
+	test.skip(info.project.name !== 'chromium-mobile');
+	test.setTimeout(90_000);
+	const field = await openThread(page, request, { width: 393, height: 852 }, 0.25);
+	// A phone's keyboard shortens the visible area and slides it down the page; Chromium has no such keyboard, so its numbers are set here.
+	const visible = (height: number, offsetTop: number) => page.evaluate(([height, offsetTop]) => {
+		const view = window.visualViewport!, resized = view.height !== height;
+		Object.defineProperty(view, 'height', { value: height, configurable: true });
+		Object.defineProperty(view, 'offsetTop', { value: offsetTop, configurable: true });
+		view.dispatchEvent(new Event(resized ? 'resize' : 'scroll'));
+	}, [height, offsetTop]);
+	await visible(520, 250);
+	await field.fill('A reply.');
+	await pageAtRest(page);
+	await page.getByRole('button', { name: 'Send reply' }).click();
+	await expect(page.locator('.ct-reply')).toHaveCount(1);
+	await pageAtRest(page);
+	await visible(520, 0);
+	await expect.poll(async () => (await sheetRoom(page)).above, { message: 'pixels the word is above the sheet' }).toBeGreaterThan(0);
+	await page.screenshot({ path: info.outputPath('slid.png'), animations: 'disabled' });
 });

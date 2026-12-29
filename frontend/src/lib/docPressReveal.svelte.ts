@@ -3,7 +3,7 @@ import { pressSpan } from '$lib/cm/comment-marks';
 import { spanToShown } from '$lib/cm/stored-text';
 import { visibleRegion } from '$lib/cm/visible-region';
 import { releasePlace } from '$lib/documentReadingPlace';
-import { capSheetAboveText, giveBackRoom, placeAboveSheet, sheetRaised } from '$lib/sheetClearance';
+import { giveBackRoom, keepTextClear, sheetRaised, type SheetMove } from '$lib/sheetClearance';
 
 type Span = { from: number; to: number };
 type Scroll = { from: number; to: number; origin: 'draft' };
@@ -37,21 +37,22 @@ export function createPressReveal(deps: {
 			pressedRange = range ? { from: range.from, to: range.to } : null;
 		},
 		/** The sheet rises only as far as leaves the pressed highlight above it (up to three lines of it, else the pressed line), and the document puts that text there. A sheet the reader pulled up moves nothing. */
-		revealCard(opening: boolean, panel: HTMLElement | null) {
+		revealCard(move: SheetMove, panel: HTMLElement | null) {
 			if (sheetRaised(panel)) return;
 			const at = pressedAt, range = pressedRange, view = deps.view();
 			const span = at !== null && range && view ? pressSpan(view, range, at) : null;
-			if (!span || !view) return;
-			if (panel) capSheetAboveText(panel, span);
-			const { band, scroller } = visibleRegion(view);
+			if (!span || !view || !panel) return;
+			const { scroller } = visibleRegion(view);
 			placed = scroller;
-			placeAboveSheet(scroller, span, { top: band.top, sheetTop: band.bottom }, opening);
+			keepTextClear(panel, move, scroller, span, span.regionTop, true);
 			// The reader's place is taken again from where this leaves them, not held where the document was.
-			releasePlace(view);
+			if (move.cause !== 'content') releasePlace(view);
 		},
 		/** The phone draft sheet covers the editor's lower part: keep the draft's text where the band above the sheet shows it, on open and once a movement covers it. */
-		revealDraft(opening: boolean) {
-			const draft = deps.draft();
+		revealDraft(move: SheetMove) {
+			const draft = deps.draft(), opening = move.cause === 'open';
+			// What the sheet holds never moves the page; `coveredBySheet` still sees it, so the next movement is judged from here.
+			if (draft && move.cause === 'content') { deps.coveredBySheet(draft.from, false); return; }
 			if (draft && (deps.coveredBySheet(draft.from, opening) ?? opening)) deps.scrollTo({ from: draft.from, to: draft.to, origin: 'draft' });
 		},
 	};
