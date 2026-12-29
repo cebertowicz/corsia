@@ -78,9 +78,6 @@ def _corsia_folder_rules(home: Path) -> list[str]:
     A folder above them may be the person's own to fill, so only making, moving or deleting it
     is refused. A link already on the way to one is kept as it is too.
     A missing ``~/backups`` is the person's to have, so an app may make it, as a folder only.
-
-    The rules cover each folder where it is when the app starts. Where a later backup lands is
-    decided by ``scripts/corsia-backup-db`` when it runs, not here.
     """
     support = home / "Library" / "Application Support"
     written = (
