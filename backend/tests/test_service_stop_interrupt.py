@@ -89,7 +89,9 @@ def run_stop(tmp_path: Path):
 
 def _ps_works() -> bool:
     try:
-        return subprocess.run(["ps", "-p", str(os.getpid())], capture_output=True).returncode == 0
+        return subprocess.run(
+            ["ps", "-p", str(os.getpid())], capture_output=True, env={"PATH": "/usr/bin:/bin"},
+        ).returncode == 0
     except OSError:
         return False
 
