@@ -87,7 +87,9 @@ def _has_priorities(db, thread_id: str) -> bool:
     """False too when the file can't be checked: the note goes out without its judging line."""
     try:
         return ask_review.has_priorities(db, thread_id)
-    except OSError:  # the review check right after the note meets the same error, and logs it
+    except OSError as error:
+        logger.warning('activity note for {}: its priorities file could not be checked ({}), so the note '
+                       'does not ask for judging', thread_id, type(error).__name__)
         return False
 
 

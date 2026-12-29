@@ -208,9 +208,10 @@ def _judges(db, lead_id: str) -> bool:
 
 def has_priorities(db, lead_id: str) -> bool:
     """Whether a priorities file ranks this lead's work: without one it has nothing to judge an ask against."""
-    from registry.priorities_ownership import agent_priorities_files
+    from registry.priorities_ownership import agent_priorities_files, priorities_file_exists
 
-    return any(path.is_file() for path in agent_priorities_files(lead_id, workspace=Path(config.WORKSPACE), db=db))
+    return any(map(priorities_file_exists,
+                   agent_priorities_files(lead_id, workspace=Path(config.WORKSPACE), db=db)))
 
 
 def named(path: Path) -> str:

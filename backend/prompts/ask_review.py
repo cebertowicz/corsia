@@ -44,6 +44,10 @@ NO_PRIORITIES = (
     "No priorities file ranks this scope, so there is nothing to judge these asks against. "
     "Leave them where they are."
 )
+PLACE_UNCHECKED = (
+    "Error: a priorities file could not be opened. Nothing was changed. "
+    "Leave the item where it is; the same call can place it later."
+)
 PAGE_AHEAD = "Error: page {page} isn't one you can read yet. Leave page out to read page {next}."
 PAGE_FAILED = (
     "Error: Page {page} couldn't be read: {cause}. Nothing was changed. "

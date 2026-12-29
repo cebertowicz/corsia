@@ -7,6 +7,7 @@ and the result is read from Activity's own route, in the project's list and the 
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -287,6 +288,23 @@ def test_a_lead_with_no_priorities_file_moves_nothing(db, rank):  # noqa: F811
     rank.priorities("lead").unlink()
     for to in ("later", "today", "clear"):
         assert rank("place", key=shown, place=to, reason=WHY if to != "clear" else None) == NO_PRIORITIES
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_a_lead_whose_priorities_folder_is_closed_is_told_so_and_moves_nothing(db, rank):  # noqa: F811
+    if os.geteuid() == 0:
+        pytest.skip("root reads a closed folder")
+    key = _task_ask(db)["key"]
+    shown = _shown(rank, key)
+    folder = rank.priorities("lead").parent
+    folder.chmod(0)
+    try:
+        for to in ("later", "today", "clear"):
+            assert rank("place", key=shown, place=to, reason=WHY if to != "clear" else None) == (
+                "Error: a priorities file could not be opened. Nothing was changed. "
+                "Leave the item where it is; the same call can place it later.")
+    finally:
+        folder.chmod(0o700)
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 

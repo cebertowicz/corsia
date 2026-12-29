@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import stat
 
 from loguru import logger
 
@@ -40,6 +41,16 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
             if _in_place(path, place)]
 
 
+def priorities_file_exists(path: Path) -> bool:
+    """Whether the file is there. One that can't be checked raises; ``is_file`` hides that from Python 3.14."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except OSError as error:
+        if error.errno in ABSENT_ERRNOS:
+            return False
+        raise
+
+
 def read_priorities_files(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, str]]:
     """Those files that exist, each with its text, read only from its own place.
 
@@ -50,7 +61,7 @@ def read_priorities_files(thread_id: str, *, workspace: Path, db) -> list[tuple[
 
     found = []
     for path, place in _priorities_places(thread_id, workspace=workspace, db=db):
-        if not _in_place(path, place) or not path.is_file():
+        if not _in_place(path, place) or not priorities_file_exists(path):
             continue
         try:
             with open_bound_text(place) as (file, _stat):

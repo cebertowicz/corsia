@@ -165,7 +165,10 @@ def test_a_draft_in_a_closed_folder_costs_nobody_their_list(db, sweep, rank, log
     assert draft in [item["key"] for item in rank.client.get("/api/attention/queue?view=activity").json()["items"]]
 
 
-def test_new_items_are_noted_when_the_priorities_folder_is_closed(db, sweep, rank, monkeypatch):  # noqa: F811
+def test_new_items_are_noted_when_the_priorities_folder_is_closed(
+    db, sweep, rank, monkeypatch, log_warnings,  # noqa: F811
+):
+    """The lead hears that its file can't be opened, never that it has none."""
     from automation.continuation.sources import activity_ranking
 
     if os.geteuid() == 0:
@@ -177,11 +180,13 @@ def test_new_items_are_noted_when_the_priorities_folder_is_closed(db, sweep, ran
     folder.chmod(0)
     try:
         assert sweep() == [] and sweep(minutes=1) == []
+        assert "a priorities file could not be opened" in _arrivals(rank)
     finally:
         folder.chmod(0o700)
     [(summary, details)] = _notes(db)
     assert details["new_keys"] == [key] and text.ARRIVALS_NOTE not in summary
     assert [args[1] for args in failed] == ["project"]  # the review's own check, logged once
+    assert len([line for line in log_warnings if "does not ask for judging" in line]) == 1
 
 
 def test_notes_that_name_only_drafts_are_read_once(db, sweep, rank):  # noqa: F811

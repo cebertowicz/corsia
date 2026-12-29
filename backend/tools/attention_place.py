@@ -24,7 +24,7 @@ from infra.database import write_transaction
 from plans.public import (
     PlanInputError, ask_pages, ask_place, ask_review, lead_place_line, thread_paused_since, waits_for_its_agent,
 )
-from prompts.ask_review import NO_PRIORITIES, PAGE_NOW
+from prompts.ask_review import NO_PRIORITIES, PAGE_NOW, PLACE_UNCHECKED
 from tools.attention_live_words import version_now
 from tools.attention_review import Listed, placed, read_list
 
@@ -57,8 +57,12 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
     standing = _standing(db, thread_id, user_id, bare, ask)
     if standing.refused:
         return f'Error: {standing.refused}'
-    if not ask_review.has_priorities(db, thread_id):
-        return NO_PRIORITIES
+    try:
+        if not ask_review.has_priorities(db, thread_id):
+            return NO_PRIORITIES
+    except OSError as error:
+        logger.warning('activity place scope={} key={} refused cause={}', standing.scope, bare, type(error).__name__)
+        return PLACE_UNCHECKED
     if version is None:
         return (f'Error: {bare} needs its version. Copy the key exactly as the page shows it, '
                 'for example task:4f2a@7c1e0b22.')
