@@ -90,7 +90,7 @@ def test_changed_file_is_flagged_not_resent(db, env):
     sa.deliver_alone(db, {}, thread_id="doer", node_id=node)
     path.write_text("Different.\n")
     facts: dict = {}
-    sa.attach_listing(db, facts, node_id=node)
+    sa.attach_listing(db, facts, thread_id="doer", node_id=node)
     [entry] = facts["standards"]["files"]
     assert "changed_since" in entry and "text" not in entry
 

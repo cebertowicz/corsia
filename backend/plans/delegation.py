@@ -358,18 +358,19 @@ def _attachment_event(
     )
 
 
+def handed_task(child_thread_id: str, *, besides: str = "", db):
+    """The open task this worker was handed, by its validated epoch, on a node other than ``besides``, or None."""
+    live, states = _live_attachment()
+    rows = db.execute(
+        f"SELECT * FROM plan_nodes WHERE spawned_thread_id=? AND id<>? AND {live} ORDER BY id",
+        (child_thread_id, besides, *states)).fetchall()
+    return next((node for node in rows if _valid_structured_epoch(node, db) is not None), None)
+
+
 def has_open_structured_attachment(child_thread_id: str, *, besides: str = "", db=None) -> bool:
     """Whether structured delegation owns completion for a validated open epoch, on a node other than ``besides``."""
     with service._connection(db) as connection:
-        live, states = _live_attachment()
-        rows = connection.execute(
-            f"""SELECT * FROM plan_nodes
-                WHERE spawned_thread_id=? AND id<>? AND {live} ORDER BY id""",
-            (child_thread_id, besides, *states),
-        ).fetchall()
-        return any(
-            _valid_structured_epoch(node, connection) is not None for node in rows
-        )
+        return handed_task(child_thread_id, besides=besides, db=connection) is not None
 
 
 def _latest_attachment(node_id: str, db):

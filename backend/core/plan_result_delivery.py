@@ -24,4 +24,4 @@ def attach_plan_result(db, result: object, thread_id: str, direct_node: bool) ->
     if node_id:
         attach_at_start(db, result, thread_id=thread_id, node_id=node_id)
     elif isinstance(selected, dict) and selected.get("id"):
-        attach_listing(db, selected, node_id=str(selected["id"]))
+        attach_listing(db, selected, thread_id=thread_id, node_id=str(selected["id"]))

@@ -14,11 +14,11 @@ This is the floor under work that has no workflow of its own. It carries the ste
 
 ## Ground
 
-Start here, before acting. Models like you fail in two known ways: you start on the first thing that looks like the result, and you fill gaps with things that sound right. Put only Goal and Done when in the run phase's `intent`: it is short, and every step of the run sees it, the reviewer's included. Write the whole block as the evidence you give when you finish the Ground step, one line per item for a small job, more for a large one; leave out a line only when it has nothing in it:
+Start here, before acting. Models like you fail in two known ways: you start on the first thing that looks like the result, and you fill gaps with things that sound right. Put only Goal and Done when on the plain phase this run sits under, the one that holds the piece of work: Goal in its `intent`, Done when in its `acceptance_criteria`, what is out included. Every step of the run, each helper and the reviewer are given them from there, and are told when they change. A condition settled later goes there too, never on a step or on the run: leave the run's own `intent` empty. Write the whole block as the evidence you give when you finish the Ground step, one line per item for a small job, more for a large one; leave out a line only when it has nothing in it:
 
 ```
 Goal: <what the person wants to be true when this is done, and why they want it>
-Done when: <what they will look at to see that it worked, in their terms>
+Done when: <what they will look at to see that it worked, in their terms, and anything they said to leave out>
 By when: <the date that matters, what slipping costs, and what must not change>
 Reaches: <everyone the result reaches or who needs to know, and what each needs>
 Could be wrong if: <1 to 3 specific ways the result could fail>

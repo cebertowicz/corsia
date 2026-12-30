@@ -25,7 +25,8 @@ def facts(
 
     Reads what the plan holds open (``plans.open_tree``), so the cost follows the open
     work and not the finished history behind it. ``full_facts`` is the same projection
-    over every node, the reference the equivalence test holds this one to.
+    over every node, the reference the equivalence test holds this one to. No status row
+    shows a goal, so none is read; ``status.node_detail`` reads its one node's.
     """
     plan_id = str(plan_row["id"])
     cutoff = (_parse(clock) - timedelta(days=RECENT_DAYS)).isoformat()
@@ -38,7 +39,7 @@ def facts(
     states = operator_node_state.project(
         [projected], targets, db=db, now=_parse(clock), costs=costs, memo=memo,
         detail_ids=frozenset(() if detail_id is None else (detail_id,)),
-        titles=open_titles.PlanTitles(db, plan_id, tree.rows),
+        titles=open_titles.PlanTitles(db, plan_id, tree.rows), goals=False,
     )
     owner = {"kind": plan_row["owner_kind"], "id": plan_row["owner_id"]}
     presented = operator_nodes.present_plan(projected, owner, targets, states, tree)
@@ -55,7 +56,7 @@ def full_facts(db, plan_row, actor, clock: str, *, costs: bool = True) -> dict[s
     projected = rollup.rollup_thread(str(plan_row["id"]), db=db, child_depth=0, memo=memo)
     targets = operator_projection._review_targets([projected], actor, db=db)
     states = operator_node_state.project(
-        [projected], targets, db=db, now=_parse(clock), costs=costs, memo=memo,
+        [projected], targets, db=db, now=_parse(clock), costs=costs, memo=memo, goals=False,
     )
     owner = {"kind": plan_row["owner_kind"], "id": plan_row["owner_id"]}
     presented = operator_nodes.present_plan(projected, owner, targets, states)

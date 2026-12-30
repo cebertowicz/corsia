@@ -15,13 +15,15 @@ could end only at its deadline.
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
 
 from events.identity import GITHUB_INTEGRATION, PR_TYPE, pr_external_id
-from plans import admission, service, watch_resolution
+from plans import admission, selection_validity, service, watch_resolution
 from plans.boundary import PlanActor, mutate
+from tests.asked_helpers import DONE, GOAL, piece, run
 from tests.event_routing_helpers import mk_thread, register_pr, pr_payload, route
 
 REPO = "owner/repo"
@@ -344,6 +346,47 @@ def test_a_delivery_to_another_thread_does_not_end_the_owners_wait(isolated_db):
 
         assert resolved == []
         assert _armed(db, node.id) == 1
+    finally:
+        db.close()
+
+
+def test_a_step_whose_event_arrives_comes_back_in_hand_with_what_was_asked(isolated_db):
+    """Waiting gives up the slot, so the event selects the step again, and that notice carries the goal."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        actor = _owner(db)
+        register_pr(REPO, 7, "owner")
+        external_id = pr_external_id(REPO, 7)
+        whole = piece(db, "owner")
+        _phase, steps = run(db, parent=whole, owner="owner")
+        step = steps["Estimate"]
+        for operation, fields in (
+            ("start", {}),
+            ("arm_watch", {
+                "condition": {"type": "event", "value": "ci.complete"}, "expected_event": OPENED,
+                "artifact_id": _artifact_id(db, external_id),
+            }),
+        ):
+            mutate(
+                whole.plan_id, operation,
+                {"node_id": step, "expected_revision": service._node_row(db, step)["revision"], **fields},
+                actor=actor, provenance="test.event_wait", mutation_id=uuid.uuid4().hex, db=db,
+            )
+            db.commit()
+        assert selection_validity.attributed_selection(db, "owner") is None
+
+        watch_resolution.resolve_delivered_event(_identity(external_id), OPENED, recipient="owner", db=db)
+        db.commit()
+
+        (row,) = db.execute(
+            "SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:work_selected:%'",
+        ).fetchall()
+        line, facts = row["content"].split("\n", 1)
+        assert line == "[CORSIA plan] Estimate is now your current task."
+        asked = json.loads(facts)["asked"]
+        assert (asked["intent"], asked["acceptance_criteria"]) == (GOAL, DONE)
     finally:
         db.close()
 

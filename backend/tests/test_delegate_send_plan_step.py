@@ -273,13 +273,15 @@ async def test_a_task_that_cannot_be_handed_over_is_refused_before_sending(
 
 def _line(title: str, node_id: str) -> str:
     return (
-        f'Your plan task: "{title}" ({node_id}). Read its intent and acceptance criteria with '
-        f"plan_read(thread_id='{_PARENT}', node_id='{node_id}') before you start, and again "
-        "if you're told it changed."
+        f'Your plan task: "{title}" ({node_id}).\n\n'
+        f"What was asked (revision 1): {title}\nDone when: {title} done\n\n"
+        f"Before you start, read your task with plan_read(thread_id='{_PARENT}', node_id='{node_id}'). "
+        "For a workflow step it returns the step's instruction and check, and its standards: read each "
+        "standards file whose text is not included."
     )
 
 
-async def test_a_handed_task_is_named_by_reference_and_the_child_can_read_it(deleg_db, sent):
+async def test_a_handed_task_carries_what_was_asked_and_the_child_can_read_it(deleg_db, sent):
     from tools.plans import PlanReadTool
 
     plan_id = _seed(deleg_db)
@@ -289,7 +291,6 @@ async def test_a_handed_task_is_named_by_reference_and_the_child_can_read_it(del
 
     text = sent[0][1]
     assert _line("Second job", node_id) in text
-    assert "Second job done" not in text  # criteria are read, never copied
     read = json.loads(await PlanReadTool().execute(
         node_id=node_id, thread_id=_PARENT, _thread_id=_WORKER,
     ))

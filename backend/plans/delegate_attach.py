@@ -22,6 +22,7 @@ from typing import Any
 
 from plans import automated_mutation_keys, selection_validity, service
 from plans.boundary import PlanActor, mutate
+from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
 from plans.delegation import has_open_structured_attachment
 from plans.errors import PlanInputError
 from plans.node_states import _TERMINAL_STATES, in_work_sql
@@ -55,7 +56,8 @@ NOT_ATTACHED = (
 )
 
 
-#: What a worker handed a reviewer step reads first, written from the plan, not by the author.
+#: What a worker handed a reviewer step reads first, written from the plan, not by the author,
+#: when the message leaves out what the whole piece of work was asked (``plans.asked``).
 REVIEWER_BRIEF = (
     'You are the reviewer for the workflow step "{title}". Judge the work against this step and '
     "what was asked, not against how its author describes it.\n\nWhat was asked: {intent}\n\n"
@@ -80,6 +82,8 @@ class Step:
 
     ``brief`` is a reviewer step's own brief, set on every hand-over of it and left out
     of a send to the worker already on it.
+    ``task_line`` names a helper's task with what was asked (``plans.asked``); None
+    leaves the line that only names the task.
     """
 
     plan_id: str
@@ -87,6 +91,7 @@ class Step:
     title: str
     already_attached: bool = False
     brief: str | None = None
+    task_line: str | None = None
 
     def lead(self, message: str, task_line: str) -> str:
         """The worker's message with the system's ``task_line`` outside the author's text.
@@ -141,7 +146,7 @@ def _choose(
             attached_worker is not None and node["spawned_thread_id"] == attached_worker
             and not review_settle_script.awaits_new_hand_over(db, node)
         )
-        return _step(node, already_attached=already, brief=None if already else _reviewer_brief(db, node))
+        return _step(db, node, parent_thread_id, attached_worker, already_attached=already)
     if plan is None:
         return None
     current = selection_validity.attributed_selection(db, parent_thread_id)
@@ -150,24 +155,40 @@ def _choose(
     node = db.execute(
         "SELECT * FROM plan_nodes WHERE id=?", (current["node_id"],),
     ).fetchone()
-    return _step(node, brief=_reviewer_brief(db, node)) if node["spawned_thread_id"] is None else None
+    return _step(db, node, parent_thread_id, None) if node["spawned_thread_id"] is None else None
 
 
-def _reviewer_brief(db, node) -> str | None:
-    """The brief of a workflow step another agent checks, from the step and its run's intent.
+def _checked_by_reviewer(db, node) -> bool:
+    """Whether ``node`` is a workflow step another agent checks."""
+    from plans import workflow_fields
+
+    return (
+        node["workflow_step"] is not None
+        and workflow_fields.creation_payload(db, str(node["id"])).get("workflow_by") == "reviewer"
+    )
+
+
+def _reviewer_brief(
+    db, node, *, worker: str | None = None, reader: str | None = None,
+    asked_max_bytes: int = REVISION_BRIEF_MAX_BYTES,
+) -> str | None:
+    """The brief of a workflow step another agent checks, from the step and what was asked.
 
     The check comes from the plan so the reviewer does not inherit the author's
-    framing of the work. None for any other task.
+    framing of the work. None for any other task. What was asked is the whole piece
+    of work's (``plans.asked``), named by its read past ``asked_max_bytes``; where
+    this message leaves that out, the brief carries the run's intent alone.
     """
-    from plans import handoff_brief, intent_creation, workflow_fields
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
+    from plans import asked, handoff_brief, intent_creation, workflow_fields
 
-    if node["workflow_step"] is None or workflow_fields.creation_payload(db, str(node["id"])).get("workflow_by") != "reviewer":
+    if not _checked_by_reviewer(db, node):
         return None
-    source = intent_creation.canonical(db, str(node["id"]))
-    brief = REVIEWER_BRIEF.format(
-        title=node["title"], intent=source["intent"] or source["title"], check=node["acceptance_criteria"],
-    )
+    brief = asked.reviewer_brief(db, node, worker=worker, reader=reader, max_bytes=asked_max_bytes)
+    if brief is None:
+        source = intent_creation.canonical(db, str(node["id"]))
+        brief = REVIEWER_BRIEF.format(
+            title=node["title"], intent=source["intent"] or source["title"], check=node["acceptance_criteria"],
+        )
     if node["description"]:
         # The worker reads from its own plan, never the step's, so a cut names the step's thread.
         field = handoff_brief.bounded_field(db, node, own_plan_id="")
@@ -206,9 +227,20 @@ def is_doing_open_step(db, thread_id: str, node_id: str) -> bool:
     ).fetchone() is not None
 
 
-def _step(node, *, already_attached: bool = False, brief: str | None = None) -> Step:
+def _step(db, node, sender: str, worker: str | None, *, already_attached: bool = False) -> Step:
+    """``node`` as ``sender`` hands it to ``worker``, None when that worker is not started yet.
+
+    A reviewer is told what was asked in its brief, any other worker in its task line.
+    """
+    from plans import asked
+
+    brief = task_line = None
+    if not _checked_by_reviewer(db, node):
+        task_line = asked.task_line(db, node, sender=sender, worker=worker)
+    elif not already_attached:
+        brief = _reviewer_brief(db, node, worker=worker, reader=sender)
     return Step(
-        str(node["plan_id"]), str(node["id"]), str(node["title"]), already_attached, brief,
+        str(node["plan_id"]), str(node["id"]), str(node["title"]), already_attached, brief, task_line,
     )
 
 

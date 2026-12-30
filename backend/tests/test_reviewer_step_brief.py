@@ -1,7 +1,7 @@
 """A worker handed a reviewer step starts from the step, not the author's framing.
 
-The brief is written from the plan: what was asked (the run's intent), the
-step's check and its instruction. The author's message follows as a labelled
+The brief is written from the plan: what was asked (its goal and done-when list),
+the step's check and its instruction. The author's message follows as a labelled
 note for finding the work. Only a step another agent checks gets it, and only
 on its first hand-over.
 """
@@ -51,7 +51,7 @@ async def test_a_reviewer_step_brief_comes_from_the_plan_and_the_author_text_is_
     text = _first_input(deleg_db, worker)
     head, note = text.split(AUTHOR_NOTE.split("{")[0])
     assert 'reviewer for the workflow step "Review the notes"' in head
-    assert f"What was asked: {INTENT}" in head
+    assert f"What was asked (revision 1): {INTENT}\nDone when: " in head
     assert "The step's check, as of hand-over: Every step in the notes works as written" in head
     assert "How to review: Read each section as a customer." in head
     assert "do the work" not in head

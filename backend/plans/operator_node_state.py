@@ -216,7 +216,7 @@ def project(
     memo: dict | None = None,
     lean: bool = False,
     detail_ids: frozenset[str] | None = None,
-    titles: Mapping[str, str] | None = None, stable: bool = False,
+    titles: Mapping[str, str] | None = None, stable: bool = False, goals: bool = True,
 ) -> dict[str, dict]:
     """Project every node from canonical owners without writing or client inference.
 
@@ -234,10 +234,10 @@ def project(
     list's facts (``execution``, ``display``, ``requires_user_action``). It
     skips the reads behind the rest: ``executor.label``, ``evidence`` and
     ``last_transition_at`` are None, a settled node's recorded reason is not in
-    ``status_reason``; intent fields are empty; ``execution`` has no attempts and zero counts.
+    ``status_reason``; intent fields are empty, as ``goals=False`` alone leaves them; ``execution`` has no attempts.
     """
     node_plans = [(node, item.plan) for item in projected for node in item.nodes]
-    intent_by_node = {} if lean else operator_intent.read([str(node["id"]) for node, _plan in node_plans], db=db)
+    intent_by_node = {} if lean or not goals else operator_intent.read([str(node["id"]) for node, _plan in node_plans], db=db)
     executor_by_node = {node["id"]: executor_of(node, plan) for node, plan in node_plans}
     labels, history, attempt_counts, evidence, changed, settled_because, later_because = _details(
         projected, node_plans, executor_by_node, lean=lean, scoped=detail_ids is not None, db=db)

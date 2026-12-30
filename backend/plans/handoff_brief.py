@@ -17,11 +17,21 @@ Every handoff of such a task carries its description, a task set aside and
 taken back included. Nothing records what was carried, so nothing can claim
 the executor saw a text it never read; the cost is the description again each
 time the task returns.
+
+What was asked comes back the same way (``plans.asked``). A task that is the whole
+piece of work shows its goal in its own row of the block, beside the criteria
+already there; a part of one brings the piece's goal and done-when list beside the
+block. A goal the row has no room for goes beside it too, never trimmed.
 """
 
 from __future__ import annotations
 
 import functools
+from collections.abc import Callable
+from typing import Any
+
+from plans import asked as piece
+from plans.close_next_bounds import ASKED_MAX_BYTES, NEXT_BLOCK_MAX_BYTES, json_bytes
 
 #: The fact beside ``next`` that carries the selected task's description.
 RESULT_KEY = "selected_description"
@@ -89,11 +99,90 @@ def step_hint(db, node) -> dict:
     )}
 
 
-def started_hint(db, node, reply: dict, *, was_selected: bool) -> dict:
-    """``step_hint`` when a start newly selected the step; empty for a refused or repeated start."""
-    if was_selected or reply["admission"].get("selection") is None:
+def _piece_above(db, node_id: str, holder: str) -> dict:
+    """What was asked, for a part of a piece of work ``holder`` has in hand; empty for a whole piece, which shows its own."""
+    about = piece.beside(db, node_id, holder=holder, max_bytes=ASKED_MAX_BYTES, in_hand=True)
+    return about if about and about["asked"]["node_id"] != node_id else {}
+
+
+def read(db, node_id: str, reader: str | None) -> dict:
+    """What a read of one task adds when its reader has that task in hand, or was handed it; empty for any other.
+
+    A part's own row says what the part does. An agent that checks it for the conditions
+    on its work would otherwise take that row for all of them.
+    """
+    from plans import admission_attempts, delegation
+
+    if reader is None:
         return {}
-    return step_hint(db, node)
+    attempt = admission_attempts.open_attempt(db, node_id)
+    if attempt is None or attempt["executor_thread_id"] != reader:
+        handed = delegation.handed_task(reader, db=db)
+        if handed is None or handed["id"] != node_id:
+            return {}
+    return _piece_above(db, node_id, reader)
+
+
+def started(db, node, reply: dict, *, was_selected: bool, acting: str | None) -> dict:
+    """What a reply adds when its call newly selected the task; empty when it did not, or the task was selected already.
+
+    What was asked comes with a part of a piece of work, to the executor alone: the
+    reply already shows a whole piece's own goal and criteria.
+    """
+    selection = reply["admission"].get("selection")
+    if was_selected or selection is None:
+        return {}
+    facts = step_hint(db, node)
+    if acting == selection["executor_thread_id"]:
+        facts.update(_piece_above(db, str(node["id"]), selection["executor_thread_id"]))
+    return facts
+
+
+def answered(db, node_id: str | None, acting: str, send: Callable[[], Any]) -> Any:
+    """The reply to an agent's own call, with what a start adds when the call put its task back in its slot.
+
+    An agent is sent no notice of its own write, so a call that ends the last stop on its
+    task is the one place it can read what was asked, and any edit made meanwhile.
+    """
+    from plans import admission_attempts, service
+
+    was_selected = node_id is not None and admission_attempts.open_attempt(db, node_id) is not None
+    reply = send()
+    if not isinstance(reply, dict) or "admission" not in reply or (reply.get("node") or {}).get("id") != node_id:
+        return reply
+    selection = reply["admission"].get("selection")
+    if selection is not None and selection["executor_thread_id"] == acting:
+        node = service._node_row(db, node_id)
+        reply.update(started(db, node, reply, was_selected=was_selected, acting=acting))
+    return reply
+
+
+def goal(db, block: dict, executor: str, *, told: bool = False) -> dict:
+    """Bring the goal of the task ``block`` just handed ``executor``: in its row, or as the fact returned.
+
+    Only where the row carries criteria. ``told`` when the message already carries what
+    was asked about its own subject, which a second copy beside it would confuse.
+    """
+    selected = block["selected"]
+    if selected is None or "acceptance_criteria" not in selected:
+        return {}
+    node_id = selected["id"]
+
+    def compose() -> dict | None:
+        asked = piece.resolve(db, node_id, holder=executor)
+        if asked is None:
+            return None
+        if asked.node_id == node_id:
+            if asked.intent == asked.title:  # no goal of its own, and the row has the title
+                return None
+            if json_bytes({**block, "selected": {**selected, "intent": asked.intent}}) <= NEXT_BLOCK_MAX_BYTES:
+                selected["intent"] = asked.intent
+                return None
+        if told:
+            return None
+        return {"asked": piece.block(asked, reader_thread=executor, max_bytes=ASKED_MAX_BYTES, in_hand=True)}
+
+    return piece.or_today(node_id, compose) or {}
 
 
 def fact(db, node_id: str, executor: str) -> dict:

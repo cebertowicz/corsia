@@ -222,6 +222,10 @@ def clear_write(
         from plans import gate_handoff
 
         gate_handoff.after_answer(db, node_id)
+    from plans import plan_events, plan_wake_missed
+
+    if not plan_events.from_schema_step(provenance):
+        plan_wake_missed.hold_ended(db, node_id)
     return event_id, now
 
 

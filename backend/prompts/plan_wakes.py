@@ -38,6 +38,10 @@ ASK_RELEASE_NOTE = " User answer: {note}."
 WAKE_CHILD_RETURNED = (
     "[CORSIA plan] The work delegated for {title} has returned and awaits your verdict."
 )
+#: The same line when the wake carries what was asked.
+CHILD_RETURNED_AGAINST_ASKED = (
+    "[CORSIA plan] The work delegated for {title} has returned and awaits your verdict against what was asked."
+)
 WAKE_CHILD_NEEDS_INPUT = (
     "[CORSIA plan] The worker on {title} is blocked on you: {reason} Answer with "
     "delegate_send(thread_id={worker}, plan_node_id={step})."
@@ -55,6 +59,15 @@ WAKE_INTENT_REVISED = (
 )
 WAKE_INTENT_INPUT = ("[CORSIA plan] New words from the person may bear on {title} (revision {requirements_revision}). "
                      "If they change the task, revise its intent and add these words; if not, carry on.")
+#: The same news, naming the task that holds the goal. That task rides beside it as ``asked`` (``plans.person_input``).
+INTENT_INPUT_ON_PIECE = (
+    "[CORSIA plan] The person said something new about {title} (revision {requirements_revision}). Their words are in "
+    "`intent_input`; the task's intent and acceptance criteria are in `asked`. If their words set anything the finished "
+    "result must now meet or leave out (a condition, a limit, a decided change), add it to the acceptance criteria in "
+    "your own words, or change the line it replaces, and keep every other line as it is (edit node {node_id}). Do this "
+    "even when the intent stays the same, and as well as changing the work: helpers and reviewers are given that list, "
+    "not this comment. Change the intent only if what they want has changed. If they are asking, wondering or have not "
+    "decided, leave the task as it is and carry on.")
 #: The same wake's line for another agent's items on the page: evidence to weigh, never intent.
 WAKE_PAGE_INPUT = ("[CORSIA plan] New on {title} (revision {requirements_revision}) from {author}: "
                    "weigh it against the page and what the page was written from as your next step, then carry on.")

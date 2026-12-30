@@ -497,9 +497,9 @@ def test_normal_install_computes_plan_status_before_the_writer(snap, monkeypatch
             if tracking:
                 writer_open.pop()
 
-    def projection(db_, plan_row, *, actor, clock=None):
+    def projection(db_, plan_row, *, actor, clock=None, in_hand=None):
         computed.append(bool(writer_open))
-        return original_projection(db_, plan_row, actor=actor, clock=clock)
+        return original_projection(db_, plan_row, actor=actor, clock=clock, in_hand=in_hand)
 
     monkeypatch.setattr(checkpoints_module, "write_transaction", writer)
     monkeypatch.setattr(status_context, "projection", projection)
@@ -543,9 +543,9 @@ def _in_the_gap(monkeypatch, change, *, times: int) -> list[bool]:
             finally:
                 open_now.pop()
 
-    def projection(db_, plan_row, *, actor, clock=None):
+    def projection(db_, plan_row, *, actor, clock=None, in_hand=None):
         computed_inside.append(bool(open_now))
-        return original_projection(db_, plan_row, actor=actor, clock=clock)
+        return original_projection(db_, plan_row, actor=actor, clock=clock, in_hand=in_hand)
 
     monkeypatch.setattr(checkpoints_module, "write_transaction", writer)
     monkeypatch.setattr(status_context, "projection", projection)
@@ -674,11 +674,11 @@ def test_preflight_plan_read_failure_does_not_fail_the_install(snap, monkeypatch
     original_projection = status_context.projection
     calls: list[bool] = []
 
-    def refuse_first(db_, plan_row, *, actor, clock=None):
+    def refuse_first(db_, plan_row, *, actor, clock=None, in_hand=None):
         calls.append(True)
         if len(calls) == 1:
             raise PlanError("plan read refused")
-        return original_projection(db_, plan_row, actor=actor, clock=clock)
+        return original_projection(db_, plan_row, actor=actor, clock=clock, in_hand=in_hand)
 
     monkeypatch.setattr(status_context, "projection", refuse_first)
     _install_checkpoint()

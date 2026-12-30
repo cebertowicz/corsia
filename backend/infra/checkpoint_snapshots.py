@@ -11,8 +11,8 @@ against that transaction's connection, so all three columns freeze at one
 commit. Normal installs and clean caller-provided connections preflight the
 artifact pane and the plan status before their writer begins, then carry those
 bytes into the atomic checkpoint update. The prepared plan status is kept only
-while ``plan_status_stamp`` shows the thread's own plan unchanged
-(``checkpoints.install``). Both
+while ``prepared_status_stamp`` shows the thread's own plan, and what was asked of
+the task it has in hand, unchanged (``checkpoints.install``). Both
 captures are best-effort by section: the artifact query and the plan projection
 belong to other lanes, and a failure in either must not block the checkpoint's
 own install. A failed section stores
@@ -34,7 +34,7 @@ import sqlite3
 
 from core.checkpoint_snapshot_render import CAPTURE_FAILED_JSON
 from plans.public import bounded_label as bounded, PlanError, cut_rows
-from plans.public import PlanActor, read_checkpoint_status, render_status as render
+from plans.public import AskedStamp, PlanActor, asked_stamp, read_checkpoint_status, render_status as render
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,9 @@ log = logging.getLogger(__name__)
 #: The failures a capture degrades on: the store or the plan read refusing.
 #: Anything else is a programming error and fails the install loudly.
 _EXPECTED_CAPTURE_FAILURES = (sqlite3.Error, PlanError, PermissionError)
+
+#: (the thread's own plan, what was asked of the task in hand), as ``prepared_status_stamp`` reads them.
+PlanStatusStamp = tuple[tuple, AskedStamp]
 
 #: At most 20 artifact rows in one frozen snapshot, under its own serialized
 #: byte cap, so the frozen prefix stays small next to the narrative and
@@ -158,12 +161,26 @@ def plan_status_stamp(connection: sqlite3.Connection, thread_id: str) -> tuple:
     return (None,) if row is None else tuple(row)
 
 
+def prepared_status_stamp(
+    connection: sqlite3.Connection, thread_id: str, status: dict | None,
+) -> PlanStatusStamp:
+    """The stamp of a status just built: the thread's own plan, and what its task rests on in others."""
+    current = (status or {}).get("current_task") or {}
+    return plan_status_stamp(connection, thread_id), asked_stamp(connection, thread_id, current.get("id"))
+
+
 def plan_status_moved(
-    connection: sqlite3.Connection, thread_id: str, stamp: tuple | None,
+    connection: sqlite3.Connection, thread_id: str, stamp: PlanStatusStamp | None,
 ) -> bool:
-    """Whether the thread's own plan changed since ``stamp``; a failed read, logged, says yes."""
+    """Whether what the status shows changed since ``stamp``; a failed read, logged, says yes."""
+    if stamp is None:
+        return True
+    own, asked = stamp
     try:
-        return plan_status_stamp(connection, thread_id) != stamp
+        return (
+            plan_status_stamp(connection, thread_id) != own
+            or asked_stamp(connection, thread_id, asked.current_id) != asked
+        )
     except _EXPECTED_CAPTURE_FAILURES:
         log.warning(
             "checkpoint plan status stamp unreadable for thread %s", thread_id, exc_info=True,
@@ -179,11 +196,11 @@ def _plan_status_snapshot(
     That module owns the projection a checkpoint or context assembly delivers
     (its own byte budget, paused and nothing-ready handling), so the frozen
     view and the passive-digest line cannot disagree; its ``as_of`` clock is
-    the capture moment.
+    the capture moment. Only the install's own write reaches this.
     """
 
     actor = PlanActor(thread_id, str(thread_row["user_id"]), thread_row["project_id"])
-    status = read_checkpoint_status(actor=actor, db=connection)
+    status = read_checkpoint_status(actor=actor, db=connection, writing=True)
     return render(status) if status is not None else "null"
 
 

@@ -98,7 +98,8 @@ def _content(db, node, source: Source, recipient: str, answer: list[str], *, con
 
     title = bounded_title(str(node["title"]))
     revision = int(node["requirements_revision"])
-    lines = [wakes.WAKE_INTENT_INPUT.format(title=title, requirements_revision=revision)] if person else []
+    line, facts = _person_line(db, node, recipient, title, revision) if person else ("", {})
+    lines = [line] if person else []
     lines += [wakes.WAKE_PAGE_INPUT.format(title=title, requirements_revision=revision, author=author)
               for author in (agents.authors if agents else ())]
     lines += [wakes.INTENT_INPUT_ANSWER_REPLY.format(comment_id=comment_id) for comment_id in answer]
@@ -107,7 +108,6 @@ def _content(db, node, source: Source, recipient: str, answer: list[str], *, con
         text = f"{text}\n\n{agents.blocks}"
     if lead:
         text = f"{lead}\n\n{text}"
-    facts: dict = {}
     if person:
         facts["intent_input"] = {
             "node_id": str(node["id"]), "requirements_revision": revision, "title": title,
@@ -117,3 +117,39 @@ def _content(db, node, source: Source, recipient: str, answer: list[str], *, con
     if context:
         facts["thread_context"] = context
     return plan_wake.with_next(db, service.ensure_plan("thread", recipient, db=db).id, recipient, text, **facts)
+
+
+def _person_line(db, node, recipient: str, title: str, revision: int) -> tuple[str, dict]:
+    """Point the person's words at the task that holds the goal, in the recipient's own plan, and show that task.
+
+    The page task sits beside the work it is about, so the climb starts from the task
+    that owns the document and stops where the recipient can still edit. With no owning
+    task it is the page task. The block beside the line is always the task the line names:
+    an edit replaces that task's whole list, so its reader has to see it first.
+    """
+    from plans import asked, comment_task_spot
+    from plans.close_next_bounds import ASKED_MAX_BYTES, title as bounded_title
+    from prompts import plan_wakes as wakes
+
+    def compose() -> tuple[str, dict] | None:
+        page = db.execute(
+            "SELECT artifact_id FROM plan_node_artifact_links WHERE node_id=? AND role='input'"
+            " ORDER BY created_at LIMIT 1", (node["id"],),
+        ).fetchone()
+        owning = None if page is None else comment_task_spot.owning_node(db, str(node["plan_id"]), page["artifact_id"])
+        about = str((owning or node)["id"])
+        piece = asked.own_piece(db, about, holder=recipient)
+        if piece is None:
+            return None
+        told = asked.resolve(db, about, holder=recipient)
+        if told is None or told.node_id != piece["id"]:  # a helper's own task, not the whole piece above it
+            told = asked.alone(db, piece, reader=recipient)
+        line = wakes.INTENT_INPUT_ON_PIECE.format(
+            title=bounded_title(str(piece["title"])), requirements_revision=piece["requirements_revision"],
+            node_id=piece["id"],
+        )
+        return line, {"asked": asked.block(
+            told, reader_thread=recipient, max_bytes=ASKED_MAX_BYTES, in_hand=True)}
+
+    return asked.or_today(str(node["id"]), compose) or (
+        wakes.WAKE_INTENT_INPUT.format(title=title, requirements_revision=revision), {})

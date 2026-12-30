@@ -99,6 +99,10 @@ def transition(
             if str(row["id"]) not in quiet_ids:
                 _restart(row, provenance=CASCADE_PROVENANCE, **common)
         _wake_lead(plan, db=db)
+    if target_state == "active" and not plan_events.from_schema_step(provenance):
+        from plans import plan_wake_missed
+
+        plan_wake_missed.plans_resumed(db, [plan_id, *(str(row["id"]) for row in carried)])
 
     projected = service._plan_from_row(service._plan_row(db, plan_id))
     return {

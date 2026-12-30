@@ -38,8 +38,10 @@ def owners(node_ids: list[str], *, db) -> dict[str, set[tuple[str, str]]]:
     found: dict[str, set[tuple[str, str]]] = {}
     for row in db.execute(
         f"""{_SOURCES_SQL},
+        {intent_creation.SHOWN_SOURCE_SQL},
         named(opened_id, node_id) AS (
           SELECT opened_id, source_id FROM chain
+          UNION SELECT opened_id, source_id FROM phase_chain  -- the goal above a run that holds none
           UNION SELECT id, delegated_from FROM opened WHERE delegated_from IS NOT NULL
         )
         SELECT named.opened_id, p.owner_kind, p.owner_id FROM named
@@ -50,19 +52,23 @@ def owners(node_ids: list[str], *, db) -> dict[str, set[tuple[str, str]]]:
     return found
 
 
-def read(node_ids: list[str], *, db) -> dict[str, dict]:
-    """Resolve worker parents and canonical intent references in one database read."""
+def read(node_ids: list[str], *, db, past_run: bool = True) -> dict[str, dict]:
+    """Resolve worker parents and canonical intent references in one database read.
+
+    ``past_run`` False stops at a workflow run that holds no goal, for a reader not shown the one above it.
+    """
     if not node_ids:
         return {}
     rows = db.execute(
-        f"""{_SOURCES_SQL}
+        f"""{_SOURCES_SQL},
+        {intent_creation.SHOWN_SOURCE_SQL}
         SELECT opened.id, source.intent, parent.title AS parent_title,
                CASE WHEN parent.id IS NULL THEN NULL ELSE COALESCE(owner.title, ?) END AS owner_name,
                CASE WHEN parent.id IS NULL AND opened.workflow_step IS NOT NULL
                     THEN run.title ELSE NULL END AS run_title
         FROM opened
-        JOIN chain ON chain.opened_id = opened.id
-        JOIN plan_nodes source ON source.id = chain.source_id AND source.intent_node_id IS NULL
+        JOIN {'shown' if past_run else 'held'} goal ON goal.opened_id = opened.id
+        JOIN plan_nodes source ON source.id = goal.source_id
         LEFT JOIN plan_nodes parent ON parent.id = opened.delegated_from
         LEFT JOIN plans source_plan ON source_plan.id = source.plan_id
         LEFT JOIN threads owner ON source_plan.owner_kind = 'thread' AND owner.id = source_plan.owner_id

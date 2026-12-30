@@ -1,0 +1,332 @@
+"""Which task was asked, for any task or workflow step handed on from it.
+
+A step's own fields say what one step does. What was asked is the goal and the
+done-when list of the whole piece of work, and they live on the plain phase the
+workflow's run sits under, possibly in the plan of the agent that handed the work
+on. ``resolve`` is the one place that finds that task; ``block`` is the one shape
+it is sent in, whole or cut, never trimmed.
+
+A review step that names a settle script posts its findings where people outside the
+project can read them. A message that hands on such a step carries the step's text
+alone, without this block: ``_withheld`` is that rule, and every route asks it
+through ``resolve``. An agent's own copy (``holder``) leaves it out only below a
+review handed to that agent or to one it works under, not for one in its own plan.
+
+Every read is by id or by a worker's own thread; nothing here scans ``plan_nodes``
+or stores anything.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import logging
+from typing import Any, TypeVar
+
+from plans import service
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class RunGoal:
+    """The workflow run's own goal, where it says something the task's does not.
+
+    Every field is the node's that holds the goal, which a run that inherited its
+    goal is not; ``plan_thread`` owns that node's plan, not always the piece's.
+    """
+
+    node_id: str
+    title: str
+    requirements_revision: int
+    intent: str
+    plan_thread: str | None
+
+
+@dataclass(frozen=True)
+class Asked:
+    """The piece of work a task belongs to; ``plan_thread`` owns the plan it is in.
+
+    ``run_source`` is the node the run's goal is read from, also when that goal says no
+    more than the piece's and ``run_goal`` is left out.
+    """
+
+    node_id: str
+    title: str
+    requirements_revision: int
+    intent: str
+    acceptance_criteria: str
+    plan_thread: str | None
+    run_goal: RunGoal | None = None
+    run_source: str | None = None
+
+
+@dataclass
+class _Trail:
+    """The way up from one task to its piece of work, across every plan it was handed through."""
+
+    nodes: list = field(default_factory=list)
+    workers: list[str] = field(default_factory=list)
+    piece: Any = None
+    run: Any = None
+
+
+def resolve(
+    db, node_id: str, *, worker: str | None = None, reader: str | None = None, holder: str | None = None,
+) -> Asked | None:
+    """The piece of work ``node_id`` belongs to, or None when this message leaves it out.
+
+    ``worker`` is the thread about to take the task, when the task does not name it
+    yet. ``reader`` is whose project fence the text crosses. ``holder`` takes the place
+    of both when nothing is handed on: the thread reading about the task it has in hand.
+    """
+    from plans import intent_creation, withheld_projection
+
+    trail = _trail(db, node_id)
+    reader = holder or reader
+    if _withheld(db, trail, holder or worker or trail.nodes[0]["spawned_thread_id"], holder=holder):
+        return None
+
+    def told(value: str, owner) -> str:
+        return withheld_projection.for_plan(value, recipient=reader, plan_id=str(owner["plan_id"]), db=db)
+
+    piece, run = trail.piece, trail.run
+    source = intent_creation.canonical(db, str(piece["id"]))
+    asked_for = str(source["intent"] or source["title"])
+    run_goal = None
+    goal = None if run is None else intent_creation.canonical(db, str(run["id"]))
+    if goal is not None and goal["id"] != piece["id"] and goal["intent"] and goal["intent"] != asked_for:
+        run_goal = RunGoal(
+            node_id=str(goal["id"]), title=told(str(goal["title"]), goal),
+            requirements_revision=int(goal["requirements_revision"]),
+            intent=told(str(goal["intent"]), goal), plan_thread=_plan_thread(db, goal),
+        )
+    return Asked(
+        node_id=str(piece["id"]), title=told(str(piece["title"]), piece),
+        requirements_revision=int(piece["requirements_revision"]), intent=told(asked_for, source),
+        acceptance_criteria=told(str(piece["acceptance_criteria"]), piece),
+        plan_thread=_plan_thread(db, piece), run_goal=run_goal,
+        run_source=None if goal is None else str(goal["id"]),
+    )
+
+
+def _plan_thread(db, node) -> str | None:
+    plan = service._plan_row(db, node["plan_id"])
+    return str(plan["owner_id"]) if plan["owner_kind"] == "thread" else None
+
+
+def may_tell(db, node_id: str, *, holder: str) -> bool:
+    """Whether ``holder``, reading ``node_id``, may be told more than the step's own text: ``resolve``'s own rule."""
+    return not _withheld(db, _trail(db, node_id), holder, holder=holder)
+
+
+def own_piece(db, node_id: str, *, holder: str):
+    """The top of ``node_id``'s work inside ``holder``'s own plan, which it can edit; None where ``resolve`` is."""
+    if not may_tell(db, node_id, holder=holder):
+        return None
+    return _trail(db, node_id, across=False).piece
+
+
+def alone(db, node, *, reader: str) -> Asked:
+    """One node's own fields in the shared shape, for a message about that node and not the piece above it."""
+    from plans import withheld_projection
+
+    def told(key: str) -> str:
+        return withheld_projection.for_plan(str(node[key] or ""), recipient=reader, plan_id=str(node["plan_id"]), db=db)
+
+    return Asked(
+        node_id=str(node["id"]), title=told("title"), requirements_revision=int(node["requirements_revision"]),
+        intent=told("intent"), acceptance_criteria=told("acceptance_criteria"), plan_thread=_plan_thread(db, node),
+    )
+
+
+def _trail(db, node_id: str, *, across: bool = True) -> _Trail:
+    """Climb from one task to its piece: to the top of its plan, then on from the task that plan's worker holds.
+
+    In one plan the piece is the plain phase above the outermost run, the run itself
+    when no plain phase holds it, or the task when no run is above it. The run kept is
+    the first one met, the one whose goal the task's own text comes from. The climb
+    stays in the first plan when not ``across``.
+    """
+    from plans import delegation
+
+    trail = _Trail()
+    seen: set[str] = set()
+    node = service._node_row(db, node_id)
+    while True:
+        branch = _branch(db, node, seen)
+        trail.nodes.extend(branch)
+        trail.piece = branch[0]
+        runs = [at for at, row in enumerate(branch) if row["kind"] == "phase" and row["workflow_ref"] is not None]
+        if runs:
+            outermost = runs[-1]
+            above = branch[outermost + 1] if outermost + 1 < len(branch) else None
+            trail.run = trail.run or branch[outermost]
+            trail.piece = above if above is not None and above["kind"] == "phase" else branch[outermost]
+        holder = _plan_thread(db, node) if across else None
+        handed = None if holder is None else delegation.handed_task(holder, db=db)
+        if handed is None:
+            return trail
+        trail.workers.append(str(holder))
+        node = handed
+
+
+def _branch(db, node, seen: set[str]) -> list:
+    """``node`` and its ancestors in its own plan, nearest first; a node met twice raises."""
+    branch = []
+    while node is not None:
+        if node["id"] in seen:
+            raise service.PlanError(f"plan node {node['id']} is above itself")
+        seen.add(node["id"])
+        branch.append(node)
+        node = None if node["parent_id"] is None else service._node_row(db, node["parent_id"])
+    return branch
+
+
+def _withheld(db, trail: _Trail, worker: str | None, *, holder: str | None = None) -> bool:
+    """Whether this message leaves out what was asked, for a reviewer whose findings are posted in public.
+
+    True for a step that names a settle script, for anything handed on from under one
+    at any depth, and for a worker that a settle-script step of the same piece still
+    names. A finished review counts: its reviewer may be sent the next round. A step in
+    ``holder``'s own plan does not: that agent asked for the review and set its goal.
+    """
+    above = trail.nodes if holder is None else [row for row in trail.nodes if _plan_thread(db, row) != holder]
+    if any(_settles_by_script(db, row["id"]) for row in above):
+        return True
+    from plans.node_states import unarchived_sql
+
+    climbed = {row["id"] for row in trail.nodes}
+    for thread in {worker, *trail.workers} - {None}:
+        for row in db.execute(
+            f"SELECT n.id FROM plan_nodes n WHERE n.spawned_thread_id=? AND {unarchived_sql('n')}", (thread,),
+        ).fetchall():
+            if row["id"] in climbed or not _settles_by_script(db, row["id"]):
+                continue
+            if _trail(db, row["id"]).piece["id"] == trail.piece["id"]:
+                return True
+    return False
+
+
+def _settles_by_script(db, node_id: str) -> bool:
+    from plans import workflow_fields
+
+    return bool(workflow_fields.creation_payload(db, str(node_id)).get("workflow_settle"))
+
+
+def forms(
+    asked: Asked, *, reader_thread: str | None, in_hand: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The block every text shares, whole and in its cut form; a caller sends one of them as it is.
+
+    ``in_hand`` when the reader has that work in hand now: the block then says the work must meet the list.
+    """
+    from plans.close_next_bounds import title
+    from prompts import asked as text
+
+    named = {
+        "node_id": asked.node_id, "title": title(asked.title),
+        "requirements_revision": asked.requirements_revision,
+    }
+    whole = {**named, "intent": asked.intent, "acceptance_criteria": asked.acceptance_criteria}
+    run = asked.run_goal
+    if run is not None:
+        whole["run_goal"] = {
+            "node_id": run.node_id, "requirements_revision": run.requirements_revision, "intent": run.intent,
+        }
+        whole["how_to_read"] = text.HOW_TO_READ
+
+    def read_from(thread: str | None) -> str | None:
+        return None if thread == reader_thread else thread
+
+    run_read = None if run is None else (run.node_id, read_from(run.plan_thread))
+    cut = {**named, "cut": text.block_cut(asked.node_id, read_from(asked.plan_thread), run_read)}
+    if in_hand:
+        whole["applies_to_your_work"] = text.APPLIES
+        cut["applies_to_your_work"] = text.APPLIES_CUT
+    return whole, cut
+
+
+def block(
+    asked: Asked, *, reader_thread: str | None, max_bytes: int, in_hand: bool = False,
+) -> dict[str, Any]:
+    """The shared block: whole within ``max_bytes`` as emitted, else its cut form."""
+    from plans.close_next_bounds import json_bytes
+
+    whole, cut = forms(asked, reader_thread=reader_thread, in_hand=in_hand)
+    return whole if json_bytes(whole) <= max_bytes else cut
+
+
+def beside(db, node_id: str, *, max_bytes: int, in_hand: bool = False, **who: str) -> dict[str, Any]:
+    """``{"asked": block}`` for a notice or reply about ``node_id``, or nothing when it is left out.
+
+    ``who`` is ``resolve``'s own: ``holder``, or ``worker`` and ``reader`` when the task
+    is being handed on. A failed lookup is logged and leaves the key out.
+    """
+    def compose() -> dict[str, Any] | None:
+        asked = resolve(db, node_id, **who)
+        if asked is None:
+            return None
+        reader = who.get("holder") or who.get("reader")
+        return {"asked": block(asked, reader_thread=reader, max_bytes=max_bytes, in_hand=in_hand)}
+
+    return or_today(node_id, compose) or {}
+
+
+def _worded(asked: Asked, max_bytes: int) -> str:
+    """The same block as a hand-over says it. Its reader never owns the piece's plan."""
+    from prompts import asked as text
+
+    fitted = block(asked, reader_thread=None, max_bytes=max_bytes)
+    if "cut" not in fitted:
+        return text.asked_whole(fitted)
+    run = asked.run_goal
+    return text.asked_cut(
+        asked.node_id, asked.plan_thread, None if run is None else (run.node_id, run.plan_thread),
+    )
+
+
+def or_today(node_id: str, compose: Callable[[], T | None]) -> T | None:
+    """A lookup that fails never fails the write it rides on: it is logged, and None sends the plain text."""
+    try:
+        return compose()
+    except Exception:
+        logger.warning("what was asked could not be read for plan node %s", node_id, exc_info=True)
+        return None
+
+
+def task_line(db, node, *, sender: str, worker: str | None) -> str | None:
+    """The line naming a task handed to a helper, with what was asked; None sends the plain line.
+
+    A worker not started yet joins the sender's project, so the sender's fence is its own.
+    """
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, title
+    from prompts import asked as text
+
+    def compose() -> str | None:
+        asked = resolve(db, str(node["id"]), worker=worker, reader=worker or sender)
+        if asked is None:
+            return None
+        return text.task_line(
+            title=str(node["title"]), node_id=str(node["id"]), thread_id=sender,
+            asked=_worded(asked, REVISION_BRIEF_MAX_BYTES),
+            piece_title=None if asked.node_id == node["id"] else title(asked.title),
+        )
+
+    return or_today(str(node["id"]), compose)
+
+
+def reviewer_brief(db, node, *, worker: str | None, reader: str | None, max_bytes: int) -> str | None:
+    """The head of a reviewer's brief, with what was asked; None sends the plain head."""
+    from prompts import asked as text
+
+    def compose() -> str | None:
+        asked = resolve(db, str(node["id"]), worker=worker, reader=worker or reader)
+        if asked is None:
+            return None
+        return text.REVIEWER_BRIEF.format(
+            title=node["title"], asked=_worded(asked, max_bytes), check=node["acceptance_criteria"],
+        )
+
+    return or_today(str(node["id"]), compose)

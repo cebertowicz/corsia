@@ -116,7 +116,7 @@ def _current_operation(thread_id, actor_row, ensure, read: dict, reader):
             addressed = public.addressed_to(page, other, db=db)
             if read.get("node_id"):
                 attach_at_worker_read(db, addressed, thread_id=thread_id, node_id=read["node_id"])
-                attach_listing(db, addressed, node_id=read["node_id"])
+                attach_listing(db, addressed, thread_id=thread_id, node_id=read["node_id"])
             return public.withhold_for_thread(addressed, recipient=thread_id, owner=other, db=db)
         if isinstance(page, dict):
             attach_at_own_read(db, page, thread_id=thread_id, node_id=read.get("node_id"))

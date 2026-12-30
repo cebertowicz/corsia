@@ -109,6 +109,8 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     is served from its durable row by ``node_history.retired_detail``: an archived
     one, and a sent-back round or a node beneath one (``open_rollup.rollup_open``).
     """
+    from plans import intent_creation, operator_intent
+
     clock = clock or service._now()
     durable = db.execute(
         "SELECT * FROM plan_nodes WHERE id=? AND plan_id=?",
@@ -116,8 +118,9 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     ).fetchone()
     if durable is None:
         raise PlanError(f"node {node_id!r} is not in this plan; read plan_read() for its rows")
+    past_run = intent_creation.shown_past_run(db, durable, actor=actor)
     if durable["archived_at"] is not None:
-        return node_history.retired_detail(db, durable, clock=clock)
+        return node_history.retired_detail(db, durable, clock=clock, past_run=past_run)
     facts = _facts(db, plan_row, actor, clock, detail_id=node_id)
     from plans.withheld_projection import dependencies
 
@@ -125,13 +128,12 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
                  plan_owner=plan_row["owner_id"] if plan_row["owner_kind"] == "thread" else None, db=db)
     node = next((n for n in facts["nodes"] if n["id"] == node_id), None)
     if node is None:
-        return node_history.retired_detail(db, durable, clock=clock)
-    from plans import intent_creation
-
+        return node_history.retired_detail(db, durable, clock=clock, past_run=past_run)
     return {
         **dict(durable),
-        **intent_creation.detail(db, durable),
+        **intent_creation.detail(db, durable, past_run=past_run),
         **{key: value for key, value in node.items() if key != "ask_open"},  # the pane's menu alone reads it
+        **operator_intent.read([node_id], db=db, past_run=past_run)[node_id],
         "ages": _ages(node, clock),
         "execution_time": node["node_cost"]["own"]["execution"],
         "events": node_history.events(db, node_id),

@@ -85,7 +85,7 @@ def _dispatch_admission(operation: str, params: dict[str, Any], actor, common: d
         raise service.PlanError(out_of_order)
     was_selected = admission.attempts.open_attempt(common["db"], node["id"]) is not None
     reply = admission.make_current(params["node_id"], **fields.expected(params), **common)
-    reply.update(handoff_brief.started_hint(common["db"], node, reply, was_selected=was_selected))
+    reply.update(handoff_brief.started(common["db"], node, reply, was_selected=was_selected, acting=common["actor_id"]))
     conflict = reply["admission"].get("conflict") or {}
     holder = conflict.get("selected_node_id")
     if holder and holder != node["id"]:
@@ -353,7 +353,12 @@ def dispatch(
 def _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps):
     common = {"actor_id": actor.audit_id, "provenance": provenance, "db": db}
     workflow = (workflow_version, workflow_steps)
-    if actor.kind != "user" or operation not in user_steering.STEERING_OPERATIONS:
+    if operation in {"activate", "start"}:
+        return _dispatch_admission(operation, params, actor, common)
+    if actor.kind == "thread":
+        return handoff_brief.answered(db, params.get("node_id"), actor.thread_id, lambda: _route(
+            plan_id, operation, params, actor, common, db, workflow))
+    if operation not in user_steering.STEERING_OPERATIONS:
         return _route(plan_id, operation, params, actor, common, db, workflow)
     if operation in user_settle.OUTCOMES:
         return user_settle.settle(operation, params, actor.audit_id, common)
@@ -373,18 +378,13 @@ def _route(plan_id, operation, params, actor, common, db, workflow):
         pause_authority.require(operation, params, actor, provenance=common["provenance"])
     if operation in {"pause", "resume"}:
         return lifecycle.transition(
-            plan_id,
-            "paused" if operation == "pause" else "active",
-            expected_revision=params["expected_revision"],
-            causing_executor=actor.thread_id if actor.kind == "thread" else None,
-            **common,
+            plan_id, "paused" if operation == "pause" else "active", expected_revision=params["expected_revision"],
+            causing_executor=actor.thread_id if actor.kind == "thread" else None, **common,
         )
     if operation in fields.PARK_OPERATIONS:
         return after.after_park(plan_id, operation, params, actor, common)
     if operation in {"resume_node", "resolve_blocker"}:
         return _dispatch_hold(operation, params, actor, common)
-    if operation in {"activate", "start"}:
-        return _dispatch_admission(operation, params, actor, common)
     if operation == "resolve_watch":
         return watch_operations.resolve(plan_id, params, actor, db)
     if operation in bulk_fields.BULK_OPERATIONS and bulk_fields.is_bulk(params):

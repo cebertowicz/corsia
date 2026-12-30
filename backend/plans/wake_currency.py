@@ -18,6 +18,9 @@ not worth a Turn), and still names that worker: a wake queued by a worker that
 was since replaced or released is not about the step any more. One that names the
 step as its open task too outlives a hold on it, never the worker's replacement.
 
+A notice that a task's requirements changed is worth reading only at the latest
+revision: a newer edit makes it stale, whatever else would keep it current.
+
 The end of a step the system opened for the person (``plans.system_user_steps``)
 is news to the agent whatever else its plan holds: the agent was told to end its
 turn and wait for it, and with no task selected when the step opened, nothing
@@ -27,7 +30,7 @@ in the plan waits on it to be selected again.
 from __future__ import annotations
 
 from plans.plan_wake import (
-    ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW,
+    ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, INTENT_REVISED, LATER_REVIEW,
     PREREQUISITE_SETTLED, REVIEW_FAILED, REVIEW_MOVED_ON, REVIEW_PASSED, TASK_CLOSED,
 )
 
@@ -125,7 +128,9 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
     ).fetchone()
     if plan is None:
         return False
-    kind = str(condition.get("transition") or "").partition(":")[0]
+    kind, _, revision = str(condition.get("transition") or "").partition(":")
+    if kind == INTENT_REVISED and _revised_since(db, str(condition.get("subject_id") or ""), revision):
+        return False
     if plan["state"] == "paused":
         # Only the plan's own agent is paused with it: for anyone else the news
         # would start a Turn about work that is stopped.
@@ -171,14 +176,24 @@ def _person_step_ended(db, plan_id: str, kind: str, condition: dict) -> bool:
 
 
 def step_news_queued(db, thread_id: str, step_id: str) -> bool:
-    """Return whether a wake about this delegated step still waits in the thread's FIFO."""
+    """Return whether its worker's news about this delegated step still waits in the thread's FIFO.
+
+    A notice that a task's requirements changed names the step too, and is not the worker's news.
+    """
     return db.execute(
         """SELECT 1 FROM messages
             WHERE thread_id=? AND delivery_state='queued' AND input_order IS NOT NULL
               AND json_extract(continuation_condition,'$.details.delegated_step_id')=?
+              AND json_extract(continuation_condition,'$.transition') NOT LIKE ?
             LIMIT 1""",
-        (thread_id, step_id),
+        (thread_id, step_id, f"{INTENT_REVISED}:%"),
     ).fetchone() is not None
+
+
+def _revised_since(db, node_id: str, revision: str) -> bool:
+    """Whether the task's requirements moved on after the edit a notice reports."""
+    row = db.execute("SELECT requirements_revision FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
+    return row is not None and int(revision) < row["requirements_revision"]
 
 
 def _pause_heard(db, thread_id: str, plan_id: str) -> bool:

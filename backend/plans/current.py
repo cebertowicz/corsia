@@ -108,7 +108,7 @@ def read_current_status(
     ensured, so the caller can say so rather than guess.
     """
 
-    from plans import status
+    from plans import handoff_brief, status
 
     if include_folded is not None:
         raise PlanInputError(INCLUDE_FOLDED_FULL_ONLY)
@@ -121,7 +121,8 @@ def read_current_status(
             KNOWN_REVISION_NARROWED if narrowed else KNOWN_REVISION_STATUS
         )
     if node_id is not None:
-        return status.node_detail(db, row, node_id, actor=actor)
+        detail = status.node_detail(db, row, node_id, actor=actor)
+        return {**detail, **handoff_brief.read(db, node_id, actor.thread_id)}
     return status.read(db, row, actor=actor, section=section, cursor=cursor)
 
 
@@ -147,20 +148,25 @@ def ensure_current_plan(
         return unchanged or _page(db, row, cursor, include_folded)
 
 
-def read_checkpoint_status(*, actor: PlanActor, db) -> dict[str, Any] | None:
+def read_checkpoint_status(*, actor: PlanActor, db, writing: bool = False) -> dict[str, Any] | None:
     """The thin plan projection a checkpoint freezes; None when there is no plan.
 
     The same owner binding as ``read_current_status``, delivered through
     ``plans.status_context`` so a checkpoint and the passive digest say the
-    same thing about the plan.
+    same thing about the plan. This one also carries what was asked and the
+    step's standards (``plans.status_asked``), which the cut may have taken.
+    ``writing`` says the caller holds the write lock.
     """
 
-    from plans import status_context
+    from functools import partial
+
+    from plans import status_asked, status_context
 
     actor, row = _owned_row(db, actor)
     if row is None:
         return None
-    return status_context.projection(db, row, actor=actor)
+    in_hand = partial(status_asked.in_hand, db, str(actor.thread_id), writing=writing)
+    return status_context.projection(db, row, actor=actor, in_hand=in_hand)
 
 
 #: The follow-up reads a plan projection offers, each written as its owner calls it.

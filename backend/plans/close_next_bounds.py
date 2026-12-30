@@ -48,6 +48,8 @@ FEEDBACK_MAX_BYTES = 480
 #: so its feedback and criteria are bounded only by this safety ceiling (#2835).
 REVISION_BRIEF_MAX_BYTES = 16384
 CRITERIA_MIN_BYTES = 640
+#: What was asked rides beside the ``next`` block under its own cap (``plans.handoff_brief``).
+ASKED_MAX_BYTES = 2048
 
 
 class CloseNextInvariantError(RuntimeError):

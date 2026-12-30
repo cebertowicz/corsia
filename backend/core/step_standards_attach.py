@@ -14,6 +14,7 @@ from core.step_standards import (
     StepStandards, _recorded, candidate_files, may_owe, resolve_files,
 )
 from core.step_standards_reply import STANDARDS_ERROR, listing
+from core.step_standards_told import told_of_others
 
 
 def _tell_failed(db: sqlite3.Connection, facts: dict, node_id: str | None) -> None:
@@ -32,16 +33,20 @@ def _tell_failed(db: sqlite3.Connection, facts: dict, node_id: str | None) -> No
         logger.exception("standards failure probe failed for step {}", node_id)
 
 
-def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None:
-    """Add the later-read form (paths and the revision sent) to a read of a step; a failure never fails the read."""
+def attach_listing(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str) -> None:
+    """Add the later-read form (paths and the revision sent) to ``thread_id``'s read of a step.
+
+    A failure never fails the read.
+    """
     try:
         if "standards" in facts:
             return
         files = resolve_files(db, node_id)
         if not files:
             return
-        _, delivered = _recorded(db, node_id)
-        fragment = listing(files, delivered)
+        recorded = _recorded(db, node_id)
+        others = told_of_others(db, reader=thread_id, node_id=node_id, files=files, recorded=recorded)
+        fragment = listing(files, recorded.delivered, others)
         if fragment is not None:
             facts["standards"] = fragment
     except Exception:  # noqa: BLE001 - standards never fail a plan read
@@ -113,7 +118,7 @@ def attach_at_own_read(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
     if doing:
         deliver_alone(db, facts, thread_id=thread_id, node_id=node_id)
     else:
-        attach_listing(db, facts, node_id=node_id)
+        attach_listing(db, facts, thread_id=thread_id, node_id=node_id)
 
 
 def attach_at_call(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str) -> None:

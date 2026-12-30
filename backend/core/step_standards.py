@@ -27,7 +27,7 @@ points are in ``core.step_standards_attach``):
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -37,7 +37,8 @@ import uuid
 from loguru import logger
 
 from core.skill_validation import _SKILL_DIR_RE
-from core.step_standards_reply import _SHA_SHOWN, _Plan, _due, _plan
+from core.step_standards_reply import _SHA_SHOWN, Others, _Plan, _due, _plan
+from core.step_standards_told import told_of_others
 from infra.time import utc_now_iso
 
 READ_ERROR = "Could not be read ({detail}). Carry on without it and say in your result that this standard was missing."
@@ -71,16 +72,16 @@ class StandardsFile:
 def _scope_roots(db: sqlite3.Connection, owner: str) -> list[tuple[str, str, Path]]:
     """The scope roots above a plan owned by thread ``owner``: workspace, project, then the agent's own."""
     from core.workspace_layout import resolve_project_root, resolve_thread_root, resolve_workspace_root
-    from infra import config
     from infra.conductor import WORKSPACE_SCOPE
+    from infra.config import WORKSPACE
 
-    workspace = resolve_workspace_root(config.WORKSPACE)
+    workspace = resolve_workspace_root(WORKSPACE)
     roots: list[tuple[str, str, Path]] = [("workspace", WORKSPACE_SCOPE, workspace)]
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (owner,)).fetchone()
     project_id = row["project_id"] if row is not None else None
     scope_root = workspace
     if project_id:
-        project_root = resolve_project_root(config.WORKSPACE, str(project_id), db=db)
+        project_root = resolve_project_root(WORKSPACE, str(project_id), db=db)
         if project_root is not None:
             roots.append(("project", str(project_id), project_root))
             scope_root = project_root
@@ -176,18 +177,46 @@ def _read(scope: str, scope_id: str, path: Path) -> StandardsFile:
 _Key = tuple[str, str | None, str]
 
 
-def _recorded(db: sqlite3.Connection, node_id: str) -> tuple[set[_Key], dict[str, str]]:
-    """A step's receipts: the ``(path, sha256, kind)`` keys, and the last revision delivered per path."""
-    keys: set[_Key] = set()
-    delivered: dict[str, str] = {}
+@dataclass
+class Recorded:
+    """A step's receipts: the ``(path, sha256, kind)`` keys, and the last revision delivered per path.
+
+    ``delivered_to`` is the thread that last revision went to. ``named_to`` holds the ``(path, thread)``
+    pairs of the files too long to send, for the threads that were only told where they are.
+    """
+
+    keys: set[_Key] = field(default_factory=set)
+    delivered: dict[str, str] = field(default_factory=dict)
+    delivered_to: dict[str, str] = field(default_factory=dict)
+    named_to: set[tuple[str, str]] = field(default_factory=set)
+
+
+def _recorded(db: sqlite3.Connection, node_id: str) -> Recorded:
+    recorded = Recorded()
     for row in db.execute(
-        "SELECT path, sha256, kind FROM step_standards_receipts WHERE node_id=? ORDER BY created_at, id",
+        "SELECT path, sha256, kind, thread_id FROM step_standards_receipts WHERE node_id=? ORDER BY created_at, id",
         (node_id,),
     ):
-        keys.add((row["path"], row["sha256"], row["kind"]))
+        recorded.keys.add((row["path"], row["sha256"], row["kind"]))
         if row["kind"] == "delivered" and row["sha256"]:
-            delivered[row["path"]] = row["sha256"]
-    return keys, delivered
+            recorded.delivered[row["path"]] = row["sha256"]
+            recorded.delivered_to[row["path"]] = row["thread_id"]
+        elif row["sha256"]:
+            recorded.named_to.add((row["path"], row["thread_id"]))
+    return recorded
+
+
+def attached_revisions(db: sqlite3.Connection, node_id: str) -> list[tuple[str, str | None]]:
+    """Each attached file's path, widest scope first, with the revision this step was sent, or None.
+
+    No file's text is read. The owner check reads workflows from disk, so no caller runs
+    this inside a write transaction.
+    """
+    files = [file for file in resolve_files(db, node_id, read=False) if file.attached]
+    if not files:
+        return []
+    delivered = _recorded(db, node_id).delivered
+    return [(f.path, delivered[f.path][:_SHA_SHOWN] if f.path in delivered else None) for f in files]
 
 
 def candidate_files(db: sqlite3.Connection, node_id: str) -> list[tuple[str, str, Path]]:
@@ -220,7 +249,8 @@ def may_owe(
         found = candidate_files(db, node_id)
     if not found:
         return False
-    keys, delivered = _recorded(db, node_id)
+    recorded = _recorded(db, node_id)
+    keys, delivered = recorded.keys, recorded.delivered
     for _scope, _scope_id, path in found:
         name = str(path)
         if name in delivered:
@@ -241,7 +271,7 @@ def may_owe(
 def _insert(tx: sqlite3.Connection, *, node_id: str, thread_id: str, turn_id: str | None,
             rows: list[tuple[StandardsFile, str, str | None]]) -> None:
     """Insert the rows not recorded yet, re-reading under the lock so overlapping calls write each once."""
-    keys, _ = _recorded(tx, node_id)
+    keys = _recorded(tx, node_id).keys
     for file, kind, error in rows:
         key = (file.path, file.sha256, kind)
         if key in keys:
@@ -275,8 +305,8 @@ class StepStandards:
     def __init__(self, db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str) -> None:
         self._db, self._facts, self._thread_id, self._node_id = db, facts, thread_id, node_id
         self._files: list[StandardsFile] = []
-        self._keys: set[_Key] = set()
-        self._delivered: dict[str, str] = {}
+        self._recorded = Recorded()
+        self._others: Others | None = None
         self._plan: _Plan | None = None
         self._in_trial_draw = False
         self._receipt_failed = False
@@ -286,12 +316,14 @@ class StepStandards:
         self._files = resolve_files(self._db, self._node_id)
         if not self._files:
             return False
-        self._keys, self._delivered = _recorded(self._db, self._node_id)
+        self._recorded = _recorded(self._db, self._node_id)
+        self._others = told_of_others(
+            self._db, reader=self._thread_id, node_id=self._node_id, files=self._files, recorded=self._recorded)
         return True
 
     def _decide(self, base: dict) -> _Plan:
         if self._plan is None:
-            self._plan = _plan(self._files, self._keys, self._delivered, base)
+            self._plan = _plan(self._files, self._recorded.keys, self._recorded.delivered, base, self._others)
         return self._plan
 
     def in_trial_draw(self, delivered_trials: list[dict[str, str]]) -> Callable[[sqlite3.Connection], None] | None:

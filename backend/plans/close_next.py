@@ -157,18 +157,19 @@ def next_fields(
 ) -> dict[str, Any]:
     """Return what a close or park adds to its result: ``next`` and what rides beside it.
 
-    A task the write just handed its executor brings its description as a
-    sibling of the block (``handoff_brief``), outside the block's byte cap.
+    A task the write just handed its executor brings its description and what was
+    asked as siblings of the block (``handoff_brief``), outside the block's byte cap.
     Only when that executor is ``acting``, the thread this result returns to:
     someone else's close (a reviewer's accept) can fill the executor's slot
-    too, and the description then reaches the executor in its work-selected
-    wake, never the thread that closed.
+    too, and both then reach the executor in its work-selected wake, never the
+    thread that closed.
     """
     block = next_block(db, closed, slot, named)
     selected = block["selected"]
     if selected is None or selected["how"] not in _CRITERIA_HOWS or slot.executor != acting:
         return {"next": block}
-    return {"next": block, **handoff_brief.fact(db, selected["id"], slot.executor)}
+    asked = handoff_brief.goal(db, block, slot.executor)
+    return {"next": block, **asked, **handoff_brief.fact(db, selected["id"], slot.executor)}
 
 
 def _named(named: NamedStart, started: bool) -> dict[str, Any]:

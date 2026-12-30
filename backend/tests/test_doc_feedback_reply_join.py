@@ -414,15 +414,32 @@ def _working_task(db) -> tuple[str, dict, dict]:
     return artifact_id, root, first
 
 
-_PERSON_LINE = ("[CORSIA plan] New words from the person may bear on {title} (revision {revision}). "
-                "If they change the task, revise its intent and add these words; if not, carry on.")
+_PERSON_LINE = ("[CORSIA plan] The person said something new about {title} (revision {revision}). Their words are in "
+                "`intent_input`; the task's intent and acceptance criteria are in `asked`. If their words set anything "
+                "the finished result must now meet or leave out (a condition, a limit, a decided change), add it to the "
+                "acceptance criteria in your own words, or change the line it replaces, and keep every other line as it "
+                "is (edit node {node_id}). Do this even when the intent stays the same, and as well as changing the "
+                "work: helpers and reviewers are given that list, not this comment. Change the intent only if what they "
+                "want has changed. If they are asking, wondering or have not decided, leave the task as it is and carry "
+                "on.")
 _AGENT_LINE = ("[CORSIA plan] New on {title} (revision {revision}) from {author}: "
                "weigh it against the page and what the page was written from as your next step, then carry on.")
 _ANSWER = "Answer comment {comment_id} in its thread before you finish this task."
 
 
-def test_person_reply_wake_reads_exactly_as_before(isolated_db):
-    """The person's wake is unchanged, byte for byte: its line, the answer line and their words as intent."""
+def _asked(node) -> dict:
+    """The task the person's line names, shown beside it; with no task owning the page, the page task itself."""
+    from prompts.asked import APPLIES
+
+    return {
+        "node_id": node.id, "title": node.title, "requirements_revision": node.requirements_revision,
+        "intent": node.intent or node.title, "acceptance_criteria": node.acceptance_criteria,
+        "applies_to_your_work": APPLIES,
+    }
+
+
+def test_person_reply_wake_names_the_page_task_when_no_task_owns_the_page(isolated_db):
+    """The person's wake, byte for byte: its line, the answer line and their words as intent."""
     db = get_db()
     try:
         artifact_id, root, first = _working_task(db)
@@ -438,9 +455,9 @@ def test_person_reply_wake_reads_exactly_as_before(isolated_db):
             "source_kind": "doc_comment", "said_at": reply["created_at"], "words": _blocks(db, reply["id"]),
         }
         assert wake["content"] == (
-            _PERSON_LINE.format(title=node.title, revision=node.requirements_revision) + " "
+            _PERSON_LINE.format(title=node.title, revision=node.requirements_revision, node_id=node.id) + " "
             + _ANSWER.format(comment_id=reply["id"]) + "\n"
-            + json.dumps({"intent_input": intent_input, "next": nxt}, sort_keys=True)
+            + json.dumps({"asked": _asked(node), "intent_input": intent_input, "next": nxt}, sort_keys=True)
         )
     finally:
         db.close()
@@ -506,11 +523,11 @@ def test_a_wake_with_both_gets_both_lines_and_only_the_persons_words_as_intent(i
             "source_kind": "doc_comment", "said_at": said["created_at"], "words": _blocks(db, said["id"]),
         }
         assert wake["content"] == (
-            _PERSON_LINE.format(title=node.title, revision=node.requirements_revision) + " "
+            _PERSON_LINE.format(title=node.title, revision=node.requirements_revision, node_id=node.id) + " "
             + _AGENT_LINE.format(title=node.title, revision=node.requirements_revision, author="Author") + " "
             + _ANSWER.format(comment_id=said["id"]) + " " + _ANSWER.format(comment_id=agent["id"]) + "\n\n"
             + _blocks(db, agent["id"]) + "\n"
-            + json.dumps({"intent_input": intent_input, "next": payload["next"]}, sort_keys=True)
+            + json.dumps({"asked": _asked(node), "intent_input": intent_input, "next": payload["next"]}, sort_keys=True)
         )
     finally:
         db.close()

@@ -24,11 +24,15 @@ plan as of its last write, computed when the status is drained.
 from __future__ import annotations
 
 import json
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from infra.db_hold_spans import span
 from plans import not_moving, operator_nodes, plan_top, service, status, withheld_projection
 from prompts.plan_tools import DELEGATED_PLAN_GUIDANCE
+
+if TYPE_CHECKING:
+    from plans.status_asked import InHand
 
 #: Engineering budget from the brief: the checkpoint plan projection is at
 #: most 2 KiB of serialized UTF-8.
@@ -39,9 +43,16 @@ CHANGE_KIND = "plan.status"
 OPEN_NODE_BUDGET = operator_nodes.OPEN_NODE_BUDGET
 
 
-def projection(db, plan_row, *, actor, clock: str | None = None) -> dict[str, Any]:
-    """Return the thin projection, fitted to ``CHECKPOINT_BYTES``."""
-    return _project(db, plan_row, actor=actor, clock=clock or service._now())
+def projection(
+    db, plan_row, *, actor, clock: str | None = None,
+    in_hand: Callable[[str | None], InHand] | None = None,
+) -> dict[str, Any]:
+    """Return the thin projection, fitted to ``CHECKPOINT_BYTES``.
+
+    ``in_hand`` adds what was asked and its standards (``plans.status_asked``), given
+    the current task's id. Only the status a checkpoint freezes passes it.
+    """
+    return _project(db, plan_row, actor=actor, clock=clock or service._now(), in_hand=in_hand)
 
 
 def mark_touched(db, *, since: str) -> list[str]:
@@ -161,7 +172,9 @@ def append_status(db, plan_id: str, summary: str, revision: int) -> None:
     )
 
 
-def _project(db, plan_row, *, actor, clock: str) -> dict[str, Any]:
+def _project(
+    db, plan_row, *, actor, clock: str, in_hand: Callable[[str | None], InHand] | None = None,
+) -> dict[str, Any]:
     # The thin status shows no cost, and a digest may build it under the writer
     # lock, where the cost roll-up held that lock for seconds (#2489). It reads the
     # open work, so a write to a plan with long history owes the same short digest.
@@ -202,7 +215,9 @@ def _project(db, plan_row, *, actor, clock: str) -> dict[str, Any]:
     elif overview["no_current_task"] and overview["next_step"] is None:
         thin.update(_nothing_ready(facts, overview["severity"], str(plan_row["owner_id"])))
     top = plan_top.compose(db, str(plan_row["id"]), facts)
-    return _fit(thin, top if top.lines else None)
+    current = thin["current_task"]
+    beside = None if in_hand is None else in_hand(None if current is None else str(current["id"]))
+    return _fit(thin, top if top.lines else None, beside)
 
 
 #: What open work is doing when the actor has no current task and nothing
@@ -253,27 +268,54 @@ def _fits(thin: dict[str, Any]) -> bool:
     return len(render(thin).encode()) <= CHECKPOINT_BYTES
 
 
-def _fit(thin: dict[str, Any], top: plan_top.Top | None = None) -> dict[str, Any]:
+def _fit(
+    thin: dict[str, Any], top: plan_top.Top | None = None, beside: InHand | None = None,
+) -> dict[str, Any]:
     """Drop the least necessary facts, in order, until the budget holds.
 
     The open and next steps shrink to their reads first; then the top of the
     plan loses rows from its bottom, its tail counting them, down to one row;
-    then the current task shrinks.
+    then ``beside`` gives way: the standards to the read that lists them, then what
+    was asked to its cut form, after which the rows are fitted again from the full
+    list. The current task shrinks last. A shorter form that saves nothing is not used.
     """
     if top is not None:
         thin["top_of_plan"] = top.shown()
+    if beside is not None:
+        thin.update(beside.whole)
     for drop in ("open_step", "next_step"):
         if _fits(thin):
             return thin
         _shrink(thin, drop)
-    if top is not None:
-        for rows in range(len(top.lines), 0, -1):
-            thin["top_of_plan"] = top.shown(rows)
-            if _fits(thin):
-                return thin
-    if not _fits(thin):
-        _shrink(thin, "current_task")
+    if _fit_rows(thin, top):
+        return thin
+    if beside is not None:
+        if _shorten(thin, beside, "standards") and _fits(thin):
+            return thin
+        if _shorten(thin, beside, "asked") and _fit_rows(thin, top):
+            return thin
+    _shrink(thin, "current_task")
     return thin
+
+
+def _fit_rows(thin: dict[str, Any], top: plan_top.Top | None) -> bool:
+    """Show as many of the plan's top rows as fit, never fewer than one; whether the status fits."""
+    if top is None:
+        return _fits(thin)
+    for rows in range(len(top.lines), 0, -1):
+        thin["top_of_plan"] = top.shown(rows)
+        if _fits(thin):
+            return True
+    return False
+
+
+def _shorten(thin: dict[str, Any], beside: InHand, key: str) -> bool:
+    """Put ``key`` in its shorter form; False when it has none that saves bytes."""
+    short = beside.short.get(key)
+    if short is None or len(render({key: short})) >= len(render({key: thin[key]})):
+        return False
+    thin[key] = short
+    return True
 
 
 def _shrink(thin: dict[str, Any], key: str) -> None:

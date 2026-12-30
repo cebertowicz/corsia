@@ -1,0 +1,1 @@
+- What you asked for stays with the work. An agent keeps the goal and what the finished result must satisfy in its plan. They come back to it after its memory is shortened, and they go along to its helpers. When they change partway through, the agents working on it are told.

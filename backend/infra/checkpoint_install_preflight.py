@@ -64,7 +64,7 @@ def _plan_status_view(
     error propagates to the preflight error, replayed only once eligibility
     is confirmed.
     """
-    from infra.checkpoint_snapshots import _EXPECTED_CAPTURE_FAILURES, plan_status_stamp
+    from infra.checkpoint_snapshots import _EXPECTED_CAPTURE_FAILURES, prepared_status_stamp
     from plans.public import PlanActor, read_checkpoint_status, render_status as render
 
     connection.execute("BEGIN")
@@ -79,7 +79,7 @@ def _plan_status_view(
             status = read_checkpoint_status(actor=actor, db=connection)
             return (
                 render(status) if status is not None else "null",
-                plan_status_stamp(connection, thread_id),
+                prepared_status_stamp(connection, thread_id, status),
             )
         except _EXPECTED_CAPTURE_FAILURES:
             logger.warning(

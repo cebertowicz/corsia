@@ -109,16 +109,19 @@ def seed_review_hand_over(connection, node, worker: str, *, actor_id: str | None
     verdict (``review_settle.review_step``): the step its creation payload marks
     ``workflow_by: reviewer``. The seeded task's description is the reviewer's
     brief, bounded as a revision's feedback is, so the worker reads from its own
-    plan what it judges against.
+    plan what it judges against. What was asked is sent whole only while the brief
+    fits that bound with it, so it never costs the brief its step's check.
     """
     from plans import review_settle, workflow_fields
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, bounded
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, bounded, json_bytes
 
     if not review_settle.review_step(workflow_fields.creation_payload(connection, str(node["id"]))):
         return
     from plans.delegate_attach import _reviewer_brief
 
-    brief = _reviewer_brief(connection, node)
+    brief = _reviewer_brief(connection, node, worker=worker)
+    if brief is not None and json_bytes(brief) > REVISION_BRIEF_MAX_BYTES:
+        brief = _reviewer_brief(connection, node, worker=worker, asked_max_bytes=0)
     seed_worker_hand_over(
         connection, worker=worker, node_id=str(node["id"]),
         title=f"Review: {node['title']}",

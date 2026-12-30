@@ -150,6 +150,7 @@ from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
 from plans.status import cut_rows
 from plans.status_context import CHANGE_KIND as STATUS_CHANGE_KIND
 from plans.status_context import render as render_status
+from plans.status_asked import Stamp as AskedStamp, stamp as asked_stamp
 # The status a plan write left owed: drained before a digest (infra/passive_changes)
 # and swept at startup (app_lifecycle).
 from plans.status_drain import drain_for_digest as drain_status_for_digest, sweep as sweep_owed_status
@@ -162,6 +163,9 @@ from plans.person_input import THREAD_CONTEXT_MAX_BYTES
 # The node holding a task's intent, itself unless inherited.
 from plans.intent_creation import canonical as canonical_intent_node
 from plans.intent_creation import MAX_INTENT_CHARS
+# Who else was sent a step's standards (core/step_standards_told): the run's other steps, and who may be told.
+from plans.asked import may_tell as may_tell_about_step
+from plans.run_steps import other_steps as other_run_steps
 
 
 def intent_of(node_id: str, *, db) -> dict:
