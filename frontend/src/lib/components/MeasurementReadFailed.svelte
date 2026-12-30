@@ -13,11 +13,11 @@
 	const press = () => { if (!again) onpress(); };
 </script>
 
-<!-- What failed stays in the layout, unseen, under the button that takes its place, so the swap changes no height at any width. -->
+<!-- What failed stays in the layout, unseen, under the button that takes its place, so the swap changes no height at any width. Nor does a try that fails with a reference after one without. -->
 <div class="read-failed" class:brief>
 	<div class:gone={problem.ready}>
 		<p>{#key problem}<span role="alert">{what}</span>{/key} <Button variant="ghost" size="sm" ariaDisabled={again} onclick={press}>{#if again}<Spinner />{/if}Retry</Button></p>
-		{#if problem.reference}<ErrorReference reference={problem.reference} />{/if}
+		<ErrorReference reference={problem.reference} space={!brief} />
 	</div>
 	{#if problem.ready}<button class="link press-tint" type="button" aria-label={of && `${show}: ${of}`} aria-busy={again} aria-disabled={again} onclick={press}>{#if again}<Spinner />{/if}{show}</button>{/if}
 </div>

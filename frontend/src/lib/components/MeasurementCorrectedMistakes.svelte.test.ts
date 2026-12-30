@@ -43,12 +43,14 @@ let groupsAnswer: Groups = GROUPS;
 let afterPage: (() => void) | null = null;
 /** A list whose reads never answer. */
 let silent: ListId | null = null;
+/** The failure of a list comes without a reference. */
+let noReference = false;
 /** Lists answer once this has. */
 let slow: Promise<void> | null = null;
 let scopes = 0;
 
 // Counts and lists are kept for each project while the app is open, so each test looks at a project of its own.
-beforeEach(() => { asked = []; trendAnswer = TREND; groupsAnswer = GROUPS; failList = failCounts = failTrend = silentTrend = false; afterPage = silent = slow = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
+beforeEach(() => { asked = []; trendAnswer = TREND; groupsAnswer = GROUPS; failList = noReference = failCounts = failTrend = silentTrend = false; afterPage = silent = slow = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
@@ -76,7 +78,7 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts, groups: groupsAnswer }) };
 		if (silent && url.searchParams.get('list') === silent) return new Promise(() => {});
 		if (slow) await slow;
-		if (failList) return { ok: false, status: 500, json: async () => ({ reference: 'ref-1' }) };
+		if (failList) return { ok: false, status: 500, json: async () => noReference ? {} : { reference: 'ref-1' } };
 		const groupKey = `${url.searchParams.get('breakdown')}/${url.searchParams.get('group')}` as ListId;
 		const all = lists[groupKey] ?? lists[(url.searchParams.get('list') ?? 'sorted') as ListId] ?? [];
 		const from = Number(url.searchParams.get('offset'));
@@ -183,6 +185,13 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		pressed.click();
 		await vi.waitFor(() => { flushSync(); expect(asked.length).toBe(reads + 1); expect(pressed.getAttribute('aria-disabled')).not.toBe('true'); });
 		expect(document.activeElement).toBe(pressed);
+		// The reference's room is there with one and without, so a try that fails without one moves nothing below.
+		const room = host.querySelector('[data-list="sorted"] .reference.room');
+		expect(room).not.toBeNull();
+		noReference = true;
+		pressed.click();
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[data-list="sorted"] .under'))).not.toContain('ref-1'); });
+		expect(host.querySelector('[data-list="sorted"] .reference.room')).toBe(room);
 		failList = false;
 		pressed.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(1); });
@@ -346,12 +355,6 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 			await recovered('Show updates');
 			await pressAndFail('Show updates', '.old');
 		});
-		it('Show your corrections', async () => {
-			failCounts = true;
-			await shown({}, {}, false, '.none .read-failed');
-			await recovered('Show your corrections');
-			await pressAndFail('Show your corrections', '.none');
-		});
 	});
 	it('takes no focus back from where the person has gone while a press was failing', async () => {
 		await shown({ waiting: 1, sorted_points: 9 }, { sorted: many(9) });
@@ -437,8 +440,25 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		connectionState.set('connected');
 		await vi.waitFor(() => { flushSync(); expect(button('Show your corrections')).toBeDefined(); });
 		expect(host.querySelector('.loaded')).toBeNull();
+		// The press draws the counts that were read, so a read that would fail now can't bring Retry back.
+		failCounts = true;
+		const reads = asked.length;
 		button('Show your corrections')!.click();
 		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.loaded')).not.toBeNull(); });
+		expect(asked).toHaveLength(reads);
+		expect(button('Retry')).toBeUndefined();
+	});
+	it('presses nothing for an Enter still held down when the button it offers takes the focus', async () => {
+		failCounts = true;
+		await shown({}, {}, false, '.none .btn');
+		button('Retry')!.focus();
+		failCounts = false;
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(document.activeElement).toBe(button('Show your corrections')); });
+		// A browser presses a button for each keydown of Enter that nothing prevented, repeats included.
+		const enter = (repeat: boolean) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }));
+		expect(enter(true)).toBe(false);
+		expect(enter(false)).toBe(true);
 	});
 	it('offers the counts a slow Retry read once the person has gone on to something else, and draws those on a press', async () => {
 		failCounts = true;

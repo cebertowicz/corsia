@@ -222,6 +222,13 @@ export async function offer(problem: Failed, place: Element | null | undefined) 
 	if (focused) place!.querySelector<HTMLElement>('.read-failed > button')?.focus({ preventScroll: true });
 }
 
+/** Enter held down presses once. Its repeats would press whatever took the focus since, as the button that offers a late read does. */
+export function pressOnce(root: HTMLElement) {
+	const once = (event: KeyboardEvent) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
+	root.addEventListener('keydown', once);
+	return { destroy: () => root.removeEventListener('keydown', once) };
+}
+
 /** By a list's name: one of the three counts, a group or a period. */
 export type Flags = Record<string, boolean>;
 export type Return = {

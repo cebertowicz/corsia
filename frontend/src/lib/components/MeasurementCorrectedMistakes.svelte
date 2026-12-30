@@ -19,7 +19,7 @@
  import Spinner from './ui/Spinner.svelte';
  import { countLines, keyOf, num, type ListId, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepTrend, keyFor, trendKept, type Shown, type ShownTrend } from './correctedMistakesKept';
- import { focusSeen, glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, movedOn, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
+ import { focusSeen, glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, movedOn, offer, pressOnce, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
  import { CorrectedLists, FIRST, OPENING, type Problem } from './correctedLists.svelte';
  import { hasGroup, periodKey, type Breakdown, type Overview } from './correctedOverview';
  import type { Trend } from './correctedTrend';
@@ -39,7 +39,7 @@
  /** Counts or an open list could not be refreshed. */
  let failed = $state<Failed | null>(null);
  let periodsFailed = $state<Failed | null>(null);
- /** The counts a Retry read after the person had moved on, which the press on "Show your corrections" draws. */
+ /** The counts read by a try nobody pressed for, or is still there for, which the press on "Show your corrections" draws. */
  let countsReady: Overview | null = null;
  /** What the person pressed for is being read, so nothing else starts a read over it. */
  let retrying = $state(false);
@@ -260,7 +260,10 @@
   const previous = before && ('counts' in before ? before.counts : before.trend);
   if (previous && JSON.stringify([previous, ids.map((id) => drawn[id])]) === JSON.stringify([fresh, pages])) {
    await change(() => { if (period) periodsFailed = null; else failed = null; });
-  } else await offer(problem, shown ? root?.querySelector('.old') : root?.querySelector('.none'));
+  } else {
+   if (!period && !shown) countsReady = fresh as Overview;
+   await offer(problem, shown ? root?.querySelector('.old') : root?.querySelector('.none'));
+  }
  }
  const unread = $derived(!!failed && !failed.ready || !!periodsFailed && !periodsFailed.ready || lists.unread);
  $effect(() => unread ? untilRead(tryAgain) : undefined);
@@ -331,12 +334,12 @@
   <div class="trying">
    <p role="alert">Couldn’t load the chart. Trying again.</p>
    <!-- The room the message with Retry takes, so the change to it moves nothing. -->
-   <div class="room" aria-hidden="true" inert><p>Couldn’t load the chart. <Button variant="ghost" size="sm">Retry</Button></p>{#if trendFailed?.reference}<ErrorReference reference={trendFailed.reference} />{/if}</div>
+   <div class="room" aria-hidden="true" inert><p>Couldn’t load the chart. <Button variant="ghost" size="sm">Retry</Button></p><ErrorReference space /></div>
   </div>
  {/if}
 {/snippet}
 
-<section class="mistakes" aria-labelledby="corrected-title" data-testid="measurement-corrected-mistakes" bind:this={root}>
+<section class="mistakes" aria-labelledby="corrected-title" data-testid="measurement-corrected-mistakes" bind:this={root} use:pressOnce>
  <div class="sh">
   <h3 id="corrected-title" tabindex="-1">Mistakes you corrected</h3>
   <p class="refreshing" class:on={refreshing} aria-hidden="true">Refreshing…</p>
