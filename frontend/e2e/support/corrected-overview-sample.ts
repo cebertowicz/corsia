@@ -25,48 +25,57 @@ export function made(id: string, date: string, agent: string, extra: Partial<Ite
 }
 const hidden = (id: string, date: string, agent: string, point = 1): Item => ({ subject_key: id, point, made_at: at(date), agent_id: sampleAgentId(agent), agent_name: agent, private: true });
 
-type Spec = [agent: string, cause: string | null, outcome: Point['outcome'], wrong: string | null, about: string | null];
+type Spec = [cause: string | null, outcome: Point['outcome'], wrong: string | null, about: string | null];
+type Correction = [date: string, agent: keyof typeof FILE_BY_AGENT, ...points: [Spec] | [Spec, Spec] | [null] | [null, null]];
 const nf = 'not_followed', rg = 'rule_gap', pg = 'process_gap', nd = 'not_delivered', wr = 'wrong_rule';
 const i = 'instruction', f = 'fixed';
-/** The 33 public points after the first ones: 27 that missed, 6 small details or stated rules. */
-const SPECS: Spec[] = [
-	[WRITER, nf, i, 'I left the order number off the cover letter.', 'Supplier cover letter'],
-	[WRITER, nf, f, 'I signed for the team when you had asked for your own name.', 'Thank-you note to the caterer'],
-	[PLANNER, nf, i, 'I put two visits in the same hour.', 'Autumn visit schedule'],
-	[PLANNER, nf, f, 'I moved the meeting without telling the second room holder.', 'Room bookings'],
-	[BUYER, nf, i, 'I compared prices with and without tax side by side.', 'Paper supplier comparison'],
-	[AGENT, nf, f, 'I quoted a figure without naming the report it came from.', 'Delivery times research'],
-	[BUYER, nf, i, 'I left the delivery charge out of one of three quotes.', 'Quote comparison'],
-	[WRITER, nf, f, 'I sent the draft as a list when you asked for a letter.', 'Building manager letter'],
-	[AGENT, nf, 'watch', 'I summarized the whole filing when you asked for the changes only.', 'Annual filing'],
-	[PLANNER, nf, i, 'I used the old opening hours in the rota.', 'Weekend rota'],
-	[WRITER, nf, f, 'I kept the long closing paragraph you had asked me to cut.', 'Courier reminder'],
-	[BUYER, rg, i, 'I counted a sample pack as part of the order.', 'Stationery order'],
-	[AGENT, rg, f, 'I mixed figures from two different years in one table.', 'Membership figures note'],
-	[PLANNER, rg, 'lesson', 'I booked the hall before the deposit terms were checked.', 'Spring event venue'],
-	[WRITER, rg, i, 'I answered a complaint as if it were a question.', 'Reply to the florist'],
-	[AGENT, rg, null, 'I treated a draft policy as the one in force.', 'Policy research note'],
-	[BUYER, rg, 'watch', 'I assumed last year’s discount still applied.', 'Print shop order'],
-	[PLANNER, rg, i, 'I planned deliveries on a public holiday.', 'Delivery calendar'],
-	[AGENT, pg, i, 'I filed the form without checking the page count.', 'Annual filing'],
-	[WRITER, pg, f, 'I posted the letter before the attachment was added.', 'Welcome letters'],
-	[PLANNER, pg, 'workflow', 'I sent invites before the room was confirmed.', 'Volunteer evening'],
-	[BUYER, pg, null, 'I ordered without comparing a second quote.', 'Toner order'],
-	[AGENT, nd, 'lesson', 'I rounded the totals, against your rule for reports.', 'Spending summary'],
-	[WRITER, nd, i, 'I used the formal greeting for a long-time client.', 'Renewal letters'],
-	[BUYER, nd, 'dropped', 'I chose the cheapest quote over the usual supplier.', 'Cleaning supplies quote'],
-	[AGENT, wr, f, 'I gave the old filing deadline from the guide.', 'Filing checklist'],
-	[PLANNER, wr, 'workflow', 'I used a room that no longer exists from the room list.', 'Room bookings'],
-	[WRITER, null, 'watch', 'I wrote the date with the day first.', 'Courier reminder'],
-	[WRITER, null, i, null, 'Welcome letters'],
-	[AGENT, null, i, null, 'Membership figures note'],
-	[PLANNER, null, f, 'I wrote 14:00 where you write 2 pm.', 'Weekend rota'],
-	[BUYER, null, null, null, 'Stationery order'],
-	[AGENT, null, f, 'I renamed a setting in the booking script that you had asked me to keep.', 'Booking page script'],
+/** The remaining 26 corrections, newest first. Each has one agent and either public or Local only points. */
+const CORRECTIONS: Correction[] = [
+	['12-04', WRITER,
+		[nf, i, 'I left the order number off the cover letter.', 'Supplier cover letter'],
+		[nf, f, 'I signed for the team when you had asked for your own name.', 'Thank-you note to the caterer']],
+	['12-02', PLANNER,
+		[nf, i, 'I put two visits in the same hour.', 'Autumn visit schedule'],
+		[nf, f, 'I moved the meeting without telling the second room holder.', 'Room bookings']],
+	['11-28', BUYER,
+		[nf, i, 'I compared prices with and without tax side by side.', 'Paper supplier comparison'],
+		[nf, i, 'I left the delivery charge out of one of three quotes.', 'Quote comparison']],
+	['11-27', AGENT,
+		[nf, f, 'I quoted a figure without naming the report it came from.', 'Delivery times research'],
+		[nf, 'watch', 'I summarized the whole filing when you asked for the changes only.', 'Annual filing']],
+	['11-25', WRITER,
+		[nf, f, 'I sent the draft as a list when you asked for a letter.', 'Building manager letter'],
+		[null, i, null, 'Welcome letters']],
+	['11-24', PLANNER,
+		[nf, i, 'I used the old opening hours in the rota.', 'Weekend rota'],
+		[rg, i, 'I planned deliveries on a public holiday.', 'Delivery calendar']],
+	['11-23', BUYER,
+		[rg, i, 'I counted a sample pack as part of the order.', 'Stationery order'],
+		[rg, 'watch', 'I assumed last year’s discount still applied.', 'Print shop order']],
+	['11-21', WRITER,
+		[rg, i, 'I answered a complaint as if it were a question.', 'Reply to the florist'],
+		[nf, f, 'I kept the long closing paragraph you had asked me to cut.', 'Courier reminder']],
+	['11-20', AGENT,
+		[rg, null, 'I treated a draft policy as the one in force.', 'Policy research note'],
+		[rg, f, 'I mixed figures from two different years in one table.', 'Membership figures note']],
+	['11-19', PLANNER, null, null],
+	['11-18', AGENT, [pg, i, 'I filed the form without checking the page count.', 'Annual filing']],
+	['11-17', WRITER, [pg, f, 'I posted the letter before the attachment was added.', 'Welcome letters']],
+	['11-16', PLANNER, [pg, 'workflow', 'I sent invites before the room was confirmed.', 'Volunteer evening']],
+	['11-14', BUYER, [pg, null, 'I ordered without comparing a second quote.', 'Toner order']],
+	['11-13', AGENT, [nd, 'lesson', 'I rounded the totals, against your rule for reports.', 'Spending summary']],
+	['11-12', WRITER, [nd, i, 'I used the formal greeting for a long-time client.', 'Renewal letters']],
+	['11-11', BUYER, [nd, 'dropped', 'I chose the cheapest quote over the usual supplier.', 'Cleaning supplies quote']],
+	['11-10', AGENT, [wr, f, 'I gave the old filing deadline from the guide.', 'Filing checklist']],
+	['11-09', PLANNER, [wr, 'workflow', 'I used a room that no longer exists from the room list.', 'Room bookings']],
+	['11-08', WRITER, [null, 'watch', 'I wrote the date with the day first.', 'Courier reminder']],
+	['11-07', PLANNER, [rg, 'lesson', 'I booked the hall before the deposit terms were checked.', 'Spring event venue']],
+	['11-06', AGENT, [null, i, null, 'Membership figures note']],
+	['11-05', PLANNER, null],
+	['11-04', PLANNER, [null, f, 'I wrote 14:00 where you write 2 pm.', 'Weekend rota']],
+	['11-03', BUYER, [null, null, null, 'Stationery order']],
+	['11-02', AGENT, [null, f, 'I renamed a setting in the booking script that you had asked me to keep.', 'Booking page script']],
 ];
-/** One date for each further correction, newest first; with the first ones each week holds 7, 6, 6, 5, 4, 4 and 3. */
-const DATES = ['12-04', '12-02', '11-28', '11-27', '11-25', '11-24', '11-23', '11-21', '11-20', '11-19', '11-18', '11-17', '11-16',
-	'11-14', '11-13', '11-12', '11-11', '11-10', '11-09', '11-08', '11-07', '11-06', '11-05', '11-04', '11-03', '11-02'];
 
 export function idealSorted(): Item[] {
 	const first: Item[] = [
@@ -77,14 +86,15 @@ export function idealSorted(): Item[] {
 		made('copy-me', '12-10', WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: PURCHASING, outcome: i }),
 		made('early', '12-05', WRITER, { outcome: f }),
 	];
-	// Ten further corrections make two points each, so the 36 further points belong to 26 corrections.
-	const slots = DATES.flatMap((date, index) => Array.from({ length: index < 10 ? 2 : 1 }, (_, point) => ({ date, key: `p-${index}`, point: point + 1, points: index < 10 ? 2 : 1 })));
-	let spec = 0;
-	const rest = slots.map((slot, index): Item => {
-		const { date, key, point, points } = slot;
-		if (index % 13 === 6) return { ...hidden(key, date, PLANNER, point), points };
-		const [agent, cause, outcome, wrong, about] = SPECS[spec++];
-		return made(key, date, agent, { point, points, cause: cause ?? undefined, outcome, went_wrong: wrong, about: about ? [task(about)] : null, instruction_file: outcome === i ? FILE_BY_AGENT[agent as keyof typeof FILE_BY_AGENT] : null });
+	const rest = CORRECTIONS.flatMap(([date, agent, ...specs], index) => {
+		const key = `p-${index}`;
+		const points = specs.length;
+		return specs.map((spec, index): Item => {
+			const point = index + 1;
+			if (spec === null) return { ...hidden(key, date, agent, point), points };
+			const [cause, outcome, wrong, about] = spec;
+			return made(key, date, agent, { point, points, cause: cause ?? undefined, outcome, went_wrong: wrong, about: about ? [task(about)] : null, instruction_file: outcome === i ? FILE_BY_AGENT[agent] : null });
+		});
 	});
 	return [...first, ...rest];
 }

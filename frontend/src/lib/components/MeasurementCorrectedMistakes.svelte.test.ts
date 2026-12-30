@@ -90,10 +90,10 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 	component = mount(MeasurementCorrectedMistakes, { target: host });
 	await vi.waitFor(() => { flushSync(); expect(host.querySelector(settled)).not.toBeNull(); });
 }
-const count = (id: ListId) => host.querySelector<HTMLButtonElement>(`button.count[data-opener="${id}"]`)!;
+const count = (id: ListId | `day/${string}` | `week/${string}`) => host.querySelector<HTMLButtonElement>(`button.count[data-opener="${id}"]`)!;
 const rows = () => [...host.querySelectorAll<HTMLElement>('li.point')];
 const words = (element: Element | null) => element?.textContent?.replace(/\s+/g, ' ').trim();
-async function opened(id: ListId) {
+async function opened(id: Parameters<typeof count>[0]) {
 	count(id).click();
 	await vi.waitFor(() => { flushSync(); expect(rows().length).toBeGreaterThan(0); });
 }
@@ -843,6 +843,30 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		await shown({});
 	}
 	const refreshLines = () => [...host.querySelectorAll('[role="alert"]')].map(words);
+	it('drops the previous period refresh notice when a new selection’s chart fails', async () => {
+		trendAnswer = DRAWN;
+		await shown({}, { sorted: [point()] });
+		await vi.waitFor(() => { flushSync(); expect(button('Show corrections by day')).toBeDefined(); });
+		button('Show corrections by day')!.click();
+		flushSync();
+		await opened('day/2026-12-07');
+
+		failTrend = true;
+		measurementGrain.set('weeks');
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.old')?.textContent).toContain('ref-2'); });
+		failTrend = false;
+		failList = true;
+		measurementGrain.set('days');
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.old')?.textContent).toContain('ref-1'); });
+		expect(rows()).toHaveLength(1);
+
+		failTrend = true;
+		measurementScope.set({ ...get(measurementScope), agent: 'another-agent' });
+		await vi.waitFor(() => { flushSync(); expect(words(trendBox())).toContain('Couldn’t load the chart.'); });
+		expect(host.querySelector('.trend svg[role="img"]')).toBeNull();
+		expect(rows()).toHaveLength(0);
+		expect(refreshLines()).not.toContain('Couldn’t refresh.');
+	});
 	it('says once that a chart it still draws could not be refreshed, and Retry reads it', async () => {
 		await again(() => { failTrend = true; });
 		await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual(['Couldn’t refresh.']); });
