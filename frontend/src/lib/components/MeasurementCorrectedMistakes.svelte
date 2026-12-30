@@ -2,6 +2,7 @@
  import { onDestroy, onMount, tick, untrack } from 'svelte';
  import { get } from 'svelte/store';
  import { ms, peerFade } from '$lib/popoverMotion';
+ import { emitProductEvent } from '$lib/product_events';
  import { measurementScope, writeMeasurementScope } from '$lib/stores/measurement';
  import { measurementAgents } from '$lib/stores/measurementAgents';
  import { measurementGrain, viewerTimeZone } from '$lib/stores/measurementGrain';
@@ -49,6 +50,12 @@
  let trendOld = $state<Failed | null>(null);
  let chosen = $state<Breakdown>(saved?.breakdown ?? 'cause');
  let periodsOpen = $state(saved?.periodsOpen ?? false);
+ let overviewSeen = false;
+ function seeOverview() {
+  if (overviewSeen) return;
+  overviewSeen = true;
+  emitProductEvent('measurement', 'corrected_overview_seen');
+ }
  let root = $state<HTMLElement>();
  let controller: AbortController | null = null;
  let trying: AbortController | null = null;
@@ -162,7 +169,6 @@
   const key = keyFor(scope);
   if (by === 'scope') trendFailed = trendOld = null;
   try {
-   // Placeholder route for the frames: every completed period since counting began.
    const found = await read<Trend>('/trend', scope, next.signal, { grain, timezone: viewerTimeZone() });
    if (!Array.isArray(found?.periods) || !Array.isArray(found.breaks)) throw new Error('corrected mistakes trend shape');
    if (trendController !== next) return;
@@ -338,9 +344,9 @@
   {/if}
  </div>
  {#if shown && shown.counts.sorted_points > 0 && shown.counts.since}
-  <div transition:unfold><div in:peerFade><MeasurementCorrectedOverview groups={shown.counts.groups} since={shown.counts.since} agent={shown.scope.agent} grain={shown.grain} bind:chosen {lists} {under} /></div></div>
+  <div transition:unfold><div in:peerFade><MeasurementCorrectedOverview groups={shown.counts.groups} since={shown.counts.since} agent={shown.scope.agent} grain={shown.grain} bind:chosen {lists} {under} onseen={seeOverview} /></div></div>
  {/if}
- {#if shown ? lines.length : !failed}
+ {#if (shown ? lines.length : !failed) && trend?.trend.since !== null}
   <div transition:unfold><MeasurementCorrectedTrend shown={trend} grain={$measurementGrain} failed={trendFailed ? trendProblem : null} bind:open={periodsOpen} {lists} {under} {unfold} /></div>
  {/if}
  <!-- Last in the section, so nothing being read moves when it arrives. -->
@@ -370,8 +376,8 @@
  .mistakes :global(:where(button.link)){position:relative;font:inherit;color:var(--accent-text);text-decoration:underline;background:none;border:0;padding:0;text-align:start;cursor:pointer;overflow-wrap:anywhere}
  /* Every count, those the parts below draw too: the reset above would take a weight they set themselves. */
  .mistakes :global(button.count){font-weight:var(--fw-semibold)}
- @media (hover:hover){ .mistakes :global(button.count:hover),.mistakes :global(tr.group:hover button.count){background:var(--press-bg)} }
- .mistakes :global(tr.group:active button.count){background:var(--press-bg)}
+ @media (hover:hover){ .mistakes :global(button.count:hover),.mistakes :global(tr.group:hover button.count){background:var(--bg-hover)} }
+ .mistakes :global(button.count:active),.mistakes :global(tr.group:active button.count){background:var(--press-bg)}
  .trying{display:grid} .trying > :global(*){grid-area:1 / 1} .room{visibility:hidden}
  .mistakes :global(:where(button.link)::after){content:'';position:absolute;top:50%;left:50%;width:max(100%, var(--touch-target));height:var(--touch-target);transform:translate(-50%,-50%)}
  .mistakes :global(:where(button.link):focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}

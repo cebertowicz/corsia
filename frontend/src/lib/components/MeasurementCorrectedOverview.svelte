@@ -3,6 +3,7 @@
  import { clipFade } from '$lib/actions/clipFade';
  import { peerFade } from '$lib/popoverMotion';
  import { dayLabel } from '$lib/time';
+ import { emitProductEvent } from '$lib/product_events';
  import type { CorrectedLists } from './correctedLists.svelte';
  import { agentRows, BREAKDOWNS, causeSections, current, endedSections, foldsAgents, noCauseText, noteText, offered, recentText, shownAgents, type Breakdown, type Groups, type Row, type Section } from './correctedOverview';
  import { easeHeight } from './correctedMistakesRead';
@@ -10,9 +11,9 @@
  import Spinner from './ui/Spinner.svelte';
 
  /** `grain`: the one the groups were read with. `under`: the group's rows, drawn as the counts draw theirs. */
- let { groups, since, agent, grain, chosen = $bindable(), lists, under }: {
+ let { groups, since, agent, grain, chosen = $bindable(), lists, under, onseen }: {
   groups: Groups; since: string; agent: string | null; grain: 'days' | 'weeks'; chosen: Breakdown; lists: CorrectedLists;
-  under: Snippet<[string, string, number]>;
+  under: Snippet<[string, string, number]>; onseen: () => void;
  } = $props();
 
  let views = $state<HTMLElement>();
@@ -39,11 +40,24 @@
 
  /** The tables crossfade and the space they take eases from one height to the other. */
  async function choose(next: Breakdown) {
-  if (next === view || !views) { chosen = next; return; }
+  if (next === view) return;
+  emitProductEvent('measurement', 'corrected_grouped', { breakdown: next });
+  if (!views) { chosen = next; return; }
   const from = views.offsetHeight;
   chosen = next;
   await tick();
   easeHeight(views, from, (views.lastElementChild as HTMLElement | null)?.offsetHeight);
+ }
+
+ function watchHeading(node: HTMLElement) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  const observer = new IntersectionObserver((entries) => {
+   if (!entries.some((entry) => entry.isIntersecting)) return;
+   observer.disconnect();
+   onseen();
+  });
+  observer.observe(node);
+  return { destroy: () => observer.disconnect() };
  }
 
  async function showAgents(all: boolean) {
@@ -84,7 +98,7 @@
 
 <div class="overview" data-testid="corrected-overview">
  <div class="head">
-  <h4 id="corrected-points" data-hold>Points sorted since {dayLabel(since)}</h4>
+  <h4 id="corrected-points" data-hold use:watchHeading>Points sorted since {dayLabel(since)}</h4>
   <div class="segmented" role="radiogroup" aria-label="Group points by">
    {#each options as option (option.id)}<button type="button" class="segment" class:active={view === option.id} role="radio" data-option={option.id} aria-checked={view === option.id} tabindex={view === option.id ? 0 : -1} onkeydown={arrows} onclick={() => void choose(option.id)}>{option.option}</button>{/each}
   </div>
@@ -121,6 +135,7 @@
  .view{grid-area:1 / 1;align-self:start;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);align-content:start;min-width:0}
  table{width:100%;border-collapse:collapse;table-layout:auto}
  th,td{padding:0;text-align:start;vertical-align:top}
+ .group > th,.group > td{vertical-align:baseline}
  thead th{color:var(--text-tertiary);font-size:var(--text-footnote);font-weight:var(--fw-semibold)}
  /* A count is set at its row's own size, so each row reads as one line. */
  tbody td{font-size:var(--text-subhead)}
@@ -128,12 +143,14 @@
  .part th{font-weight:var(--fw-semibold)} .cause th{padding-inline-start:var(--space-4)}
  .num{text-align:end;white-space:nowrap;width:var(--space-8);font-variant-numeric:tabular-nums}
  .cell{display:flex;align-items:center;min-height:var(--list-row-min-height);padding-block:var(--space-1)}
- .num .cell{justify-content:flex-end;gap:var(--space-2)}
+ /* The label cell sets the row's height. A first-line count adds no extra descent. */
+ .group .num{position:relative}
+ .num .cell{justify-content:flex-end;gap:var(--space-2);min-height:0}
  .count{min-width:var(--space-5)}
  /* The list's links start their text; a count ends it, so the digits add up down the column. */
- .num .count{text-align:end}
- /* Its tap area stays in its own row, and ends where the count does: centred, it would reach past the section and scroll it sideways. */
- .num :global(button.link)::after{height:var(--list-row-min-height);left:auto;right:0;transform:translateY(-50%)}
+ .num .count{position:static;text-align:end}
+ /* Anchor the hit area to the cell so a count on a wrapped label's first line cannot reach into the row above. */
+ .num :global(button.link)::after{height:var(--list-row-min-height);top:0;left:auto;right:0;transform:none}
  .note{color:var(--text-secondary);font-size:var(--text-footnote)}
  .group{cursor:pointer}
  /* A group with nothing open under it has no row for it, on screen or to a screen reader. */

@@ -4,7 +4,7 @@ import { shortenMiddle } from '$lib/browserSaveOfferText';
 export type ListId = 'waiting' | 'sorted' | 'set_aside';
 
 export type Counts = {
-	/** The day CORSIA first asked an agent to sort a correction; null when it never has. */
+	/** The earliest retained correction in the selected scope. */
 	since: string | null;
 	waiting: number;
 	sorted_points: number;
@@ -29,6 +29,7 @@ export type Opens = { kind: 'task'; thread: string; node: string; step: string |
 /** One line beside a label, a link when it opens something. */
 export type Line = { text: string; opens?: Opens };
 export type Ended = 'fixed' | 'instruction' | 'watch' | 'lesson' | 'workflow' | 'dropped';
+type CorrectionFile = { path: string | null; name: string | null; private?: boolean; outside_project?: boolean };
 
 /** One listed point. A private one carries only what the first line needs. */
 export type Point = {
@@ -47,10 +48,10 @@ export type Point = {
 	/** Empty: the agent could not tell. Null: sorted before CORSIA recorded it. */
 	about?: About[] | null;
 	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. `outside_project`: its agent's chat may not show it. */
-	instruction_file?: { path: string | null; name: string | null; private?: boolean; outside_project?: boolean } | null;
+	instruction_file?: CorrectionFile | null;
 	outcome?: Ended | null;
-	/** Placeholder for the frames: the file a workflow or lesson ending opens, when the server found one. */
-	ending_file?: { path: string | null; private?: boolean } | null;
+	/** The file a workflow or lesson ending opens, when exactly one matches. Absent in Local only work. */
+	ending_file?: CorrectionFile | null;
 	/** Only on the rows of a period: which of the three counts its correction is listed under. */
 	bucket?: ListId;
 	/** Why the agent dropped it. */
@@ -99,16 +100,18 @@ const ENDED: Record<Exclude<Ended, 'dropped'>, string> = {
 	watch: 'Watched for a repeat.',
 };
 function endedText(item: Point): string {
-	if (!item.outcome) return 'No closing answer yet.';
+	if (!item.outcome) return 'Unresolved.';
 	if (item.outcome === 'dropped') return item.outcome_reason ? `Dropped: ${item.outcome_reason}` : 'Dropped.';
 	// A later version's ending, which this screen has no words for.
-	return ENDED[item.outcome] ?? 'Another ending.';
+	return ENDED[item.outcome] ?? 'Another resolution.';
 }
 
 /** A workflow or lesson ending is a link when its row says which file to open. */
 function endingLine(item: Point): Line {
-	const path = item.outcome === 'workflow' || item.outcome === 'lesson' ? item.ending_file?.path : null;
-	return path ? { text: endedText(item), opens: { kind: 'file', path } } : { text: endedText(item) };
+	const file = item.outcome === 'workflow' || item.outcome === 'lesson' ? item.ending_file : null;
+	const text = endedText(item);
+	if (item.private || !file?.path || file.private) return { text };
+	return { text, opens: fileLine(file).opens };
 }
 
 /** The sentence under a sorted point's first line. */
@@ -153,6 +156,6 @@ export function factsOf(item: Point): { label: string; lines: Line[] }[] {
 	return [
 		...(item.about ? [{ label: 'About', lines: aboutLines(item.about) }] : []),
 		...(file ? [{ label: 'Instruction written in', lines: [fileLine(file)] }] : []),
-		{ label: 'How it ended', lines: [endingLine(item)] },
+		{ label: 'Resolution', lines: [endingLine(item)] },
 	];
 }

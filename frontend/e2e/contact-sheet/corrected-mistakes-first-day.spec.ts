@@ -4,7 +4,8 @@ import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, withGroups, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
-import { aroundStates } from './corrected-overview';
+import { aroundStates, groupCount } from './corrected-overview';
+import { measureOverview, measureRecovery } from './corrected-overview-motion';
 import { overviewMotion } from './corrected-overview-motion';
 import { overviewWalk } from './corrected-overview-walk';
 
@@ -21,8 +22,9 @@ const TALL: Record<number, number> = { 1440: 4600, 393: 7000 };
 /** Seen again among the sections around it, in the window a person has. */
 const AMONG = ['ideal', 'sorted', 'loading', 'error', 'empty', 'kinds', 'stale', 'returned', ...aroundStates];
 
-async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference', recorded = false) {
-	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, isMobile: size.width < 768, hasTouch: size.width < 768, baseURL: test.info().project.use.baseURL, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
+async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference', recorded = false, mouse = false) {
+	const touch = !mouse && size.width < 768;
+	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, isMobile: touch, hasTouch: touch, baseURL: test.info().project.use.baseURL, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
 	const page = await context.newPage();
 	return { page, done: () => context.close() };
 }
@@ -133,7 +135,8 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 		const failed: string[] = [];
 		fs.mkdirSync(OUT, { recursive: true });
 		for (const state of states) {
-			const { page, done } = await newPage(browser, size, scheme);
+			const mouse = state === 'ov-count-hover' || state === 'ov-count-press';
+			const { page, done } = await newPage(browser, size, scheme, 'no-preference', false, mouse);
 			const name = `${state}-${size.width}-${scheme}`;
 			try {
 				const among = AMONG.includes(state);
@@ -149,6 +152,11 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 				await settle(page);
 				const wide = await tooWide(page);
 				if (wide.length) failed.push(`${name}: wider than its box: ${wide.join(', ')}`);
+				if (mouse) {
+					await groupCount(page, 'cause/not_followed').hover();
+					await settle(page);
+				}
+				if (state === 'ov-count-press') await page.mouse.down();
 				await section(page).screenshot({ path: path.join(OUT, `${name}.png`) });
 				// The whole page in one picture, to judge length and to see the neighbours beside the section.
 				if (aroundStates.includes(state)) await page.screenshot({ path: path.join(OUT, `whole-${name}.png`) });
@@ -158,6 +166,32 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 		}
 		fs.writeFileSync(path.join(OUT, `frames-${size.width}-${scheme}.txt`), failed.length ? failed.join('\n') : `all ${states.length} states drawn`);
 		expect(failed, failed.join(' | ')).toEqual([]);
+	});
+}
+
+if (PARTS.includes('proof')) for (const size of [...SIZES, { width: 768, height: 900 }]) {
+	test(`overview proof ${size.width}`, async ({ browser, request }) => {
+		test.setTimeout(120_000);
+		const seeded = await seedScope(request);
+		const { page, done } = await newPage(browser, size, 'light');
+		try {
+			await openState(page, seeded, 'ov-ideal', true);
+			await settle(page);
+			await measureOverview(page);
+		} finally { await done(); }
+		if (size.width === 768) return;
+		for (const preference of ['no-preference', 'reduce'] as const) {
+			const { page, done } = await newPage(browser, size, 'light', preference, true);
+			try {
+				await openState(page, seeded, 'ov-trend-failed', true);
+				await toSection(page);
+				await settle(page);
+				await measureRecovery(page, preference === 'reduce');
+			} finally {
+				await done();
+				await page.video()?.saveAs(path.join(OUT, `motion-recovery-${size.width}-${preference}.webm`));
+			}
+		}
 	});
 }
 
@@ -430,9 +464,9 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await countButton(page, 'waiting').click();
 			await expect(section(page).getByText('Couldn’t load this list.')).toBeVisible();
 			const before = await readBelow(page);
-			await page.unroute(/\/corrected-mistakes\?/);
+			await page.unroute(/\/corrected-mistakes\/overview\?/);
 			const body = countsBody('ideal');
-			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ json: { ...body, set_aside: body.set_aside + 1 } }));
+			await page.route(/\/corrected-mistakes\/overview\?/, (route) => route.fulfill({ json: withGroups('ideal', { ...body, set_aside: body.set_aside + 1 }) }));
 			const latest = section(page).getByRole('button', { name: 'Show updates' });
 			await expect(latest).toBeVisible({ timeout: 60_000 });
 			await settle(page);
@@ -440,7 +474,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await toSection(page);
 			await shot(page, 'updates-ready');
 			await takesTap(page, latest, seen);
-			await failsAgain(page, latest, /\/corrected-mistakes\?/, section(page).locator('.old'));
+			await failsAgain(page, latest, /\/corrected-mistakes\/overview\?/, section(page).locator('.old'));
 			await expect(latest).toBeVisible({ timeout: 60_000 });
 			await latest.click();
 			await expect(countButton(page, 'set_aside')).toContainText(String(body.set_aside + 1));
@@ -453,14 +487,14 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		for (const width of size.width === 393 ? [393, 320] : [size.width]) await step(`4i. A first load that failed offers the corrections with no press, and nothing moves, at ${width}`, 'error', async (page, seen) => {
 			await page.setViewportSize({ width, height: page.viewportSize()!.height });
 			const before = await readBelow(page);
-			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ json: countsBody('ideal') }));
+			await page.route(/\/corrected-mistakes\/overview\?/, (route) => route.fulfill({ json: withGroups('ideal', countsBody('ideal')) }));
 			const show = section(page).getByRole('button', { name: 'Show your corrections' });
 			await expect(show).toBeVisible({ timeout: 60_000 });
 			await settle(page);
 			expect(await drawn(page), 'the button moved something').toEqual(before);
 			await shot(page, `first-ready-${width}`);
 			await takesTap(page, show, seen);
-			await failsAgain(page, show, /\/corrected-mistakes\?/, section(page).locator('.none'));
+			await failsAgain(page, show, /\/corrected-mistakes\/overview\?/, section(page).locator('.none'));
 			await expect(show).toBeVisible({ timeout: 60_000 });
 			await show.click();
 			await expect(countButton(page, 'sorted')).toBeVisible();
@@ -469,7 +503,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		});
 		for (const state of ['stale', 'empty']) await step(`4h. All of the counts' Retry takes a tap: ${state}`, state, async (page, seen) => {
 			let reads = 0;
-			await page.route(/\/corrected-mistakes\?/, (route) => { reads += 1; return route.fulfill({ status: 500, json: FAILURE }); });
+			await page.route(/\/corrected-mistakes\/overview\?/, (route) => { reads += 1; return route.fulfill({ status: 500, json: FAILURE }); });
 			if (state === 'empty') {
 				if (narrow(page)) await page.getByRole('button', { name: /^Toggle sidebar/ }).click();
 				await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
@@ -791,7 +825,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
 			await page.route('**/corrected-mistakes**', async (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: 999 } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('many', { ...countsBody('many'), sorted_points: 999 }) });
 				const limit = Number(url.searchParams.get('limit'));
 				url.searchParams.set('limit', String(limit + 1));
 				const body = listBody('many', seeded, url);
@@ -815,7 +850,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			let served = twelve;
 			await page.route('**/corrected-mistakes**', (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.length } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('many', { ...countsBody('many'), sorted_points: served.length }) });
 				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit'));
 				return route.fulfill({ json: { items: served.slice(from, to), next_offset: to < served.length ? to : null } });
 			});
@@ -843,7 +879,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			const served: Record<string, ReturnType<typeof first>> = { waiting: [], sorted: first('sorted', 8), set_aside: first('set_aside', 12) };
 			await page.route('**/corrected-mistakes**', (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), sorted_points: served.sorted.length, set_aside: served.set_aside.length } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('many', { ...countsBody('many'), sorted_points: served.sorted.length, set_aside: served.set_aside.length }) });
 				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit')), all = served[url.searchParams.get('list')!];
 				return route.fulfill({ json: { items: all.slice(from, to), next_offset: to < all.length ? to : null } });
 			});
@@ -871,7 +908,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			let served = twelve, waiting = countsBody('many').waiting;
 			await page.route('**/corrected-mistakes**', (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('many'), waiting, sorted_points: served.length } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('many', { ...countsBody('many'), waiting, sorted_points: served.length }) });
 				const from = Number(url.searchParams.get('offset')), to = from + Number(url.searchParams.get('limit'));
 				return route.fulfill({ json: { items: served.slice(from, to), next_offset: to < served.length ? to : null } });
 			});
@@ -906,7 +944,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
 			await page.route('**/corrected-mistakes**', (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), waiting: 0, set_aside: 0 } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('ideal', { ...countsBody('ideal'), waiting: 0, set_aside: 0 }) });
 				return route.fulfill({ json: url.searchParams.get('list') === 'sorted' ? listBody('ideal', seeded, url) : { items: [], next_offset: null } });
 			});
 			const places = await follow(page, (await link(page, await listItems(page, 'sorted').count() - 1).getAttribute('data-opener'))!);

@@ -1,6 +1,8 @@
 <script lang="ts">
  import { tick, untrack, type Snippet } from 'svelte';
- import { clipFade } from '$lib/actions/clipFade';
+ import { get } from 'svelte/store';
+ import { emitProductEvent } from '$lib/product_events';
+ import { prefersReducedMotion } from '$lib/stores/viewport';
  import { peerFade } from '$lib/popoverMotion';
  import MeasurementBarChart from './MeasurementBarChart.svelte';
  import { MIN_N } from './measurementSize';
@@ -23,29 +25,47 @@
  const rows = $derived(shown ? tableRows(shown.trend, drawn) : []);
  const points = $derived(shown ? bars(shown.trend) : []);
 
+ let shell = $state<HTMLElement>();
  let space = $state<HTMLElement>();
  /** Which chart is drawn: another takes its place when Days or Weeks, or the selection, has been read. */
  const drawing = $derived(shown ? `${shown.key}:${shown.grain}` : null);
  let was: string | null = null;
- let swaps = 0;
+ let wasFailed = false;
+ const holds = new WeakMap<HTMLElement, object>();
  $effect.pre(() => {
   const next = drawing;
-  untrack(() => { if (space && was && next && next !== was) void hold(space, space.offsetHeight); was = next; });
+  const failing = !next && !!failed;
+  untrack(() => {
+   // During recovery the period disclosure appears with the chart, so hold the entire trend.
+   if (shell && wasFailed && next) void hold(shell);
+   else if (space && was && next && next !== was) void hold(space);
+   was = next;
+   wasFailed = failing;
+  });
  });
- /** Keeps the outgoing chart's height until the new one has drawn itself at its width, then eases to the new one's. */
- async function hold(node: HTMLElement, from: number) {
-  const mine = ++swaps;
+ /** Hold the current size until the chart's width observer has had a frame to update its layout. */
+ async function hold(node: HTMLElement) {
+  if (get(prefersReducedMotion)) return;
+  const mine = {};
+  holds.set(node, mine);
+  const from = node.offsetHeight;
   node.style.height = `${from}px`;
   node.style.overflow = 'clip';
   await tick();
   for (let frame = 0; frame < 2; frame++) await new Promise<void>((done) => requestAnimationFrame(() => done()));
-  if (mine !== swaps) return;
+  if (holds.get(node) !== mine) return;
   const to = (node.lastElementChild as HTMLElement | null)?.offsetHeight;
   node.style.height = node.style.overflow = '';
   easeHeight(node, from, to);
  }
+
+ function togglePeriods() {
+  open = !open;
+  if (open) emitProductEvent('measurement', 'corrected_periods_opened');
+ }
 </script>
 
+<div class="trend-shell" bind:this={shell}>
 <div class="trend" class:holding={!shown && !failed} class:by-day={grain === 'days'} data-testid="corrected-trend">
  <h4 data-hold>{heading(shown?.trend ?? null, drawn).replace(/\b([A-Z][a-z]{2}) (\d)/g, '$1\u00a0$2')}</h4>
  <div class="space" bind:this={space}>
@@ -65,7 +85,7 @@
   {/if}
  </div>
  {#if shown && rows.length}
-  <button class="link all press-tint" type="button" data-periods aria-expanded={open} onclick={() => (open = !open)}>{disclosureText(drawn, open)}</button>
+  <button class="link all press-tint" type="button" data-periods aria-expanded={open} onclick={togglePeriods}>{disclosureText(drawn, open)}</button>
   {#if open}
    <!-- A scrollable region needs focus for keyboard panning, as in MeasurementAgentsTable. -->
    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -90,6 +110,7 @@
   {/if}
  {/if}
 </div>
+</div>
 
 <style>
  .trend{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}
@@ -106,7 +127,8 @@
  .note{color:var(--text-secondary);font-size:var(--text-footnote)}
  .figure,.stand{color:var(--text-primary);font-size:var(--text-subhead)}
  /* As the figures of the sections either side. */
- .figure strong{font-size:var(--text-title3);font-weight:var(--fw-bold)}
+ .figure strong{font-size:var(--text-title2);font-weight:var(--fw-bold)}
+ @media (max-width:48rem){ .figure strong{font-size:var(--text-title3)} }
  .kept{padding-block-start:var(--space-2)}
  /* A group with nothing open under a period has no row for it, on screen or to a screen reader. */
  .holder:not(:has(.note, :global(.under > *))){display:none}

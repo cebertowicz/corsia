@@ -7,7 +7,7 @@ import { isolatedDb, setDebugVersionOverlay } from './heldComments';
 import { seedMockResponses } from './mock';
 import type { About, Counts, ListId, Page as Page_, Point, Source } from '../../src/lib/components/correctedPoints';
 import { groupsOf, narrowed, overviewBody, overviewLists, trendBody, type Lists } from './corrected-overview-fixture';
-import type { Item } from './corrected-overview-sample';
+import { PURCHASING, RESEARCH, sampleAgentId, SCHEDULING, STANDARD, type Item } from './corrected-overview-sample';
 import { agentsBody, mockAveragePeriods, mockCostBody, mockPeriod, selectProjectScope, sizeCoverage } from './measurement-fixture';
 
 // Review frames for the read-only "Mistakes you corrected" section. The section's read does not exist in the
@@ -19,7 +19,7 @@ export const WRITER = 'Correspondence agent';
 type Doc = { artifact_id: string; path: string; title: string; comment_id?: string };
 type Said = { id: string; seq: number };
 type Target = { thread_id: string; node_id: string; step_id: string | null; step_title?: string | null };
-export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; subagentThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string };
+export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; subagentThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string; sampleFiles: Record<string, string> };
 /** What the person wrote to the agent: the correction a return from the chat shows. */
 export const CORRECTING = 'She signs as Sam Ortega. Use the name a client signs with, not the one on the account.';
 /** What the person wrote in the research chat. */
@@ -107,8 +107,20 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	const everywhere = await (await request.get('/api/files/tree', { params: { token: TEST_TOKEN } })).json();
 	const workspace = (everywhere.roots as typeof roots).find((item) => item.kind === 'workspace')!.path;
 	const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
-	const standard = path.relative(workspace, path.join(root, STANDARD.path));
-	write(path.join(workspace, standard), STANDARD_TEXT);
+	const sampleFiles = Object.fromEntries(Object.entries({
+		[STANDARD.path]: STANDARD_TEXT,
+		[SCHEDULING.path]: '# Visit scheduling\n\nCheck for overlapping visits, current opening hours and holiday closures before setting a rota.\n',
+		[PURCHASING.path]: '# Quote comparison\n\nInclude delivery and tax in every total. Count sample packs separately from the order.\n',
+		[RESEARCH.path]: '# Research reports\n\nCheck the page count before filing and name the source for each figure.\n',
+		[STOCK.path]: '# Stock reports\n\nInclude returns for each store in its stock report.\n',
+		[WORKFLOW]: '# Venue booking workflow\n\nCheck the room list and the venue terms before confirming a room or inviting guests.\n',
+		[LESSON]: '# Work review lessons\n\nCheck venue terms before committing a booking. When rounding a report, check the rules for totals.\n',
+	}).map(([file, text]) => {
+		const full = path.join(root, file);
+		write(full, text);
+		return [file, path.relative(workspace, full)];
+	}));
+	const standard = sampleFiles[STANDARD.path];
 	// And one this project's chats may not show.
 	const outside = 'standards/every-project.md';
 	write(path.join(workspace, outside), '# Every project\n');
@@ -154,7 +166,7 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	expect(helper.ok()).toBeTruthy();
 	const { thread_id: subagentThreadId } = await helper.json();
 	const tasks = seedTasks(writerThreadId, threadId, subagentThreadId);
-	return { project, threadId, writerThreadId, subagentThreadId, letter, quotes, said, tasks, standard, outside };
+	return { project, threadId, writerThreadId, subagentThreadId, letter, quotes, said, tasks, standard, outside, sampleFiles };
 }
 
 /** Leaves the subagent in a project of its own, as it is once its parent's chat has been moved to another one. */
@@ -170,17 +182,19 @@ const day2 = (value: number) => `2026-12-${String(value).padStart(2, '0')}T17:20
 const task = (title: string | null, step: string | null = null, extra: Partial<About> = {}): About => ({ task_id: `task-${title}`, title, step_id: step ? `step-${step}` : null, step_title: step, ...extra });
 
 function made(id: string, date: number, agent: string, extra: Partial<Item> = {}): Item {
-	return { subject_key: id, point: 1, made_at: day2(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, ...extra };
+	return { subject_key: id, point: 1, made_at: day2(date), agent_id: sampleAgentId(agent), agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, missed: !!extra.cause, ...extra };
 }
-const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: agent, agent_name: agent, private: true });
-const STANDARD = { path: 'standards/client-letters.md', name: 'client-letters.md' };
+const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: sampleAgentId(agent), agent_name: agent, private: true });
+const STOCK = { path: 'standards/stock-reports.md', name: 'stock-reports.md' };
+const WORKFLOW = 'workflows/venue-booking.md';
+const LESSON = 'lessons/work-review.md';
 
 const idealSorted = (): Item[] => [
 	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, cause: 'not_followed', went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, outcome: 'instruction' }),
 	made('letters', 18, WRITER, { doc: 'letter', point: 2, points: 2, cause: 'process_gap', went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], outcome: 'fixed' }),
 	made('sources', 15, AGENT, { cause: 'rule_gap', went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')], outcome: null }),
 	hidden('clinic', 12, AGENT),
-	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: STANDARD, outcome: 'instruction' }),
+	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: PURCHASING, outcome: 'instruction' }),
 	made('early', 5, WRITER, { outcome: 'fixed' }),
 ];
 const idealWaiting = (): Item[] => [
@@ -212,7 +226,7 @@ const manySorted = (count: number): Item[] => Array.from({ length: count }, (_, 
 	if (index % 11 === 4) return hidden(`m-${index}`, 21 - Math.floor((index * 18) / count), AGENT);
 	return made(`m-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, {
 		doc: index % 4 === 1 ? 'letter' : undefined, went_wrong: `I left the returns out of the stock report for the ${store} store.`,
-		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STANDARD : null, outcome: (['instruction', 'fixed', null] as const)[index % 3],
+		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STOCK : null, outcome: (['instruction', 'fixed', null] as const)[index % 3],
 	});
 });
 const manyWaiting = (count: number): Item[] => Array.from({ length: count }, (_, index) => made(`mw-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, { point: null, doc: index % 4 === 1 ? 'quotes' : undefined }));
@@ -233,22 +247,26 @@ function listsFor(state: string): Lists {
 
 /** Each correction opens in the chat of the agent its row names, and on a document that exists. */
 function placed(item: Item, seeded: Seeded): Point {
-	const { doc, ...point } = item;
+	const { doc, missed: _missed, cause: _cause, ...point } = item;
 	const thread = item.agent_name === AGENT ? seeded.threadId : seeded.writerThreadId;
 	const file = doc === 'letter' ? seeded.letter : doc === 'quotes' ? seeded.quotes : null;
 	const source: Source = item.source ? { ...item.source, thread_id: thread }
 		: file && item.private ? { kind: 'doc_comment', thread_id: thread, artifact_id: file.artifact_id, comment_id: file.comment_id }
 		: file ? { kind: 'doc_comment', thread_id: thread, ...file }
 		: { kind: 'message', thread_id: thread, message_id: seeded.said[thread].id, seq: seeded.said[thread].seq };
-	if (point.private) return { ...point, agent_id: thread, source };
+	if (point.private) {
+		const { ending_file: _ending, ...privatePoint } = point;
+		return { ...privatePoint, source };
+	}
 	// Work nothing was seeded for still reads as a link; what the walk presses is really there.
 	const about = point.about?.map((named) => named.private || named.plan_target !== undefined ? named : {
 		...named, plan_target: seeded.tasks[named.step_title ? `${named.title}/${named.step_title}` : named.title!] ?? { thread_id: thread, node_id: named.task_id, step_id: null },
 	}) ?? null;
-	const written = point.instruction_file?.path === STANDARD.path ? { ...STANDARD, path: seeded.standard } : point.instruction_file;
-	// Placeholder: the reply carries the file a workflow or lesson ending opens.
-	const ending = (point.outcome === 'workflow' || point.outcome === 'lesson') && point.ending_file !== null ? { ending_file: { path: seeded.standard } } : {};
-	return { ...point, ...ending, agent_id: thread, source, about, instruction_file: written };
+	const filePath = point.instruction_file?.path;
+	const written = filePath && seeded.sampleFiles[filePath] ? { ...point.instruction_file!, path: seeded.sampleFiles[filePath] } : point.instruction_file;
+	const endingPath = point.outcome === 'workflow' ? WORKFLOW : point.outcome === 'lesson' ? LESSON : null;
+	const ending = endingPath && point.ending_file === undefined ? { ending_file: { path: seeded.sampleFiles[endingPath], name: path.basename(endingPath) } } : {};
+	return { ...point, ...ending, source, about, instruction_file: written };
 }
 /** The counts reply of a test that answers the read itself: with the groups of that state's sorted rows. */
 export const withGroups = (state: string, counts: Counts) => ({ ...counts, groups: groupsOf(listsFor(state).sorted) });
@@ -353,7 +371,7 @@ export async function serveMeasurement(page: Page, seeded: Seeded, state: string
 			// Fails once and then never answers, so the line said before Retry is offered stays on screen.
 			if (state === 'ov-trend-retrying') return ++trendReads > 1 ? new Promise<void>(() => {}) : route.fulfill({ status: 500, json: FAILURE });
 			const { lists, narrowedTo } = scoped(state, seeded, url);
-			return route.fulfill({ json: trendBody(narrowedTo ? 'ov-agent' : state, lists, url.searchParams.get('grain') === 'weeks' ? 'weeks' : 'days') });
+			return route.fulfill({ json: trendBody(narrowedTo && state !== 'ov-agent-late' ? 'ov-agent' : state, lists, url.searchParams.get('grain') === 'weeks' ? 'weeks' : 'days') });
 		}
 		if (path.endsWith('/corrected-mistakes/overview')) {
 			if (state === 'loading' || state.startsWith('ov-loading')) return new Promise<void>(() => {});
@@ -425,7 +443,7 @@ export async function enterMeasurement(page: Page, state: string) {
 	// Three of the overview's states behave as the list's state of the same name, on the design's sample.
 	const as = state.startsWith('ov-loading') ? 'loading' : state.replace(/^ov-(?=(agent|empty)$)/, '');
 	if (as === 'empty-project') await selectProjectScope(page, PROJECT);
-	if (as === 'agent' || as === 'empty-agent') {
+	if (as === 'agent' || as === 'empty-agent' || state === 'ov-agent-late') {
 		await selectProjectScope(page, PROJECT);
 		await page.getByRole('button', { name: /Showing:/ }).click();
 		await page.getByRole('combobox', { name: 'Search projects and agents' }).fill(AGENT);

@@ -8,27 +8,31 @@ export const AGENT = 'Research agent';
 export const PLANNER = 'Scheduling agent';
 export const BUYER = 'Purchasing agent';
 export const STANDARD = { path: 'standards/client-letters.md', name: 'client-letters.md' };
-const SCHEDULING = { path: 'standards/visit-scheduling.md', name: 'visit-scheduling.md' };
+export const SCHEDULING = { path: 'standards/visit-scheduling.md', name: 'visit-scheduling.md' };
+export const PURCHASING = { path: 'standards/quote-comparison.md', name: 'quote-comparison.md' };
+export const RESEARCH = { path: 'standards/research-reports.md', name: 'research-reports.md' };
+const FILE_BY_AGENT = { [WRITER]: STANDARD, [PLANNER]: SCHEDULING, [BUYER]: PURCHASING, [AGENT]: RESEARCH };
+const IDS: Record<string, string> = { [WRITER]: 'sample-agent-1', [AGENT]: 'sample-agent-2', [PLANNER]: 'sample-agent-3', [BUYER]: 'sample-agent-4' };
+export const sampleAgentId = (name: string) => IDS[name];
 
-/** `cause` set: work that missed what was asked. Neither it nor `private`: a small detail or a stated rule. */
-export type Item = Point & { doc?: 'letter' | 'quotes'; cause?: string };
+/** A miss can predate cause recording. A detail can have a cause, but is excluded from cause groups. */
+export type Item = Point & { doc?: 'letter' | 'quotes'; missed?: boolean; cause?: string };
 
 export const at = (date: string) => `2026-${date}T17:20:00+00:00`;
 export const task = (title: string | null, step: string | null = null, extra: Partial<About> = {}): About => ({ task_id: `task-${title}`, title, step_id: step ? `step-${step}` : null, step_title: step, ...extra });
 export function made(id: string, date: string, agent: string, extra: Partial<Item> = {}): Item {
-	return { subject_key: id, point: 1, made_at: at(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, ...extra };
+	return { subject_key: id, point: 1, made_at: at(date), agent_id: sampleAgentId(agent), agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, missed: !!extra.cause, ...extra };
 }
-const hidden = (id: string, date: string, agent: string, point = 1): Item => ({ subject_key: id, point, made_at: at(date), agent_id: agent, agent_name: agent, private: true });
+const hidden = (id: string, date: string, agent: string, point = 1): Item => ({ subject_key: id, point, made_at: at(date), agent_id: sampleAgentId(agent), agent_name: agent, private: true });
 
 type Spec = [agent: string, cause: string | null, outcome: Point['outcome'], wrong: string | null, about: string | null];
 const nf = 'not_followed', rg = 'rule_gap', pg = 'process_gap', nd = 'not_delivered', wr = 'wrong_rule';
 const i = 'instruction', f = 'fixed';
-const TWO_VISITS = 'I put two visits in the same hour.';
 /** The 33 public points after the first ones: 27 that missed, 6 small details or stated rules. */
 const SPECS: Spec[] = [
 	[WRITER, nf, i, 'I left the order number off the cover letter.', 'Supplier cover letter'],
 	[WRITER, nf, f, 'I signed for the team when you had asked for your own name.', 'Thank-you note to the caterer'],
-	[PLANNER, nf, i, TWO_VISITS, 'Autumn visit schedule'],
+	[PLANNER, nf, i, 'I put two visits in the same hour.', 'Autumn visit schedule'],
 	[PLANNER, nf, f, 'I moved the meeting without telling the second room holder.', 'Room bookings'],
 	[BUYER, nf, i, 'I compared prices with and without tax side by side.', 'Paper supplier comparison'],
 	[AGENT, nf, f, 'I quoted a figure without naming the report it came from.', 'Delivery times research'],
@@ -70,7 +74,7 @@ export function idealSorted(): Item[] {
 		made('letters', '12-18', WRITER, { doc: 'letter', point: 2, points: 2, cause: pg, went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], outcome: f }),
 		made('sources', '12-13', AGENT, { cause: rg, went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')] }),
 		hidden('clinic', '12-12', AGENT),
-		made('copy-me', '12-10', WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: STANDARD, outcome: i }),
+		made('copy-me', '12-10', WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: PURCHASING, outcome: i }),
 		made('early', '12-05', WRITER, { outcome: f }),
 	];
 	// Ten further corrections make two points each, so the 36 further points belong to 26 corrections.
@@ -80,7 +84,7 @@ export function idealSorted(): Item[] {
 		const { date, key, point, points } = slot;
 		if (index % 13 === 6) return { ...hidden(key, date, PLANNER, point), points };
 		const [agent, cause, outcome, wrong, about] = SPECS[spec++];
-		return made(key, date, agent, { point, points, cause: cause ?? undefined, outcome, went_wrong: wrong, about: about ? [task(about)] : null, instruction_file: outcome !== i ? null : wrong === TWO_VISITS ? SCHEDULING : STANDARD });
+		return made(key, date, agent, { point, points, cause: cause ?? undefined, outcome, went_wrong: wrong, about: about ? [task(about)] : null, instruction_file: outcome === i ? FILE_BY_AGENT[agent as keyof typeof FILE_BY_AGENT] : null });
 	});
 	return [...first, ...rest];
 }

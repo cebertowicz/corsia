@@ -1,4 +1,5 @@
 /** What the overview under the three counts draws: which parts and groups, in what order, under which words, and the names that keep a place. */
+import { viewerTimeZone } from '$lib/stores/measurementGrain';
 import { num, type Counts } from './correctedPoints';
 
 export type Breakdown = 'cause' | 'ended' | 'agent';
@@ -13,14 +14,13 @@ export type Groups = {
 	/** The endings of every point outside Local only work; `none` is no closing answer. */
 	ended: Tally[];
 	/** Every sorted point under the agent it reached, private ones too. */
-	agent: (Tally & { name: string })[];
+	agent: (Tally & { name: string | null })[];
 };
-/** Placeholder for the frames: what the one read of counts and groups answers. */
 export type Overview = Counts & { groups: Groups };
 
 export const BREAKDOWNS: { id: Breakdown; option: string; column: string }[] = [
 	{ id: 'cause', option: 'Cause', column: 'Cause' },
-	{ id: 'ended', option: 'How it ended', column: 'How it ended' },
+	{ id: 'ended', option: 'Resolution', column: 'Resolution' },
 	{ id: 'agent', option: 'Agent', column: 'Agent' },
 ];
 
@@ -41,7 +41,7 @@ export const ENDINGS: [string, string][] = [
 	['lesson', 'Saved as a lesson'],
 	['watch', 'Watched for a repeat'],
 	['dropped', 'Dropped'],
-	['none', 'No closing answer'],
+	['none', 'Unresolved'],
 ];
 const PARTS = {
 	missed: 'Work that missed what you asked',
@@ -51,6 +51,7 @@ const PARTS = {
 
 /** The first groups shown, and the number that must be passed before "Show all" is offered. */
 export const FIRST_AGENTS = 5;
+export const LOCAL_CHATS = 'local_chats';
 
 export const pointsWord = (count: number) => `${num(count)} ${count === 1 ? 'point' : 'points'}`;
 
@@ -72,7 +73,7 @@ export function queryFor(key: string): Record<string, string> {
 	const at = key.indexOf('/');
 	if (at < 0) return { list: key };
 	const [kind, value] = [key.slice(0, at), key.slice(at + 1)];
-	if (kind === 'day' || kind === 'week') return { period: value, grain: kind === 'day' ? 'days' : 'weeks' };
+	if (kind === 'day' || kind === 'week') return { period: value, grain: kind === 'day' ? 'days' : 'weeks', timezone: viewerTimeZone() };
 	const known: Record<string, string> = value === OTHER ? { known: [...labelsOf(kind as 'cause' | 'ended').keys()].join(',') } : {};
 	return { list: 'sorted', breakdown: kind, group: value, ...known };
 }
@@ -107,15 +108,16 @@ export function causeSections(groups: Groups): Section[] {
 }
 
 export function endedSections(groups: Groups): Section[] {
-	const sections: Section[] = [{ head: null, rows: ordered(groups.ended, 'ended', 'Another ending') }];
+	const sections: Section[] = [{ head: null, rows: ordered(groups.ended, 'ended', 'Another resolution') }];
 	if (groups.local > 0) sections.push({ head: null, rows: [row('ended', 'local', PARTS.local, groups.local, groups.local_recent)] });
 	return sections.filter((section) => section.rows.length);
 }
 
 export function agentRows(groups: Groups): Row[] {
-	return groups.agent.filter((tally) => tally.count > 0)
-		.sort((a, b) => b.count - a.count)
-		.map((tally) => row('agent', tally.key, tally.name, tally.count, tally.recent));
+	return groups.agent.flatMap(({ key, name, count, recent }) => {
+		const label = key === LOCAL_CHATS ? 'Chats in Local only work' : name;
+		return count > 0 && label ? [row('agent', key, label, count, recent)] : [];
+	}).sort((a, b) => b.count - a.count);
 }
 /** "Show all" is offered only when it would add two rows or more. */
 export const foldsAgents = (rows: Row[]) => rows.length > FIRST_AGENTS + 1;

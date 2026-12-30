@@ -111,6 +111,23 @@ describe('a name under a corrected point', () => {
 		expect(links()).toEqual([]);
 	});
 
+	it('opens the matched workflow or lesson file from its Resolution', async () => {
+		await listed([point({ about: [], instruction_file: null, outcome: 'workflow', ending_file: { path: 'workflows/booking.md', name: 'booking.md' } })]);
+		link('Written into a workflow.').click();
+		await vi.waitFor(() => expect(openArtifactTab).toHaveBeenCalled());
+		expect(asked.find((url) => url.pathname === '/api/files/revision')!.searchParams.get('path')).toBe('/work/workflows/booking.md');
+	});
+	it.each([
+		['no unique match', { ending_file: null }],
+		['withheld file', { ending_file: { path: null, name: null, private: true } }],
+		['file outside the project', { ending_file: { path: 'workflows/booking.md', name: 'booking.md', outside_project: true } }],
+		['a Local only row', { private: true }],
+	] as [string, Partial<Point>][])('draws no resolution link for %s', async (_, extra) => {
+		await listed([point({ about: [], instruction_file: null, outcome: 'lesson', ...extra })]);
+		expect(links()).toEqual([]);
+		expect(host.querySelector('li.point')!.textContent!.includes('Saved as a lesson.')).toBe(!extra.private);
+	});
+
 	it('opens a task at its step in the plan that shows it', async () => {
 		await listed([point()]);
 		link('Welcome letters (Draft)').click();

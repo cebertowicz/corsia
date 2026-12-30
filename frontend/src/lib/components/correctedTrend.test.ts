@@ -76,6 +76,10 @@ describe('what stands in for the chart', () => {
 		expect(tableRows(none, 'weeks').map((row) => row.perOutcome)).toEqual(['–', '–']);
 		expect(noChart(trend(), 'weeks')).toBeNull();
 	});
+	it('dates the no-outcomes sentence from the first drawn period of a longer history', () => {
+		const periods = weeks(Array.from({ length: 12 }, () => [0, 0] as [number, number]), '2026-10-05');
+		expect(noChart(trend({ since: '2025-01-01', periods }), 'weeks')).toBe('No outcomes accepted since Oct 5, so there is no rate to show.');
+	});
 });
 
 describe('the chart and the table by period', () => {
@@ -111,7 +115,8 @@ describe('the chart and the table by period', () => {
 	it('words itself by the unit', () => {
 		expect(heading(trend(), 'weeks')).toBe('Corrections listed here per accepted outcome, Nov 2 to Dec 20, by week');
 		expect(keptLine('days')).toContain('lowers past days too.');
-		expect(caption('weeks')).toBe('Each correction is counted once. Lower is better. n is accepted outcomes per week.');
+		expect(caption('weeks')).toBe('Each correction still kept is counted once. Lower is better. n is accepted outcomes per week.');
+		expect(caption('days')).toBe('Each correction still kept is counted once. Lower is better. n is accepted outcomes per day.');
 		expect(disclosureText('days', false)).toBe('Show corrections by day');
 		expect(disclosureText('weeks', true)).toBe('Hide corrections by week');
 		expect(periodsName('weeks')).toBe('Corrections by week');

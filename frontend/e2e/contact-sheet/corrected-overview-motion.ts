@@ -1,6 +1,6 @@
 import { expect, type Page, type Route } from '@playwright/test';
 import { countsBody, listBody, section, type Seeded } from '../support/corrected-mistakes-fixture';
-import { overviewBody, overviewLists } from '../support/corrected-overview-fixture';
+import { overviewBody, overviewLists, trendBody } from '../support/corrected-overview-fixture';
 import { isOpen } from '../support/corrected-overview-presses';
 import type { openState } from './corrected-mistakes';
 import { chooseBreakdown, groupCount, openKey, overview, showPeriods, trend, useGrain } from './corrected-overview';
@@ -9,7 +9,7 @@ import { chooseBreakdown, groupCount, openKey, overview, showPeriods, trend, use
 
 type Step = (name: string, state: string, run: (page: Page, seen: string[], drop: Awaited<ReturnType<typeof openState>>) => Promise<void>, reduced?: boolean) => Promise<void>;
 /** One frame: the top of each table row, the right edge of each count, the control, and the heights of the parts. */
-type Look = { rows: number[]; counts: number[]; control: number[]; heights: number[] };
+type Look = { rows: number[]; counts: number[]; control: number[]; heights: number[]; trendHeight: number; below: number };
 
 const GROUP = 'cause/not_followed';
 
@@ -32,9 +32,11 @@ async function watch(page: Page, press: () => Promise<unknown>, ms = 900): Promi
 				counts: rows.flatMap((row) => [...row.querySelectorAll('button.count')].map((el) => Math.round(el.getBoundingClientRect().right))),
 				control: control ? [Math.round(control.getBoundingClientRect().left), y(control)] : [],
 				heights: [table, root.querySelector('[data-testid="corrected-trend"]'), root].map((el) => Math.round(el?.getBoundingClientRect().height ?? 0)),
+				trendHeight: Math.round(root.querySelector('.trend-shell')?.getBoundingClientRect().height ?? 0),
+				below: root.nextElementSibling ? y(root.nextElementSibling) - y(root) : 0,
 			});
 			// After the frame is painted: a height that only lasts until the chart has read its width is never seen.
-			if (store.watching && looks.length < 600) requestAnimationFrame(() => setTimeout(look));
+			if (store.watching) requestAnimationFrame(() => setTimeout(look));
 		};
 		look();
 	});
@@ -70,6 +72,86 @@ function rowsMoved(looks: Look[], held: number, seen: string[], what: string) {
 	return { above, counts, control };
 }
 
+export async function measureOverview(page: Page) {
+	await expect(trend(page).locator('.figure strong')).toHaveCSS('font-size', '20px');
+	for (const by of ['Cause', 'Resolution', 'Agent'] as const) {
+		await chooseBreakdown(page, by);
+		const offsets = await overview(page).locator('tr.group').evaluateAll((rows) => rows.map((row) => {
+			const center = (box: DOMRect) => (box.top + box.bottom) / 2;
+			const line = document.createRange();
+			line.selectNodeContents(row.querySelector('th .cell > span')!);
+			const count = document.createRange();
+			count.selectNodeContents(row.querySelector('button.count')!);
+			return { row: row.getAttribute('data-line'), offset: center(count.getClientRects()[0]) - center(line.getClientRects()[0]) };
+		}));
+		console.log(`${page.viewportSize()?.width} ${by} first-line offsets`, JSON.stringify(offsets));
+		expect(offsets.length).toBeGreaterThan(0);
+		for (const { row, offset } of offsets) expect(Math.abs(offset), `${by} ${row}`).toBeLessThanOrEqual(1);
+	}
+	await chooseBreakdown(page, 'Cause');
+	const count = groupCount(page, GROUP);
+	if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+		await count.scrollIntoViewIfNeeded();
+		const hit = await count.evaluate((el) => {
+			const cell = el.closest('td')!.getBoundingClientRect();
+			const x = Math.floor(cell.right) - 1;
+			const height = Number.parseFloat(getComputedStyle(el, '::after').height);
+			const pixels = Array.from({ length: height + 5 }, (_, index) => Math.floor(cell.top) - 2 + index);
+			const hits = pixels.filter((y) => el.contains(document.elementFromPoint(x, y)));
+			return { cellTop: cell.top, height, first: hits[0], last: hits.at(-1), pixels: hits.length };
+		});
+		console.log(`${page.viewportSize()?.width} count target`, hit);
+		expect(hit.height).toBe(44);
+		// Hit testing can include both rasterized edges of a fractional CSS box.
+		expect(hit.pixels).toBeGreaterThanOrEqual(hit.height);
+		expect(hit.pixels).toBeLessThanOrEqual(hit.height + 1);
+		expect(hit.last! - hit.first! + 1).toBe(hit.pixels);
+		expect(Math.abs(hit.first! - hit.cellTop)).toBeLessThanOrEqual(1);
+	}
+	if (!await page.evaluate(() => matchMedia('(hover: hover)').matches)) return;
+	const background = () => count.evaluate((el) => getComputedStyle(el).backgroundColor);
+	const settledBackground = () => count.evaluate(async (el) => {
+		await new Promise<void>((done) => requestAnimationFrame(() => done()));
+		await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
+		return getComputedStyle(el).backgroundColor;
+	});
+	await page.mouse.move(0, 0);
+	const rest = await settledBackground();
+	await count.hover();
+	const hover = await settledBackground();
+	await page.mouse.down();
+	const press = await background();
+	await page.mouse.move(0, 0);
+	await page.mouse.up();
+	const released = await settledBackground();
+	console.log(`${page.viewportSize()?.width} count backgrounds`, { rest, hover, press, released });
+	expect(new Set([rest, hover, press]).size).toBe(3);
+	expect(released).toBe(rest);
+	await expect(count).toHaveAttribute('aria-expanded', 'false');
+}
+
+export async function measureRecovery(page: Page, reduced: boolean) {
+	const ready = trend(page).getByRole('button', { name: 'Show corrections by week' });
+	await expect(trend(page).getByRole('button', { name: 'Retry' })).toBeVisible();
+	const looks = await watch(page, async () => {
+		await page.route('**/corrected-mistakes/trend**', (route) => route.fulfill({ json: trendBody('ov-ideal', overviewLists('ov-ideal')!, 'weeks') }));
+		await expect(ready).toBeVisible({ timeout: 30_000 });
+		await expect(trend(page).locator('svg[role="img"]:visible')).toBeVisible();
+	});
+	const heights = path(looks, (look) => look.trendHeight);
+	const below = path(looks, (look) => look.below);
+	console.log(`${page.viewportSize()?.width} recovery ${reduced ? 'reduced' : 'normal'}`, { heights, below });
+	for (const values of [heights, below]) {
+		const steps = values.slice(1).map((value, index) => value - values[index]);
+		expect(steps.every((step) => step > 0)).toBe(true);
+		if (reduced) expect(steps).toHaveLength(1);
+		else {
+			expect(steps.length).toBeGreaterThan(2);
+			expect(Math.max(...steps)).toBeLessThan((values.at(-1)! - values[0]) / 2);
+		}
+	}
+}
+
 export async function overviewMotion(step: Step, seeded: Seeded) {
 	for (const [id, how, reduced] of [['19a', 'A group opens and closes', false], ['19g', 'A group opens and closes with reduced motion', true]] as const) {
 		await step(`${id}. ${how}, and no row above it moves`, 'ov-ideal', async (page, seen) => {
@@ -88,7 +170,7 @@ export async function overviewMotion(step: Step, seeded: Seeded) {
 		}, reduced);
 	}
 	await step('19b. The breakdown switches', 'ov-ideal', async (page, seen) => {
-		for (const by of ['How it ended', 'Agent', 'Cause'] as const) {
+		for (const by of ['Resolution', 'Agent', 'Cause'] as const) {
 			const looks = await watch(page, () => chooseBreakdown(page, by));
 			const control = Math.max(spread(looks.map((look) => look.control[0])), spread(looks.map((look) => look.control[1])));
 			seen.push(`to ${by}: the control moved ${control} px; table heights drawn: ${path(looks, (look) => look.heights[0]).join(', ')}`);

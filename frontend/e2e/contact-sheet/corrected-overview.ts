@@ -4,7 +4,7 @@ import { countButton, FAILURE, openAndReturn, section } from '../support/correct
 // The overview's frames, numbered as in the design's frames brief. Each state's data is in
 // support/corrected-overview-fixture.ts, all on the design's one sample.
 
-type Breakdown = 'Cause' | 'How it ended' | 'Agent';
+type Breakdown = 'Cause' | 'Resolution' | 'Agent';
 type Frame = {
 	state: string;
 	/** Days is the page's default. */
@@ -80,15 +80,28 @@ export const FRAMES: Frame[] = [
 	// The same by day, the page's default; and a group opened by a press on its label.
 	{ state: 'ov-ideal-days', days: true },
 	{ state: 'ov-label-press', then: async (page) => { await overview(page).locator('tr[data-line="cause/not_followed"] th').click(); await expect(groupCount(page, 'cause/not_followed')).toHaveAttribute('aria-expanded', 'true'); await expect(overview(page).locator('li.point').first()).toBeVisible(); } },
-	{ state: 'ov-ended', by: 'How it ended' }, // 2
+	{ state: 'ov-ended', by: 'Resolution' }, // 2
+	{ state: 'ov-resolution-open', by: 'Resolution', open: ['ended/none'], then: async (page) => {
+		const row = section(page).locator('[data-list="ended/none"] li.point').first();
+		await expect(row).toContainText('Resolution');
+		await expect(row).toContainText('Unresolved.');
+	} },
+	{ state: 'ov-local-chats', by: 'Agent', open: ['agent/local_chats'] },
+	{ state: 'ov-agent-late', then: async (page) => {
+		await expect(overview(page).getByRole('heading')).toHaveText('Points sorted since Nov 30');
+		await expect(overview(page).getByRole('radio', { name: 'Agent' })).toHaveCount(0);
+		await expect(groupCount(page, 'cause/none')).toHaveText('1');
+		await expect(trend(page).getByRole('heading')).toContainText(/Nov\s2/);
+	} },
+	{ state: 'ov-count-hover' }, { state: 'ov-count-press' },
 	{ state: 'ov-agents', by: 'Agent' }, // 3
 	{ state: 'ov-counts-open', then: async (page) => { for (const list of ['waiting', 'set_aside'] as const) { await countButton(page, list).click(); await expect(countButton(page, list)).toHaveAttribute('aria-expanded', 'true'); } } }, // 4
 	{ state: 'ov-cause-open', open: ['cause/not_followed'] }, // 5, the first five
 	{ state: 'ov-cause-all', open: ['cause/not_followed'], then: async (page) => { await overview(page).getByRole('button', { name: 'Show all 12' }).click(); await expect(overview(page).getByRole('button', { name: 'Show fewer' })).toBeVisible(); } }, // 5, all
 	{ state: 'ov-nocause-detail' }, { state: 'ov-nocause-local' }, { state: 'ov-nocause-both' }, // 6
 	{ state: 'ov-one-cause' }, // 7
-	{ state: 'ov-no-answer', by: 'How it ended' }, // 8
-	{ state: 'ov-local' }, { state: 'ov-local-ended', by: 'How it ended' }, { state: 'ov-local-agent', by: 'Agent' }, // 9
+	{ state: 'ov-no-answer', by: 'Resolution' }, // 8
+	{ state: 'ov-local' }, { state: 'ov-local-ended', by: 'Resolution' }, { state: 'ov-local-agent', by: 'Agent' }, // 9
 	{ state: 'ov-one', open: ['cause/rule_gap'] }, // 10, with its one row
 	{ state: 'ov-waiting-only' }, // 11
 	{ state: 'ov-set-aside-only' }, // the States table's "Only set aside"
@@ -100,7 +113,7 @@ export const FRAMES: Frame[] = [
 	// an ending the screen does not know; the chart's first failure, before Retry.
 	{ state: 'ov-first-day', days: true },
 	{ state: 'ov-zero-previous', days: true },
-	{ state: 'ov-unknown-ending', by: 'How it ended', open: ['ended/other'] },
+	{ state: 'ov-unknown-ending', by: 'Resolution', open: ['ended/other'] },
 	{ state: 'ov-trend-retrying', days: true, then: CHART_RETRYING },
 	{ state: 'ov-fell-before', then: showPeriods }, { state: 'ov-fell-after', then: showPeriods }, // 16
 	{ state: 'ov-break-weeks' }, { state: 'ov-break-days', days: true }, // 17
@@ -130,7 +143,7 @@ export const FRAMES: Frame[] = [
 	{ state: 'ov-control-focus', then: CONTROL_FOCUS },
 	// Rows of the States table that had no frame.
 	{ state: 'ov-mostly-local' },
-	{ state: 'ov-ending-unmatched', by: 'How it ended', open: ['ended/workflow', 'ended/lesson'] },
+	{ state: 'ov-ending-unmatched', by: 'Resolution', open: ['ended/workflow', 'ended/lesson'] },
 	{ state: 'ov-opening', open: ['cause/not_followed'], then: OPENING },
 	{ state: 'ov-thousand', open: ['cause/not_followed'] },
 ];

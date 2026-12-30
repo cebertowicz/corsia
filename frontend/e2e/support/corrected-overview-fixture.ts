@@ -1,15 +1,15 @@
-import type { Groups, Overview, Tally } from '../../src/lib/components/correctedOverview';
+import { LOCAL_CHATS, type Groups, type Overview, type Tally } from '../../src/lib/components/correctedOverview';
 import type { Trend } from '../../src/lib/components/correctedTrend';
 import type { Counts, ListId, Point } from '../../src/lib/components/correctedPoints';
-import { AGENT, at, BUYER, idealAside, idealSorted, idealWaiting, made, PLANNER, task, WRITER, type Item } from './corrected-overview-sample';
+import { AGENT, at, BUYER, idealAside, idealSorted, idealWaiting, made, PLANNER, sampleAgentId, task, WRITER, type Item } from './corrected-overview-sample';
 
-// What the three placeholder reads answer for each of the design's frames (states named `ov-…`).
+// The three reads for the overview's browser fixtures (states named `ov-…`).
 
 export type Lists = Record<ListId, Item[]>;
 const ideal = (): Lists => ({ waiting: idealWaiting(), sorted: idealSorted(), set_aside: idealAside() });
 const sorted = (change: (item: Item, index: number) => Item): Lists => ({ ...ideal(), sorted: idealSorted().map(change) });
 const local = (item: Item): Item => ({ subject_key: item.subject_key, point: item.point, points: item.points, made_at: item.made_at, agent_id: item.agent_id, agent_name: item.agent_name, private: true });
-const detail = (item: Item): Item => ({ ...item, private: false, cause: undefined });
+const detail = (item: Item): Item => ({ ...item, private: false, missed: false });
 
 const LONG_AGENT = 'Community events and neighborhood partnerships booking agent';
 const URL_AGENT = 'https://www.cityofexample.gov/departments/parks/bookings';
@@ -41,9 +41,9 @@ function longSorted(): Item[] {
 		row('l-unnamed', '12-15', { went_wrong: 'I wrote to the old coordinator.', about: [task(null)], outcome: 'fixed' }),
 		row('l-private', '12-14', { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: null, name: null, private: true }, outcome: 'instruction' }),
 		row('l-sixth', '12-13', { went_wrong: 'I left the parking note off the invitation.', about: [task('Volunteer evening')] }),
-		{ ...local(row('l-local', '12-12', {})), agent_name: URL_AGENT, agent_id: URL_AGENT },
+		{ ...local(row('l-local', '12-12', {})), agent_name: URL_AGENT, agent_id: 'sample-agent-6' },
 		...CAUSE_KEYS.filter((cause) => cause !== 'not_followed').map((cause, index) => made(`l-${cause}`, `12-0${index + 1}`, index ? WRITER : LONG_AGENT, {
-			cause, went_wrong: LONG_OTHERS[index], about: [task('Spring event venue')], outcome: index % 2 ? 'workflow' : 'lesson',
+			cause, agent_id: index ? sampleAgentId(WRITER) : 'sample-agent-5', went_wrong: LONG_OTHERS[index], about: [task('Spring event venue')], outcome: index % 2 ? 'workflow' : 'lesson',
 		})),
 	];
 }
@@ -59,11 +59,11 @@ export function overviewLists(state: string): Lists | null {
 		case 'ov-nocause-local': case 'ov-local': case 'ov-local-ended': case 'ov-local-agent': return sorted(local);
 		case 'ov-nocause-both': return sorted((item) => item.private ? item : detail(item));
 		case 'ov-agents': return sorted((item, index) => {
-			const name = AGENTS[index < AGENTS.length ? index : index % 4];
-			return { ...item, agent_name: name, agent_id: name };
+			const which = index < AGENTS.length ? index : index % 4;
+			return { ...item, agent_name: AGENTS[which], agent_id: `sample-agent-${which + 1}` };
 		});
 		case 'ov-one-agent': {
-			const one = (items: Item[]) => items.map((item) => ({ ...item, agent_name: AGENT, agent_id: AGENT }));
+			const one = (items: Item[]) => items.map((item) => ({ ...item, agent_name: AGENT, agent_id: sampleAgentId(AGENT) }));
 			return { waiting: one(idealWaiting()), sorted: one(idealSorted()), set_aside: one(idealAside()) };
 		}
 		case 'ov-long': return { ...ideal(), sorted: longSorted() };
@@ -71,6 +71,12 @@ export function overviewLists(state: string): Lists | null {
 		case 'ov-set-aside-only': return { waiting: [], sorted: [], set_aside: idealAside() };
 		case 'ov-one': return { ...ideal(), sorted: idealSorted().filter((item) => item.subject_key === 'sources') };
 		case 'ov-empty': return { waiting: [], sorted: [], set_aside: [] };
+		case 'ov-local-chats': return sorted((item, index) => item.private ? { ...item, agent_id: `sample-chat-${index}`, agent_name: null } : item);
+		case 'ov-agent-late': {
+			const later = idealSorted().filter((item) => item.agent_name === AGENT && item.made_at > at('11-30'));
+			const first = made('first-research-miss', '11-30', AGENT, { missed: true, went_wrong: 'I used the wrong date range for the survey.', outcome: 'fixed' });
+			return { waiting: [], sorted: [...later, first], set_aside: [] };
+		}
 		case 'ov-agent': {
 			const theirs = (items: Item[]) => items.filter((item) => item.agent_name === AGENT);
 			return { waiting: theirs(idealWaiting()), sorted: theirs(idealSorted()), set_aside: theirs(idealAside()) };
@@ -128,19 +134,23 @@ const tally = (items: Item[], keyOf: (item: Item) => string, from: string | null
 	return { key, count: held.length, recent: recent(held, from) };
 });
 
+const agentNames = (points: Item[]) => new Map(points.flatMap((item) => item.agent_name ? [[item.agent_id, item.agent_name] as const] : []));
+const agentGroup = (item: Item, names: Map<string, string>) => names.has(item.agent_id) ? item.agent_id : LOCAL_CHATS;
+
 /** `from`: the first day of the latest window. */
 export function groupsOf(points: Item[], from: string | null = null): Groups {
 	const open = points.filter((item) => !item.private);
-	const missed = open.filter((item) => item.cause);
+	const missed = open.filter((item) => item.missed);
+	const names = agentNames(points);
 	return {
 		missed: missed.length, detail: open.length - missed.length, local: points.length - open.length,
-		missed_recent: recent(missed, from), detail_recent: recent(open.filter((item) => !item.cause), from), local_recent: recent(points.filter((item) => item.private), from),
-		cause: tally(missed, (item) => item.cause!, from), ended: tally(open, (item) => item.outcome ?? 'none', from),
-		agent: tally(points, (item) => item.agent_name, from).map((item) => ({ ...item, name: item.key })),
+		missed_recent: recent(missed, from), detail_recent: recent(open.filter((item) => !item.missed), from), local_recent: recent(points.filter((item) => item.private), from),
+		cause: tally(missed, (item) => item.cause ?? 'none', from), ended: tally(open, (item) => item.outcome ?? 'none', from),
+		agent: tally(points, (item) => agentGroup(item, names), from).map((item) => ({ ...item, name: names.get(item.key) ?? null })),
 	};
 }
 export function overviewBody(counts: Counts, lists: Lists, state: string, grain: string | null = 'weeks'): Overview {
-	const since = ['ov-first-week', 'ov-first-day', 'ov-since-midweek'].includes(state) ? at('11-04') : counts.since && state.startsWith('ov-') ? at('11-02') : counts.since;
+	const since = state === 'ov-agent-late' ? lists.sorted.at(-1)?.made_at ?? null : ['ov-first-week', 'ov-first-day', 'ov-since-midweek'].includes(state) ? at('11-04') : counts.since && state.startsWith('ov-') ? at('11-02') : counts.since;
 	// The sample's today, as the trend below has it. The latest window is the last 7 days on Days and 28 on Weeks, today included.
 	const today = state.startsWith('ov-fell') ? '2026-12-29' : state.startsWith('ov-first') ? '2026-11-04' : '2026-12-22';
 	const from = day(today, grain === 'days' ? -6 : -27);
@@ -158,17 +168,19 @@ export function narrowed(lists: Lists, url: URL): Item[] | null {
 		return (['sorted', 'waiting', 'set_aside'] as const).flatMap((bucket) => lists[bucket].filter(within).map((item) => ({ ...item, bucket })));
 	}
 	if (!breakdown || !group) return null;
-	if (breakdown === 'agent') return lists.sorted.filter((item) => item.agent_name === group);
+	if (breakdown === 'agent') {
+		const names = agentNames(lists.sorted);
+		return lists.sorted.filter((item) => agentGroup(item, names) === group);
+	}
 	if (group === 'local') return lists.sorted.filter((item) => item.private);
 	const open = lists.sorted.filter((item) => !item.private);
 	if (group === 'other') {
 		const known = url.searchParams.get('known')!.split(',');
-		return breakdown === 'ended' ? open.filter((item) => !known.includes(item.outcome ?? 'none')) : open.filter((item) => item.cause && !known.includes(item.cause));
+		return breakdown === 'ended' ? open.filter((item) => !known.includes(item.outcome ?? 'none')) : open.filter((item) => item.missed && !known.includes(item.cause ?? 'none'));
 	}
 	if (breakdown === 'ended') return open.filter((item) => (item.outcome ?? 'none') === group);
-	if (group === 'miss') return open.filter((item) => item.cause);
-	if (group === 'detail') return open.filter((item) => !item.cause);
-	return open.filter((item) => item.cause === group);
+	if (group === 'detail') return open.filter((item) => !item.missed);
+	return open.filter((item) => item.missed && (group === 'miss' || (item.cause ?? 'none') === group));
 }
 
 const WEEKLY = [18, 22, 24, 25, 21, 27, 24];
@@ -178,7 +190,7 @@ const day = (from: string, days: number) => new Date(Date.parse(`${from}T00:00:0
 
 /** Accepted outcomes on the `index`th day after Nov 2. */
 function outcomesOn(state: string, index: number): number {
-	const week = (state === 'ov-agent' ? AGENT_WEEKLY : WEEKLY)[Math.floor(index / 7)] ?? 24;
+	const week = (state.startsWith('ov-agent') && state !== 'ov-agents' ? AGENT_WEEKLY : WEEKLY)[Math.floor(index / 7)] ?? 24;
 	const usual = Math.floor(week / 7) + (index % 7 < week % 7 ? 1 : 0);
 	if (state === 'ov-no-outcomes') return 0;
 	if (state === 'ov-since-midweek' && index < 2) return 0;
@@ -194,6 +206,7 @@ function outcomesOn(state: string, index: number): number {
 }
 
 export function trendBody(state: string, lists: Lists, grain: 'days' | 'weeks'): Trend {
+	if (['empty', 'unasked', 'ov-empty'].includes(state)) return { since: null, periods: [], pending: null, breaks: [] };
 	// `first` is the list's sample of one correction, made Dec 21.
 	const first = state === 'first' || state === 'ov-first-week' || state === 'ov-first-day';
 	const since = state === 'first' ? '2026-12-21' : first || state === 'ov-since-midweek' ? '2026-11-04' : '2026-11-02';

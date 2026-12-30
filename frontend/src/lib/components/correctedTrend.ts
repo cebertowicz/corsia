@@ -7,10 +7,9 @@ import { num } from './correctedPoints';
 export type Grain = 'days' | 'weeks';
 /** One completed period. `end` is its last day; the first can start on a midweek day. `rows`: how many its list holds, one for each point. */
 export type Period = { start: string; end: string; corrections: number; rows: number; outcomes: number };
-/** Placeholder for the frames: what the trend read answers. */
 export type Trend = {
 	/** The day CORSIA first asked an agent to sort a correction. */
-	since: string;
+	since: string | null;
 	periods: Period[];
 	/** The first period when none has ended. */
 	pending: { start: string; end: string } | null;
@@ -30,7 +29,7 @@ export function heading(trend: Trend | null, grain: Grain): string {
 	return `Corrections listed here per accepted outcome${range}, by ${unitOf(grain)}`;
 }
 export const keptLine = (grain: Grain) => `Covers only corrections still kept: deleting a chat or a document lowers past ${unitOf(grain)}s too.`;
-export const caption = (grain: Grain) => `Each correction is counted once. Lower is better. n is accepted outcomes per ${unitOf(grain)}.`;
+export const caption = (grain: Grain) => `Each correction still kept is counted once. Lower is better. n is accepted outcomes per ${unitOf(grain)}.`;
 
 /** Said in place of the chart, or null when there is one to draw. */
 export function noChart(trend: Trend, grain: Grain): string | null {
@@ -38,7 +37,7 @@ export function noChart(trend: Trend, grain: Grain): string | null {
 		const first = trend.pending;
 		return first ? `The first bar covers ${span(first.start, first.end)} and is drawn when that ${unitOf(grain)} ends.` : null;
 	}
-	if (trend.periods.every((period) => !period.outcomes)) return `No outcomes accepted since ${shortDate(trend.since)}, so there is no rate to show.`;
+	if (trend.periods.every((period) => !period.outcomes)) return `No outcomes accepted since ${shortDate(trend.periods[0].start)}, so there is no rate to show.`;
 	return null;
 }
 
@@ -51,6 +50,8 @@ const daysIn = (start: string, last: string) => start === last ? shortDate(start
 
 /** `rate` is drawn in bold before `text`; null when the sentence has no figure. */
 export function figure(trend: Trend, grain: Grain): { rate: string | null; text: string } {
+	const firstAsked = trend.since;
+	if (!firstAsked || !trend.periods.length) return { rate: null, text: '' };
 	const size = WINDOW[grain] * (grain === 'weeks' ? 7 : 1);
 	const end = trend.periods[trend.periods.length - 1].end;
 	const latestFrom = addDays(end, 1 - size);
@@ -60,12 +61,12 @@ export function figure(trend: Trend, grain: Grain): { rate: string | null; text:
 	const previous = trend.periods.filter((period) => period.end >= previousFrom && period.end < latestFrom);
 	const before = span(previousFrom, previousTo);
 	// A break on or before the first day recorded has nothing before it to differ from.
-	const breaks = trend.breaks.map((mark) => mark.on).filter((on) => on > trend.since && on <= end).sort();
+	const breaks = trend.breaks.map((mark) => mark.on).filter((on) => on > firstAsked && on <= end).sort();
 	// One inside the latest window: the figure is counted from the period its mark is drawn on.
 	const within = breaks.filter((on) => on > latestFrom).pop();
 	const from = within ? periodHolding(trend, within)?.start : undefined;
 	const counted = from ? trend.periods.filter((period) => period.start >= from) : latest;
-	const shown = span(from ?? (latestFrom > trend.since ? latestFrom : trend.since), end);
+	const shown = span(from ?? (latestFrom > firstAsked ? latestFrom : firstAsked), end);
 	const n = sum(counted, 'outcomes');
 	// A change that came after the first day counted leaves the days up to it on the other side of it.
 	const since = !from ? '' : ` Counted from ${shortDate(from)}. Figures before ${within! > from
@@ -78,7 +79,7 @@ export function figure(trend: Trend, grain: Grain): { rate: string | null; text:
 	// A break between the windows is said before any other reason not to show the window before.
 	const broken = breaks.find((on) => on > previousFrom);
 	if (broken) return { rate: value, text: `${lead} ${before} is not shown beside it: figures before ${shortDate(broken)} can’t be compared with these.` };
-	if (previousFrom < trend.since) return { rate: value, text: `${lead} Corrections are recorded from ${shortDate(trend.since)}, so there is no earlier figure.` };
+	if (previousFrom < firstAsked) return { rate: value, text: `${lead} Corrections are recorded from ${shortDate(firstAsked)}, so there is no earlier figure.` };
 	const had = sum(previous, 'outcomes');
 	if (had < MIN_N) return { rate: value, text: `${lead} ${before} had ${countOf(had, 'accepted outcome')}, and a figure needs ${MIN_N}.` };
 	return { rate: value, text: `${lead} ${before}: ${rate(sum(previous, 'corrections'), had)} (${behind(previous)}).` };
@@ -105,12 +106,13 @@ export function breaksOf(trend: Trend, grain: Grain): ChartBreak[] {
 export type TableRow = { start: string; label: string; corrections: number; rows: number; outcomes: number; perOutcome: string; few: string | null; note: string | null };
 export function tableRows(trend: Trend, grain: Grain): TableRow[] {
 	// A day is its own first day; a week begins on Monday.
-	const midPeriod = grain === 'weeks' && new Date(`${trend.since}T00:00:00Z`).getUTCDay() !== 1;
+	const firstAsked = trend.since;
+	const midPeriod = !!firstAsked && grain === 'weeks' && new Date(`${firstAsked}T00:00:00Z`).getUTCDay() !== 1;
 	return trend.periods.map((period) => {
 		const few = period.outcomes && period.outcomes < MIN_N ? `fewer than ${MIN_N} outcomes` : null;
 		return {
 			start: period.start, label: span(period.start, period.end), corrections: period.corrections, rows: period.rows, outcomes: period.outcomes, few,
-			note: midPeriod && period.start <= trend.since && trend.since <= period.end ? `This week is counted from ${shortDate(trend.since)}, so it has fewer outcomes here than in Outcomes.` : null,
+			note: midPeriod && period.start <= firstAsked && firstAsked <= period.end ? `This week is counted from ${shortDate(firstAsked)}, so it has fewer outcomes here than in Outcomes.` : null,
 			perOutcome: !period.outcomes ? '–' : `${rate(period.corrections, period.outcomes)}${few ? `, ${few}` : ''}`,
 		};
 	});

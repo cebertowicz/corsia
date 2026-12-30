@@ -61,19 +61,24 @@ afterEach(() => {
 	measurementGrain.set('days');
 });
 
-async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}, scroller = false, settled = '.loaded') {
+async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}, scroller = false, settled = '.loaded', reads?: { counts: Promise<void>; trend: Promise<void> }) {
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
 		if (silentTrend && url.pathname.endsWith('/trend')) return new Promise(() => {});
-		if (url.pathname.endsWith('/trend')) return failTrend ? { ok: false, status: 500, json: async () => ({ reference: 'ref-2' }) } : { ok: true, status: 200, json: async () => trendAnswer };
+		if (url.pathname.endsWith('/trend')) {
+			if (reads) await reads.trend;
+			return failTrend ? { ok: false, status: 500, json: async () => ({ reference: 'ref-2' }) } : { ok: true, status: 200, json: async () => trendAnswer };
+		}
 		asked.push(url);
+		if (reads && url.pathname.endsWith('/overview')) await reads.counts;
 		if (!url.pathname.endsWith('/list') && failCounts) return { ok: false, status: 500, json: async () => ({ reference: 'ref-0' }) };
 		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts, groups: groupsAnswer }) };
 		if (silent && url.searchParams.get('list') === silent) return new Promise(() => {});
 		if (slow) await slow;
 		if (failList) return { ok: false, status: 500, json: async () => ({ reference: 'ref-1' }) };
-		const all = lists[(url.searchParams.get('list') ?? 'sorted') as ListId] ?? [];
+		const groupKey = `${url.searchParams.get('breakdown')}/${url.searchParams.get('group')}` as ListId;
+		const all = lists[groupKey] ?? lists[(url.searchParams.get('list') ?? 'sorted') as ListId] ?? [];
 		const from = Number(url.searchParams.get('offset'));
 		const end = from + Number(url.searchParams.get('limit'));
 		const body = { items: all.slice(from, end), next_offset: end < all.length ? end : null };
@@ -117,8 +122,10 @@ describe('MeasurementCorrectedMistakes, the counts', () => {
 	});
 
 	it.each([[false, 'No corrections recorded.'], [true, 'No agent has been asked to sort a correction.']])('with none to list and any recorded %s, says which', async (any_recorded, sentence) => {
+		trendAnswer = { since: null, periods: [], pending: null, breaks: [] };
 		await shown({ since: null, sorted_points: 0, sorted_corrections: 0, any_recorded });
 		expect(words(host.querySelector('.loaded'))).toBe(sentence);
+		expect(host.querySelector('.trend, [role="alert"]')).toBeNull();
 	});
 });
 
@@ -536,7 +543,7 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 	const said = async (extra: Partial<Point>) => { await shown({}, { sorted: [point(extra)] }); await opened('sorted'); return words(rows()[0]); };
 
 	it('says what went wrong, the work and how it ended, and no number for an only point', async () => {
-		expect(await said({})).toBe('Dec 9 · Research agent · on “Q3 supplier letter” What went wrong: “I copied the address from last year’s letter.” AboutQ3 supplier letterHow it endedFixed.');
+		expect(await said({})).toBe('Dec 9 · Research agent · on “Q3 supplier letter” What went wrong: “I copied the address from last year’s letter.” AboutQ3 supplier letterResolutionFixed.');
 	});
 	it('numbers a point whose correction has more than one', async () => {
 		expect(await said({ point: 2, points: 2 })).toContain('on “Q3 supplier letter” · point 2');
@@ -606,9 +613,9 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 	});
 	it.each<[Partial<Point>, string]>([
 		[{ outcome: 'instruction' }, 'Written into an instruction.'], [{ outcome: 'workflow' }, 'Written into a workflow.'], [{ outcome: 'lesson' }, 'Saved as a lesson.'],
-		[{ outcome: 'watch' }, 'Watched for a repeat.'], [{ outcome: 'dropped', outcome_reason: 'it was right.' }, 'Dropped: it was right.'], [{ outcome: null }, 'No closing answer yet.'],
+		[{ outcome: 'watch' }, 'Watched for a repeat.'], [{ outcome: 'dropped', outcome_reason: 'it was right.' }, 'Dropped: it was right.'], [{ outcome: null }, 'Unresolved.'],
 	])('ended %o', async (extra, sentence) => {
-		expect(await said(extra)).toContain(`How it ended${sentence}`);
+		expect(await said(extra)).toContain(`Resolution${sentence}`);
 	});
 
 	it('made in Local only work gives its date, its agent and the way there, and nothing else', async () => {
@@ -770,6 +777,25 @@ describe('MeasurementCorrectedMistakes, opening a row', () => {
 
 describe('MeasurementCorrectedMistakes, the trend', () => {
 	const trendBox = () => host.querySelector('.trend')!;
+	it('shows the waiting count without a trend before the first sorting request', async () => {
+		trendAnswer = { since: null, periods: [], pending: null, breaks: [] };
+		await shown({ since: null, waiting: 3, sorted_points: 0, sorted_corrections: 0 });
+		await vi.waitFor(() => { flushSync(); expect(trendBox()).toBeNull(); });
+		expect(words(count('waiting'))).toBe('3 corrections');
+		expect(host.querySelector('[role="alert"]')).toBeNull();
+	});
+	it('leaves the trend out when its empty reply arrives before the counts', async () => {
+		trendAnswer = { since: null, periods: [], pending: null, breaks: [] };
+		const countsRead = Promise.withResolvers<void>();
+		const trendRead = Promise.withResolvers<void>();
+		await shown({ since: null, sorted_points: 0, sorted_corrections: 0, any_recorded: false }, {}, false, '.trend .skeleton', { counts: countsRead.promise, trend: trendRead.promise });
+		trendRead.resolve();
+		await vi.waitFor(() => { flushSync(); expect(trendBox()).toBeNull(); });
+		expect(host.querySelector('.loaded, [role="alert"]')).toBeNull();
+		countsRead.resolve();
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('.loaded'))).toBe('No corrections recorded.'); });
+		expect(host.querySelector('.trend, [role="alert"]')).toBeNull();
+	});
 	it('holds the loading unit’s height only while its first read is out: not with the failure shown, nor once drawn', async () => {
 		const held = () => ['holding', 'by-day'].map((name) => trendBox().classList.contains(name));
 		const again = async () => { await unmount(component!); component = null; host.remove(); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); await shown({}); };
@@ -796,8 +822,10 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		trendAnswer = DRAWN;
 		await shown({ sorted_points: 7, sorted_corrections: 3 }, { sorted: many(7) });
 		await vi.waitFor(() => { flushSync(); expect(button('Show corrections by day')).toBeDefined(); });
+		const recorded = vi.spyOn(productEvents, 'emitProductEvent').mockImplementation(() => {});
 		button('Show corrections by day')!.click();
 		flushSync();
+		expect(recorded).toHaveBeenCalledWith('measurement', 'corrected_periods_opened');
 		const week = host.querySelector<HTMLButtonElement>('[data-opener="day/2026-12-07"]')!;
 		expect(words(week)).toBe('3');
 		week.click();
@@ -869,7 +897,7 @@ describe('MeasurementCorrectedMistakes, the breakdown control', () => {
 		groupsAnswer = { missed: 3, detail: 0, local: 0, cause: [tally('rule_gap', 3)], ended: [tally('fixed', 3)], agent: [{ ...tally('a', 2), name: 'Writer' }, { ...tally('b', 1), name: 'Planner' }] };
 		await shown({ sorted_points: 3, sorted_corrections: 3 });
 		const state = () => options().map((option) => [words(option), option.getAttribute('aria-checked'), option.tabIndex]);
-		expect(state()).toEqual([['Cause', 'true', 0], ['How it ended', 'false', -1], ['Agent', 'false', -1]]);
+		expect(state()).toEqual([['Cause', 'true', 0], ['Resolution', 'false', -1], ['Agent', 'false', -1]]);
 		options()[0].focus();
 		for (const [key, from, to] of [['ArrowRight', 0, 1], ['ArrowDown', 1, 2], ['ArrowRight', 2, 0], ['ArrowLeft', 0, 2], ['ArrowUp', 2, 1]] as const) {
 			press(from, key);
@@ -895,6 +923,52 @@ describe('MeasurementCorrectedMistakes, the breakdown control', () => {
 		expect(document.activeElement).toBe(opener);
 		opener.click();
 		await vi.waitFor(() => { flushSync(); expect(opener.getAttribute('aria-expanded')).toBe('false'); });
+	});
+	it('records one heading impression per visit after it enters the viewport', async () => {
+		const recorded = vi.spyOn(productEvents, 'emitProductEvent').mockImplementation(() => {});
+		const callbacks: Array<(entries: { isIntersecting: boolean }[]) => void> = [];
+		vi.stubGlobal('IntersectionObserver', class {
+			constructor(callback: (entries: { isIntersecting: boolean }[]) => void) { callbacks.push(callback); }
+			observe() {} disconnect() {}
+		});
+		await shown({});
+		const seen = () => recorded.mock.calls.filter(([, action]) => action === 'corrected_overview_seen');
+		callbacks[0]([{ isIntersecting: false }]);
+		expect(seen()).toEqual([]);
+		callbacks[0]([{ isIntersecting: true }]);
+		callbacks[0]([{ isIntersecting: true }]);
+		expect(seen()).toEqual([['measurement', 'corrected_overview_seen']]);
+	});
+	it('drills into Local only chats and limits grouping events to public categories', async () => {
+		const recorded = vi.spyOn(productEvents, 'emitProductEvent').mockImplementation(() => {});
+		groupsAnswer = {
+			missed: 1, detail: 0, local: 2, cause: [tally('rule_gap', 1)], ended: [tally('none', 1)],
+			agent: [{ ...tally('opaque-id', 1), name: 'Ordinary chat title' }, { ...tally('local_chats', 2), name: null }],
+		};
+		await shown({ sorted_points: 3 }, { sorted: [point()] });
+		const open = (key: string) => host.querySelector<HTMLButtonElement>(`[data-opener="${key}"]`)!.click();
+		open('cause/rule_gap');
+		open('cause/local');
+		options()[1].click(); flushSync();
+		open('ended/none');
+		open('ended/local');
+		options()[2].click(); flushSync();
+		const local = host.querySelector<HTMLButtonElement>('[data-opener="agent/local_chats"]')!;
+		expect(local.getAttribute('aria-label')).toBe('Chats in Local only work, 2 points');
+		local.click();
+		open('agent/opaque-id');
+		await vi.waitFor(() => { flushSync(); expect(local.getAttribute('aria-expanded')).toBe('true'); });
+		expect(asked.some(({ searchParams }) => searchParams.get('breakdown') === 'agent' && searchParams.get('group') === 'local_chats')).toBe(true);
+		expect(recorded.mock.calls).toEqual([
+			['measurement', 'corrected_group_opened', { breakdown: 'cause', group: 'rule_gap' }],
+			['measurement', 'corrected_group_opened', { group: 'local_only' }],
+			['measurement', 'corrected_grouped', { breakdown: 'ended' }],
+			['measurement', 'corrected_group_opened', { breakdown: 'ended', group: 'none' }],
+			['measurement', 'corrected_group_opened', { group: 'local_only' }],
+			['measurement', 'corrected_grouped', { breakdown: 'agent' }],
+			['measurement', 'corrected_group_opened', { group: 'local_only' }],
+			['measurement', 'corrected_group_opened', { breakdown: 'agent' }],
+		]);
 	});
 	it('draws a count at its row’s own size', () => {
 		// jsdom lays nothing out, so the rule itself is read.

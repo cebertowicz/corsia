@@ -36,7 +36,7 @@ describe('values this screen does not know', () => {
 	const held = (sections: ReturnType<typeof causeSections>) => sections.flatMap((section) => section.rows);
 	it('counts every unknown ending in one row, and the parts still add up', () => {
 		const rows = held(endedSections(groups({ ended: [{ key: 'superseded', count: 3 }, { key: 'fixed', count: 4 }, { key: 'merged', count: 2 }], local: 4 })));
-		expect(rows.map((row) => `${row.label}: ${row.count}`)).toEqual(['Another ending: 5', 'Fixed: 4', 'In Local only work: 4']);
+		expect(rows.map((row) => `${row.label}: ${row.count}`)).toEqual(['Another resolution: 5', 'Fixed: 4', 'In Local only work: 4']);
 		expect(rows[0].key).toBe('ended/other');
 		expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(13);
 	});
@@ -53,7 +53,7 @@ describe('values this screen does not know', () => {
 
 describe('how it ended and by agent', () => {
 	it('orders endings by points and puts Local only work last', () => {
-		expect(labels(endedSections(groups()))).toEqual(['No closing answer: 18', 'Written into an instruction: 10', 'Fixed: 10', 'In Local only work: 4']);
+		expect(labels(endedSections(groups()))).toEqual(['Unresolved: 18', 'Written into an instruction: 10', 'Fixed: 10', 'In Local only work: 4']);
 		expect(labels(endedSections(groups({ ended: [] })))).toEqual(['In Local only work: 4']);
 	});
 	it('orders agents by points and shows five before "Show all"', () => {
@@ -113,8 +113,9 @@ describe('names that keep a place', () => {
 	it('turns a name into the read it needs', () => {
 		expect(queryFor('sorted')).toEqual({ list: 'sorted' });
 		expect(queryFor('cause/rule_gap')).toEqual({ list: 'sorted', breakdown: 'cause', group: 'rule_gap' });
-		expect(queryFor(periodKey('weeks', '2026-12-14'))).toEqual({ period: '2026-12-14', grain: 'weeks' });
-		expect(queryFor(periodKey('days', '2026-12-14'))).toEqual({ period: '2026-12-14', grain: 'days' });
+		const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		expect(queryFor(periodKey('weeks', '2026-12-14'))).toEqual({ period: '2026-12-14', grain: 'weeks', timezone });
+		expect(queryFor(periodKey('days', '2026-12-14'))).toEqual({ period: '2026-12-14', grain: 'days', timezone });
 	});
 	it('knows whether a group is still there, and how many it holds', () => {
 		expect(hasGroup(groups(), 'cause/miss')).toBe(true);

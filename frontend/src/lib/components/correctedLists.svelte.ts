@@ -14,7 +14,7 @@ import { keepList, listsKept, type Shown } from './correctedMistakesKept';
 import { backToLine, dropReturn, easeHeight, keepFocus, keepReturn, offer, readRows, referenceOf, retryIn, superseded, type Flags, type Return } from './correctedMistakesRead';
 import type { Failed } from './MeasurementReadFailed.svelte';
 import { rowMotion } from './correctedRowMotion';
-import { queryFor } from './correctedOverview';
+import { CAUSES, ENDINGS, LOCAL_CHATS, OTHER, queryFor } from './correctedOverview';
 
 export const FIRST = 5;
 /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -178,8 +178,15 @@ export class CorrectedLists {
 		this.failure = null;
 		if (this.open[id] || this.busy[id] || (this.failed[id] && !this.failed[id].ready)) { this.#close(id); return; }
 		void this.reveal(id, false);
-		// The overview's own events are not in the frames.
-		if (!id.includes('/')) emitProductEvent('measurement', 'corrected_list_opened', { list: id });
+		const { list, breakdown, group } = queryFor(id);
+		if (!id.includes('/')) emitProductEvent('measurement', 'corrected_list_opened', { list });
+		else if (breakdown) {
+			const local = group === (breakdown === 'agent' ? LOCAL_CHATS : 'local');
+			const known = breakdown === 'cause' ? CAUSES : ENDINGS;
+			const reportable = group === OTHER || group === 'none' || known.some(([key]) => key === group);
+			emitProductEvent('measurement', 'corrected_group_opened', local ? { group: 'local_only' }
+				: breakdown === 'agent' || !reportable ? { breakdown } : { breakdown, group });
+		}
 	}
 
 	#find = (selector: string) => this.#host.root()?.querySelector<HTMLElement>(selector) ?? undefined;

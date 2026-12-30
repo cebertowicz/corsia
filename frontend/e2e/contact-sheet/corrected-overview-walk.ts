@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { AGENT, countButton, countsBody, FAILURE, leaveDocument, listBody, openSidebarLink, PROJECT, section, WRITER, type Seeded } from '../support/corrected-mistakes-fixture';
+import { PLANNER, sampleAgentId } from '../support/corrected-overview-sample';
 import { overviewBody, overviewLists } from '../support/corrected-overview-fixture';
 import { chooseAgent, everyCount, isOpen, press, thereAndBack, whatIsOpen, type From } from '../support/corrected-overview-presses';
 import { selectProjectScope } from '../support/measurement-fixture';
@@ -12,7 +13,7 @@ import { chooseBreakdown, groupCount, openKey, overview, showPeriods, trend, use
 
 type Step = (name: string, state: string, run: (page: Page, seen: string[], drop: Awaited<ReturnType<typeof openState>>) => Promise<void>, reduced?: boolean) => Promise<void>;
 
-const BREAKDOWNS = ['Cause', 'How it ended', 'Agent'] as const;
+const BREAKDOWNS = ['Cause', 'Resolution', 'Agent'] as const;
 const counts = (page: Page) => overview(page).locator('tbody button.count');
 const openGroups = (page: Page) => overview(page).locator('button.count[aria-expanded="true"]');
 const option = (page: Page, name: string) => overview(page).getByRole('radio', { name, exact: true });
@@ -24,10 +25,10 @@ const lesson = (key: string): From => ({ key, name: 'Saved as a lesson', kind: '
 /** The point's own first line, on one made in a chat. */
 const chat = (key: string): From => ({ key, name: 'in chat', kind: 'chat' });
 /** A task, a file, a workflow, a lesson and a point's own first line from each kind of list. */
-const ORIGINS: { id: string; what: string; by: 'Cause' | 'How it ended' | 'Agent' | 'week'; from: From[] }[] = [
+const ORIGINS: { id: string; what: string; by: 'Cause' | 'Resolution' | 'Agent' | 'week'; from: From[] }[] = [
 	{ id: '12a', what: 'a cause', by: 'Cause', from: [task('cause/not_followed'), file('cause/not_followed'), workflow('cause/process_gap'), lesson('cause/rule_gap'), chat('cause/not_followed')] },
-	{ id: '12b', what: 'an ending', by: 'How it ended', from: [task('ended/instruction'), file('ended/instruction'), workflow('ended/workflow'), lesson('ended/lesson'), chat('ended/instruction')] },
-	{ id: '12c', what: 'an agent', by: 'Agent', from: [task(`agent/${WRITER}`), file(`agent/${WRITER}`), workflow('agent/Scheduling agent'), lesson('agent/Scheduling agent'), chat('agent/Scheduling agent')] },
+	{ id: '12b', what: 'an ending', by: 'Resolution', from: [task('ended/instruction'), file('ended/instruction'), workflow('ended/workflow'), lesson('ended/lesson'), chat('ended/instruction')] },
+	{ id: '12c', what: 'an agent', by: 'Agent', from: [task(`agent/${sampleAgentId(WRITER)}`), file(`agent/${sampleAgentId(WRITER)}`), workflow(`agent/${sampleAgentId(PLANNER)}`), lesson(`agent/${sampleAgentId(PLANNER)}`), chat(`agent/${sampleAgentId(PLANNER)}`)] },
 	{ id: '12d', what: 'a week', by: 'week', from: [task('week/2026-12-14'), file('week/2026-12-14'), workflow('week/2026-11-09'), lesson('week/2026-11-09'), chat('week/2026-12-14')] },
 ];
 
@@ -78,7 +79,7 @@ export async function overviewWalk(step: Step, narrow: boolean, shot: (page: Pag
 		seen.push(`not settled: a group open under an agent that "Show fewer" hid is ${await counts(page).nth(21).getAttribute('aria-expanded') === 'true' ? 'still open' : 'closed'} when all are shown again`);
 	});
 	await step('11d. Open groups stay open when the breakdown is switched', 'ov-ideal', async (page, seen) => {
-		const keys = { Cause: 'cause/not_followed', 'How it ended': 'ended/instruction', Agent: `agent/${AGENT}` };
+		const keys = { Cause: 'cause/not_followed', 'Resolution': 'ended/instruction', Agent: `agent/${sampleAgentId(AGENT)}` };
 		for (const by of BREAKDOWNS) { await chooseBreakdown(page, by); await openKey(page, keys[by]); }
 		for (const how of [pointer, 'key'] as const) for (const by of BREAKDOWNS) {
 			await press(page, option(page, by), how);
@@ -123,7 +124,7 @@ export async function overviewWalk(step: Step, narrow: boolean, shot: (page: Pag
 	});
 	await step('14b. The project changes with things open', 'ov-table-open', async (page, seen) => {
 		await openKey(page, 'cause/not_followed');
-		await chooseBreakdown(page, 'How it ended');
+		await chooseBreakdown(page, 'Resolution');
 		await openKey(page, 'ended/instruction');
 		await press(page, countButton(page, 'waiting'), pointer);
 		await isOpen(countButton(page, 'waiting'), true);
@@ -140,7 +141,7 @@ export async function overviewWalk(step: Step, narrow: boolean, shot: (page: Pag
 	await step('14c. The agent is chosen, changed and removed with things open', 'ov-ideal', async (page, seen) => {
 		await press(page, countButton(page, 'waiting'), pointer);
 		await chooseBreakdown(page, 'Agent');
-		await openKey(page, `agent/${WRITER}`);
+		await openKey(page, `agent/${sampleAgentId(WRITER)}`);
 		await showPeriods(page);
 		await openKey(page, 'week/2026-12-14');
 		seen.push(`before: ${await whatIsOpen(page)}`);
@@ -227,7 +228,7 @@ export async function overviewWalk(step: Step, narrow: boolean, shot: (page: Pag
 		await shot(page, 'local');
 	});
 	await step('16b. A public point naming a private task and file, in every breakdown', 'ov-long', async (page, seen) => {
-		for (const [by, key] of [['Cause', 'cause/not_followed'], ['How it ended', 'ended/instruction'], ['Agent', `agent/${WRITER}`]] as const) {
+		for (const [by, key] of [['Cause', 'cause/not_followed'], ['Resolution', 'ended/instruction'], ['Agent', `agent/${sampleAgentId(WRITER)}`]] as const) {
 			await chooseBreakdown(page, by);
 			// The state arrives with the first of these already open.
 			if (await groupCount(page, key).getAttribute('aria-expanded') !== 'true') await openKey(page, key);
