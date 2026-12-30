@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, withGroups, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
+import { aroundStates } from './corrected-overview';
+import { overviewMotion } from './corrected-overview-motion';
+import { overviewWalk } from './corrected-overview-walk';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
 // scripts/e2e-local with CORRECTED_OUT set to the directory the frames and the walk's report go in.
@@ -14,9 +17,9 @@ test.skip(!OUT, 'Runs only when an output directory is named.');
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 393, height: 852 }];
 /** Tall enough that the whole section is drawn at once, so its frame is not cut by the page's scroller. */
-const TALL: Record<number, number> = { 1440: 3200, 393: 5200 };
+const TALL: Record<number, number> = { 1440: 4600, 393: 7000 };
 /** Seen again among the sections around it, in the window a person has. */
-const AMONG = ['ideal', 'sorted', 'loading', 'error', 'empty', 'kinds', 'stale', 'returned'];
+const AMONG = ['ideal', 'sorted', 'loading', 'error', 'empty', 'kinds', 'stale', 'returned', ...aroundStates];
 
 async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference', recorded = false) {
 	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, isMobile: size.width < 768, hasTouch: size.width < 768, baseURL: test.info().project.use.baseURL, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
@@ -24,7 +27,10 @@ async function newPage(browser: Browser, size: { width: number; height: number }
 	return { page, done: () => context.close() };
 }
 /** The walk's steps that change something in motion are recorded, since a still can't show it. */
-const RECORDED: Record<string, string> = { '1.': 'open-close', '5a': 'message', '6a': 'cannot-reach', '6b': 'row-leaves', '7.': 'heights' };
+const RECORDED: Record<string, string> = {
+	'1': 'open-close', '5a': 'message', '6a': 'cannot-reach', '6b': 'row-leaves', '7': 'heights',
+	'19a': 'group-opens', '19b': 'breakdown-switch', '19c': 'period-table', '19d': 'days-weeks', '19e': 'chart-arrives', '19f': 'overview-row-leaves', '19g': 'group-opens-reduced',
+};
 const scroller = (page: Page) => page.locator('.measurement-scroller');
 const settle = (page: Page) => page.evaluate(async () => {
 	const running = () => document.getAnimations().filter((item) => item.playState === 'running' && item.effect?.getComputedTiming().iterations !== Infinity);
@@ -132,6 +138,8 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 			try {
 				const among = AMONG.includes(state);
 				await openState(page, seeded, state, among);
+				// A count the state pressed would otherwise keep its hover tint in the frame.
+				await page.mouse.move(0, 0);
 				if (among) {
 					if (state !== 'returned') await toSection(page);
 					await settle(page);
@@ -142,6 +150,8 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 				const wide = await tooWide(page);
 				if (wide.length) failed.push(`${name}: wider than its box: ${wide.join(', ')}`);
 				await section(page).screenshot({ path: path.join(OUT, `${name}.png`) });
+				// The whole page in one picture, to judge length and to see the neighbours beside the section.
+				if (aroundStates.includes(state)) await page.screenshot({ path: path.join(OUT, `whole-${name}.png`) });
 			} catch (error) {
 				failed.push(`${name}: ${String((error as Error).message ?? error).split('\n')[0]}`);
 			} finally { await done(); }
@@ -153,7 +163,7 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 
 if (PARTS.includes('walk')) for (const size of SIZES) {
 	test(`walk ${size.width}`, async ({ browser, request }) => {
-		test.setTimeout(1_200_000);
+		test.setTimeout(1_500_000);
 		const seeded = await seedScope(request);
 		fs.mkdirSync(OUT, { recursive: true });
 		const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `walk-${name}-${size.width}.png`) });
@@ -164,9 +174,11 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			if (only && !only.includes(name.split('.')[0])) return;
 			const seen: string[] = [];
 			const errors: string[] = [];
-			const recording = RECORDED[name.slice(0, 2)];
+			const recording = RECORDED[name.split('.')[0]];
 			const { page, done } = await newPage(browser, size, 'light', reduced ? 'reduce' : 'no-preference', !!recording);
 			page.on('pageerror', (error) => errors.push(String(error)));
+			// An action with no limit would wait out the whole walk, and the report would never say which.
+			page.setDefaultTimeout(20_000);
 			let problem = '';
 			try {
 				const drop = await openState(page, seeded, state, true);
@@ -210,6 +222,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await tooWide(page), 'wider than its box').toEqual([]);
 		};
 
+		await overviewWalk(step, size.width <= 768, shot, seeded);
+		await overviewMotion(step, seeded);
 		await step('1. A count opens and closes by click, tap and key, and does not move', 'ideal', async (page, seen) => {
 			const count = countButton(page, 'sorted');
 			const at = await top(count);
@@ -312,7 +326,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await retry.click();
 			await page.waitForTimeout(350);
 			await holdsFocus(page, retry, 'after a Retry that failed');
-			await page.unroute(/\/corrected-mistakes\?/);
+			await page.unroute(/\/corrected-mistakes\/overview\?/);
 			await retry.click();
 			await expect(old).toHaveCount(0);
 			await holdsFocus(page, section(page).locator('#corrected-title'), 'after a Retry that worked');
@@ -346,7 +360,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				before = now;
 			};
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: FAILURE }));
-			await page.unroute(/\/corrected-mistakes\?/);
+			await page.unroute(/\/corrected-mistakes\/overview\?/);
 			await reconnect();
 			await section(page).evaluate((el) => {
 				const said = el.querySelector('.old [role="alert"]');
@@ -392,7 +406,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
 			const places = () => section(page).evaluate((el) => [...el.querySelectorAll('h3, .note, .line'), el.nextElementSibling!].map((node) => node.getBoundingClientRect().top - el.getBoundingClientRect().top));
 			const before = await places();
-			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await page.route(/\/corrected-mistakes\/overview\?/, (route) => route.fulfill({ status: 500, json: FAILURE }));
 			if (narrow(page)) await page.getByRole('button', { name: /^Toggle sidebar/ }).click();
 			await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
 			await expect(section(page)).toHaveCount(0);
@@ -405,7 +419,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await shot(page, 'counts-old');
 			await page.waitForTimeout(21_000);
 			await expect(says, 'the line left while the read still failed').toBeVisible();
-			await page.unroute(/\/corrected-mistakes\?/);
+			await page.unroute(/\/corrected-mistakes\/overview\?/);
 			await expect(says).toHaveCount(0, { timeout: 60_000 });
 			await settle(page);
 			expect(await places(), 'its leaving moved something').toEqual(before);
@@ -604,8 +618,9 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			let came = false;
 			await page.route('**/corrected-mistakes**', async (route) => {
 				const url = new URL(route.request().url());
+				if (url.pathname.endsWith('/trend')) return route.fallback();
 				const counts = countsBody('ideal');
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: came ? { ...counts, sorted_points: counts.sorted_points + 1, sorted_corrections: counts.sorted_corrections + 1 } : counts });
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('ideal', came ? { ...counts, sorted_points: counts.sorted_points + 1, sorted_corrections: counts.sorted_corrections + 1 } : counts) });
 				const body = listBody('ideal', seeded, url);
 				if (url.searchParams.get('list') !== 'sorted') return route.fulfill({ json: body });
 				const about = Array.from({ length: 9 }, (_, index) => ({ task_id: `t${index}`, title: `Community events venue booking and holiday closure checks, part ${index + 1}`, step_id: null, step_title: null }));
@@ -644,9 +659,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			let pressedKey = '';
 			await page.route('**/corrected-mistakes**', async (route) => {
 				const url = new URL(route.request().url());
+				if (url.pathname.endsWith('/trend')) return route.fallback();
 				const counts = countsBody('ideal');
 				const more = now === 'folded' ? 2 : -1;
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: !left ? counts : now === 'empty' ? { ...counts, set_aside: 0 } : { ...counts, sorted_points: counts.sorted_points + more, sorted_corrections: counts.sorted_corrections + more } });
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('ideal', !left ? counts : now === 'empty' ? { ...counts, set_aside: 0 } : { ...counts, sorted_points: counts.sorted_points + more, sorted_corrections: counts.sorted_corrections + more }) });
 				const body = listBody('ideal', seeded, url);
 				if (!left || url.searchParams.get('list') !== id) return route.fulfill({ json: body });
 				if (now === 'empty') return route.fulfill({ json: { items: [], next_offset: null } });
@@ -681,7 +697,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			// From the press on, the server lists neither it nor its count.
 			await page.route('**/corrected-mistakes**', async (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), sorted_points: before - 1, sorted_corrections: 4 } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('ideal', { ...countsBody('ideal'), sorted_points: before - 1, sorted_corrections: 4 }) });
 				const body = listBody('ideal', seeded, url);
 				return route.fulfill({ json: url.searchParams.get('list') === 'sorted' ? { ...body, items: body.items.filter((item) => item.subject_key !== 'sources') } : body });
 			});
@@ -713,7 +730,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
 			await page.route('**/corrected-mistakes**', async (route) => {
 				const url = new URL(route.request().url());
-				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), set_aside: 0 } });
+				if (url.pathname.endsWith('/trend')) return route.fallback();
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: withGroups('ideal', { ...countsBody('ideal'), set_aside: 0 }) });
 				return route.fulfill({ json: url.searchParams.get('list') === 'set_aside' ? { items: [], next_offset: null } : listBody('ideal', seeded, url) });
 			});
 			await madeLink(listItems(page, 'set_aside').first()).click();

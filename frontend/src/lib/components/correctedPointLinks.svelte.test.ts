@@ -67,7 +67,8 @@ async function listed(items: Point[]) {
 		if (url.pathname.endsWith('/status')) return answer(chat, chats[url.pathname.split('/').at(-2)!] ?? { project_id: 'home' });
 		if (url.pathname === '/api/files/tree') return answer(200, { roots: [{ kind: 'workspace', path: '/work', label: 'Workspace' }] });
 		if (url.pathname === '/api/files/revision') return answer(file.status, file.body);
-		return answer(200, url.pathname.endsWith('/list') ? { items, next_offset: null } : COUNTS);
+		if (url.pathname.endsWith('/trend')) return answer(200, { since: '2026-12-03', periods: [], pending: null, breaks: [] });
+		return answer(200, url.pathname.endsWith('/list') ? { items, next_offset: null } : { ...COUNTS, groups: { missed: 0, detail: 0, local: 0, cause: [], ended: [], agent: [] } });
 	}));
 	host = document.body.appendChild(document.createElement('div'));
 	component = mount(MeasurementCorrectedMistakes, { target: host });

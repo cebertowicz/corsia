@@ -1,0 +1,252 @@
+/**
+ * The lists a count opens in place: the three counts', each group's and each period's. One name per list (`sorted`,
+ * `cause/rule_gap`, `week/2026-12-14`), so they open, fail, come back and lose rows the same way.
+ */
+import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { clipFade } from '$lib/actions/clipFade';
+import { emitProductEvent } from '$lib/product_events';
+import { measurementScope } from '$lib/stores/measurement';
+import { toasts } from '$lib/stores/toast';
+import { FAILED, find, isGone, LEFT, openFound, type Failure, type Gone } from './correctedPointOpen';
+import { keyOf, type ListId, type Opens, type Page, type Point } from './correctedPoints';
+import { keepList, listsKept, type Shown } from './correctedMistakesKept';
+import { backToLine, dropReturn, easeHeight, keepFocus, keepReturn, offer, readRows, referenceOf, retryIn, superseded, type Flags, type Return } from './correctedMistakesRead';
+import type { Failed } from './MeasurementReadFailed.svelte';
+import { rowMotion } from './correctedRowMotion';
+import { queryFor } from './correctedOverview';
+
+export const FIRST = 5;
+/** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
+export const OPENING = FIRST + 1;
+
+export type Problem = Failed & { all: boolean };
+export type ListsHost = {
+	shown: () => Shown | null;
+	root: () => HTMLElement | undefined;
+	scroller: () => HTMLElement | null;
+	/** Puts a change on the page without moving what the person is looking at. */
+	change: (apply: () => void, pressed?: boolean, instead?: () => HTMLElement | null | undefined) => Promise<void>;
+	/** Reads the counts again. */
+	reload: () => Promise<void>;
+	/** Whether the list still has its count on the page's data. */
+	exists: (id: string) => boolean;
+	/** What takes the focus when a list's own count is gone. */
+	fallback: (id: string) => HTMLElement | null | undefined;
+	/** The place kept besides what is open here. */
+	place: () => Pick<Return, 'breakdown' | 'periodsOpen'>;
+};
+
+export class CorrectedLists {
+	rows = $state.raw<Record<string, Page | undefined>>({});
+	open = $state<Flags>({});
+	full = $state<Flags>({});
+	/** The rows showing all their names, kept here so a return draws them as they were left. */
+	names = $state<Record<string, boolean>>({});
+	busy = $state<Record<string, 'opening' | 'all' | undefined>>({});
+	failed = $state<Record<string, Problem | undefined>>({});
+	opening = $state<string | null>(null);
+	failure = $state<{ row: string; why: Failure; reference?: string } | null>(null);
+	/** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
+	still = false;
+	cut = $state.raw<{ id: string; openers: Set<string> } | null>(null);
+	#motion = rowMotion(() => [...this.#host.root()?.querySelectorAll('li.point') ?? []]);
+	#reads = new Map<string, AbortController>();
+	#host: ListsHost;
+
+	constructor(host: ListsHost, saved: Return | null, key: string) {
+		this.#host = host;
+		if (!saved) return;
+		this.rows = listsKept(key, saved.open);
+		this.open = { ...saved.open };
+		this.full = { ...saved.full };
+		this.names = { ...saved.names };
+	}
+
+	unfold = (node: HTMLElement) => this.still ? { duration: 0 } : clipFade(node);
+	goes = this.#motion.goes;
+	comes = this.#motion.comes;
+	/** Multiple disappearing lists give up their height before the scroll anchor is measured. */
+	closes = (node: HTMLElement) => {
+		const leaving = [...this.#host.root()?.querySelectorAll<HTMLElement>('[data-list]') ?? []]
+			.filter((list) => !this.#host.exists(list.dataset.list!));
+		return leaving.length === 1 && this.opening?.startsWith(`${leaving[0].dataset.list}:`) ? this.goes(node) : { duration: 0 };
+	};
+
+	stop() {
+		for (const reading of this.#reads.values()) reading.abort();
+		this.#reads.clear();
+	}
+	closeAll() {
+		this.stop();
+		this.open = {}; this.full = {}; this.names = {}; this.rows = {}; this.busy = {}; this.failed = {}; this.failure = null;
+	}
+	/** Closes the lists whose names start so. */
+	closeWhere(starts: string) {
+		for (const id of new Set([...Object.keys(this.open), ...Object.keys(this.failed), ...Object.keys(this.busy)])) {
+			if (id.startsWith(starts)) this.#close(id);
+		}
+	}
+	#close(id: string) {
+		this.#reads.get(id)?.abort(); this.#reads.delete(id);
+		this.open[id] = false; this.full[id] = false; delete this.busy[id]; delete this.failed[id];
+	}
+	/** Open lists are refreshed by the read that owns their counts. */
+	stale(includes: (id: string) => boolean) {
+		for (const id of Object.keys(this.failed)) if (includes(id) && !this.#host.exists(id)) delete this.failed[id];
+		return Object.keys(this.open).filter((id) => includes(id) && this.open[id] && !this.busy[id] && this.#host.exists(id));
+	}
+
+	get unread() { return Object.values(this.failed).some((problem) => problem && !problem.ready); }
+
+	/** A background probe offers the action in place without displaying new rows. */
+	async tryFailed(signal: AbortSignal) {
+		const shown = this.#host.shown();
+		if (!shown) return;
+		await Promise.allSettled(Object.entries(this.failed).map(async ([id, problem]) => {
+			if (!problem || problem.ready || this.busy[id]) return;
+			await readRows(queryFor(id), shown.scope, 1, signal);
+			if (!signal.aborted && this.failed[id] === problem && !this.busy[id]) await offer(problem, this.listOf(id)?.querySelector('.problem'));
+		}));
+	}
+
+	probe(id: string, drawn: Page, scope: Shown['scope'], signal: AbortSignal) {
+		return readRows(queryFor(id), scope, drawn.next_offset === null ? Infinity : drawn.items.length, signal);
+	}
+
+	/** Null when something newer took over. */
+	async #readList(id: string, size: number): Promise<Page | null> {
+		const shown = this.#host.shown();
+		if (!shown) return null;
+		const { scope, key } = shown;
+		this.#reads.get(id)?.abort();
+		const next = new AbortController(); this.#reads.set(id, next);
+		try {
+			const page = await readRows(queryFor(id), scope, size, next.signal);
+			if (this.#reads.get(id) !== next) return null;
+			keepList(key, id, page);
+			return page;
+		} catch (problem) {
+			if (this.#reads.get(id) !== next) return null;
+			throw problem;
+		}
+	}
+
+	/** Keep open rows in place on failure and let the section own the refresh message. */
+	async renew(id: string): Promise<Failed | undefined> {
+		if (!this.rows[id]) this.busy[id] = 'opening';
+		try {
+			const page = await this.#readList(id, this.full[id] ? Infinity : OPENING);
+			if (page) await this.#host.change(() => { this.rows = { ...this.rows, [id]: page }; delete this.busy[id]; }, false, () => this.standIn(id));
+		} catch (problem) {
+			if (superseded(problem)) return;
+			console.warn('[corrected-mistakes] list refresh failed', problem);
+			const failure = { reference: referenceOf(problem) };
+			if (this.rows[id]) return failure;
+			await this.#host.change(() => { delete this.busy[id]; this.open[id] = this.full[id] = false; this.failed[id] = { ...failure, all: false }; });
+		}
+	}
+
+	async reveal(id: string, all: boolean) {
+		const grows = all && !this.full[id];
+		this.busy[id] = all ? 'all' : 'opening';
+		// A list that failed keeps its line and its Retry while it is read again, so the focus keeps its place.
+		const pressedRetry = !!this.failed[id];
+		try {
+			const page = await this.#readList(id, all ? Infinity : OPENING);
+			if (!page) return;
+			const height = grows ? this.listOf(id)?.offsetHeight : undefined;
+			this.rows = { ...this.rows, [id]: page };
+			if (all) this.full[id] = true;
+			this.open[id] = true;
+			delete this.busy[id]; delete this.failed[id];
+			if (!page.items.length) await this.#host.reload();
+			await tick();
+			easeHeight(this.listOf(id), height);
+			if (grows) (this.firstNew(id) ?? this.standIn(id))?.focus({ preventScroll: true });
+			else if (pressedRetry) this.standIn(id)?.focus({ preventScroll: true });
+		} catch (problem) {
+			if (superseded(problem)) return;
+			console.warn('[corrected-mistakes] list failed', problem);
+			await keepFocus(this.#host.root(), () => {
+				delete this.busy[id]; this.failed[id] = { reference: referenceOf(problem), all };
+			}, () => retryIn(this.listOf(id)));
+		}
+	}
+
+	toggle(id: string) {
+		this.failure = null;
+		if (this.open[id] || this.busy[id] || (this.failed[id] && !this.failed[id].ready)) { this.#close(id); return; }
+		void this.reveal(id, false);
+		// The overview's own events are not in the frames.
+		if (!id.includes('/')) emitProductEvent('measurement', 'corrected_list_opened', { list: id });
+	}
+
+	#find = (selector: string) => this.#host.root()?.querySelector<HTMLElement>(selector) ?? undefined;
+	listOf = (id: string) => this.#find(`[data-list="${id}"]`);
+	/** The first row "Show all" adds. */
+	firstNew = (id: string) => this.listOf(id)?.querySelectorAll<HTMLElement>('li.point')[FIRST];
+	countOf = (id: string) => this.#find(`[data-opener="${id}"]`);
+	rowOf = (opener: string) => this.#find(`[data-opener="${CSS.escape(opener)}"]`);
+	/** What takes the focus of a row that left. A list that emptied can still be on the page, closing up, and can't take it. */
+	standIn = (id: string) => (this.#host.exists(id) && this.countOf(id)) || this.#host.fallback(id);
+
+	async showFewer(id: string) {
+		const line = this.#find(`[data-line="${id}"]`);
+		// Remove rows below the window before animating the ones still in view.
+		const list = this.listOf(id);
+		const inView = await backToLine(this.#host.scroller(), list, line);
+		const openers = [...list?.querySelectorAll<HTMLElement>('li.point') ?? []].slice(0, inView)
+			.map((row) => row.querySelector<HTMLElement>('[data-opener]')!.dataset.opener!);
+		this.cut = { id, openers: new Set(openers) };
+		await tick();
+		await this.#motion.removing(() => { this.full[id] = false; this.cut = null; });
+		this.countOf(id)?.focus({ preventScroll: true });
+	}
+
+	/** Reads the counts and lists again, so a row whose chat or document is gone leaves with its count. */
+	async #letGo(id: string, item: Point, why: Gone): Promise<boolean> {
+		await this.#motion.removing(() => this.#host.reload());
+		if (this.#host.exists(id) && this.rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
+		toasts.show(LEFT[why]);
+		this.standIn(id)?.focus({ preventScroll: true });
+		return true;
+	}
+
+	failedRow() {
+		return this.failure && { at: this.failure.row, why: FAILED[this.failure.why], reference: this.failure.reference };
+	}
+
+	/** `kind`: which of the three counts the row is listed as, the only thing about its list an event carries. */
+	async openPoint(event: MouseEvent, id: string, kind: ListId, item: Point, opens?: Opens) {
+		if (this.opening) return;
+		const pressed = event.currentTarget as HTMLElement;
+		const row = pressed.dataset.opener!;
+		const tell = (outcome: 'succeeded' | 'failed', why?: Failure) => emitProductEvent('measurement', 'corrected_point_opened', { list: kind, opened: opens?.kind ?? 'correction', outcome, why });
+		const stay = async (why: Failure, reference?: string) => {
+			dropReturn();
+			this.opening = null; this.failure = { row, why, reference };
+			await tick();
+			pressed.focus({ preventScroll: true });
+		};
+		this.opening = row; this.failure = null;
+		const found = await find(item, opens);
+		const why = found.why;
+		// The person closed the list, or left, while this was asking.
+		if (!pressed.isConnected) { this.opening = null; return; }
+		if (why) tell('failed', why);
+		if (why && isGone(why) && await this.#letGo(id, item, why)) { this.opening = null; return; }
+		if (why) return stay(why, found.reference);
+		const box = this.#host.scroller();
+		const top = (of: Element | undefined) => box ? (of?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top : 0;
+		keepReturn({ scope: get(measurementScope), opener: row, top: top(pressed), sectionTop: top(this.#host.root()), open: this.open, full: this.full, names: this.names, ...this.#host.place() });
+		try {
+			await openFound(item, opens, found.document);
+			tell('succeeded');
+		} catch (problem) {
+			console.warn('[corrected-mistakes] open failed', problem);
+			tell('failed', 'unreachable');
+			await stay('unreachable', referenceOf(problem));
+		}
+	}
+}

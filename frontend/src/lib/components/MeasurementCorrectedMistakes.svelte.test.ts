@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
@@ -5,10 +6,14 @@ import * as productEvents from '$lib/product_events';
 import { user } from '$lib/stores/auth';
 import { connectionState } from '$lib/stores/connection';
 import { measurementScope } from '$lib/stores/measurement';
+import { measurementGrain } from '$lib/stores/measurementGrain';
 import { toasts } from '$lib/stores/toast';
 import { keepReturn } from './correctedMistakesRead';
 import type { Counts, ListId, Point } from './correctedPoints';
 import MeasurementCorrectedMistakes from './MeasurementCorrectedMistakes.svelte';
+import MeasurementWorkflows from './MeasurementWorkflows.svelte';
+import type { Groups } from './correctedOverview';
+import type { Trend } from './correctedTrend';
 
 const COUNTS: Counts = { since: '2026-12-03T17:20:00+00:00', waiting: 0, sorted_points: 1, sorted_corrections: 1, set_aside: 0, any_recorded: true };
 const point = (extra: Partial<Point> = {}): Point => ({
@@ -17,6 +22,10 @@ const point = (extra: Partial<Point> = {}): Point => ({
 	went_wrong: 'I copied the address from last year’s letter.', about: [{ task_id: 'k1', title: 'Q3 supplier letter', step_id: null, step_title: null }],
 	instruction_file: null, outcome: 'fixed', outcome_reason: null, ...extra,
 });
+const GROUPS = { missed: 0, detail: 0, local: 0, cause: [], ended: [], agent: [] };
+const TREND: Trend = { since: '2026-12-03', periods: [], pending: null, breaks: [] };
+/** One period with a chart to draw; the page reads by day unless told otherwise. */
+const DRAWN: Trend = { ...TREND, periods: [{ start: '2026-12-07', end: '2026-12-07', corrections: 3, rows: 7, outcomes: 25 }] };
 const many = (count: number) => Array.from({ length: count }, (_, index) => point({ subject_key: `c${index}` }));
 
 let component: Record<string, unknown> | null = null;
@@ -24,6 +33,12 @@ let host: HTMLElement;
 let asked: URL[] = [];
 let failList = false;
 let failCounts = false;
+let failTrend = false;
+/** A trend read that never answers. */
+let silentTrend = false;
+/** What the reads of the trend and of the groups answer. */
+let trendAnswer: Trend = TREND;
+let groupsAnswer: Groups = GROUPS;
 /** Runs after a page of a list has been cut, so a test can change the list between two reads. */
 let afterPage: (() => void) | null = null;
 /** A list whose reads never answer. */
@@ -33,7 +48,7 @@ let slow: Promise<void> | null = null;
 let scopes = 0;
 
 // Counts and lists are kept for each project while the app is open, so each test looks at a project of its own.
-beforeEach(() => { asked = []; failList = failCounts = false; afterPage = silent = slow = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
+beforeEach(() => { asked = []; trendAnswer = TREND; groupsAnswer = GROUPS; failList = failCounts = failTrend = silentTrend = false; afterPage = silent = slow = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
@@ -43,19 +58,22 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	measurementScope.set({ project: 'all', agent: null });
+	measurementGrain.set('days');
 });
 
 async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}, scroller = false, settled = '.loaded') {
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
+		if (silentTrend && url.pathname.endsWith('/trend')) return new Promise(() => {});
+		if (url.pathname.endsWith('/trend')) return failTrend ? { ok: false, status: 500, json: async () => ({ reference: 'ref-2' }) } : { ok: true, status: 200, json: async () => trendAnswer };
 		asked.push(url);
 		if (!url.pathname.endsWith('/list') && failCounts) return { ok: false, status: 500, json: async () => ({ reference: 'ref-0' }) };
-		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts }) };
-		if (url.searchParams.get('list') === silent) return new Promise(() => {});
+		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts, groups: groupsAnswer }) };
+		if (silent && url.searchParams.get('list') === silent) return new Promise(() => {});
 		if (slow) await slow;
 		if (failList) return { ok: false, status: 500, json: async () => ({ reference: 'ref-1' }) };
-		const all = lists[url.searchParams.get('list') as ListId] ?? [];
+		const all = lists[(url.searchParams.get('list') ?? 'sorted') as ListId] ?? [];
 		const from = Number(url.searchParams.get('offset'));
 		const end = from + Number(url.searchParams.get('limit'));
 		const body = { items: all.slice(from, end), next_offset: end < all.length ? end : null };
@@ -95,7 +113,7 @@ describe('MeasurementCorrectedMistakes, the counts', () => {
 			'1 point was set aside by its agent as not a correction: a new request, or a change of mind.',
 		]);
 		expect(words(host.querySelector('.note'))).toBe('Since Dec 3:');
-		expect(asked.map((url) => url.pathname)).toEqual(['/api/measurement/corrected-mistakes']);
+		expect(asked.map((url) => url.pathname)).toEqual(['/api/measurement/corrected-mistakes/overview']);
 	});
 
 	it.each([[false, 'No corrections recorded.'], [true, 'No agent has been asked to sort a correction.']])('with none to list and any recorded %s, says which', async (any_recorded, sentence) => {
@@ -662,7 +680,8 @@ describe('MeasurementCorrectedMistakes, a row whose chat is gone', () => {
 			const url = new URL(address, 'http://x');
 			if (url.pathname.includes('/status')) return { ok: false, status: 404, json: async () => ({}) };
 			if (url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ items: after, next_offset: null }) };
-			return { ok: true, status: 200, json: async () => ({ ...COUNTS, sorted_points: after.length, sorted_corrections: after.length }) };
+			if (url.pathname.endsWith('/trend')) return failTrend ? { ok: false, status: 500, json: async () => ({ reference: 'ref-2' }) } : { ok: true, status: 200, json: async () => trendAnswer };
+			return { ok: true, status: 200, json: async () => ({ ...COUNTS, sorted_points: after.length, sorted_corrections: after.length, groups: GROUPS }) };
 		}));
 		rows()[0].querySelector('button')!.click();
 	}
@@ -683,7 +702,7 @@ describe('MeasurementCorrectedMistakes, a row whose chat is gone', () => {
 			const url = new URL(address, 'http://x');
 			if (url.pathname.includes('/status')) return { ok: false, status: 404, json: async () => ({}) };
 			if (url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ items: left, next_offset: null }) };
-			return { ok: true, status: 200, json: async () => ({ ...COUNTS, waiting: 0, sorted_points: 2, sorted_corrections: 2 }) };
+			return { ok: true, status: 200, json: async () => ({ ...COUNTS, waiting: 0, sorted_points: 2, sorted_corrections: 2, groups: GROUPS }) };
 		}));
 		rows()[2].querySelector('button')!.click();
 		await vi.waitFor(() => { flushSync(); expect(told()).toHaveLength(1); });
@@ -704,7 +723,7 @@ describe('MeasurementCorrectedMistakes, a row whose chat is gone', () => {
 			const url = new URL(address, 'http://x');
 			if (url.pathname.includes('/status')) return { ok: false, status: 404, json: async () => ({}) };
 			if (url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ items: sorted, next_offset: null }) };
-			return { ok: true, status: 200, json: async () => ({ ...COUNTS, waiting: 0, sorted_points: 2, sorted_corrections: 2 }) };
+			return { ok: true, status: 200, json: async () => ({ ...COUNTS, waiting: 0, sorted_points: 2, sorted_corrections: 2, groups: GROUPS }) };
 		}));
 		rows()[3].querySelector('button')!.click();
 		await vi.waitFor(() => { flushSync(); expect(told()).toHaveLength(1); });
@@ -746,5 +765,180 @@ describe('MeasurementCorrectedMistakes, opening a row', () => {
 			['measurement', 'corrected_point_opened', { list: 'sorted', opened: 'correction', outcome: 'failed', why: 'unreachable' }],
 		]);
 		recorded.mockRestore();
+	});
+});
+
+describe('MeasurementCorrectedMistakes, the trend', () => {
+	const trendBox = () => host.querySelector('.trend')!;
+	it('holds the loading unit’s height only while its first read is out: not with the failure shown, nor once drawn', async () => {
+		const held = () => ['holding', 'by-day'].map((name) => trendBox().classList.contains(name));
+		const again = async () => { await unmount(component!); component = null; host.remove(); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); await shown({}); };
+		silentTrend = true;
+		await shown({});
+		await vi.waitFor(() => { flushSync(); expect(trendBox().querySelector('.skeleton')).not.toBeNull(); });
+		expect(held()).toEqual([true, true]);
+		measurementGrain.set('weeks');
+		flushSync();
+		expect(held()).toEqual([true, false]);
+		silentTrend = false; failTrend = true;
+		await again();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load the chart.'); });
+		expect(trendBox().classList.contains('holding')).toBe(false);
+		failTrend = false; trendAnswer = DRAWN;
+		await again();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.trend svg[role="img"]')).not.toBeNull(); });
+		expect(trendBox().classList.contains('holding')).toBe(false);
+		const source = readFileSync('src/lib/components/MeasurementCorrectedTrend.svelte', 'utf8');
+		expect(source).toContain('.holding{--chart-loading-block-size:402px;min-height:var(--chart-loading-block-size);');
+		expect(source).toContain('@container corrected (max-width:30rem){ .holding{--chart-loading-block-size:674px} .holding.by-day{--chart-loading-block-size:613px} }');
+	});
+	it('offers "Show all" for a period by its rows, not its corrections', async () => {
+		trendAnswer = DRAWN;
+		await shown({ sorted_points: 7, sorted_corrections: 3 }, { sorted: many(7) });
+		await vi.waitFor(() => { flushSync(); expect(button('Show corrections by day')).toBeDefined(); });
+		button('Show corrections by day')!.click();
+		flushSync();
+		const week = host.querySelector<HTMLButtonElement>('[data-opener="day/2026-12-07"]')!;
+		expect(words(week)).toBe('3');
+		week.click();
+		await vi.waitFor(() => { flushSync(); expect(button('Show all 7')).toBeDefined(); });
+		expect(rows()).toHaveLength(5);
+	});
+
+	/** A visit that drew a chart, then one whose reads answer as set. */
+	async function again(fail: () => void) {
+		trendAnswer = DRAWN;
+		await shown({});
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.trend svg[role="img"]')).not.toBeNull(); });
+		await unmount(component!); component = null; host.remove();
+		fail();
+		await shown({});
+	}
+	const refreshLines = () => [...host.querySelectorAll('[role="alert"]')].map(words);
+	it('says once that a chart it still draws could not be refreshed, and Retry reads it', async () => {
+		await again(() => { failTrend = true; });
+		await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual(['Couldn’t refresh.']); });
+		expect(host.querySelector('.old')!.textContent).toContain('ref-2');
+		expect(host.querySelector('.trend svg[role="img"]')).not.toBeNull();
+		failTrend = false;
+		button('Retry')!.click();
+		await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual([]); });
+		expect(document.activeElement?.id).toBe('corrected-title');
+	});
+	it('says it once when every read failed, and one Retry reads them all', async () => {
+		await again(() => { failTrend = failCounts = true; });
+		await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual(['Couldn’t refresh.']); });
+		await new Promise((done) => setTimeout(done, 50));
+		flushSync();
+		expect(refreshLines()).toEqual(['Couldn’t refresh.']);
+		expect([...host.querySelectorAll('button')].filter((item) => words(item) === 'Retry')).toHaveLength(1);
+		failTrend = failCounts = false;
+		button('Retry')!.click();
+		await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual([]); });
+	});
+});
+
+describe('MeasurementCorrectedMistakes, a switch of Days or Weeks that fails', () => {
+	it('keeps the chart on screen under its own unit and says it could not be refreshed', async () => {
+		trendAnswer = DRAWN;
+		await shown({});
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.trend svg[role="img"]')).not.toBeNull(); });
+		const unit = () => words(host.querySelector('.trend h4'));
+		const before = unit();
+		expect(before).toMatch(/by day$/);
+		failTrend = true;
+		measurementGrain.set('weeks');
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.old')?.textContent).toContain('Couldn’t refresh.'); });
+		expect(host.querySelector('.trend svg[role="img"]')).not.toBeNull();
+		expect(unit()).toBe(before);
+	});
+});
+
+describe('MeasurementCorrectedMistakes, the breakdown control', () => {
+	const tally = (key: string, count: number) => ({ key, count });
+	const options = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Group points by"] [role="radio"]')];
+	const press = (at: number, key: string) => { options()[at].dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); flushSync(); };
+	it('measures each bar against the largest row that has one, not the sum of the causes', async () => {
+		groupsAnswer = { missed: 30, detail: 6, local: 0, cause: [tally('rule_gap', 12), tally('not_followed', 3)], ended: [], agent: [] };
+		await shown({ sorted_points: 36, sorted_corrections: 36 });
+		const length = (key: string) => host.querySelector<HTMLElement>(`tr[data-line="${key}"] .bar i`)?.style.width;
+		expect([length('cause/rule_gap'), length('cause/not_followed'), length('cause/detail'), length('cause/miss')]).toEqual(['100%', '25%', '50%', undefined]);
+	});
+
+	it('is a radio group with one Tab stop, and arrows choose round the ends', async () => {
+		groupsAnswer = { missed: 3, detail: 0, local: 0, cause: [tally('rule_gap', 3)], ended: [tally('fixed', 3)], agent: [{ ...tally('a', 2), name: 'Writer' }, { ...tally('b', 1), name: 'Planner' }] };
+		await shown({ sorted_points: 3, sorted_corrections: 3 });
+		const state = () => options().map((option) => [words(option), option.getAttribute('aria-checked'), option.tabIndex]);
+		expect(state()).toEqual([['Cause', 'true', 0], ['How it ended', 'false', -1], ['Agent', 'false', -1]]);
+		options()[0].focus();
+		for (const [key, from, to] of [['ArrowRight', 0, 1], ['ArrowDown', 1, 2], ['ArrowRight', 2, 0], ['ArrowLeft', 0, 2], ['ArrowUp', 2, 1]] as const) {
+			press(from, key);
+			expect(document.activeElement).toBe(options()[to]);
+			expect(options().map((option) => [option.getAttribute('aria-checked'), option.tabIndex])).toEqual(options().map((_, at) => at === to ? ['true', 0] : ['false', -1]));
+		}
+	});
+	it('asks with the page’s unit and time zone, words each row’s recent points by that unit, and opens a group by a press anywhere on its row', async () => {
+		groupsAnswer = { missed: 3, detail: 0, local: 0, missed_recent: 0, cause: [{ ...tally('rule_gap', 3), recent: 2 }], ended: [tally('fixed', 3)], agent: [] };
+		await shown({ sorted_points: 3, sorted_corrections: 3 }, { 'cause/rule_gap': many(3) } as Partial<Record<ListId, Point[]>>);
+		const read = () => asked.filter((url) => url.pathname.endsWith('/overview')).at(-1)!.searchParams;
+		expect([read().get('grain'), read().get('timezone')]).toEqual(['days', Intl.DateTimeFormat().resolvedOptions().timeZone]);
+		const recents = () => [...host.querySelectorAll('.recent')].map(words);
+		expect(recents()).toEqual(['none in the last 7 days', '2 in the last 7 days']);
+		measurementGrain.set('weeks');
+		await vi.waitFor(() => { flushSync(); expect(recents()).toEqual(['none in the last 4 weeks', '2 in the last 4 weeks']); });
+		expect(read().get('grain')).toBe('weeks');
+		const row = host.querySelector<HTMLElement>('tr[data-line="cause/rule_gap"]')!;
+		const opener = row.querySelector('button')!;
+		expect(opener.getAttribute('aria-expanded')).toBe('false');
+		row.querySelector<HTMLElement>('th')!.click();
+		await vi.waitFor(() => { flushSync(); expect(opener.getAttribute('aria-expanded')).toBe('true'); });
+		expect(document.activeElement).toBe(opener);
+		opener.click();
+		await vi.waitFor(() => { flushSync(); expect(opener.getAttribute('aria-expanded')).toBe('false'); });
+	});
+	it('draws a count at its row’s own size', () => {
+		// jsdom lays nothing out, so the rule itself is read.
+		expect(readFileSync('src/lib/components/MeasurementCorrectedOverview.svelte', 'utf8')).toContain('tbody td{font-size:var(--text-subhead)}');
+	});
+});
+
+describe('MeasurementCorrectedMistakes, the Workflows line', () => {
+	const line = () => host.querySelector('.by-workflow');
+	it('is the last thing in the section, after the trend', async () => {
+		trendAnswer = DRAWN;
+		await shown({});
+		expect(line()).toBeNull();
+		await unmount(component!); component = null; host.remove();
+		host = document.body.appendChild(document.createElement('div'));
+		component = mount(MeasurementCorrectedMistakes, { target: host, props: { workflows: true } });
+		await vi.waitFor(() => { flushSync(); expect(line()).not.toBeNull(); });
+		expect(words(line())).toBe('For corrections by workflow, see Your corrections per run in Workflows. It also counts work you sent back, so its figures differ from these.');
+		expect(host.querySelector('.mistakes')!.lastElementChild).toBe(line());
+		expect(host.querySelector('.trend')!.compareDocumentPosition(line()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+	it('stands while a refresh of Workflows is out, and after it fails', async () => {
+		let answer: 'rows' | 'none' | 'silent' | 'fail' = 'rows';
+		let reads = 0;
+		vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+		vi.stubGlobal('fetch', vi.fn(async () => {
+			reads++;
+			if (answer === 'silent') return new Promise(() => {});
+			if (answer === 'fail') return { ok: false, status: 500, json: async () => ({}) };
+			return { ok: true, status: 200, json: async () => ({ window: { from: '2026-12-14', to: '2026-12-20' }, coverage: { under_workflow: 0, all_tasks: 0 }, total: 0, offset: 0, next_offset: null, workflows: [] }) };
+		}));
+		const told = vi.fn();
+		host = document.body.appendChild(document.createElement('div'));
+		component = mount(MeasurementWorkflows, { target: host, props: { onrows: told } });
+		await vi.waitFor(() => { flushSync(); expect(told).toHaveBeenCalledWith(false); });
+		const said = told.mock.calls.length;
+		for (const next of ['silent', 'fail'] as const) {
+			const before = reads;
+			answer = next;
+			measurementScope.set({ project: `workflows-${next}`, agent: null });
+			await vi.waitFor(() => { flushSync(); expect(reads).toBeGreaterThan(before); });
+			await new Promise((done) => setTimeout(done, 20));
+			flushSync();
+			expect(told.mock.calls.length).toBe(said);
+		}
 	});
 });

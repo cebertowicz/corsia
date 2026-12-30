@@ -1,5 +1,7 @@
 /** What "Mistakes you corrected" does outside its own markup: its reads, the scroll it waits for, and its place when the person comes back. */
 import { tick } from 'svelte';
+import { cssVar, ms } from '$lib/popoverMotion';
+import type { MeasurementGrain } from '$lib/stores/measurementGrain';
 import { get } from 'svelte/store';
 import { RequestRefused } from '$lib/api/docs';
 import { referenceFrom } from '$lib/api/errorReference';
@@ -9,7 +11,8 @@ import { RETRY_DELAYS } from '$lib/reviewBarRetry';
 import type { MeasurementScope } from '$lib/stores/measurement';
 import { prefersReducedMotion } from '$lib/stores/viewport';
 import type { Failed } from './MeasurementReadFailed.svelte';
-import { keyOf, type Counts, type ListId, type Page, type Point } from './correctedPoints';
+import type { Overview } from './correctedOverview';
+import { keyOf, type Page, type Point } from './correctedPoints';
 
 class ReadFailed extends Error {
 	reference: string | undefined;
@@ -18,17 +21,17 @@ class ReadFailed extends Error {
 export const referenceOf = (problem: unknown) => problem instanceof ReadFailed || problem instanceof RequestRefused ? problem.reference : undefined;
 export const superseded = (problem: unknown) => problem instanceof Object && 'name' in problem && problem.name === 'AbortError';
 
-/** `path`: empty for the counts, `/list` for one list. */
-async function read<T>(path: '' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
+/** `path`: `/overview` for the counts and groups, `/trend` for the periods, `/list` for one list. */
+export async function read<T>(path: '/overview' | '/trend' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
 	const params = new URLSearchParams({ project: scope.project, agent: scope.agent ?? 'none', ...more });
 	const result = await apiFetch(`/api/measurement/corrected-mistakes${path}?${params}`, { signal });
 	if (!result.ok) throw new ReadFailed(`corrected mistakes request failed: ${result.status}`, await referenceFrom(result));
 	return await result.json() as T;
 }
 
-export async function readCounts(scope: MeasurementScope, signal: AbortSignal): Promise<Counts> {
-	const counts = await read<Counts>('', scope, signal);
-	if (typeof counts?.waiting !== 'number' || typeof counts.sorted_points !== 'number') throw new Error('corrected mistakes response shape');
+export async function readCounts(scope: MeasurementScope, signal: AbortSignal, grain: MeasurementGrain, timezone: string): Promise<Overview> {
+	const counts = await read<Overview>('/overview', scope, signal, { grain, timezone });
+	if (typeof counts?.waiting !== 'number' || typeof counts.sorted_points !== 'number' || !counts.groups) throw new Error('corrected mistakes response shape');
 	return counts;
 }
 
@@ -38,12 +41,12 @@ const PAGE = 200;
  * Reads a list from its start until it holds `size` rows or ends.
  * A row added at the top between two reads moves the rest down, so a page can start with rows the last one ended with.
  */
-export async function readRows(list: ListId, scope: MeasurementScope, size: number, signal: AbortSignal): Promise<Page> {
+export async function readRows(query: Record<string, string>, scope: MeasurementScope, size: number, signal: AbortSignal): Promise<Page> {
 	const items: Point[] = [];
 	const held = new Set<string>();
 	let offset: number | null = 0;
 	while (offset !== null && items.length < size) {
-		const page: Page = await read<Page>('/list', scope, signal, { list, limit: String(Math.min(PAGE, size - items.length)), offset: String(offset) });
+		const page: Page = await read<Page>('/list', scope, signal, { ...query, limit: String(Math.min(PAGE, size - items.length)), offset: String(offset) });
 		signal.throwIfAborted();
 		if (!Array.isArray(page?.items)) throw new Error('corrected mistakes list shape');
 		for (const item of page.items) if (!held.has(keyOf(item))) { held.add(keyOf(item)); items.push(item); }
@@ -77,8 +80,14 @@ export function untilRead(again: () => Promise<void>) {
 	return () => { stopped = true; clearTimeout(timer); unsubscribe(); };
 }
 
+/** Eases `node` from the height it had to the one it has now, or to `to` where what is leaving still holds it open. */
+export function easeHeight(node: HTMLElement | null | undefined, from: number | undefined, to = node?.offsetHeight) {
+	if (!node?.animate || from === undefined || !to || from === to || get(prefersReducedMotion)) return;
+	node.animate([{ height: `${from}px`, overflow: 'clip' }, { height: `${to}px`, overflow: 'clip' }], { duration: ms('--dur-tight'), easing: cssVar('--ease-snap') || 'ease-out' });
+}
+
 /** Scrolls, then resolves once there, or where the person's own scroll left it. */
-async function glide(box: HTMLElement, top: number) {
+export async function glide(box: HTMLElement, top: number) {
 	box.scrollTo({ top, behavior: get(prefersReducedMotion) ? 'auto' : 'smooth' });
 	let last = Number.NaN;
 	for (let still = 0; Math.abs(box.scrollTop - top) > 1 && still < 10;) {
@@ -92,8 +101,7 @@ async function glide(box: HTMLElement, top: number) {
  * Before a list goes back to its first rows: scrolls to its own line while the rows are still there, so the page does not
  * jump when they go. Returns how many of its rows are then not below the window.
  */
-export async function backToLine(box: HTMLElement | null, list: HTMLElement | undefined) {
-	const line = list?.querySelector('.line');
+export async function backToLine(box: HTMLElement | null, list: HTMLElement | undefined, line = list?.querySelector('.line')) {
 	if (box && line) {
 		const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
 		if (over < 0) await glide(box, box.scrollTop + over);
@@ -114,7 +122,7 @@ const inView = (box: HTMLElement) => {
 export function lookedAt(root: HTMLElement, box: HTMLElement, pressed: boolean): Element | null {
 	const seen = inView(box);
 	const heading = root.querySelector('h3')!;
-	const held = pressed ? (seen(root) ? heading : null) : [...root.querySelectorAll('li.point'), heading, ...root.querySelectorAll('.line')].find(seen);
+	const held = pressed ? (seen(root) ? heading : null) : [...root.querySelectorAll('li.point'), heading, ...root.querySelectorAll('.line'), ...root.querySelectorAll('[data-hold]')].find(seen);
 	const under = held ?? root.nextElementSibling;
 	return under && under.getBoundingClientRect().top < box.getBoundingClientRect().bottom ? under : null;
 }
@@ -164,8 +172,12 @@ export async function offer(problem: Failed, place: Element | null | undefined) 
 	if (focused) place!.querySelector<HTMLElement>('.read-failed > button')?.focus({ preventScroll: true });
 }
 
-export type Flags = Record<ListId, boolean>;
-type Return = { scope: MeasurementScope; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean> };
+/** By a list's name: one of the three counts, a group or a period. */
+export type Flags = Record<string, boolean>;
+export type Return = {
+	scope: MeasurementScope; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean>;
+	breakdown?: 'cause' | 'ended' | 'agent'; periodsOpen?: boolean;
+};
 /** This section's own entry, apart from the one the Workflows table keeps. */
 const RETURN = 'corrected-mistakes-return';
 /** `opener`: the row that was pressed. `top`, `sectionTop`: how far down the window it and the section were. `names`: the rows showing all their names. */

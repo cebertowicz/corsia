@@ -49,6 +49,10 @@ export type Point = {
 	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. `outside_project`: its agent's chat may not show it. */
 	instruction_file?: { path: string | null; name: string | null; private?: boolean; outside_project?: boolean } | null;
 	outcome?: Ended | null;
+	/** Placeholder for the frames: the file a workflow or lesson ending opens, when the server found one. */
+	ending_file?: { path: string | null; private?: boolean } | null;
+	/** Only on the rows of a period: which of the three counts its correction is listed under. */
+	bucket?: ListId;
 	/** Why the agent dropped it. */
 	outcome_reason?: string | null;
 };
@@ -97,7 +101,14 @@ const ENDED: Record<Exclude<Ended, 'dropped'>, string> = {
 function endedText(item: Point): string {
 	if (!item.outcome) return 'No closing answer yet.';
 	if (item.outcome === 'dropped') return item.outcome_reason ? `Dropped: ${item.outcome_reason}` : 'Dropped.';
-	return ENDED[item.outcome];
+	// A later version's ending, which this screen has no words for.
+	return ENDED[item.outcome] ?? 'Another ending.';
+}
+
+/** A workflow or lesson ending is a link when its row says which file to open. */
+function endingLine(item: Point): Line {
+	const path = item.outcome === 'workflow' || item.outcome === 'lesson' ? item.ending_file?.path : null;
+	return path ? { text: endedText(item), opens: { kind: 'file', path } } : { text: endedText(item) };
 }
 
 /** The sentence under a sorted point's first line. */
@@ -142,6 +153,6 @@ export function factsOf(item: Point): { label: string; lines: Line[] }[] {
 	return [
 		...(item.about ? [{ label: 'About', lines: aboutLines(item.about) }] : []),
 		...(file ? [{ label: 'Instruction written in', lines: [fileLine(file)] }] : []),
-		{ label: 'How it ended', lines: [{ text: endedText(item) }] },
+		{ label: 'How it ended', lines: [endingLine(item)] },
 	];
 }

@@ -13,6 +13,8 @@
  import { agentName, caughtText, chartPoints, dayName, format, measures, ownerName, value, versions, workflowName, type Measure, type WorkflowDetail, type WorkflowEntry, type WorkflowRow, type WorkflowTable, type WorkflowRun } from './workflowView';
  import { apiFetch } from '$lib/api/request';
 
+ /** `onrows` tells the page whether the table has rows, so "Mistakes you corrected" can point to it. */
+ let { onrows }: { onrows?: (has: boolean) => void } = $props();
  /** Rows per table request; the table reads every page, so this bounds one response, not the table.
   * Every page re-reads the scope's whole workflow history, so fewer pages cost less in all. Measured at 200
   * workflows x 8 runs by 17 agents, none with a measures file, fastest of four reads: one 200-row page took
@@ -79,6 +81,8 @@
   } finally { if (controller === next) loading = false; }
  }
  $effect(() => { $measurementScope; $measurementGrain; void load(); return () => controller?.abort(); });
+ // Only an answer says anything: while a read is out, or after it failed, the last one stands.
+ $effect(() => { if (response) onrows?.(response.workflows.length > 0); });
  async function loadDetail(ref: string) {
   detailController?.abort();
   const next = new AbortController(); detailController = next;
