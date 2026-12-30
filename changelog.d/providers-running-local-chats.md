@@ -1,1 +1,0 @@
-- The count of chats using a local model, which agents read before they send work to one, now covers each chat with a reply running on it, whoever started the reply. Before, it kept counting a chat you had open after its reply ended, and left out helpers and scheduled work, so agents could pass over a free local model or crowd a busy one.
