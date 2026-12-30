@@ -185,7 +185,9 @@ def read_caller(thread_id: str | None, *, db) -> Caller:
     )
 
 
-def fenced_project_ids(caller: Caller, *, db) -> frozenset[str] | _All:
+def fenced_project_ids(
+    caller: Caller, *, db, among: frozenset[str] | None = None,
+) -> frozenset[str] | _All:
     """Every project this caller is fenced from, or :data:`ALL` when it fails closed.
 
     - No thread is the person's own session: nothing is fenced from it.
@@ -198,6 +200,9 @@ def fenced_project_ids(caller: Caller, *, db) -> frozenset[str] | _All:
     A thread with no project is fenced by neither a caller's project set nor its own
     project, because there is no project to be walled from; only :data:`ALL` hides
     such a thread, and it arises only from a caller that cannot be read.
+
+    ``among`` asks about these projects alone, so an ordinary agent's answer does not
+    list every project there is.
     """
     from llm.locality import cloud_off_project_ids
 
@@ -208,8 +213,9 @@ def fenced_project_ids(caller: Caller, *, db) -> frozenset[str] | _All:
     if caller.inside_every_project:
         return frozenset()
     if caller.is_corsia_agent:
-        return frozenset(cloud_off_project_ids(db=db))
-    every = frozenset(str(row["id"]) for row in db.execute("SELECT id FROM projects"))
+        local_only = frozenset(cloud_off_project_ids(db=db))
+        return local_only if among is None else local_only & among
+    every = among if among is not None else frozenset(str(row["id"]) for row in db.execute("SELECT id FROM projects"))
     own = caller.project_id
     return every if own is None else every - {str(own)}
 

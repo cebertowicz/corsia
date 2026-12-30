@@ -22,9 +22,10 @@ from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CON
 from tools import delegation
 from tools.base import Tool
 from tools.delegation_effort import EFFORT_FIELD, admit_effort, parse_effort
-from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
+from tools.handed_task import VERSION_FIELD, handing_over, version_refusal, with_task_line
 
 if TYPE_CHECKING:
+    from infra.thread_driver_types import InputWrite
     from subagents.cc_spawn import RuleStart
 
 logger = logging.getLogger(__name__)
@@ -132,12 +133,16 @@ class DelegateTaskTool(Tool):
         refused = await version_refusal(step, version)
         if refused is not None:
             return refused
-        text = with_task_line(task.strip(), step, parent_thread_id)
-        started = await _spawn(parent_thread_id, parent, text, kwargs)
+        words = partial(with_task_line, task.strip(), parent_thread_id=parent_thread_id)
+        first = None if step is None else public.FirstMessage(
+            step, parent, words(step), version=version, words=words)
+        started = await handing_over(first, _spawn(
+            parent_thread_id, parent, words(None) if first is None else first.text, kwargs, within=first))
         if isinstance(started, str):
             return started
-        started["plan_task"] = await _hand_over(
-            step, started["thread_id"], parent, requested, version=version, text=text,
+        started["plan_task"] = public.delegated_plan_task(
+            step, requested=requested, child_thread_id=started["thread_id"],
+            error=None if first is None or first.error is None else str(first.error) or type(first.error).__name__,
         )
         # A persistent agent may carry a spawner and is not a worker; a row
         # missing a column answers None, so a running worker keeps its receipt.
@@ -148,9 +153,11 @@ class DelegateTaskTool(Tool):
 
 async def _spawn(
     parent_thread_id: str, parent: dict[str, Any], task: str, kwargs: dict[str, Any],
-    *, rule_start: RuleStart | None = None,
+    *, rule_start: RuleStart | None = None, within: InputWrite | None = None,
 ) -> dict[str, Any] | str:
     """Start the worker; its receipt, or an error string with nothing started.
+
+    ``within`` is the write its first message is admitted in.
 
     ``rule_start`` is a rule-started worker's (R23), never a caller's: it records the
     worker before its first turn.
@@ -194,7 +201,7 @@ async def _spawn(
             title=kwargs.get("title"),
             model_id=model, account_id=kwargs.get("account_id"),
             confinement=confinement, read_paths=read_paths, rule_start=rule_start,
-            effort=effort, max_turns=kwargs.get("max_turns"),
+            effort=effort, max_turns=kwargs.get("max_turns"), within=within,
         )
         return {**started, **receipt} if isinstance(started, dict) else started
     if confinement == CONFINEMENT_UNTRUSTED and rule_start is None:
@@ -210,14 +217,14 @@ async def _spawn(
                 return f"Error: {exc}"
     # Eligibility above is the sole catalog gate for all delegation paths.
     started = await _spawn_native_child(parent_thread_id, parent, task, kwargs, model,
-                                        confinement, read_paths, rule_start, effort)
+                                        confinement, read_paths, rule_start, effort, within)
     return {**started, **receipt} if isinstance(started, dict) else started
 
 
 async def _spawn_native_child(
     parent_thread_id: str, parent: dict[str, Any], task: str, kwargs: dict[str, Any],
     model: str, confinement: str, read_paths: list[str], rule_start: RuleStart | None,
-    effort: str | None = None,
+    effort: str | None = None, within: InputWrite | None = None,
 ) -> dict[str, Any] | str:
     """Start a native or local worker (``untrusted`` confined to its read paths when asked)."""
     confined_dirs = await _native_read_dirs(parent_thread_id, confinement, read_paths)
@@ -252,6 +259,7 @@ async def _spawn_native_child(
             },
             native_mode="delegation",
             reasoning_effort=effort,
+            within=within,
         )
     except Exception as e:
         return f"Error delegating task: {e}"
@@ -299,40 +307,6 @@ def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
     return confinement, read_paths
 
 
-async def _hand_over(
-    step, child_thread_id: str, parent: dict[str, Any], requested, *, via: str = "delegate_task",
-    version: str | None = None, text: str,
-) -> dict:
-    """Attach the worker to its task and say what happened.
-
-    The worker already has its message, so no failure here may lose the
-    receipt: any error becomes a ``plan_task`` note naming the worker to attach
-    by hand. ``delegate_send`` reuses this for a worker it hands a named task.
-    """
-    from plans import public
-
-    said = partial(
-        public.delegated_plan_task, step, requested=requested,
-        child_thread_id=child_thread_id,
-    )
-    if step is None:
-        return said()
-    try:
-        deferred = await run_in_db(partial(
-            public.hand_over_delegated_step, step, child_thread_id, parent, via=via, version=version, text=text,
-        ))
-    except Exception as exc:
-        if not isinstance(exc, (public.PlanError, PermissionError)):
-            logger.exception("%s hand-over to %s failed", via, child_thread_id)
-        return said(error=str(exc) or type(exc).__name__)
-    try:
-        public.deliver_deferred(deferred)
-        await public.drive_deferred(deferred)
-    except Exception:
-        logger.exception("%s hand-over wake for %s failed", via, child_thread_id)
-    return said()
-
-
 async def _spawn_claude_code_child(
     *,
     parent_thread_id: str,
@@ -345,6 +319,7 @@ async def _spawn_claude_code_child(
     rule_start: RuleStart | None = None,
     effort: str | None = None,
     max_turns: int | None = None,
+    within: InputWrite | None = None,
 ) -> dict[str, Any] | str:
     """Spawn a Claude Code child."""
     from connections.models import get_connection
@@ -389,7 +364,7 @@ async def _spawn_claude_code_child(
             title=title,
             project_id=project_id, account_id=account_id,
             confinement=confinement, read_dirs=read_dirs, rule_start=rule_start,
-            effort=effort, max_turns=max_turns,
+            effort=effort, max_turns=max_turns, within=within,
         )
     except CCWorkingDirMissing as e:
         return ToolResultText(f"Cannot delegate to Claude Code: {e}", failed=True)

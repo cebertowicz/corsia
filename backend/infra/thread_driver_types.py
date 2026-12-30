@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from infra.idle_checkpoints import IdleCheckpointDue
 from infra.input_admission import AcceptedInput
 from infra.thread_input_types import TurnAdmission
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from automation.turn_end_effects import TurnEndEffects
 
 
@@ -70,3 +73,17 @@ class InputAdmission:
     batch: TurnAdmission | None
     held_for_restart: bool = False
     passive: AcceptedInput | None = None
+
+
+class InputWrite(Protocol):
+    """What a sender writes in the same transaction as its input.
+
+    It is called inside the open write and calls ``admit`` once, with the text to send,
+    which it leaves on ``text`` for whoever shows the input. If it raises, nothing is sent.
+    """
+
+    text: str
+
+    def __call__(
+        self, db: sqlite3.Connection, thread_id: str, admit: Callable[[str], InputAdmission],
+    ) -> InputAdmission: ...

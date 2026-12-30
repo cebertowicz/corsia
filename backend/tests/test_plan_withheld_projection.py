@@ -214,3 +214,23 @@ def test_wakes_and_notices_find_the_chat_behind_a_plan(db, local_only, archived)
         assert node.id in text, name
         assert ("Private" in text) is not local_only, name
         assert (WITHHELD_LOCAL_ONLY in text) is local_only, name
+
+
+@pytest.mark.parametrize("caller", [
+    {"thread_id": None},
+    {"thread_id": "gone", "known": False},
+    {"thread_id": "reader", "project_id": "project-a"},
+    {"thread_id": "reader", "project_id": "project-b"},
+    {"thread_id": "reader"},
+    {"thread_id": "reader", "designated_agent": "reader"},
+    {"thread_id": "reader", "designated_agent": "reader", "local_only": True},
+], ids=["person", "unreadable", "outside", "inside", "no-project", "corsia-agent", "corsia-agent-local-only"])
+def test_asking_about_some_projects_answers_as_asking_about_all_does(db, caller):  # noqa: F811
+    from infra.project_fence import ALL, Caller, fenced_project_ids
+
+    _threads(db, owner_project="project-b")
+    _cloud_reader(db)
+    every = fenced_project_ids(Caller(**caller), db=db)
+    for among in (frozenset(), frozenset({"project-a"}), frozenset({"project-b"}), frozenset({"project-a", "project-b"})):
+        some = fenced_project_ids(Caller(**caller), db=db, among=among)
+        assert some is ALL if every is ALL else some == every & among

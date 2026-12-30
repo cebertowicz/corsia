@@ -19,6 +19,7 @@ from infra.input_writes import settle_unwritten_turn_inputs
 from infra.retained_usage import UsageSettlement, usage_settlement
 from infra.thread_driver_types import (
     InputAdmission,
+    InputWrite,
     TerminalResult,
     TerminalSettlement,
 )
@@ -90,6 +91,16 @@ def admit_input(
             )
         )
     return InputAdmission(accepted, batch, held_for_restart, passive)
+
+
+def admit_within(within: InputWrite, thread_id: str, *, content: str, db: sqlite3.Connection | None = None,
+                 **admission) -> InputAdmission:
+    """Admit one input inside its sender's own write, so what that writes commits with the input or not at all."""
+    with write_transaction(db, scope="admit_within") as connection:
+        return within(
+            connection, thread_id,
+            lambda text: admit_input(thread_id, content=text, db=connection, **admission),
+        )
 
 
 #: The line `_parent_completion` puts above a worker's answer.

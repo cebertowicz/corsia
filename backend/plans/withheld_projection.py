@@ -12,7 +12,7 @@ from infra.local_only import reads_on_cloud
 from infra.project_fence import (
     ALL, WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT, fenced_project_ids, read_caller,
 )
-from llm.locality import cloud_off_project_ids
+from llm.locality import cloud_off_project_ids, project_cloud_models_off
 from plans.current import READ_KEYS
 from prompts.plan_local_only_chat import DELETED_CHAT, DELETED_CHAT_WAITS, LOCAL_ONLY_CHAT_WAITS
 from prompts.plan_tools import HAS_CHILDREN, condition_text
@@ -94,8 +94,8 @@ def outside(recipient: str | None, local_only: frozenset[str], *, db) -> frozens
     """Those of these Local only projects that recipient is fenced from."""
     if not local_only:
         return local_only
-    fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
-    return local_only if fenced is ALL else local_only & fenced
+    fenced = fenced_project_ids(read_caller(recipient, db=db), db=db, among=local_only)
+    return local_only if fenced is ALL else fenced
 
 
 def fences_thread(
@@ -113,7 +113,7 @@ def fences_thread(
         return False
     project_id = str(row["project_id"])
     if withheld is None:  # only this project matters, so the reader is looked up only if it is Local only
-        withheld = outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
+        return project_cloud_models_off(project_id, db=db) and bool(outside(recipient, frozenset({project_id}), db=db))
     return project_id in withheld
 
 

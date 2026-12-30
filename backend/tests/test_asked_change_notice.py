@@ -11,7 +11,7 @@ import json
 import pytest
 
 from infra.thread_inputs import claim_safe_boundary, start_idle_turn
-from plans import mutations, service, wake_currency
+from plans import delegation_harvest, mutations, review_evidence, service, wake_currency
 from tests.asked_helpers import DONE, GOAL, PUBLIC, RUN_GOAL, attach, piece, run, task
 from tests.child_parent_notice_helpers import db
 from tests.plan_writer_authorizer import raw_plan_seed
@@ -330,6 +330,68 @@ def test_a_long_list_beside_other_facts_is_cut_before_the_notice_passes_its_limi
     (sent,) = wakes(db, kind, reader)
     assert len(sent.encode()) <= NOTICE_MAX
     assert "cut" in json.loads(sent.split("\n", 1)[1])["asked"]
+
+
+#: The most the short form can add, its line included: 36-character ids, a title of emoji, a run goal elsewhere.
+SHORT_FORM_MAX = 713
+
+
+@pytest.mark.parametrize("notice", ["returned", "sent back"])
+def test_a_notice_long_without_the_list_gains_only_the_short_form(db, monkeypatch, notice):
+    whole, _phase, steps = shop(db)
+    edit(db, steps["Estimate"], acceptance_criteria="c" * NOTICE_MAX)
+    attach(db, steps["Estimate"], "helper")
+    submit(db, "helper")
+    if notice == "returned":
+        rows = delegation_harvest.return_rows
+        monkeypatch.setattr(delegation_harvest, "return_rows", lambda *args: list(rows(*args)) * 12)
+        monkeypatch.setattr(review_evidence, "latest", lambda *_args, **_kwargs: {
+            "evidence": "Counted.", "artifact_ids": [f"{index:036}" for index in range(60)]})
+    harvest(db)
+    if notice == "sent back":
+        act(db, whole.plan_id, "reject", steps["Estimate"], feedback="Redo the sums. " * 60)
+
+    kind, reader = ("child_returned", AUTHOR) if notice == "returned" else ("revision_requested", "helper")
+    (sent,) = wakes(db, kind, reader)
+    head, facts = sent.split("\n", 1)
+    facts = json.loads(facts)
+    assert "cut" in facts.pop("asked")
+    without = f"{head}\n{json.dumps(facts, sort_keys=True)}"
+    assert len(without) > NOTICE_MAX
+    assert len(sent) - len(without) <= SHORT_FORM_MAX
+
+
+def test_the_short_form_is_never_longer_than_its_limit():
+    from plans.asked import Asked, RunGoal, forms
+
+    def made(size: int) -> int:
+        node, chat, revision = "n" * 36, "t" * 36, 10**9
+        run_goal = RunGoal(node_id=node, title="Run", requirements_revision=revision, intent="x" * size, plan_thread=chat)
+        found = Asked(node_id=node, title="\N{GRINNING FACE}" * 60, requirements_revision=revision,
+                      intent="x" * size, acceptance_criteria="x" * size, plan_thread=chat, run_goal=run_goal)
+        return len(json.dumps({"asked": forms(found, reader_thread="reader", in_hand=True)[1]}, sort_keys=True))
+
+    assert made(1) == made(NOTICE_MAX) <= SHORT_FORM_MAX
+
+
+def test_telling_workers_while_a_local_only_project_exists_never_lists_every_project(db):
+    whole, _phase, steps = shop(db)
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('project-2','Other','t','t')")
+    db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('project-2',1)")
+    for title in ("Estimate", "Review"):
+        attach(db, steps[title], title)
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        edit(db, whole.id, intent=NEW_GOAL)
+    finally:
+        db.set_trace_callback(None)
+
+    for title in ("Estimate", "Review"):
+        assert told(db, title)[1]["intent_revision"]["intent"] == NEW_GOAL
+    assert [sql for sql in statements if "FROM projects" in sql and "WHERE" not in sql] == []
+    # Which projects are Local only is read once for the edit, not once for each worker told.
+    assert len([sql for sql in statements if "WHERE cloud_models_off = 1" in sql]) == 1
 
 
 # Two edits, unread

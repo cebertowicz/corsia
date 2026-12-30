@@ -8,6 +8,7 @@ import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
 from plans import service
+from tests.input_write_helpers import sent_within
 from tests.review_settle_helpers import AUTHOR, build_done, ended, hand, harvest, revision_of, run, submit, thread
 
 pytestmark = pytest.mark.asyncio
@@ -18,8 +19,8 @@ def sent(deleg_db, monkeypatch):
     """Record each delivered message; the real delegate_send runs up to the transport."""
     delivered: list[tuple[str, str]] = []
 
-    async def _send(thread_id, _row, text, **_kwargs):
-        delivered.append((thread_id, text))
+    async def _send(thread_id, _row, text, *, within=None, **_kwargs):
+        delivered.append((thread_id, sent_within(within, thread_id, text, db=deleg_db)))
         return type("Sent", (), {"driver": "turn_engine", "duplicate": False})()
 
     monkeypatch.setattr("tools.delegation.send_thread_input", _send)

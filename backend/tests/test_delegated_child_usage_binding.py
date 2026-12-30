@@ -13,9 +13,9 @@ from __future__ import annotations
 import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
-from plans import admission, delegated_usage, public, selection_validity, service
+from plans import admission, delegated_usage, selection_validity, service
 from plans.boundary import PlanActor, mutate
-from plans.delegate_attach import Step
+from plans.delegate_attach import Step, hand_over
 from plans import usage_calls
 from plans.usage_calls import binding_at_call_start, record_call_usage
 from tests.external_harness_usage_helpers import persist_turn
@@ -53,7 +53,7 @@ def _handed_step(db):
     _threads(db)
     node = _started(db, service.ensure_plan("thread", PARENT, db=db).id, PARENT, "Parent step")
     step = Step(str(node.plan_id), str(node.id), "Parent step")
-    public.hand_over_delegated_step(step, CHILD, PARENT_ROW, db=db)
+    hand_over(step, CHILD, PARENT_ROW, db=db)
     db.commit()
     return node
 
@@ -215,7 +215,7 @@ def test_a_reused_worker_bills_its_new_hand_over_despite_earlier_finished_steps(
     parent_step = _started(
         deleg_db, service.ensure_plan("thread", PARENT, db=deleg_db).id, PARENT, "Parent step",
     )
-    public.hand_over_delegated_step(
+    hand_over(
         Step(str(parent_step.plan_id), str(parent_step.id), "Parent step"),
         CHILD, PARENT_ROW, db=deleg_db,
     )

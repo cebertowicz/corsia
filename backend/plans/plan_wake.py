@@ -233,7 +233,8 @@ def with_next(db, plan_id: str, executor: str, line: str, *, shorter: dict | Non
     A task the wake puts in the executor's hands brings what was asked, unless the
     wake already says it about its own subject: one message never carries two.
     ``shorter`` holds the facts that replace their longer selves when the finished text
-    would pass ``REVISION_BRIEF_MAX_BYTES``.
+    would pass ``REVISION_BRIEF_MAX_BYTES``. It bounds what those facts add, not the text:
+    the others keep their own limits, and past them the text is longer by the short form alone.
     """
     from plans import close_next, handoff_brief
     from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES

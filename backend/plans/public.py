@@ -314,9 +314,9 @@ from plans.delegate_attach import (
     choose_for_send as choose_reused_worker_step,
     is_doing_open_step,
     send_note as reused_worker_note,
-    hand_over as hand_over_delegated_step,
     plan_task as delegated_plan_task,
 )
+from plans.handed_message import FirstMessage, LaterMessage, take_back as take_back_delegated_step
 from plans.delegation import harvest_ready_children, has_open_structured_attachment
 from plans.delegation_child_lifecycle import (
     notify_silent_children, notify_stopped_open, notify_turn_error,

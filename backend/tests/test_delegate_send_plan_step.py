@@ -12,8 +12,10 @@ import json
 import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
+from infra.send_types import SendRejected
 from plans import service
 from plans.delegate_attach import SEND_UNATTACHED
+from tests.input_write_helpers import sent_within
 
 pytestmark = pytest.mark.asyncio
 
@@ -64,14 +66,15 @@ def sent(deleg_db, monkeypatch):
     """Record every delivered message; the real send queues it for the worker."""
     delivered: list[tuple[str, str]] = []
 
-    async def _send(thread_id, _row, text, **_kwargs):
-        deleg_db.execute(
-            "INSERT INTO messages (thread_id,role,content,seq,input_order,"
-            "delivery_state,created_at) VALUES (?,'user',?,1,1,'queued','t')",
-            (thread_id, text),
-        )
-        deleg_db.commit()
-        delivered.append((thread_id, text))
+    async def _send(thread_id, _row, text, *, within=None, **_kwargs):
+        def admit(words):
+            deleg_db.execute(
+                "INSERT INTO messages (thread_id,role,content,seq,input_order,"
+                "delivery_state,created_at) VALUES (?,'user',?,1,1,'queued','t')",
+                (thread_id, words),
+            )
+
+        delivered.append((thread_id, sent_within(within, thread_id, text, admit, db=deleg_db)))
         return type("Sent", (), {"driver": "turn_engine", "duplicate": False})()
 
     monkeypatch.setattr("tools.delegation.send_thread_input", _send)
@@ -108,21 +111,24 @@ async def test_naming_a_task_hands_it_to_a_worker_whose_step_settled(deleg_db, s
     assert receipt["plan_task"]["node_id"] == later
 
 
-async def test_a_send_failure_leaves_the_named_task_attached_for_retry(
+async def test_a_send_refused_before_it_is_written_leaves_the_named_task_with_the_sender(
     deleg_db, monkeypatch,
 ):
     plan_id = _seed(deleg_db)
     named = _task(deleg_db, plan_id, "Retry this job")
 
-    async def _fail(*args, **kwargs):
-        return "Error: transport failed"
+    def refuse(_text):
+        raise SendRejected(400, "transport failed")
 
-    monkeypatch.setattr("tools.delegate_send._send", _fail)
+    async def _fail(thread_id, _row, text, *, within=None, **_kwargs):
+        sent_within(within, thread_id, text, refuse, db=deleg_db)
+
+    monkeypatch.setattr("tools.delegation.send_thread_input", _fail)
 
     result = await _send_to(plan_node_id=named, idempotency_key="retry-key")
 
     assert result == "Error: transport failed"
-    assert _worker_of(deleg_db, named) == _WORKER
+    assert _worker_of(deleg_db, named) is None
 
 
 async def test_retrying_the_same_named_task_reaches_idempotent_send(
@@ -132,7 +138,8 @@ async def test_retrying_the_same_named_task_reaches_idempotent_send(
     named = _task(deleg_db, plan_id, "Retry this job")
     calls: list[str | None] = []
 
-    async def _send(thread_id, _row, text, **kwargs):
+    async def _send(thread_id, _row, text, *, within=None, **kwargs):
+        sent_within(within, thread_id, text, db=deleg_db)
         calls.append(kwargs.get("idempotency_key"))
         return type(
             "Sent", (), {"driver": "turn_engine", "duplicate": len(calls) > 1},

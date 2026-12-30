@@ -191,12 +191,20 @@ def deferred_mutation(
     derived after commit: a rowid floor says when a row was written, never by
     whom, so a post-commit read can sweep up a concurrent mutation's wake and
     claim a recipient this write never gave work to.
+
+    A mutation inside a caller's own write is not committed yet, so its plans are
+    announced when that write commits, and not at all if it rolls back.
     """
     from registry.node_retirement import after_commit as artifact_after_commit
 
+    messages: tuple[tuple[str, dict], ...] = ()
+    if db.in_transaction:
+        report_touched(plan_ids, db=db)
+    else:
+        messages = prepare_after_commit(plan_ids, db=db)
     return DeferredMutation(
         result,
-        prepare_after_commit(plan_ids, db=db),
+        messages,
         _transcript_rows_since(message_floor, db=db),
         artifact_after_commit(artifact_event_floor, db=db),
         drives,

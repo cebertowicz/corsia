@@ -17,7 +17,7 @@ from infra.send_service import SendRejected
 from infra.send_types import InboxQueuedInput
 import tools.delegation as delegation
 from tools.base import Tool
-from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
+from tools.handed_task import VERSION_FIELD, sending, version_refusal, with_task_line
 from tools.delegation_send_context import fetch_send_target, native_send_scope_error
 
 
@@ -165,14 +165,15 @@ async def deliver(
     The one tail both a direct send and an approved held reply run, so a held reply is delivered
     exactly as a send would have been.
     """
-    plan_task = await _prepare_plan_task(
-        step, thread_id, from_thread_id, current, requested, text, kwargs.get("version"),
-    )
-    if isinstance(plan_task, str):
-        return plan_task
-    sent = await _send(thread_id, target, text, from_thread_id, current, kwargs)
+    from plans import public
+
+    handed = None
+    if step is not None and not step.already_attached:
+        handed = public.LaterMessage(step, current, text, version=kwargs.get("version"))
+    sent = await sending(handed, _send(thread_id, target, text, from_thread_id, current, kwargs, within=handed))
     if isinstance(sent, str):
         return sent
+    plan_task = await _plan_task(step, thread_id, from_thread_id, requested)
     if step is not None and step.already_attached:
         sent.update(await _answer_needs(from_thread_id, thread_id, step.node_id, kwargs))
     if plan_task is not None:
@@ -200,43 +201,18 @@ async def _answer_needs(from_thread_id: str, thread_id: str, node_id: str, kwarg
     return {"needs_cleared": cleared}
 
 
-async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested, text: str,
-                             version: str | None = None):
-    """Attach the named task before delivery, or describe an unattached send."""
+async def _plan_task(step, thread_id: str, from_thread_id: str, requested) -> dict | None:
+    """What the receipt says of the plan task this send named, or of a send that named none."""
     from plans import public
 
     if step is None:
-        note = await delegation.run_in_db(
-            public.reused_worker_note, from_thread_id, thread_id,
-        )
+        note = await delegation.run_in_db(public.reused_worker_note, from_thread_id, thread_id)
         return None if note is None else {"attached": False, "note": note}
-    if not step.already_attached:
-        try:
-            deferred = await delegation.run_in_db(partial(
-                public.hand_over_delegated_step,
-                step,
-                thread_id,
-                current,
-                via="delegate_send",
-                version=version,
-                text=text,
-            ))
-        except Exception as exc:
-            if not isinstance(exc, (public.PlanError, PermissionError)):
-                logger.exception("delegate_send hand-over to %s failed", thread_id)
-            return f"Error: invalid request, fix and resend - {exc}"
-        try:
-            public.deliver_deferred(deferred)
-            await public.drive_deferred(deferred)
-        except Exception:
-            logger.exception("delegate_send hand-over wake for %s failed", thread_id)
-    return public.delegated_plan_task(
-        step, requested=requested, child_thread_id=thread_id,
-    )
+    return public.delegated_plan_task(step, requested=requested, child_thread_id=thread_id)
 
 
 async def _send(
-    thread_id: str, target, text: str, from_thread_id: str, current, kwargs,
+    thread_id: str, target, text: str, from_thread_id: str, current, kwargs, within=None,
 ) -> dict[str, Any] | str:
     """Deliver one progress message; its receipt, or an error string."""
     from infra.execution_class import is_subagent
@@ -257,6 +233,7 @@ async def _send(
             metadata=metadata,
             idempotency_key=kwargs.get("idempotency_key"),
             native_mode="delegation",
+            within=within,
             accepted_effects={
                 "send_ref": {
                     "sender_thread_id": from_thread_id,

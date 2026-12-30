@@ -153,8 +153,7 @@ def test_the_hand_over_itself_refuses_a_script_settled_step_that_names_no_versio
     The boundary's check (``plans.boundary_delegation``) is what refuses it, so the
     hand-over needs no check of its own before it gets there.
     """
-    from plans import public as plan_public
-    from plans.delegate_attach import Step
+    from plans.delegate_attach import Step, hand_over
 
     plan_id, _phase, steps = settle_run(db, tmp_path, monkeypatch)
     review = steps["review"]
@@ -163,7 +162,7 @@ def test_the_hand_over_itself_refuses_a_script_settled_step_that_names_no_versio
     thread(db, "late-reviewer")
 
     with pytest.raises(service.PlanInputError, match="must name that version"):
-        plan_public.hand_over_delegated_step(
+        hand_over(
             Step(plan_id, review, "Review"), "late-reviewer",
             {"id": AUTHOR, "user_id": "user-1", "project_id": "project-1"}, db=db,
         )
@@ -178,8 +177,7 @@ def test_a_blank_version_hands_over_a_step_no_script_settles(db):
     The worker is already running when its task is handed over, so a blank field on a
     step that needs no version must attach it, not refuse and leave it unattached.
     """
-    from plans import public as plan_public
-    from plans.delegate_attach import Step
+    from plans.delegate_attach import Step, hand_over
 
     plan, _phase, steps = run(db)
     build_done(db, plan.id, steps["build"])
@@ -187,7 +185,7 @@ def test_a_blank_version_hands_over_a_step_no_script_settles(db):
     service.transition_node(steps["review"], "active", db=db)
     thread(db, "late-reviewer")
 
-    plan_public.hand_over_delegated_step(
+    hand_over(
         Step(plan.id, steps["review"], "Review"), "late-reviewer",
         {"id": AUTHOR, "user_id": "user-1", "project_id": "project-1"}, db=db, version="  ",
     )

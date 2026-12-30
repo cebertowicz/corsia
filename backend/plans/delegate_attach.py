@@ -18,7 +18,6 @@ a question, so it never takes the caller's current task by default.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from typing import Any
 
 from plans import automated_mutation_keys, selection_validity, service
@@ -297,34 +296,23 @@ def send_note(parent_thread_id: str, child_thread_id: str, *, db=None) -> str | 
         return SEND_UNATTACHED.format(child=child_thread_id)
 
 
+def as_handed_now(db, step: Step, sender: str, worker: str) -> Step | None:
+    """``step`` read again as ``sender`` hands it to ``worker`` in this write; None when it cannot be read."""
+    from plans import asked
+
+    return asked.or_today(step.node_id, lambda: _step(db, service._node_row(db, step.node_id), sender, worker))
+
+
 def hand_over(
     step: Step, child_thread_id: str, parent: dict, *, via: str = "delegate_task", db=None,
-    version: str | None = None, text: str | None = None,
+    version: str | None = None,
 ):
-    """Attach the worker to ``step`` as the caller, through the one attach path.
-
-    ``text`` is the message the worker was sent, or is about to be, None when there is
-    none. It was written before this write, so an edit in between is told here.
-    """
+    """Attach the worker to ``step`` as the caller, through the one attach path."""
     with service._connection(db) as connection:
-        return _hand_over(connection, step, child_thread_id, parent, via, version, text)
+        return _hand_over(connection, step, child_thread_id, parent, via, version)
 
 
-def _tell_if_outdated(db, step: Step, worker: str, sender: str, text: str) -> None:
-    """Send ``worker`` the change notice when the task, or what ``text`` says of it, was edited since."""
-    from plans import asked, plan_wake_missed
-
-    node = service._node_row(db, step.node_id)
-    now = asked.or_today(step.node_id, lambda: _step(db, node, sender, worker))
-    if now is None:
-        return
-    words = now.brief or now.task_line
-    if now.requirements_revision != step.requirements_revision or (words is not None and words not in text):
-        plan_wake_missed.handed_outdated(db, node, sender=sender)
-
-
-def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
-               version: str | None, text: str | None):
+def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str, version: str | None):
     revision = db.execute(
         "SELECT revision FROM plan_nodes WHERE id=?", (step.node_id,),
     ).fetchone()["revision"]
@@ -352,8 +340,6 @@ def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
         provenance=f"tool.{via}",
         mutation_id=automated_mutation_keys.attach(via, child_thread_id, step.node_id, int(revision)),
         db=db,
-        also=None if text is None else partial(
-            _tell_if_outdated, db, step, child_thread_id, str(parent["id"]), text),
     )
 
 

@@ -30,7 +30,7 @@ from plans import (
 )
 from plans.boundary import PlanActor, mutate
 from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
-from plans.delegate_attach import Step
+from plans.delegate_attach import Step, hand_over
 from plans.usage_calls import binding_at_call_start, record_call_usage
 from tests.external_harness_usage_helpers import persist_turn
 
@@ -82,7 +82,7 @@ def _review_step(db, plan_id: str, *, parent_id: str | None = None):
 def _hand_over(db, node_id: str) -> None:
     """The real hand-over route the delegate tools run through."""
     plan_id = service._node_row(db, node_id)["plan_id"]
-    public.hand_over_delegated_step(
+    hand_over(
         Step(str(plan_id), str(node_id), "Review the notes"), WORKER, OWNER_ROW, db=db,
     )
     db.commit()
@@ -391,7 +391,7 @@ def test_a_non_review_delegation_seeds_nothing(deleg_db):
     service.transition_node(step.id, "active", actor_id=PARENT, db=deleg_db)
     deleg_db.commit()
 
-    public.hand_over_delegated_step(
+    hand_over(
         Step(plan_id, step.id, "Draft the brief"), WORKER, OWNER_ROW, db=deleg_db,
     )
     deleg_db.commit()

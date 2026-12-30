@@ -6,12 +6,14 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from functools import partial
 
 import subagents.cc_trust as cc_trust
 from core.turn_core import BOOT_EPOCH
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
-from infra.thread_driver import InputAdmission, admit_input
+from infra.thread_driver import InputAdmission, admit_input, admit_within
+from infra.thread_driver_types import InputWrite
 from infra.thread_input_types import ClaimedBatch
 from infra.time import utc_now_iso
 from infra.turn_claim import run_claiming
@@ -44,14 +46,16 @@ log = logging.getLogger("subagents.cc_runtime")
 RuleStart = Callable[[str], Awaitable[None]]
 
 
-def _admit_initial_task(prepared: PreparedCCSpawn) -> InputAdmission:
+def _admit_initial_task(prepared: PreparedCCSpawn, within: InputWrite | None = None) -> InputAdmission:
     """Place a spawned child's initial task in the canonical FIFO and Turn.
 
     A stop or a restart hold claims no Turn: the task stays queued until the hold ends.
+    ``within`` is the caller's own write the task is admitted in.
     """
     request = prepared.request
     admitted_at = utc_now_iso()
-    admission = admit_input(
+    write = admit_input if within is None else partial(admit_within, within)
+    admission = write(
         prepared.child_id,
         role="user",
         content=request.task,
@@ -126,7 +130,7 @@ async def _mark_in_parent(prepared: PreparedCCSpawn, admission: InputAdmission) 
     )
 
 
-async def _start_process(prepared: PreparedCCSpawn) -> None:
+async def _start_process(prepared: PreparedCCSpawn, within: InputWrite | None) -> None:
     request = prepared.request
     live = prepared.live
     _validate_working_dir(prepared.working_dir, request.project_id)
@@ -178,7 +182,7 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
         _LIVE.publish(prepared.child_id, live, held=lock)
         await session.start()
         admission = await run_claiming(
-            _admit_initial_task, prepared, claim_of=lambda committed: committed.batch,
+            _admit_initial_task, prepared, within, claim_of=lambda committed: committed.batch,
         )
         await _mark_in_parent(prepared, admission)
         if admission.held_for_restart:
@@ -242,6 +246,7 @@ async def spawn(
     read_dirs: tuple[str, ...] = (),
     rule_start: RuleStart | None = None,
     max_turns: int | None = None,
+    within: InputWrite | None = None,
     db=None,
 ) -> str:
     """Spawn one Claude Code subagent child thread.
@@ -249,6 +254,7 @@ async def spawn(
     An ``untrusted`` confinement runs it read-only over ``read_dirs`` from its own
     empty working directory; the caller has already checked those reads.
     ``rule_start(child_id)`` records a rule-started worker before its first turn can run.
+    ``within`` is the caller's own write the task is admitted in.
     """
     require_owned_accept_db(db)
     if not task:
@@ -262,7 +268,7 @@ async def spawn(
     try:
         if rule_start is not None:
             await rule_start(prepared.child_id)
-        await _start_process(prepared)
+        await _start_process(prepared, within)
         log.info(
             "Spawned CC subagent child=%s from parent=%s",
             prepared.child_id,

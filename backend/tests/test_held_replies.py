@@ -55,7 +55,7 @@ def seen(monkeypatch):
         return None
 
     monkeypatch.setattr(delegate_send, "_send", deliver)
-    monkeypatch.setattr(delegate_send, "_prepare_plan_task", no_plan)
+    monkeypatch.setattr(delegate_send, "_plan_task", no_plan)
     monkeypatch.setattr(delegate_send, "native_send_scope_error", lambda **_kwargs: None)
     monkeypatch.setattr(delivery, "deliver_to_thread", told)
     return log
@@ -602,7 +602,7 @@ async def test_recovered_approval_deduplicates_an_admitted_delivery(deleg_db, he
     async def told(*_args, **_kwargs):
         return True
 
-    monkeypatch.setattr(delegate_send, "_prepare_plan_task", no_plan)
+    monkeypatch.setattr(delegate_send, "_plan_task", no_plan)
     monkeypatch.setattr(send_service, "_deliver_admission", delivered)
     monkeypatch.setattr(delivery, "deliver_to_thread", told)
     held = await _send_by_tool()

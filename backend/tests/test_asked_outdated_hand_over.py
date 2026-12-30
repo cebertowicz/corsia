@@ -1,18 +1,22 @@
-"""An edit made after a hand-over's message was written, and before its worker was attached, is told once.
+"""An edit made after a message handing a task over was written is told once, right after that message.
 
-The message is composed when the task is chosen. A new worker starts on it before it is
-attached, and a reply held for the person can wait for days, so the attach is where the
-message is compared with what the task says now.
+A message to a worker the sender already has goes as it was written: one held for the person
+can wait for days, and is sent in the words they released. So the write that sends it is where
+it is compared with what the task says now. A new worker's first message is composed in that
+write instead (``test_hand_over_one_write.py``).
 """
 
 from __future__ import annotations
 
 import pytest
 
+from infra.input_admission import accept_thread_input
 from plans import service
-from plans.delegate_attach import Step, choose, choose_for_send, hand_over
+from plans.delegate_attach import choose, choose_for_send
+from plans.handed_message import LaterMessage
 from tests.asked_helpers import PUBLIC, piece, run, task
 from tests.child_parent_notice_helpers import db
+from tests.input_write_helpers import sent_within
 from tests.review_settle_helpers import AUTHOR, thread
 from tests.test_asked_change_notice import edit, notices, shop
 from tests.test_asked_missed_edits import _plan_move, claim, only
@@ -24,31 +28,36 @@ PARENT = {"id": AUTHOR, "user_id": "user-1", "project_id": "project-1"}
 
 
 def written(db, node_id: str):
-    """The chosen step and the message its new worker starts on."""
+    """The chosen step and the message that hands it over."""
     step = choose(AUTHOR, node_id, db=db)
     return step, with_task_line("Go.", step, AUTHOR)
 
 
-def attached(db, step, text: str, worker: str = "helper", version: str | None = None):
+def attached(db, step, text: str, worker: str = "helper", version: str | None = None) -> LaterMessage:
     thread(db, worker)
-    deferred = hand_over(step, worker, PARENT, text=text, version=version, db=db)
-    db.commit()
-    return deferred
+    handed = LaterMessage(step, PARENT, text, version=version)
+    sent = sent_within(handed, worker, text, lambda words: accept_thread_input(
+        worker, role="user", content=words, intent="apply_now", message_id="the-message", db=db), db=db)
+    assert sent == text
+    return handed
 
 
 @pytest.mark.parametrize("edited", ["piece", "run", "step"])
-def test_an_edit_between_the_message_and_the_attach_is_told_to_the_new_worker(db, edited):
+def test_an_edit_after_the_message_was_written_is_told_right_after_it(db, edited):
     whole, phase, steps = shop(db)
     node_id = {"piece": whole.id, "run": phase.id, "step": steps["Estimate"]}[edited]
     step, text = written(db, steps["Estimate"])
     edit(db, node_id, intent="Changed before the attach.")
 
-    deferred = attached(db, step, text)
+    handed = attached(db, step, text)
 
     told = only(db)
     assert (told["node_id"], told["requirements_revision"]) == (node_id, 2)
     assert told["intent"] == "Changed before the attach."
-    assert "helper" in deferred.drives
+    assert "helper" in handed.deferred.drives
+    queue = [row["id"] for row in db.execute(
+        "SELECT id FROM messages WHERE thread_id='helper' AND input_order IS NOT NULL ORDER BY input_order")]
+    assert queue.index("the-message") < queue.index(notices(db, "helper")[0]["id"])
 
 
 def test_a_reviewers_brief_written_before_the_edit_is_corrected(db):
@@ -109,27 +118,3 @@ def test_a_held_message_sent_later_is_compared_with_the_task_as_it_is_then(db):
     attached(db, step, held)
 
     assert only(db)["intent"] == "Changed while the message was held."
-
-
-@pytest.mark.asyncio
-async def test_both_delegate_tools_hand_the_attach_the_message_they_send(monkeypatch):
-    from tools import delegate_send, delegate_task
-
-    seen = []
-
-    async def direct(call, *args):
-        return call(*args)
-
-    def attach(*_args, via, text, **_kwargs):
-        seen.append((via, text))
-        raise service.PlanError("stop here")
-
-    monkeypatch.setattr("plans.public.hand_over_delegated_step", attach)
-    monkeypatch.setattr(delegate_task, "run_in_db", direct)
-    monkeypatch.setattr(delegate_send.delegation, "run_in_db", direct)
-    step = Step("plan", "node", "Title")
-
-    await delegate_task._hand_over(step, "helper", PARENT, None, text="The first message.")
-    await delegate_send.deliver(step, "The held message.", "helper", {}, AUTHOR, PARENT, "node", {})
-
-    assert seen == [("delegate_task", "The first message."), ("delegate_send", "The held message.")]

@@ -15,6 +15,7 @@ import pytest
 from delegation_fixtures import deleg_db  # noqa: F401
 from plans import admission, admission_attempts, public, service
 from plans.delegate_attach import ATTACHED, KEPT, NO_TASK
+from tests.input_write_helpers import sent_within
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,15 +64,15 @@ def spawned(deleg_db, monkeypatch):
         children.append(child)
         return {"id": child, "user_id": kwargs["user_id"]}
 
-    async def _send(thread_id, _row, task, **_kwargs):
-        # The real send queues the task before the hand-over runs; use the
+    async def _send(thread_id, _row, task, *, within=None, **_kwargs):
+        # The real send queues the task in the hand-over's own write; use the
         # canonical input writer so the fixture advances the FIFO cursor too.
         from infra.input_admission import accept_thread_input
 
-        accept_thread_input(
-            thread_id, role="user", content=task, intent="apply_now",
+        sent_within(within, thread_id, task, lambda words: accept_thread_input(
+            thread_id, role="user", content=words, intent="apply_now",
             message_id=f"delegate-task-input:{thread_id}", db=deleg_db,
-        )
+        ), db=deleg_db)
         return type("Sent", (), {"driver": "turn_engine", "duplicate": False})()
 
     monkeypatch.setattr("tools.delegate_task.create_visible_fresh_thread", _create)
@@ -267,7 +268,7 @@ async def test_a_refused_hand_over_after_spawn_says_how_to_attach(
     def _refuse(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr(public, "hand_over_delegated_step", _refuse)
+    monkeypatch.setattr("plans.delegate_attach.hand_over", _refuse)
 
     result = (await _receipt())
 

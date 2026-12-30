@@ -15,6 +15,7 @@ from automation import public
 from automation import script_schedules as store
 from delegation_fixtures import deleg_db  # noqa: F401
 from plans import review_settle_script as script, service
+from tests.input_write_helpers import sent_within
 from tests.review_settle_helpers import AUTHOR, TWO, build_done, harvest, run, submit, thread
 
 pytestmark = pytest.mark.asyncio
@@ -46,7 +47,8 @@ def held_review(deleg_db, monkeypatch, tmp_path):
     db.commit()
     delivered: list[str] = []
 
-    async def _send(thread_id, _row, text, **_kwargs):
+    async def _send(thread_id, _row, text, *, within=None, **_kwargs):
+        sent_within(within, thread_id, text, db=db)
         delivered.append(thread_id)
         return type("Sent", (), {"driver": "turn_engine", "duplicate": False})()
 

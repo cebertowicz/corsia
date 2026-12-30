@@ -8,9 +8,15 @@ here once, so the two tools cannot describe or check it differently.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Awaitable
 from functools import partial
+from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import carry_failure
+
+logger = logging.getLogger(__name__)
 
 #: The ``version`` parameter of both tools.
 VERSION_FIELD = {
@@ -20,6 +26,13 @@ VERSION_FIELD = {
         "review step that settles with a check script refuses a hand-over without it."
     ),
 }
+
+#: Added to a failed start's error when the task could not be given back to the caller.
+STILL_ATTACHED = (
+    "Plan task {node_id} is still attached to worker {worker}, which did not start. To hand it to"
+    " another worker, start one with delegate_task (plan_node_id='none'), then plan_update"
+    " replace_spawned_thread on this task."
+)
 
 
 def with_task_line(message: str, step, parent_thread_id: str) -> str:
@@ -58,3 +71,78 @@ async def version_refusal(step, version) -> str | None:
         return None
     refused = await run_in_db(partial(public.review_version_refusal, step.node_id, version))
     return None if refused is None else f"Error: {refused}"
+
+
+async def handing_over(first, start: Awaitable[dict[str, Any] | str]) -> dict[str, Any] | str:
+    """Await a new worker's ``start``; if it fails after the worker took the task, the caller has the task back.
+
+    Where giving it back fails too, the error says the task is still with that worker.
+    """
+    try:
+        started = await start
+    except GeneratorExit:  # discarded, so no await can finish
+        raise
+    except BaseException:
+        await _take_back(first)
+        raise
+    if isinstance(started, str):
+        if await _take_back(first):
+            return started
+        stuck = STILL_ATTACHED.format(node_id=first.step.node_id, worker=first.worker)
+        return carry_failure(started, f"{started}\n\n{stuck}")
+    _log_refused(first)
+    await _announce(first)
+    return started
+
+
+async def sending(later, send: Awaitable[dict[str, Any] | str]) -> dict[str, Any] | str:
+    """Await the ``send`` of a message to a worker the caller has; a refused hand-over is its error."""
+    try:
+        sent = await send
+    except GeneratorExit:  # discarded, so no await can finish
+        raise
+    except BaseException as error:
+        await _announce(later)
+        if later is None or error is not later.error:
+            raise
+        _log_refused(later)
+        return f"Error: invalid request, fix and resend - {error}"
+    await _announce(later)
+    return sent
+
+
+async def _announce(handed) -> None:
+    """Tell the app and drive whoever a committed hand-over woke. The write stands, so a failure is only logged."""
+    from plans import public
+
+    if handed is None or handed.deferred is None:
+        return
+    try:
+        public.deliver_deferred(handed.deferred)
+        await public.drive_deferred(handed.deferred)
+    except Exception:
+        logger.exception("%s hand-over wake failed for plan task %s", handed.via, handed.step.node_id)
+
+
+async def _take_back(first) -> bool:
+    """Give the task back to the caller, if the worker had it. False when it is still with the worker."""
+    from plans import public
+
+    if first is None or first.worker is None:
+        return True
+    try:
+        first.deferred = await run_in_db(partial(public.take_back_delegated_step, first))
+    except Exception:
+        logger.exception("plan task %s stayed with worker %s, which did not start", first.step.node_id, first.worker)
+        return False
+    await _announce(first)
+    return True
+
+
+def _log_refused(handed) -> None:
+    """Log a refusal that is a defect, not an answer to the caller."""
+    from plans import public
+
+    if handed is None or handed.error is None or isinstance(handed.error, (public.PlanError, PermissionError)):
+        return
+    logger.error("%s hand-over of plan task %s failed", handed.via, handed.step.node_id, exc_info=handed.error)

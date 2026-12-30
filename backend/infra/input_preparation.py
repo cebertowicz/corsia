@@ -13,7 +13,7 @@ from infra.document_viewing import (
     PreparedViewingDocument, ViewingDocumentSource, materialize_viewing_document,
     resolve_viewing_source, viewing_document_target, viewing_shown_line,
 )
-from infra.thread_driver import admit_input
+from infra.thread_driver import admit_input, admit_within
 from infra.turn_claim import run_claiming
 
 
@@ -62,8 +62,8 @@ def _report(thread_id: str | None, outcome: str) -> None:
     )
 
 
-async def admit_prepared_input(thread_id, *, role, message_id, metadata=None, db=None, **kwargs):
-    """One entry point: DB access check, off-pool file work, then atomic admission."""
+async def admit_prepared_input(thread_id, *, role, message_id, metadata=None, db=None, within=None, **kwargs):
+    """One entry point: DB access check, off-pool file work, then atomic admission, ``within`` the sender's write."""
     # Most sends name no document, so they skip both the extra pool queue and
     # the thread hop; only a fresh source needs the disk.
     source = (
@@ -76,8 +76,9 @@ async def admit_prepared_input(thread_id, *, role, message_id, metadata=None, db
         if isinstance(source, ViewingDocumentSource)
         else source
     )
+    write, inside = (admit_input, ()) if within is None else (admit_within, (within,))
     admission = await run_claiming(
-        admit_input, thread_id, role=role, message_id=message_id, metadata=metadata,
+        write, *inside, thread_id, role=role, message_id=message_id, metadata=metadata,
         viewing_document=viewing_document, db=db, **kwargs,
         claim_of=lambda committed: committed.batch,
     )

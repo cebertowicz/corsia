@@ -23,6 +23,7 @@ from infra.send_post_admission import (
 from infra.send_types import InboxQueuedInput, SendRejected, SendResult, StoppedBeforeWrite
 from infra.input_preparation import admit_prepared_input
 from infra.thread_driver import InputAdmission
+from infra.thread_driver_types import InputWrite
 from infra.thread_input_types import ClaimedBatch
 from infra.time import utc_now_iso
 from llm.resolution import ExecutionTarget, resolve_execution_target
@@ -310,11 +311,13 @@ async def send_thread_input(
     accepted_effects: dict | None = None,
     on_admitted: Callable[[InboxQueuedInput], Awaitable[None]] | None = None,
     continuation: dict | None = None,
+    within: InputWrite | None = None,
     **_removed_internal_options,
 ) -> SendResult | InboxQueuedInput:
     """Accept one input exactly once, then deliver or request a safe boundary.
 
-    ``on_admitted`` runs after the durable broadcast and before delivery work.
+    ``on_admitted`` runs after the durable broadcast and before delivery work. ``within`` is the
+    sender's own write the input is admitted in, and names the text sent.
     """
     del persist_input, is_retry, requested_model_id
     _require_thread_identity(thread_id, thread_row)
@@ -325,9 +328,7 @@ async def send_thread_input(
     text = _accepted_text(content, trim_content, allow_empty_content, attachments, comment_candidates)
     message_id = input_id or idempotency_key or str(uuid.uuid4())
     admitted_at = utc_now_iso()
-    descriptor_attachments = await _bind_image_identity(
-        thread_id, thread_row, attachments, target,
-    )
+    descriptor_attachments = await _bind_image_identity(thread_id, thread_row, attachments, target)
     from infra.send_effects import validate_accepted_effects
     options = _delivery_options(
         native_mode=native_mode,
@@ -339,14 +340,14 @@ async def send_thread_input(
     )
     try:
         admission = await admit_prepared_input(
-            thread_id, role=role, content=text, intent=delivery_intent,
-            message_id=message_id, turn_id=str(uuid.uuid4()), boot_epoch=_boot_epoch(),
-            admitted_at=admitted_at, metadata=metadata, delivery_options=options,
-            continuation=continuation,
+            thread_id, role=role, content=text, intent=delivery_intent, message_id=message_id,
+            turn_id=str(uuid.uuid4()), boot_epoch=_boot_epoch(), admitted_at=admitted_at, metadata=metadata,
+            delivery_options=options, continuation=continuation, within=within,
         )
     except RejectedComments as exc:
         cause = {"cause": exc.cause, **({"reference": exc.reference} if exc.reference else {})}
         raise SendRejected(400, str(exc), metadata=cause) from exc
+    text = text if within is None else within.text
     from jobs.corrections_recording import notify_if_owner  # best effort; never fails the send
     notify_if_owner(admission.accepted, role=role, content=text, metadata=metadata)
     result = await _deliver_admission(
