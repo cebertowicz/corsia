@@ -21,6 +21,8 @@ export const FIRST = 5;
 export const OPENING = FIRST + 1;
 
 export type Problem = Failed & { all: boolean };
+/** Open lists read again and not drawn yet, by name: each one's rows, or why it has none. */
+export type Renewed = Record<string, Page | { problem: Failed }>;
 export type ListsHost = {
 	/** The read a list's count was drawn from, which its rows are read for too: the chart's for a period, the counts' for the rest. */
 	from: (id: string) => Pick<Shown, 'scope' | 'key' | 'grain'> | null;
@@ -98,10 +100,15 @@ export class CorrectedLists {
 		this.#reads.get(id)?.abort(); this.#reads.delete(id);
 		this.open[id] = false; this.full[id] = false; delete this.busy[id]; delete this.failed[id];
 	}
+	#stillOpen = (id: string) => this.open[id] && !this.busy[id];
+	/** A list the figures no longer have has nothing left to try again. */
+	#forgetGone(includes: (id: string) => boolean) {
+		for (const id of Object.keys(this.failed)) if (includes(id) && !this.#host.exists(id)) delete this.failed[id];
+	}
 	/** Open lists are refreshed by the read that owns their counts. */
 	stale(includes: (id: string) => boolean) {
-		for (const id of Object.keys(this.failed)) if (includes(id) && !this.#host.exists(id)) delete this.failed[id];
-		return Object.keys(this.open).filter((id) => includes(id) && this.open[id] && !this.busy[id] && this.#host.exists(id));
+		this.#forgetGone(includes);
+		return Object.keys(this.open).filter((id) => includes(id) && this.#stillOpen(id) && this.#host.exists(id));
 	}
 
 	get unread() { return Object.values(this.failed).some((problem) => problem && !problem.ready); }
@@ -116,8 +123,39 @@ export class CorrectedLists {
 		}));
 	}
 
-	probe(id: string, drawn: Page, scope: Shown['scope'], signal: AbortSignal) {
-		return readRows(queryFor(id), scope, drawn.next_offset === null ? Infinity : drawn.items.length, signal);
+	#size = (id: string) => this.full[id] ? Infinity : OPENING;
+	#unread(problem: unknown) {
+		console.warn('[corrected-mistakes] list refresh failed', problem);
+		return { problem: { reference: referenceOf(problem) } };
+	}
+	/** Reads the open lists that figures just read still have, and draws none, so all of it can be drawn or offered at one moment. */
+	async readWith(has: (id: string) => boolean, scope: Shown['scope'], signal: AbortSignal): Promise<Renewed> {
+		const ids = Object.keys(this.open).filter((id) => this.#stillOpen(id) && has(id));
+		return Object.fromEntries(await Promise.all(ids.map(async (id) =>
+			[id, await readRows(queryFor(id), scope, this.#size(id), signal).catch((problem) => { signal.throwIfAborted(); return this.#unread(problem); })] as const)));
+	}
+	/** What they say of the lists still open: `failed`, one could not be read; `changed`, one would show something else. Rows folded away are not compared. */
+	against(read: Renewed): 'same' | 'changed' | 'failed' {
+		const found = Object.entries(read).filter(([id]) => this.#stillOpen(id));
+		if (found.some(([, page]) => 'problem' in page)) return 'failed';
+		return found.every(([id, page]) => {
+			const drawn = this.rows[id];
+			if (!drawn || 'problem' in page) return false;
+			const more = drawn.items.length > page.items.length || drawn.next_offset !== null;
+			return more === (page.next_offset !== null) && JSON.stringify(drawn.items.slice(0, page.items.length)) === JSON.stringify(page.items);
+		}) ? 'same' : 'changed';
+	}
+	/** Draws them, inside a change of the host's, once it has the figures they were read with. One that could not be read keeps its rows and is returned, or closes with its own line where it had none. */
+	put(read: Renewed): Failed | null {
+		let failure: Failed | null = null;
+		this.#forgetGone(() => true);
+		for (const [id, page] of Object.entries(read)) {
+			delete this.busy[id];
+			if (!('problem' in page)) this.rows = { ...this.rows, [id]: page };
+			else if (this.rows[id]) failure ??= page.problem;
+			else { this.open[id] = this.full[id] = false; this.failed[id] = { ...page.problem, all: false }; }
+		}
+		return failure;
 	}
 
 	/** Null when something newer took over. */
@@ -135,19 +173,17 @@ export class CorrectedLists {
 		}
 	}
 
+	/** Reads the open lists again and draws each as it comes. Returns why the first that kept its rows could not be read. */
+	async renewAll(includes: (id: string) => boolean): Promise<Failed | null> {
+		return (await Promise.all(this.stale(includes).map((id) => this.#renew(id)))).find(Boolean) ?? null;
+	}
 	/** Keep open rows in place on failure and let the section own the refresh message. */
-	async renew(id: string): Promise<Failed | undefined> {
+	async #renew(id: string): Promise<Failed | null> {
 		if (!this.rows[id]) this.busy[id] = 'opening';
-		try {
-			const page = await this.#readList(id, this.full[id] ? Infinity : OPENING);
-			if (page) await this.#host.change(() => { this.rows = { ...this.rows, [id]: page }; delete this.busy[id]; }, false, () => this.standIn(id));
-		} catch (problem) {
-			if (superseded(problem)) return;
-			console.warn('[corrected-mistakes] list refresh failed', problem);
-			const failure = { reference: referenceOf(problem) };
-			if (this.rows[id]) return failure;
-			await this.#host.change(() => { delete this.busy[id]; this.open[id] = this.full[id] = false; this.failed[id] = { ...failure, all: false }; });
-		}
+		const page = await this.#readList(id, this.#size(id)).catch((problem) => superseded(problem) ? null : this.#unread(problem));
+		let failure: Failed | null = null;
+		if (page) await this.#host.change(() => { failure = this.put({ [id]: page }); }, false, () => this.standIn(id));
+		return failure;
 	}
 
 	async reveal(id: string, all: boolean) {

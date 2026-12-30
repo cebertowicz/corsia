@@ -19,9 +19,9 @@
  import { BUCKETS, countLines, keyOf, num, type ListId, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepTrend, keyFor, trendKept, type Shown, type ShownTrend } from './correctedMistakesKept';
  import { focusSeen, glideTo, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, movedOn, offer, pressOnce, read, readCounts, referenceOf, retryIn, takeReturn, untilRead, type Watch } from './correctedMistakesRead';
- import { CorrectedLists, FIRST, OPENING, type Problem } from './correctedLists.svelte';
- import { hasGroup, isPeriod, periodKey, type Breakdown, type Overview } from './correctedOverview';
- import type { Trend } from './correctedTrend';
+ import { CorrectedLists, FIRST, OPENING, type Problem, type Renewed } from './correctedLists.svelte';
+ import { hasList, isOverviewList, isPeriod, type Breakdown, type Overview } from './correctedOverview';
+ import { hasPeriod, type Trend } from './correctedTrend';
 
  /** `workflows`: whether the page's Workflows table has rows. */
  let { workflows = false }: { workflows?: boolean } = $props();
@@ -30,7 +30,6 @@
  const saved = takeReturn();
  if (saved) { writeMeasurementScope(saved.scope); if (saved.grain) measurementGrain.set(saved.grain); }
  const firstKey = keyFor(saved?.scope ?? get(measurementScope));
- const isOverviewList = (id: string) => !isPeriod(id);
 
  let shown = $state.raw<Shown | null>(countsKept(firstKey));
  /** Counts or an open list could not be refreshed. */
@@ -88,7 +87,6 @@
  const scroller = () => root?.closest<HTMLElement>('.measurement-scroller') ?? null;
  const heading = () => root?.querySelector<HTMLElement>('#corrected-title') ?? null;
  const chartHeading = () => root?.querySelector<HTMLElement>('.trend h4') ?? heading();
- const periodOf = (id: string) => trend?.trend.periods.find((period) => period.rows && periodKey(trend!.grain, period.start) === id);
 
  const lists = new CorrectedLists({
   from: (id) => isPeriod(id) ? trend : shown,
@@ -96,7 +94,7 @@
   scroller,
   change: (apply, pressed, instead) => change(apply, pressed, instead),
   reload: async () => { await pressing(root, async () => { await load('row'); await loadTrend('row'); }); },
-  exists: (id) => isPeriod(id) ? !!periodOf(id) : id.includes('/') ? !!shown && hasGroup(shown.counts.groups, id) : lines.some((line) => line.id === id),
+  exists: (id) => isPeriod(id) ? !!trend && hasPeriod(trend.trend, trend.grain, id) : !!shown && hasList(shown.counts, id),
   fallback: (id) => root?.querySelector<HTMLElement>(isPeriod(id) ? '[data-periods]' : id.includes('/') ? '.segment.active' : '#corrected-title') ?? heading(),
   place: () => ({ breakdown: chosen, periodsOpen }),
  }, saved, firstKey);
@@ -138,20 +136,23 @@
   try {
    const grain = get(measurementGrain);
    const counts = held ?? await readCounts(scope, next.signal, grain, viewerTimeZone());
+   // What a Retry reads is all in before it is asked, once, whether they are still there: then all of it is drawn, or offered.
+   const rows = by === 'press' ? await lists.readWith((id) => hasList(counts, id), scope, next.signal) : null;
    if (controller !== next) return;
-   const pressed = !!left && !left.gone();
+   const pressed = !!left && !left.gone(), had = !!shown;
    // It would replace what they have gone on to, or open over it, so it waits for a press, as when nobody pressed.
-   if (failed && !pressed && (!shown || by === 'press')) return await late(failed, next.signal, false, counts);
+   if (failed && !pressed && (!shown || by === 'press')) return await late(failed, next.signal, false, counts, rows);
    await change(() => {
     if (shown && shown.key !== key) lists.close(isOverviewList);
     shown = { counts, scope, key, grain };
     keepCounts(shown);
-    if (!lists.stale(isOverviewList).length) failed = null;
-   }, pressed);
+    if (rows) failed = lists.put(rows);
+    else if (!lists.stale(isOverviewList).length) failed = null;
+   }, pressed, rows ? () => had && stale ? retryIn(root) : heading() : undefined);
    restore();
-   const problems = await Promise.all(lists.stale(isOverviewList).map((id) => lists.renew(id)));
+   const problem = rows ? null : await lists.renewAll(isOverviewList);
    if (controller !== next) return;
-   await change(() => { failed = problems.find(Boolean) ?? null; }, pressed, () => stale ? retryIn(root) : heading());
+   if (!rows) await change(() => { failed = problem; }, pressed, () => stale ? retryIn(root) : heading());
    restoreFocus(isOverviewList);
   } catch (problem) {
    if (controller !== next) return;
@@ -160,7 +161,7 @@
    await change(() => {
     if (shown?.key !== key) { shown = null; lists.close(isOverviewList); }
     failed = { reference: referenceOf(problem) };
-   }, !!left, () => retryIn(root));
+   }, !!left && !left.gone(), () => retryIn(root));
   } finally {
    if (controller === next) retrying = false;
   }
@@ -177,10 +178,11 @@
   try {
    const found = held?.trend ?? await read<Trend>('/trend', scope, next.signal, { grain, timezone: viewerTimeZone() });
    if (!Array.isArray(found?.periods) || !Array.isArray(found.breaks)) throw new Error('corrected mistakes trend shape');
+   const rows = by === 'press' || by === 'again' ? await lists.readWith((id) => hasPeriod(found, grain, id), scope, next.signal) : null;
    if (trendController !== next) return false;
-   const pressed = !!left && !left.gone();
+   const pressed = !!left && !left.gone(), had = !!trend;
    const old = trendOld ?? periodsFailed;
-   if (trend && old && !pressed && by !== 'row') { await late(old, next.signal, true, found); return false; }
+   if (trend && old && !pressed && by !== 'row') { await late(old, next.signal, true, found, rows); return false; }
    const box = scroller();
    if (!pressed && !trend && trendFailed && root && box) {
     // Drawing it would move what is on screen, so it waits for a press there, as the lists do. Out of sight it takes its place unseen.
@@ -193,10 +195,11 @@
     trend = { trend: found, scope, grain, key };
     keepTrend(trend);
     trendFailed = trendOld = null;
-   }, pressed, trend ? undefined : chartHeading);
-   const problems = await Promise.all(lists.stale(isPeriod).map((id) => lists.renew(id)));
+    if (rows) periodsFailed = lists.put(rows);
+   }, pressed, !had ? chartHeading : rows ? () => stale ? retryIn(root) : heading() : undefined);
+   const problem = rows ? null : await lists.renewAll(isPeriod);
    if (trendController !== next) return false;
-   await change(() => { periodsFailed = problems.find(Boolean) ?? null; }, pressed, () => stale ? retryIn(root) : heading());
+   if (!rows) await change(() => { periodsFailed = problem; }, pressed, () => stale ? retryIn(root) : heading());
    restoreFocus(isPeriod);
    return pressed;
   } catch (problem) {
@@ -210,7 +213,7 @@
     periodsFailed = null;
     if (!trend) trendOld = null;
     else if (by !== 'again' || !trendOld) trendOld = { reference: trendFailed.reference };
-   }, !!left, () => retryIn(root));
+   }, !!left && !left.gone(), () => retryIn(root));
    return false;
   } finally {
    if (trendController === next) trendRetrying = false;
@@ -254,16 +257,14 @@
  /** What was read after the person had gone on, or without a press. Its lists may still fail to be read: then the line stays as it is. */
  const late = (...what: Parameters<typeof tryRefresh>) => tryRefresh(...what).catch((problem) => { console.warn('[corrected-mistakes] late refresh failed', problem); });
  /** Clears the line when nothing has changed; else it offers what was read, and the figures stay as they are. */
- async function tryRefresh(problem: Failed, signal: AbortSignal, period: boolean, found?: Overview | Trend) {
+ async function tryRefresh(problem: Failed, signal: AbortSignal, period: boolean, found?: Overview | Trend, pages?: Renewed | null) {
   const before = period ? trend : shown;
-  const drawn = lists.rows, scope = get(measurementScope), grain = get(measurementGrain);
-  const ids = Object.keys(drawn).filter((id) => lists.open[id] && isPeriod(id) === period);
-  const timezone = viewerTimeZone();
+  const scope = get(measurementScope), grain = get(measurementGrain), timezone = viewerTimeZone();
   const fresh = found ?? (period ? await read<Trend>('/trend', scope, signal, { grain, timezone }) : await readCounts(scope, signal, grain, timezone));
-  const pages = await Promise.all(ids.map((id) => lists.probe(id, drawn[id]!, scope, signal)));
-  if (signal.aborted || problem !== (period ? trendOld ?? periodsFailed : failed) || lists.rows !== drawn || ids.some((id) => !lists.open[id] || lists.busy[id])) return;
+  const rows = lists.against(pages ?? await lists.readWith((id) => 'periods' in fresh ? hasPeriod(fresh, grain, id) : hasList(fresh, id), scope, signal));
+  if (signal.aborted || problem !== (period ? trendOld ?? periodsFailed : failed) || rows === 'failed') return;
   const previous = before && ('counts' in before ? before.counts : before.trend);
-  if (previous && (!period || before.grain === grain) && JSON.stringify([previous, ids.map((id) => drawn[id])]) === JSON.stringify([fresh, pages])) {
+  if (rows === 'same' && previous && (!period || before.grain === grain) && JSON.stringify(previous) === JSON.stringify(fresh)) {
    await change(() => { if (period) trendFailed = trendOld = periodsFailed = null; else failed = null; });
   } else {
    if (!period && !shown) countsReady = fresh as Overview;

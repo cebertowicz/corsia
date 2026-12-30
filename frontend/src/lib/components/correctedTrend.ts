@@ -2,6 +2,7 @@
 import type { BarPoint, ChartBreak } from './measurementBarChart';
 import { markText } from './measurementCostRate';
 import { MIN_N, addDays, shortDate } from './measurementSize';
+import { periodKey } from './correctedOverview';
 import { num } from './correctedPoints';
 
 export type Grain = 'days' | 'weeks';
@@ -123,3 +124,6 @@ export const narrowPerOutcome = (row: TableRow) => !row.outcomes ? '–' : `${ra
 export const disclosureText = (grain: Grain, open: boolean) => `${open ? 'Hide' : 'Show'} corrections by ${unitOf(grain)}`;
 /** What the opened table is called when spoken: what it holds, not the button that closes it. */
 export const periodsName = (grain: Grain) => `Corrections by ${unitOf(grain)}`;
+
+/** Whether this chart still has the period with rows to open. */
+export const hasPeriod = (trend: Trend, grain: Grain, id: string) => trend.periods.some((period) => period.rows && periodKey(grain, period.start) === id);

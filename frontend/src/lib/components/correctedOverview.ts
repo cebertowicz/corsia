@@ -1,6 +1,6 @@
 /** What the overview under the three counts draws: which parts and groups, in what order, under which words, and the names that keep a place. */
 import { viewerTimeZone } from '$lib/stores/measurementGrain';
-import { num, type Counts } from './correctedPoints';
+import { countLines, num, type Counts } from './correctedPoints';
 
 export type Breakdown = 'cause' | 'ended' | 'agent';
 /** One group and its points. `recent`: those of the latest days; absent where the first day asked is inside them. */
@@ -69,6 +69,7 @@ export const groupKey = (breakdown: Breakdown, value: string) => `${breakdown}/$
 export const periodKey = (grain: 'days' | 'weeks', start: string) => `${grain === 'days' ? 'day' : 'week'}/${start}`;
 /** Whether a list is a day's or a week's, which the chart's read counts. */
 export const isPeriod = (id: string) => id.startsWith('day/') || id.startsWith('week/');
+export const isOverviewList = (id: string) => !isPeriod(id);
 
 /** The extra query fields of the list read for one of these names; empty for one of the three counts. */
 export function queryFor(key: string): Record<string, string> {
@@ -150,6 +151,8 @@ export function hasGroup(groups: Groups, key: string): boolean {
 	const all = [...causeSections(groups), ...endedSections(groups)].flatMap((section) => [...(section.head ? [section.head] : []), ...section.rows]);
 	return [...all, ...agentRows(groups)].some((item) => item.key === key);
 }
+/** Whether these counts still have the list: one of the three counts, or a group. */
+export const hasList = (counts: Overview, id: string) => id.includes('/') ? hasGroup(counts.groups, id) : countLines(counts).some((line) => line.id === id);
 /** How many points a group holds, for its "Show all". */
 export function groupTotal(groups: Groups, key: string): number {
 	const all = [...causeSections(groups), ...endedSections(groups)].flatMap((section) => [...(section.head ? [section.head] : []), ...section.rows]);

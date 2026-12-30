@@ -22,8 +22,13 @@ let component: Record<string, unknown> | null = null;
 let host: HTMLElement;
 let scopes = 0;
 
-const body = (part: Part, counts: number, grain: string | null) => part === 'list' ? { items: [point], next_offset: null }
-	: part === 'trend' ? { since: '2026-12-03', pending: null, breaks: [], periods: [{ start: '2026-12-07', end: grain === 'weeks' ? '2026-12-13' : '2026-12-07', corrections: counts, rows: counts, outcomes: 25 }] }
+/** As the server pages them: `counts` rows, from `offset`, no more than `limit`. */
+function rows(counts: number, asks: URLSearchParams) {
+	const from = Number(asks.get('offset')), to = from + Number(asks.get('limit'));
+	return { items: Array.from({ length: counts }, (_, i) => ({ ...point, subject_key: `c${i + 1}` })).slice(from, to), next_offset: to < counts ? to : null };
+}
+const body = (part: Part, counts: number, asks: URLSearchParams) => part === 'list' ? rows(counts, asks)
+	: part === 'trend' ? { since: '2026-12-03', pending: null, breaks: [], periods: [{ start: '2026-12-07', end: asks.get('grain') === 'weeks' ? '2026-12-13' : '2026-12-07', corrections: counts, rows: counts, outcomes: 25 }] }
 		: { since: '2026-12-03T17:20:00+00:00', waiting: counts, sorted_points: Math.min(counts, 1), sorted_corrections: Math.min(counts, 1), set_aside: 0, any_recorded: true, groups: { missed: 0, detail: 0, local: 0, cause: [], ended: [], agent: [] } };
 
 beforeEach(() => {
@@ -40,7 +45,7 @@ beforeEach(() => {
 		if (!now[part]) return { ok: true, status: 200, json: async () => ({ project_id: 'home' }) };
 		const { counts, fails, waits } = now[part];
 		if (waits) await waits;
-		return fails ? { ok: false, status: 500, json: async () => ({ reference: `ref-${part}` }) } : { ok: true, status: 200, json: async () => body(part, counts, url.searchParams.get('grain')) };
+		return fails ? { ok: false, status: 500, json: async () => ({ reference: `ref-${part}` }) } : { ok: true, status: 200, json: async () => body(part, counts, url.searchParams) };
 	}));
 });
 afterEach(async () => {
@@ -225,17 +230,131 @@ describe('a press while the same read is already out', () => {
 		answered();
 		await until(() => expect(there()).not.toBeNull());
 	});
-	it('does not wait for one the connection was lost under', async () => {
+	it.each(['overview', 'trend'] as const)('joins it after the app’s connection was lost and came back, since the read goes on without it: %s', async (part) => {
 		await drawn();
-		await refreshFails('trend');
-		hold('trend');
+		await refreshFails(part);
+		const answered = hold(part);
+		const before = reads(part);
 		connectionState.set('connected');
-		const before = reads('trend');
+		await until(() => expect(reads(part)).toBe(before + 1));
 		connectionState.set('disconnected');
-		now.trend.waits = null;
 		connectionState.set('connected');
+		await settle();
+		press('Retry');
+		await settle();
+		expect(reads(part)).toBe(before + 1);
+		answered();
 		await until(() => expect(notice()).toBeUndefined());
-		expect(reads('trend')).toBe(before + 1);
+		expect(reads(part)).toBe(before + 1);
+	});
+});
+
+describe('the open lists a Retry reads with their figures', () => {
+	const listed = (id: string) => host.querySelectorAll<HTMLElement>(`[data-list="${id}"] li.point`);
+	const parts = [['overview', 'waiting'], ['trend', 'day/2026-12-07']] as const;
+	/** `count` rows open under `id`, the last read of its figures failed, and Retry pressed: the figures have answered, the rows not yet. */
+	async function retried(part: 'overview' | 'trend', id: string, next: { figures: number; rows: number; fails?: boolean }) {
+		await drawn();
+		now.list.counts = 2;
+		opener(id)!.click();
+		await until(() => expect(listed(id)).toHaveLength(2));
+		await refreshFails(part);
+		now[part].counts = next.figures;
+		now.list.counts = next.rows;
+		now.list.fails = !!next.fails;
+		const answered = hold('list');
+		const before = reads('list');
+		press('Retry');
+		await until(() => expect(reads('list')).toBe(before + 1));
+		await settle();
+		return answered;
+	}
+	describe.each(parts)('%s', (part, id) => {
+		it('leave a row where it is for someone who went to it while they were still being read', async () => {
+			const answered = await retried(part, id, { figures: 3, rows: 1 });
+			const row = listed(id)[1].querySelector('button')!;
+			row.focus();
+			answered();
+			await until(() => expect(button('Show updates')).toBeDefined());
+			expect(listed(id)).toHaveLength(2);
+			expect(document.activeElement).toBe(row);
+		});
+		it('leave a row where it is for someone who selected text in it', async () => {
+			const answered = await retried(part, id, { figures: 3, rows: 1 });
+			const row = listed(id)[1];
+			getSelection()!.selectAllChildren(row);
+			document.dispatchEvent(new Event('selectionchange'));
+			answered();
+			await until(() => expect(button('Show updates')).toBeDefined());
+			// The text itself is checked in a browser: here, any `focus()` empties the selection.
+			expect(listed(id)[1]).toBe(row);
+			getSelection()!.removeAllRanges();
+		});
+		it('come in at one moment with them for someone who stayed', async () => {
+			const answered = await retried(part, id, { figures: 9, rows: 1 });
+			expect(figures()).toEqual(OLD);
+			expect(listed(id)).toHaveLength(2);
+			answered();
+			await until(() => expect(figures()).toEqual({ ...OLD, [part]: NEW[part] }));
+			expect(listed(id)).toHaveLength(1);
+			await until(() => expect(notice()).toBeUndefined());
+		});
+		it('hold back nothing that was read when one of them fails', async () => {
+			const answered = await retried(part, id, { figures: 9, rows: 1, fails: true });
+			answered();
+			await until(() => expect(figures()).toEqual({ ...OLD, [part]: NEW[part] }));
+			await settle();
+			expect(listed(id)).toHaveLength(2);
+			expect(notice()).toContain('Couldn’t refresh.');
+			expect(words(document.activeElement)).toBe('Retry');
+		});
+		it('are not tried again for one that could not be opened, once the figures no longer have it', async () => {
+			await drawn();
+			now.list.fails = true;
+			opener(id)!.click();
+			await until(() => expect(host.querySelector('.problem')).not.toBeNull());
+			await refreshFails(part);
+			now[part].counts = 0;
+			press('Retry');
+			await until(() => expect(notice()).toBeUndefined());
+			await settle();
+			const before = asked.length;
+			connectionState.set('connected');
+			await settle();
+			expect(asked).toHaveLength(before);
+		});
+		it('only clear the notice when nothing changed and the person went on', async () => {
+			const answered = await retried(part, id, { figures: 3, rows: 2 });
+			const elsewhere = goElsewhere();
+			answered();
+			await until(() => expect(notice()).toBeUndefined());
+			expect(document.activeElement).toBe(elsewhere);
+		});
+		it('do not lose the offer to a list closed while it was being read', async () => {
+			const answered = await retried(part, id, { figures: 9, rows: 1 });
+			opener(id)!.focus();
+			opener(id)!.click();
+			window.dispatchEvent(new Event('pointerdown'));
+			await until(() => expect(listed(id)).toHaveLength(0));
+			answered();
+			await until(() => expect(button('Show updates')).toBeDefined());
+			expect(figures()).toEqual(OLD);
+			expect(listed(id)).toHaveLength(0);
+		});
+		it('are the same when only the rows folded away were not read again', async () => {
+			await drawn();
+			now.list.counts = 9;
+			opener(id)!.click();
+			await until(() => expect(listed(id)).toHaveLength(5));
+			button('Show all')!.click();
+			await until(() => expect(listed(id)).toHaveLength(9));
+			button('Show fewer')!.click();
+			await until(() => expect(listed(id)).toHaveLength(5));
+			await refreshFails(part);
+			press('Retry');
+			goElsewhere();
+			await until(() => expect(notice()).toBeUndefined());
+		});
 	});
 });
 

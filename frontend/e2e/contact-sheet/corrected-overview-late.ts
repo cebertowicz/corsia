@@ -16,10 +16,10 @@ type Answers = { overview: Overview; trend: Trend };
 const fail = (route: Route) => route.fulfill({ status: 500, json: FAILURE });
 /** How far the chart's heading and the table moved in the window, at most. */
 const moved = (looks: Look[]) => [1, 2].map((index) => Math.round(spread(looks.map((look) => look.places[index])) * 10) / 10);
-const drawn = (page: Page) => trend(page).locator('svg[role="img"]:visible');
-const retry = (page: Page, line: '.old' | '.none') => section(page).locator(`${line} .read-failed`).getByRole('button', { name: 'Retry', exact: true });
-const updates = (page: Page) => section(page).getByRole('button', { name: 'Show updates' });
-const title = (page: Page) => section(page).locator('#corrected-title');
+export const drawn = (page: Page) => trend(page).locator('svg[role="img"]:visible');
+export const retry = (page: Page, line: '.old' | '.none') => section(page).locator(`${line} .read-failed`).getByRole('button', { name: 'Retry', exact: true });
+export const updates = (page: Page) => section(page).getByRole('button', { name: 'Show updates' });
+export const title = (page: Page) => section(page).locator('#corrected-title');
 
 /** Holds both reads until the returned function answers them; a part with no answer fails. */
 async function hold(page: Page, answers: Partial<Answers>, parts: (keyof Answers)[] = ['overview', 'trend']) {
@@ -31,13 +31,13 @@ async function hold(page: Page, answers: Partial<Answers>, parts: (keyof Answers
 	}
 	return resolve;
 }
-async function free(page: Page) { await page.unroute(TREND); await page.unroute(OVERVIEW); }
-async function visit(page: Page) {
+export async function free(page: Page) { await page.unroute(TREND); await page.unroute(OVERVIEW); }
+export async function visit(page: Page) {
 	await page.reload();
 	await expect(section(page)).toBeVisible({ timeout: 30_000 });
 }
 /** Reads the same selection again with both reads failing: what is drawn stays, and one line says it is old. */
-async function failsRefresh(page: Page) {
+export async function failsRefresh(page: Page) {
 	await free(page);
 	await page.route(TREND, fail); await page.route(OVERVIEW, fail);
 	await useGrain(page, 'Weeks'); await page.waitForTimeout(300);
@@ -51,7 +51,7 @@ const reads = (page: Page, selector: string) => section(page).evaluate((el, sele
 	what.scrollIntoView({ block: 'center', behavior: 'instant' });
 	getSelection()!.selectAllChildren(what);
 }, selector);
-const picked = (page: Page) => page.evaluate(() => String(getSelection()));
+export const picked = (page: Page) => page.evaluate(() => String(getSelection()));
 
 export async function measureLate(page: Page, out: string) {
 	const width = page.viewportSize()!.width;

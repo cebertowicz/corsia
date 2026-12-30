@@ -8,6 +8,7 @@ import { aroundStates, groupCount } from './corrected-overview';
 import { overviewEdges } from './corrected-overview-edges';
 import { measureOverview, overviewMotion } from './corrected-overview-motion';
 import { measureLate } from './corrected-overview-late';
+import { measureLateLists } from './corrected-overview-late-lists';
 import { measureRecovery } from './corrected-overview-recovery';
 import { overviewWalk } from './corrected-overview-walk';
 
@@ -195,7 +196,7 @@ if (PARTS.includes('proof')) for (const size of [...SIZES, { width: 768, height:
 			}
 		}
 	});
-	if (size.width !== 768) test(`late proof ${size.width}`, async ({ browser, request }) => {
+	if (size.width !== 768) for (const [name, measure] of [['late proof', measureLate], ['late lists proof', measureLateLists]] as const) test(`${name} ${size.width}`, async ({ browser, request }) => {
 		test.setTimeout(600_000);
 		const seeded = await seedScope(request);
 		fs.mkdirSync(OUT, { recursive: true });
@@ -205,9 +206,9 @@ if (PARTS.includes('proof')) for (const size of [...SIZES, { width: 768, height:
 			await openState(page, seeded, 'ov-ideal', true);
 			await toSection(page);
 			await settle(page);
-			await measureLate(page, OUT);
+			await measure(page, OUT);
 		} catch (error) {
-			await page.screenshot({ path: path.join(OUT, `late-failed-${size.width}.png`) }).catch(() => undefined);
+			await page.screenshot({ path: path.join(OUT, `${name.replaceAll(' ', '-')}-failed-${size.width}.png`) }).catch(() => undefined);
 			throw error;
 		} finally { await done(); }
 	});

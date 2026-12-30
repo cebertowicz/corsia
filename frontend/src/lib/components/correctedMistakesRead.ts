@@ -23,10 +23,10 @@ export const superseded = (problem: unknown) => problem instanceof Object && 'na
 
 /**
  * What is being read now, by its address. The server reads to the end whether or not anyone still waits, so whoever asks
- * for the same joins it and never sends a second. A read the connection was lost under may never answer: it is not joined.
+ * for the same joins it and never sends a second. Losing the app's connection changes nothing here: that is a socket, and
+ * a read is a request of its own, which goes on without it.
  */
 const reading = new Map<string, Promise<unknown>>();
-connectionState.subscribe((state) => { if (state !== 'connected') reading.clear(); });
 
 async function answerOf(address: string): Promise<unknown> {
 	const result = await apiFetch(address);
