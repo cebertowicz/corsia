@@ -210,6 +210,19 @@ def test_a_plain_path_is_followed_through_a_link_whose_own_target_goes_up(db, tm
     assert LocalOnly(db).file("projects/home/letter.md")
 
 
+def test_a_folder_that_moves_into_a_local_only_project_during_a_reply_is_followed_for_the_next_file(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    shelf, sealed = tmp_path / "projects" / "home" / "shelf", tmp_path / "projects" / "sealed"
+    shelf.mkdir(parents=True)
+    sealed.mkdir()
+    private = LocalOnly(db)
+    assert not private.file("projects/home/shelf/first.md")
+    shelf.rename(sealed / "shelf")
+    shelf.symlink_to(sealed / "shelf", target_is_directory=True)
+    assert private.file("projects/home/shelf/second.md")
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)

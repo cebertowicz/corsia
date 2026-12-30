@@ -23,7 +23,6 @@ class LocalOnly:
         self._projects = cloud_off_project_ids(db=db)
         self._threads: dict[str, bool] = {}
         self._files: dict[str, bool] = {}
-        self._resolved_folders: dict[str, str] = {}
         self._folders: tuple[list[str], list[tuple[Path, str]]] | None = None
 
     def correction(self, agent_id: str, document_path: str | None) -> bool:
@@ -63,7 +62,7 @@ class LocalOnly:
             fenced, stored = self._folders
             written = str(WORKSPACE / path)
             # Twice: before Python 3.13, realpath can answer with a path that still has a link in it.
-            resolved = self._resolved(self._resolved(written))
+            resolved = os.path.realpath(os.path.realpath(written))
             holding = resolved_project_holding(Path(resolved), stored)
             # As written and as it resolves. By realpath: before Python 3.13 the fence's own lookup raises
             # on a link that loops, and one such file would fail the whole list.
@@ -71,13 +70,3 @@ class LocalOnly:
             self._files[path] = (holding is not None and holding[1] in self._projects) or any(
                 key_contains(form, place) for form in fenced for place in places)
         return self._files[path]
-
-    def _resolved(self, written: str) -> str:
-        """``os.path.realpath``, looking each folder up once however many files and folders in it are asked about."""
-        folder, name = os.path.split(written)
-        if not name or os.path.normpath(written) != written:
-            return os.path.realpath(written)
-        if folder not in self._resolved_folders:
-            self._resolved_folders[folder] = self._resolved(folder)
-        file = os.path.join(self._resolved_folders[folder], name)
-        return os.path.realpath(file) if os.path.islink(file) else file

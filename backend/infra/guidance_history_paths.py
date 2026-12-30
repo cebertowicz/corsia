@@ -63,6 +63,30 @@ def read_regular(path: Path) -> bytes | None:
         return handle.read()
 
 
+def read_inside(root: Path, path: str) -> bytes | None:
+    """The bytes of a file named from ``root``, or None when absent; a link at any step of the way raises.
+
+    Each folder is opened from the one before it, so one swapped for a link after the path was checked
+    is refused, not followed. A file with a second name elsewhere raises too."""
+    parts = path.split("/")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(file_fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Path must be a regular file with one link.")
+            return handle.read()
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def is_empty_git_dir(path: Path) -> bool:
     """Whether ``path`` is the empty ``.git`` a Linux shell launch leaves where it could not init; Git discovery skips it."""
     try:

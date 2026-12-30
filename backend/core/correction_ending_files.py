@@ -3,8 +3,8 @@
 An ending names a workflow by the version that carries the correction, and a lesson by its id. A workflow's
 version is the commit that last changed its file, so the history says which file that is, whatever has its
 name today; a System version holds its path. A lesson is in the file that holds its id. Each is matched to
-one file its agent has now, or to none: a commit the history doesn't hold, one that changed two of the
-agent's skills, an id in two files, and a file outside the workspace all open nothing. Finding a file writes none.
+one file its agent has now, or to none: a commit the history doesn't hold, one that changed two skills, an id
+in two files, and a file outside the workspace all open nothing. Finding a file writes none.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from core.lesson_report_inventory import source_record
 from core.skill_scanning import WantedSkills, skill_files
 from core.skill_sidecar import SIDECAR_FILE
 from core.system_projection import projected_skill_file
-from infra.guidance_history_paths import SYSTEM_VERSION_PREFIX, committed_files, read_regular
+from infra.guidance_history_paths import SYSTEM_VERSION_PREFIX, committed_files, read_inside
 
 # What each ending names its file by.
 _NAMED_BY = {"workflow": "workflow_version", "lesson": "lesson_id"}
@@ -80,7 +80,7 @@ def ending_files(db: sqlite3.Connection, ended: Iterable[Ended]) -> dict[Ended, 
             elif system := _SYSTEM_VERSION.fullmatch(name):
                 files = _system_file(workspace, system[1])
             else:
-                files = changed.get(name, set()).intersection(set().union(*(folder.files for folder in has)))
+                files = {changed[name]} if any(changed.get(name) in folder.files for folder in has) else set()
             if len(files) == 1:
                 found[agent, outcome, name] = files.pop().relative_to(workspace).as_posix()
     return found
@@ -92,8 +92,8 @@ def _system_file(workspace: Path, name: str) -> set[Path]:
     return set() if file is None else {file}
 
 
-def _changed_by(workspace: Path, versions: set[str]) -> dict[str, set[Path]]:
-    """The skill files that each version's commit changed.
+def _changed_by(workspace: Path, versions: set[str]) -> dict[str, Path]:
+    """The one skill file that each version's commit changed. With two, whichever is still here may be the other one.
 
     A version is the commit of its ``SKILL.md``, then of its ``corsia.yaml`` when it has one: both have to fit.
     """
@@ -106,14 +106,15 @@ def _changed_by(workspace: Path, versions: set[str]) -> dict[str, set[Path]]:
     except GitFault as exc:
         logger.warning("the corrections list links no workflow file: {}", exc)
         return {}
-    return {
-        version: {
+    changed = {
+        version: [
             workspace / path for path in files.get(skill, ())
             if path.endswith(f"/{_SKILL_FILE}")
             and all(path.removesuffix(_SKILL_FILE) + SIDECAR_FILE in files.get(commit, ()) for commit in sidecar)
-        }
+        ]
         for version, (skill, *sidecar) in commits.items()
     }
+    return {version: paths[0] for version, paths in changed.items() if len(paths) == 1}
 
 
 def _held_in(root: Path, workspace: Path, lessons: set[str]) -> _Held:
@@ -127,8 +128,8 @@ def _held_in(root: Path, workspace: Path, lessons: set[str]) -> _Held:
         if not lessons:
             continue
         try:
-            text = (read_regular(file) or b"").decode()
-        except (OSError, UnicodeError):  # a file that can't be read can't be opened from the row either
+            text = (read_inside(workspace, file.relative_to(workspace).as_posix()) or b"").decode()
+        except (OSError, ValueError):  # one that isn't text, or that a link now leads to, is not the file
             continue
         if not any(lesson in text for lesson in lessons):  # parsing every skill would cost far more than reading it
             continue

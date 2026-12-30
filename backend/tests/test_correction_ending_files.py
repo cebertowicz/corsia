@@ -123,6 +123,49 @@ def test_two_workflows_saved_together_leave_no_link(db, tmp_path):
     assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
 
 
+def _moved_in_the_same_save(tmp_path, home):
+    old, invoices = _workflow(home, "old-letters"), _workflow(home, "send-invoices")
+    _saved(tmp_path, old, invoices)
+    letters = home / "skills" / "send-letters" / "SKILL.md"
+    _git(tmp_path, "mv", str(old.parent), str(letters.parent))
+    for file in (invoices, invoices.with_name("corsia.yaml")):
+        file.write_text(file.read_text() + "# Later\n")
+    _saved(tmp_path, letters, invoices)
+    return letters
+
+
+def _saved_with_another(tmp_path, home):
+    letters, invoices = _workflow(home, "send-letters"), _workflow(home, "send-invoices")
+    _saved(tmp_path, letters, invoices)
+    return letters
+
+
+def _saved_with_another_agents(tmp_path, home):
+    letters, invoices = _workflow(home / ".threads" / "other", "send-letters"), _workflow(home, "send-invoices")
+    _saved(tmp_path, letters, invoices)
+    return letters
+
+
+@pytest.mark.parametrize("saved", [_saved_with_another, _moved_in_the_same_save, _saved_with_another_agents])
+@pytest.mark.parametrize("gone", [True, False])
+def test_the_other_workflow_of_one_save_is_never_opened_for_it(db, tmp_path, saved, gone):
+    """What the save changed decides, not what is left on disk or what this agent has."""
+    letters = saved(tmp_path, tmp_path / "projects" / "home")
+    version = _editable_workflow_version(letters)
+    assert version == _editable_workflow_version(tmp_path / "projects" / "home" / "skills" / "send-invoices" / "SKILL.md")
+    if gone:
+        letters.unlink()
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
+
+
+def test_the_other_lesson_of_one_save_is_never_opened_for_it(db, tmp_path):
+    home = tmp_path / "projects" / "home"
+    price, other = _lesson(home), _lesson(home, "check-the-date", lesson="7f000000-0000-4000-8000-000000000000")
+    _saved(tmp_path, price, other)
+    price.unlink()
+    assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"] is None
+
+
 def test_the_steps_file_tells_apart_two_workflows_saved_together(db, tmp_path):
     letters, invoices = (_workflow(tmp_path / "projects" / "home", name) for name in ("send-letters", "send-invoices"))
     _saved(tmp_path, letters, invoices)
@@ -170,6 +213,25 @@ def test_a_system_workflow_opens_the_file_on_disk_beside_one_of_that_name(db, tm
     assert item["ending_file"]["path"] == path.relative_to(tmp_path).as_posix()
 
 
+def test_a_system_workflow_that_leads_outside_the_workspace_opens_nothing(db, tmp_path, tmp_path_factory):
+    outside = _workflow(tmp_path_factory.mktemp("elsewhere"), "send-letters")
+    link = tmp_path / ".corsia" / "skills" / "send-letters"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside.parent, target_is_directory=True)
+    assert _ending(db, outcome="workflow", workflow_version="system:skills/send-letters/SKILL.md:1:abc")["ending_file"] is None
+
+
+def test_a_workflow_renamed_in_its_own_save_opens_where_it_is_now(db, tmp_path):
+    home = tmp_path / "projects" / "home"
+    old = _workflow(home, "old-letters")
+    _saved(tmp_path, old)
+    letters = home / "skills" / "send-letters" / "SKILL.md"
+    _git(tmp_path, "mv", str(old.parent), str(letters.parent))
+    _saved(tmp_path, letters)
+    version = _editable_workflow_version(letters)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] == _opens(letters.relative_to(tmp_path).as_posix())
+
+
 @pytest.mark.parametrize("outcome", ["lesson", "workflow"])
 def test_finding_a_file_never_brings_the_system_files_up_to_date(db, tmp_path, monkeypatch, outcome):
     from core import system_projection
@@ -208,17 +270,38 @@ def test_a_link_changed_after_it_was_looked_up_is_not_followed(db, tmp_path, tmp
     link = tmp_path / "projects" / "home" / "skills" / "check-the-price"
     link.parent.mkdir(parents=True)
     link.symlink_to(kept.parent, target_is_directory=True)
-    read, read_file = [], correction_ending_files.read_regular
+    read, read_file = [], correction_ending_files.read_inside
 
-    def changed_first(path):
+    def changed_first(root, path):
         link.unlink(missing_ok=True)
         link.symlink_to(outside.parent, target_is_directory=True)
-        read.append(path.resolve())
-        return read_file(path)
+        read.append((root / path).resolve())
+        return read_file(root, path)
 
-    monkeypatch.setattr(correction_ending_files, "read_regular", changed_first)
+    monkeypatch.setattr(correction_ending_files, "read_inside", changed_first)
     assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"]["path"] == kept.relative_to(tmp_path).as_posix()
     assert read == [kept.resolve()]
+
+
+@pytest.mark.parametrize("swapped", ["check-the-price", "skills"])
+def test_a_folder_swapped_for_a_link_after_it_was_looked_up_is_not_read(db, tmp_path, tmp_path_factory, monkeypatch, swapped):
+    from core import correction_ending_files
+
+    lesson = _lesson(tmp_path / "projects" / "home")
+    outside = _lesson(tmp_path_factory.mktemp("elsewhere"))
+    folder = next(parent for parent in lesson.parents if parent.name == swapped)
+    look_up = correction_ending_files._real
+
+    def swapped_after(path, workspace):
+        file = look_up(path, workspace)
+        if path == lesson:
+            folder.rename(tmp_path / "moved")
+            folder.symlink_to(next(parent for parent in outside.parents if parent.name == swapped), target_is_directory=True)
+        return file
+
+    monkeypatch.setattr(correction_ending_files, "_real", swapped_after)
+    assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"] is None
+    assert folder.is_symlink()
 
 
 def test_a_lesson_outside_the_workspace_is_not_read(db, tmp_path, tmp_path_factory, monkeypatch):
@@ -229,8 +312,9 @@ def test_a_lesson_outside_the_workspace_is_not_read(db, tmp_path, tmp_path_facto
     link.parent.mkdir(parents=True)
     link.symlink_to(kept.parent, target_is_directory=True)
     inside = _lesson(tmp_path / "projects" / "home", "another", lesson="7f000000-0000-4000-8000-000000000000")
-    read, read_file = [], correction_ending_files.read_regular
-    monkeypatch.setattr(correction_ending_files, "read_regular", lambda path: read.append(path.resolve()) or read_file(path))
+    read, read_file = [], correction_ending_files.read_inside
+    monkeypatch.setattr(
+        correction_ending_files, "read_inside", lambda root, path: read.append((root / path).resolve()) or read_file(root, path))
     _ending(db, outcome="lesson", lesson_id=LESSON)
     assert kept.resolve() not in read and read == [inside.resolve()]
 
@@ -245,6 +329,17 @@ def test_a_workflow_its_agent_does_not_have_opens_nothing(db, tmp_path):
 def test_a_lesson_opens_the_file_that_holds_it(db, tmp_path, root):
     path = _lesson(tmp_path / root)
     _lesson(tmp_path / root, "another", lesson="7f000000-0000-4000-8000-000000000000")
+    assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"] == _opens(path.relative_to(tmp_path).as_posix())
+
+
+def test_a_file_that_is_not_text_does_not_hide_the_lesson_beside_it(db, tmp_path):
+    from core.lesson_files import CAPTURE_DIR
+
+    home = tmp_path / "projects" / "home"
+    path = _lesson(home)
+    broken = home.joinpath(*CAPTURE_DIR, "broken.md")
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b"\xff\xfe")
     assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"] == _opens(path.relative_to(tmp_path).as_posix())
 
 
