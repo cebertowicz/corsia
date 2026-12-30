@@ -266,14 +266,15 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 	expect(moved(unseen)[0], 'the section being read moved').toBeLessThanOrEqual(1);
 
 	// A slow Retry. Someone who stays gets the chart; someone who has gone on to the next section keeps their place and their selection.
-	const slowRetry = async (retry: Locator, address: string, leaves: Where | null, arrives: Locator) => {
+	const slowRetry = async (retry: Locator, address: string, leaves: Where | null, arrives: Locator, press = () => retry.click(), then = async () => {}) => {
 		let release = () => {};
 		const held = new Promise<void>((done) => { release = done; });
 		await page.unroute(address);
 		await page.route(address, async (route) => { await held; await (address === TREND ? answer(route) : route.fallback()); });
 		const asked = page.waitForRequest(address);
-		await retry.click();
+		await press();
 		await asked;
+		await then();
 		if (leaves) {
 			if (address === TREND) await place(page, leaves);
 			await section(page).evaluate((el, scrolls) => {
@@ -305,13 +306,38 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 		await expect(offered).toBeFocused();
 		await pressesOffer();
 	}
-	await page.unroute(TREND);
-	await page.route(OVERVIEW, fail);
-	await page.reload();
-	if (!anchored) await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
 	const countsRetry = section(page).getByRole('button', { name: 'Retry', exact: true });
-	await expect(countsRetry).toBeVisible({ timeout: 30_000 });
+	const failsCounts = async () => {
+		await page.unroute(TREND);
+		await page.unroute(OVERVIEW);
+		await page.route(OVERVIEW, fail);
+		await page.reload();
+		if (!anchored) await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+		await expect(countsRetry).toBeVisible({ timeout: 30_000 });
+	};
 	const counts = section(page).getByRole('button', { name: 'Show your corrections' });
+	// Waiting is staying, however Retry was pressed. A click further down that selects nothing, and moves neither the page nor the focus to a control, is not.
+	if (anchored && !reduced) for (const [address, retry, ready, arrives] of [[TREND, chartRetry, offered, drawn], [OVERVIEW, countsRetry, counts, overview(page)]] as const) {
+		const fails = async () => { await (address === TREND ? visit(fail) : failsCounts()); await expect(retry).toBeVisible({ timeout: 30_000 }); };
+		const key = (name: string, times: number) => async () => { await retry.focus(); for (let i = 0; i < times; i++) await page.keyboard.down(name); await page.keyboard.up(name); };
+		const ways = { [width! < 768 ? 'tap' : 'click']: () => width! < 768 ? retry.tap() : retry.click(), 'Enter held down': key('Enter', 4), Space: key('Space', 1) };
+		for (const [way, press] of Object.entries(ways)) {
+			await fails();
+			await slowRetry(retry, address, null, arrives, press);
+			console.log(`${width} ${address === TREND ? 'chart' : 'counts'} Retry pressed by ${way}, person still there: drawn`);
+			await expect(ready).toHaveCount(0);
+		}
+		await fails();
+		const title = section(page).locator('xpath=following-sibling::*[1]').getByRole('heading').first();
+		await title.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+		await retry.evaluate((el: HTMLElement) => el.focus({ preventScroll: true }));
+		const clicked = await slowRetry(retry, address, null, ready, () => page.keyboard.press('Enter'), () => width! < 768 ? title.tap() : title.click());
+		console.log(`${width} ${address === TREND ? 'chart' : 'counts'} plain ${width! < 768 ? 'tap' : 'click'} on the next section while Retry is out: moved`, moved(clicked));
+		expect(await page.evaluate(() => String(getSelection()))).toBe('');
+		expect(moved(clicked)[0], 'the section being read moved').toBeLessThanOrEqual(1);
+		await expect(arrives).toHaveCount(0);
+	}
+	await failsCounts();
 	const late = await slowRetry(countsRetry, OVERVIEW, 'beside', counts);
 	console.log(`${width} ${motion} slow Retry of the counts, person gone on: moved`, moved(late));
 	await expect(counts).toBeFocused();

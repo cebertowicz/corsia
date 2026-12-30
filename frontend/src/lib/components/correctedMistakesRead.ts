@@ -138,6 +138,9 @@ export function lookedAt(root: HTMLElement, box: HTMLElement, pressed: boolean):
 	return under && under.getBoundingClientRect().top < box.getBoundingClientRect().bottom ? under : null;
 }
 
+/** What a person does that means they have taken the page over. */
+const INPUTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+
 /**
  * Runs `apply` whenever `page` changes, until the person scrolls `box` or presses, or the returned stop is called; then
  * `done`. The first observer answers new content before a frame is drawn with it, the second what only layout changes.
@@ -150,32 +153,41 @@ export function holdPlace(page: HTMLElement, box: HTMLElement, apply: () => void
 	drawn.observe(page, { childList: true, subtree: true, characterData: true, attributeFilter: ['viewBox'] });
 	const sized = new ResizeObserver(hold);
 	sized.observe(page);
-	const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 	const stop = () => {
 		drawn.disconnect(); sized.disconnect();
-		for (const input of inputs) window.removeEventListener(input, stop);
+		for (const input of INPUTS) window.removeEventListener(input, stop);
 		box.removeEventListener('scroll', scrolled);
 		done();
 	};
 	// A scroll can come with none of those, as from find in page or a screen reader. One to where `apply` left it is its own.
 	const scrolled = () => { if (Math.abs(box.scrollTop - at) >= 1) stop(); };
-	for (const input of inputs) window.addEventListener(input, stop, { passive: true });
+	for (const input of INPUTS) window.addEventListener(input, stop, { passive: true });
 	box.addEventListener('scroll', scrolled, { passive: true });
 	return stop;
 }
 
 /**
- * Called at a press; what it returns says, once the read is in, whether the person has moved on since: they scrolled, gave
- * the focus to something else or selected words. A scroll that left `line` where it was is the browser's, holding the place.
+ * Called at a press; what it returns is asked once the read is in, or has failed. It stops listening, and says whether the
+ * person has moved on: they did anything at all on the page since, or it scrolled, or the focus is on something else.
+ * A scroll that left `line` where it was is the browser's, holding the place.
  */
 export function movedOn(box: HTMLElement | null, line: Element | null | undefined) {
 	const top = () => line?.getBoundingClientRect().top ?? 0;
-	const picked = () => String(getSelection() ?? '');
-	const was = { scroll: box?.scrollTop ?? 0, top: top(), focus: document.activeElement, picked: picked() };
+	const was = { scroll: box?.scrollTop ?? 0, top: top(), focus: document.activeElement };
+	let acted = false;
+	// A key that repeats is one still held down: Enter on Retry, or one already counted.
+	const act = (event: Event) => { if (!(event instanceof KeyboardEvent && event.repeat)) acted = true; };
+	// The handles that change a selection on a phone send none of the inputs. A press can clear a selection, never make one.
+	const select = () => { if (getSelection()?.isCollapsed === false) acted = true; };
+	// On the way down, so a control that keeps an input to itself still counts.
+	for (const input of INPUTS) window.addEventListener(input, act, { capture: true, passive: true });
+	document.addEventListener('selectionchange', select);
 	return () => {
+		for (const input of INPUTS) window.removeEventListener(input, act, { capture: true });
+		document.removeEventListener('selectionchange', select);
 		const focus = document.activeElement;
-		return Math.abs((box?.scrollTop ?? 0) - was.scroll) >= 1 && Math.abs(top() - was.top) >= 1
-			|| focus !== was.focus && focus !== document.body || !!picked() && picked() !== was.picked;
+		return acted || Math.abs((box?.scrollTop ?? 0) - was.scroll) >= 1 && Math.abs(top() - was.top) >= 1
+			|| focus !== was.focus && focus !== document.body;
 	};
 }
 

@@ -160,6 +160,7 @@
     failed = { reference: referenceOf(problem) };
    }, by === 'press', () => retryIn(root));
   } finally {
+   left?.();
    if (controller === next) {
     retrying = false;
     // Stays long enough to be read, so a quick read does not flash it.
@@ -212,6 +213,7 @@
    }, by === 'press', () => retryIn(root));
    return false;
   } finally {
+   left?.();
    if (trendController === next) trendRetrying = false;
   }
  }

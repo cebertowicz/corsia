@@ -43,6 +43,7 @@ describe('movedOn', () => {
 		return movedOn(box, retry);
 	};
 	afterEach(() => { getSelection()?.removeAllRanges(); document.body.replaceChildren(); });
+	const sends = (event: Event) => box.dispatchEvent(event);
 
 	it('is false for someone who stayed, whatever the browser scrolled to keep the line in place', () => {
 		const left = pressed();
@@ -64,10 +65,32 @@ describe('movedOn', () => {
 		box.appendChild(document.createElement('input')).focus();
 		expect(left()).toBe(true);
 	});
-	it('is true once words are selected', () => {
+	it.each(['pointerdown', 'touchstart', 'wheel', 'keydown'])('is true after a %s anywhere, even one a control keeps to itself', (type) => {
 		const left = pressed();
-		getSelection()!.selectAllChildren(box);
+		box.addEventListener(type, (event) => event.stopPropagation());
+		sends(type === 'keydown' ? new KeyboardEvent(type, { key: 'a', bubbles: true }) : new Event(type, { bubbles: true }));
 		expect(left()).toBe(true);
+	});
+	it('is false while the key that pressed is still held down', () => {
+		const left = pressed();
+		sends(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat: true }));
+		expect(left()).toBe(false);
+	});
+	it('is true once words are selected with no input, and false when a press clears a selection', () => {
+		let left = pressed();
+		getSelection()!.selectAllChildren(box);
+		document.dispatchEvent(new Event('selectionchange'));
+		expect(left()).toBe(true);
+		left = movedOn(box, retry);
+		getSelection()!.removeAllRanges();
+		document.dispatchEvent(new Event('selectionchange'));
+		expect(left()).toBe(false);
+	});
+	it('stops listening once asked', () => {
+		const left = pressed();
+		expect(left()).toBe(false);
+		sends(new Event('pointerdown', { bubbles: true }));
+		expect(left()).toBe(false);
 	});
 });
 
