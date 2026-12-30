@@ -19,7 +19,7 @@
  import Spinner from './ui/Spinner.svelte';
  import { countLines, keyOf, num, type ListId, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepTrend, keyFor, trendKept, type Shown, type ShownTrend } from './correctedMistakesKept';
- import { glide, holdPlace, keepFocus, lookedAt, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
+ import { glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
  import { CorrectedLists, FIRST, OPENING, type Problem } from './correctedLists.svelte';
  import { hasGroup, periodKey, type Breakdown } from './correctedOverview';
  import type { Trend } from './correctedTrend';
@@ -44,7 +44,7 @@
  let refreshing = $state(false);
  let trend = $state.raw<ShownTrend | null>(trendKept(firstKey, get(measurementGrain)));
  /** The trend's last read failed, and how many times in a row. */
- let trendFailed = $state<{ reference?: string; tries: number } | null>(null);
+ let trendFailed = $state<Failed & { tries: number } | null>(null);
  let trendRetrying = $state(false);
  /** The last read of the trend failed with an earlier chart still drawn. */
  let trendOld = $state<Failed | null>(null);
@@ -172,6 +172,13 @@
    const found = await read<Trend>('/trend', scope, next.signal, { grain, timezone: viewerTimeZone() });
    if (!Array.isArray(found?.periods) || !Array.isArray(found.breaks)) throw new Error('corrected mistakes trend shape');
    if (trendController !== next) return;
+   const box = scroller();
+   if (by === 'again' && !trend && trendFailed && root && box) {
+    // Drawing it would move what is on screen, so it waits for a press there, as the lists do. Out of sight it takes its place unseen.
+    const part = root.querySelector('.trend-shell');
+    if (part && inView(box)(part)) { await offer(trendFailed, part); return; }
+    stopHolding ??= holdLookedAt(root, box, () => { stopHolding = null; });
+   }
    await change(() => {
     lists.closeWhere(grain === 'days' ? 'week/' : 'day/');
     trend = { trend: found, grain, key };
@@ -243,7 +250,7 @@
  }
  const unread = $derived(!!failed && !failed.ready || !!periodsFailed && !periodsFailed.ready || lists.unread);
  $effect(() => unread ? untilRead(tryAgain) : undefined);
- const trendUnread = $derived(!!trendFailed);
+ const trendUnread = $derived(!!trendFailed && !trendFailed.ready);
  $effect(() => trendUnread ? untilRead(async () => { if (!trendRetrying) await loadTrend('again'); }) : undefined);
  $effect(() => { scopeKey; $measurementGrain; untrack(() => void load()); });
  $effect(() => { scopeKey; $measurementGrain; untrack(() => void loadTrend()); });
@@ -305,7 +312,7 @@
  </div>
 {/snippet}
 {#snippet trendProblem()}
- {#if trendFailed && trendFailed.tries > 1}<MeasurementReadFailed problem={trendFailed} what="Couldn’t load the chart." show="Retry" again={trendRetrying} onpress={() => void retryTrend()} />
+ {#if trendFailed && (trendFailed.tries > 1 || trendFailed.ready)}<MeasurementReadFailed problem={trendFailed} what="Couldn’t load the chart." show="Show the chart" again={trendRetrying} onpress={() => void retryTrend()} />
  {:else}
   <div class="trying">
    <p role="alert">Couldn’t load the chart. Trying again.</p>

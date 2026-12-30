@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, type Route } from '@playwright/test';
-import { countsBody, listBody, section, type Seeded } from '../support/corrected-mistakes-fixture';
+import { countsBody, FAILURE, listBody, section, type Seeded } from '../support/corrected-mistakes-fixture';
 import { overviewBody, overviewLists, trendBody } from '../support/corrected-overview-fixture';
 import { isOpen } from '../support/corrected-overview-presses';
 import type { openState } from './corrected-mistakes';
@@ -8,8 +8,8 @@ import { chooseBreakdown, groupCount, openKey, overview, showPeriods, trend, use
 // What moves in the overview, one recorded step for each, with the positions read on every frame.
 
 type Step = (name: string, state: string, run: (page: Page, seen: string[], drop: Awaited<ReturnType<typeof openState>>) => Promise<void>, reduced?: boolean) => Promise<void>;
-/** One frame: the top of each table row, the right edge of each count, the control, and the heights of the parts. */
-type Look = { rows: number[]; counts: number[]; control: number[]; heights: number[]; trendHeight: number; below: number };
+/** One frame: the top of each table row, the right edge of each count, the control, the heights of the parts, and where the next section, the chart's heading and the table are in the window. */
+type Look = { rows: number[]; counts: number[]; control: number[]; heights: number[]; trendHeight: number; below: number; places: number[] };
 
 const GROUP = 'cause/not_followed';
 
@@ -34,6 +34,7 @@ async function watch(page: Page, press: () => Promise<unknown>, ms = 900): Promi
 				heights: [table, root.querySelector('[data-testid="corrected-trend"]'), root].map((el) => Math.round(el?.getBoundingClientRect().height ?? 0)),
 				trendHeight: Math.round(root.querySelector('.trend-shell')?.getBoundingClientRect().height ?? 0),
 				below: root.nextElementSibling ? y(root.nextElementSibling) - y(root) : 0,
+				places: [root.nextElementSibling, root.querySelector('.trend h4'), table].map((el) => Math.round((el?.getBoundingClientRect().top ?? 0) * 10) / 10),
 			});
 			// After the frame is painted: a height that only lasts until the chart has read its width is never seen.
 			if (store.watching) requestAnimationFrame(() => setTimeout(look));
@@ -156,17 +157,60 @@ export async function measureOverview(page: Page) {
 	await expect(count).toHaveAttribute('aria-expanded', 'false');
 }
 
+const TREND = '**/corrected-mistakes/trend**';
+type Where = 'beside' | 'above' | 'below';
+/** Puts the chart's part beside the section under it, or just out of the window above or below. */
+const place = (page: Page, where: Where) => page.evaluate((where) => {
+	const box = document.querySelector<HTMLElement>('.measurement-scroller')!, view = box.getBoundingClientRect();
+	const root = document.querySelector<HTMLElement>('[data-testid="measurement-corrected-mistakes"]')!;
+	const part = root.querySelector('.trend-shell')!.getBoundingClientRect();
+	const next = root.nextElementSibling!.getBoundingClientRect();
+	box.scrollTop += where === 'beside' ? next.top - view.top - view.height * 0.6 : where === 'above' ? part.bottom - view.top + 4 : part.top - view.bottom - 4;
+}, where);
+/** How far the next section, the chart's heading and the table moved in the window, at most. */
+const moved = (looks: Look[]) => looks[0].places.map((_, index) => Math.round(spread(looks.map((look) => look.places[index])) * 10) / 10);
+
+/** A chart whose first read fails: what moves when it fails, when a later try gets through, and on the press that draws it. */
 export async function measureRecovery(page: Page, reduced: boolean) {
-	const ready = trend(page).getByRole('button', { name: 'Show corrections by week' });
-	await expect(trend(page).getByRole('button', { name: 'Retry' })).toBeVisible();
-	const looks = await watch(page, async () => {
-		await page.route('**/corrected-mistakes/trend**', (route) => route.fulfill({ json: trendBody('ov-ideal', overviewLists('ov-ideal')!, 'weeks') }));
-		await expect(ready).toBeVisible({ timeout: 30_000 });
-		await expect(trend(page).locator('svg[role="img"]:visible')).toBeVisible();
-	});
+	const width = page.viewportSize()?.width, motion = reduced ? 'reduced' : 'normal';
+	const failed = trend(page).getByText('Couldn’t load the chart.').first();
+	const offered = trend(page).getByRole('button', { name: 'Show the chart' });
+	const drawn = trend(page).locator('svg[role="img"]:visible');
+	const answer = (route: Route) => route.fulfill({ json: trendBody('ov-ideal', overviewLists('ov-ideal')!, 'weeks') });
+	const fail = (route: Route) => route.fulfill({ status: 500, json: FAILURE });
+	const visit = async (first: (route: Route) => unknown) => {
+		await page.unroute(TREND);
+		await page.route(TREND, first);
+		await page.reload();
+		await expect(overview(page)).toBeVisible({ timeout: 30_000 });
+		await useGrain(page, 'Weeks');
+		await page.waitForTimeout(1_000);
+	};
+	const recovers = async () => { await page.unroute(TREND); await page.route(TREND, answer); };
+
+	for (const where of ['above', 'below'] as const) {
+		await visit(fail);
+		await expect(failed).toBeAttached();
+		await place(page, where);
+		const looks = await watch(page, async () => { await recovers(); await expect(drawn).toBeAttached({ timeout: 40_000 }); }, 1_500);
+		const by = moved(looks);
+		console.log(`${width} ${motion} chart drawn unseen, ${where} the window: next section, chart heading and table moved`, by, 'heights', path(looks, (look) => look.trendHeight));
+		if (where === 'above') expect(by[0], 'the section being read moved').toBeLessThanOrEqual(1);
+		else expect(by[2], 'the table being read moved').toBeLessThanOrEqual(1);
+		await expect(offered).toHaveCount(0);
+	}
+
+	await visit(fail);
+	await place(page, 'beside');
+	const waits = await watch(page, async () => { await recovers(); await expect(offered).toBeVisible({ timeout: 40_000 }); }, 1_500);
+	console.log(`${width} ${motion} chart offered in the window: moved`, moved(waits), 'heights', path(waits, (look) => look.trendHeight));
+	expect(Math.max(...moved(waits)), 'something moved with nothing pressed').toBeLessThanOrEqual(1);
+	await expect(drawn).toHaveCount(0);
+	const looks = await watch(page, async () => { await offered.click(); await expect(drawn).toBeVisible(); });
+	await expect(page.locator('#corrected-title')).toBeFocused();
 	const heights = path(looks, (look) => look.trendHeight);
 	const below = path(looks, (look) => look.below);
-	console.log(`${page.viewportSize()?.width} recovery ${reduced ? 'reduced' : 'normal'}`, { heights, below });
+	console.log(`${width} ${motion} chart drawn on the press`, { heights, below });
 	for (const values of [heights, below]) {
 		const steps = values.slice(1).map((value, index) => value - values[index]);
 		expect(steps.every((step) => step > 0)).toBe(true);
@@ -175,6 +219,16 @@ export async function measureRecovery(page: Page, reduced: boolean) {
 			expect(steps.length).toBeGreaterThan(2);
 			expect(Math.max(...steps)).toBeLessThan((values.at(-1)! - values[0]) / 2);
 		}
+	}
+
+	// The first failure: the space held while the first read is out goes when it fails. Measured, not judged here.
+	for (const where of ['beside', 'above'] as const) {
+		let release = () => {};
+		const held = new Promise<void>((done) => { release = done; });
+		await visit(async (route) => { await held; await fail(route); });
+		await place(page, where);
+		const drops = await watch(page, async () => { release(); await expect(failed).toBeAttached({ timeout: 30_000 }); });
+		console.log(`${width} ${motion} first failure, chart ${where}: moved`, moved(drops), 'next section', path(drops, (look) => look.places[0]), 'heights', path(drops, (look) => look.trendHeight));
 	}
 }
 

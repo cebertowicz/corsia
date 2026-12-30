@@ -109,7 +109,8 @@ export async function backToLine(box: HTMLElement | null, list: HTMLElement | un
 	return [...(list?.querySelectorAll('li.point') ?? [])].filter((row) => row.getBoundingClientRect().top < window.innerHeight).length;
 }
 
-const inView = (box: HTMLElement) => {
+/** Whether any part of an element is in `box`'s window. */
+export const inView = (box: HTMLElement) => {
 	const view = box.getBoundingClientRect();
 	return (node: Element) => { const at = node.getBoundingClientRect(); return at.bottom > view.top && at.top < view.bottom; };
 };
@@ -150,6 +151,17 @@ export function holdPlace(page: HTMLElement, box: HTMLElement, apply: () => void
 	for (const input of inputs) window.addEventListener(input, stop, { passive: true });
 	box.addEventListener('scroll', scrolled, { passive: true });
 	return stop;
+}
+
+/** Keeps what the person is looking at where it is, whatever a draw they did not press for does above it, until they move. */
+export function holdLookedAt(root: HTMLElement, box: HTMLElement, done: () => void) {
+	const held = lookedAt(root, box, false);
+	if (!held) return null;
+	const from = held.getBoundingClientRect().top;
+	return holdPlace(root.parentElement!, box, () => {
+		const off = held.isConnected ? held.getBoundingClientRect().top - from : 0;
+		if (Math.abs(off) >= 0.5) box.scrollTop += off;
+	}, done);
 }
 
 /** Makes a change, and gives the focus to `instead` if what had it in `root` left with the change. */

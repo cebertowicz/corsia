@@ -9,7 +9,7 @@
  import type { CorrectedLists } from './correctedLists.svelte';
  import type { ShownTrend } from './correctedMistakesKept';
  import { periodKey } from './correctedOverview';
- import { easeHeight } from './correctedMistakesRead';
+ import { easeHeight, inView } from './correctedMistakesRead';
  import { num } from './correctedPoints';
  import { bars, breaksOf, caption, disclosureText, figure, heading, keptLine, narrowPerOutcome, noChart, periodsName, tableRows, unitOf, type Grain } from './correctedTrend';
  import Spinner from './ui/Spinner.svelte';
@@ -36,8 +36,8 @@
   const next = drawing;
   const failing = !next && !!failed;
   untrack(() => {
-   // During recovery the period disclosure appears with the chart, so hold the entire trend.
-   if (shell && wasFailed && next) void hold(shell);
+   // During recovery the period disclosure appears with the chart, so hold the entire trend. Out of sight there is nothing to ease.
+   if (shell && wasFailed && next) { const box = shell.closest<HTMLElement>('.measurement-scroller'); if (box && inView(box)(shell)) void hold(shell); }
    else if (space && was && next && next !== was) void hold(space);
    was = next;
    wasFailed = failing;

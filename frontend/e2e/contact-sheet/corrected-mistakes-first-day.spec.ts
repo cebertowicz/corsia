@@ -171,7 +171,7 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 
 if (PARTS.includes('proof')) for (const size of [...SIZES, { width: 768, height: 900 }]) {
 	test(`overview proof ${size.width}`, async ({ browser, request }) => {
-		test.setTimeout(120_000);
+		test.setTimeout(400_000);
 		const seeded = await seedScope(request);
 		const { page, done } = await newPage(browser, size, 'light');
 		try {
