@@ -26,7 +26,7 @@ Ended = tuple[str, str, str]
 
 def ended_in(agent_id: str, ending: dict[str, Any]) -> Ended | None:
     """The agent, the kind of ending and what it names, when that can lead to a file."""
-    outcome = ending.get("outcome")
+    outcome = str(ending.get("outcome"))
     named = ending.get(_NAMED_BY[outcome]) if outcome in _NAMED_BY else None
     return (agent_id, outcome, named) if named else None
 
