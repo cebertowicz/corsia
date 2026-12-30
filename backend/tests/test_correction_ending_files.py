@@ -1,6 +1,7 @@
 """The one file a workflow or lesson ending opens, or none (``core.correction_ending_files``)."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,11 +14,11 @@ from core.measurement_scope import validate_scope
 from infra.database import get_db
 from tests import correction_points_fixtures as seed
 from tests.correction_points_fixtures import PERSON
-from tests.plan_writer_authorizer import raw_plan_seed
 from tests.skill_sidecar_helpers import POINTER
+from tools.workflow_task_fields import _editable_workflow_version
 
 LESSON = "5b1c1f0e-7c55-4b0e-9a53-0f4c2a6d9e11"
-VERSION = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+UNKNOWN = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
 TRIAL = Trial(kind="hypothesis", review_after="2099-01-01")
 SAID = [{"kind": "message", "reference": "m1"}]
 CAPTURE = render_capture(
@@ -28,6 +29,7 @@ CAPTURE = render_capture(
 @pytest.fixture
 def db(isolated_db, tmp_path, monkeypatch):
     seed.use_workspace(monkeypatch, tmp_path)
+    _git(tmp_path, "init", "--quiet")
     connection = get_db()
     for project in ("home", "away", "sealed"):
         (tmp_path / "projects" / project).mkdir(parents=True)
@@ -39,6 +41,16 @@ def db(isolated_db, tmp_path, monkeypatch):
         yield connection
     finally:
         connection.close()
+
+
+def _git(workspace: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(workspace), "-c", "user.name=T", "-c", "user.email=t@t", *args], check=True, timeout=30)
+
+
+def _saved(workspace: Path, *paths: Path) -> None:
+    """Commit the files, or the whole folder of each ``SKILL.md``, together."""
+    _git(workspace, "add", "--", *(str(path.parent if path.name == "SKILL.md" else path) for path in paths))
+    _git(workspace, "commit", "--quiet", "-m", "Save")
 
 
 def _workflow(root: Path, name: str) -> Path:
@@ -59,16 +71,6 @@ def _lesson(root: Path, name: str = "check-the-price", *, lesson: str = LESSON) 
     return path
 
 
-def _ran(db, workflow: str, version: str = VERSION, *, owner: str = "agent") -> None:
-    name = f"run-{workflow}-{owner}"
-    with raw_plan_seed(db):
-        db.execute("INSERT OR IGNORE INTO plans (id,owner_kind,owner_id,created_at,updated_at) VALUES (?,'thread',?,?,?)",
-                   (f"plan-{owner}", owner, seed.AT, seed.AT))
-        db.execute("INSERT INTO plan_nodes (id,commitment_id,plan_id,order_key,kind,title,acceptance_criteria,state,created_at,updated_at,"
-                   "workflow_ref,workflow_version) VALUES (?,?,?,1,'phase','Send it','Sent','pending',?,?,?,?)",
-                   (name, name, f"plan-{owner}", seed.AT, seed.AT, workflow, version))
-
-
 def _ending(db, *, thread: str = "agent", **ending) -> dict:
     subject = seed.message(db, f"m-{thread}", thread)
     seed.sort(db, subject)
@@ -83,10 +85,11 @@ def _opens(path: str, *, outside: bool = False) -> dict:
 
 # A workspace workflow is one every project may open.
 @pytest.mark.parametrize("root", ["projects/home", "projects/home/.threads/agent", "."])
-def test_a_workflow_version_opens_the_workflow_its_agent_uses(db, tmp_path, root):
+def test_a_workflow_version_opens_the_file_its_commit_changed(db, tmp_path, root):
     path = _workflow(tmp_path / root, "send-letters")
-    _ran(db, "send-letters")
-    assert _ending(db, outcome="workflow", workflow_version=VERSION)["ending_file"] == _opens(path.relative_to(tmp_path).as_posix())
+    _saved(tmp_path, path)
+    version = _editable_workflow_version(path)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] == _opens(path.relative_to(tmp_path).as_posix())
 
 
 def test_a_file_kept_in_another_project_says_it_is_outside(db, tmp_path):
@@ -98,76 +101,144 @@ def test_a_file_kept_in_another_project_says_it_is_outside(db, tmp_path):
     assert (found["private"], found["outside_project"]) == (False, True)
 
 
-def test_a_workflow_version_that_names_no_one_workflow_opens_nothing(db, tmp_path):
-    for name in ("send-letters", "send-invoices"):
-        _workflow(tmp_path / "projects" / "home", name)
-        _ran(db, name)
-    assert _ending(db, outcome="workflow", workflow_version=VERSION)["ending_file"] is None
-    db.execute("UPDATE outcome_events SET attributes=json_set(attributes,'$.workflow_version','never-run') WHERE event_name=?", (seed.OUTCOME_EVENT,))
+@pytest.mark.parametrize("version", [UNKNOWN, f"{UNKNOWN}+{UNKNOWN}", "never-saved", "HEAD", "--all", "system:skills/../SKILL.md:1:abc"])
+def test_a_version_the_history_does_not_hold_opens_nothing(db, tmp_path, version):
+    _saved(tmp_path, _workflow(tmp_path / "projects" / "home", "send-letters"))
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
+
+
+def test_a_workspace_with_no_history_opens_no_workflow_and_still_lists(db, tmp_path):
+    path = _workflow(tmp_path / "projects" / "home", "send-letters")
+    _saved(tmp_path, path)
+    version = _editable_workflow_version(path)
+    (tmp_path / ".git").rename(tmp_path / "moved")
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
+
+
+def test_two_workflows_saved_together_leave_no_link(db, tmp_path):
+    letters, invoices = (_workflow(tmp_path / "projects" / "home", name) for name in ("send-letters", "send-invoices"))
+    _saved(tmp_path, letters, invoices)
+    version = _editable_workflow_version(letters)
+    assert version == _editable_workflow_version(invoices)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
+
+
+def test_the_steps_file_tells_apart_two_workflows_saved_together(db, tmp_path):
+    letters, invoices = (_workflow(tmp_path / "projects" / "home", name) for name in ("send-letters", "send-invoices"))
+    _saved(tmp_path, letters, invoices)
+    steps = letters.with_name("corsia.yaml")
+    steps.write_text(steps.read_text() + "    - {id: post, title: Post it, check: It is posted}\n")
+    _saved(tmp_path, steps)
+    version = _editable_workflow_version(letters)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"]["path"] == letters.relative_to(tmp_path).as_posix()
+
+
+@pytest.mark.parametrize("other", ["projects/home/.threads/agent", "."])
+def test_a_second_workflow_with_the_same_name_is_not_mistaken_for_it(db, tmp_path, other):
+    """Whichever of the two the agent uses today, the version is one file's."""
+    first, second = _workflow(tmp_path / "projects" / "home", "send-letters"), _workflow(tmp_path / other, "send-letters")
+    _saved(tmp_path, first)
+    _saved(tmp_path, second)
+    version = _editable_workflow_version(first)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"]["path"] == first.relative_to(tmp_path).as_posix()
+    # With the first gone, the one left still isn't the one the version names.
+    first.unlink()
     (item,) = seed.listed(db, "sorted")["items"]
     assert item["ending_file"] is None
 
 
-@pytest.mark.parametrize("root", ["projects/home/.threads/agent", "."])
-def test_a_second_workflow_with_the_same_name_leaves_no_link(db, tmp_path, root):
-    """A version doesn't say which of the two it belongs to, and the one the agent uses today may be the other."""
-    _workflow(tmp_path / "projects" / "home", "send-letters")
-    _workflow(tmp_path / root, "send-letters")
-    _ran(db, "send-letters")
-    assert _ending(db, outcome="workflow", workflow_version=VERSION)["ending_file"] is None
+def test_a_new_workflow_where_a_moved_one_was_is_not_mistaken_for_it(db, tmp_path):
+    """The commit that moved it touched both places, and only the new one is where it went."""
+    home = tmp_path / "projects" / "home"
+    before = _workflow(home, "send-letters")
+    _saved(tmp_path, before)
+    after = home / "skills" / "post-letters" / "SKILL.md"
+    _git(tmp_path, "mv", str(before.parent), str(after.parent))
+    _git(tmp_path, "commit", "--quiet", "-m", "Move")
+    version = _editable_workflow_version(after)
+    after.unlink()
+    _workflow(home, "send-letters")
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
 
 
 def test_a_system_workflow_opens_the_file_on_disk_beside_one_of_that_name(db, tmp_path):
     version = "system:skills/send-letters/SKILL.md:1:abc"
     _workflow(tmp_path / "projects" / "home", "send-letters")
-    _ran(db, "send-letters", version)
     assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
     path = _workflow(tmp_path / ".corsia", "send-letters")
     (item,) = seed.listed(db, "sorted")["items"]
     assert item["ending_file"]["path"] == path.relative_to(tmp_path).as_posix()
 
 
-@pytest.mark.parametrize("ending", [{"outcome": "lesson", "lesson_id": LESSON}, {"outcome": "workflow", "workflow_version": VERSION}])
-def test_finding_a_file_never_brings_the_system_files_up_to_date(db, tmp_path, monkeypatch, ending):
+@pytest.mark.parametrize("outcome", ["lesson", "workflow"])
+def test_finding_a_file_never_brings_the_system_files_up_to_date(db, tmp_path, monkeypatch, outcome):
     from core import system_projection
 
     asked = []
     monkeypatch.setattr(system_projection, "ensure_system_projection", asked.append)
     _lesson(tmp_path / "projects" / "home")
-    _workflow(tmp_path / "projects" / "home", "send-letters")
-    _ran(db, "send-letters")
-    assert _ending(db, **ending)["ending_file"]["path"]
+    path = _workflow(tmp_path / "projects" / "home", "send-letters")
+    _saved(tmp_path, path)
+    named = {"lesson_id": LESSON} if outcome == "lesson" else {"workflow_version": _editable_workflow_version(path)}
+    assert _ending(db, outcome=outcome, **named)["ending_file"]["path"]
     assert asked == []
 
 
-@pytest.mark.parametrize("make, ending", [
-    (_lesson, {"outcome": "lesson", "lesson_id": LESSON}),
-    (lambda root: _workflow(root, "send-letters"), {"outcome": "workflow", "workflow_version": VERSION}),
-])
-def test_a_file_linked_from_outside_the_workspace_opens_nothing(db, tmp_path, tmp_path_factory, make, ending):
-    kept = make(tmp_path_factory.mktemp("elsewhere"))
+def test_a_lesson_linked_from_outside_the_workspace_opens_nothing(db, tmp_path, tmp_path_factory):
+    kept = _lesson(tmp_path_factory.mktemp("elsewhere"))
     link = tmp_path / "projects" / "home" / "skills" / kept.parent.name
     link.parent.mkdir(parents=True)
     link.symlink_to(kept.parent, target_is_directory=True)
-    _ran(db, "send-letters")
-    assert _ending(db, **ending)["ending_file"] is None
+    assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"] is None
+
+
+def test_a_workflow_moved_out_of_the_workspace_opens_nothing(db, tmp_path, tmp_path_factory):
+    path = _workflow(tmp_path / "projects" / "home", "send-letters")
+    _saved(tmp_path, path)
+    version = _editable_workflow_version(path)
+    moved = path.parent.rename(tmp_path_factory.mktemp("elsewhere") / "send-letters")
+    path.parent.symlink_to(moved, target_is_directory=True)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
+
+
+def test_a_link_changed_after_it_was_looked_up_is_not_followed(db, tmp_path, tmp_path_factory, monkeypatch):
+    from core import correction_ending_files
+
+    kept, outside = _lesson(tmp_path / "projects" / "away"), _lesson(tmp_path_factory.mktemp("elsewhere"))
+    link = tmp_path / "projects" / "home" / "skills" / "check-the-price"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(kept.parent, target_is_directory=True)
+    read, read_file = [], correction_ending_files.read_regular
+
+    def changed_first(path):
+        link.unlink(missing_ok=True)
+        link.symlink_to(outside.parent, target_is_directory=True)
+        read.append(path.resolve())
+        return read_file(path)
+
+    monkeypatch.setattr(correction_ending_files, "read_regular", changed_first)
+    assert _ending(db, outcome="lesson", lesson_id=LESSON)["ending_file"]["path"] == kept.relative_to(tmp_path).as_posix()
+    assert read == [kept.resolve()]
 
 
 def test_a_lesson_outside_the_workspace_is_not_read(db, tmp_path, tmp_path_factory, monkeypatch):
+    from core import correction_ending_files
+
     kept = _lesson(tmp_path_factory.mktemp("elsewhere"))
     link = tmp_path / "projects" / "home" / "skills" / "check-the-price"
     link.parent.mkdir(parents=True)
     link.symlink_to(kept.parent, target_is_directory=True)
-    read, text = [], Path.read_text
-    monkeypatch.setattr(Path, "read_text", lambda self, *args, **kwargs: read.append(self.resolve()) or text(self, *args, **kwargs))
+    inside = _lesson(tmp_path / "projects" / "home", "another", lesson="7f000000-0000-4000-8000-000000000000")
+    read, read_file = [], correction_ending_files.read_regular
+    monkeypatch.setattr(correction_ending_files, "read_regular", lambda path: read.append(path.resolve()) or read_file(path))
     _ending(db, outcome="lesson", lesson_id=LESSON)
-    assert kept.resolve() not in read
+    assert kept.resolve() not in read and read == [inside.resolve()]
 
 
 def test_a_workflow_its_agent_does_not_have_opens_nothing(db, tmp_path):
-    _workflow(tmp_path / "projects" / "home" / ".threads" / "other", "send-letters")
-    _ran(db, "send-letters", owner="other")
-    assert _ending(db, outcome="workflow", workflow_version=VERSION)["ending_file"] is None
+    path = _workflow(tmp_path / "projects" / "home" / ".threads" / "other", "send-letters")
+    _saved(tmp_path, path)
+    assert _ending(db, outcome="workflow", workflow_version=_editable_workflow_version(path))["ending_file"] is None
 
 
 @pytest.mark.parametrize("root", ["projects/home/.threads/agent", "projects/home"])
@@ -230,3 +301,24 @@ def test_each_folder_is_read_once_for_a_page(db, tmp_path, monkeypatch):
     monkeypatch.setattr(correction_ending_files, "skill_files", lambda root: read.append(root) or find(root))
     assert all(item["ending_file"]["path"] for item in seed.listed(db, "sorted")["items"])
     assert len(read) == len(set(read))
+
+
+def test_the_history_is_asked_once_for_a_page(db, tmp_path, monkeypatch):
+    from infra import guidance_history_paths
+
+    paths = [_workflow(tmp_path / "projects" / "home", f"send-{number}") for number in range(4)]
+    for number, path in enumerate(paths):
+        _saved(tmp_path, path)
+        subject = seed.message(db, f"n{number}", "agent" if number % 2 else "other")
+        seed.sort(db, subject)
+        seed.close(db, subject, outcome="workflow", workflow_version=_editable_workflow_version(path))
+    for number, version in enumerate((UNKNOWN, "--all")):  # neither stops the others from opening
+        subject = seed.message(db, f"unknown{number}", "agent")
+        seed.sort(db, subject)
+        seed.close(db, subject, outcome="workflow", workflow_version=version)
+    asked, ask = [], guidance_history_paths.history_git
+    monkeypatch.setattr(guidance_history_paths, "history_git", lambda *args, data, **more: asked.append(data) or ask(*args, data=data, **more))
+    files = [item["ending_file"] for item in seed.listed(db, "sorted")["items"]]
+    assert {file["path"] for file in files if file} == {path.relative_to(tmp_path).as_posix() for path in paths}
+    (sent,) = asked
+    assert UNKNOWN.encode() in sent and b"--all" not in sent

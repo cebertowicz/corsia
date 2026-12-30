@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 
 from infra.fs_durability import stage_beside
@@ -70,14 +71,14 @@ def is_empty_git_dir(path: Path) -> bool:
         return False
 
 
-def history_git(workspace: Path, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
+def history_git(workspace: Path, *args: str, data: bytes | None = None, ok: tuple[int, ...] = (0,)) -> bytes:
     """Run one read-only Git command in the workspace's own guidance history; a fault raises."""
     from infra.guidance_git import GitFault, _git_bytes, workspace_repository
 
     repo, why = workspace_repository(workspace, create=False)
     if repo is None:
         raise GitFault(why or "workspace guidance history unavailable")
-    return _git_bytes(repo, *args, ok=ok)
+    return _git_bytes(repo, *args, data=data, ok=ok)
 
 
 def commit_parent(workspace: Path, sha: str) -> str | None:
@@ -90,6 +91,29 @@ def committed_bytes(workspace: Path, commit: str, rel: str) -> bytes | None:
     """One workspace-relative path's exact bytes at a recorded commit; None when it has none."""
     oid = history_git(workspace, "rev-parse", "--verify", "-q", f"{commit}:{rel}", ok=(0, 1))
     return history_git(workspace, "cat-file", "blob", oid.decode().strip()) if oid.strip() else None
+
+
+def committed_files(workspace: Path, commits: Iterable[str], names: Iterable[str]) -> dict[str, set[str]]:
+    """The workspace-relative files with one of ``names`` that each full commit id added or changed, in one Git call.
+
+    A commit the history doesn't hold is left out.
+    """
+    asked = sorted(commits)
+    if not asked:
+        return {}
+    # No path starts with a slash, so "//" marks a commit. Git passes over an unknown id only with that option before --stdin.
+    out = history_git(
+        workspace, "log", "--ignore-missing", "--stdin", "--no-walk=unsorted", "--no-renames", "--diff-filter=d",
+        "--name-only", "-z", "--format=//%H", "--", *(f":(glob)**/{name}" for name in names), data="\n".join(asked).encode())
+    files: dict[str, set[str]] = {}
+    changed: set[str] = set()
+    for entry in out.decode(errors="surrogateescape").split("\0"):
+        entry = entry.removeprefix("\n")
+        if entry.startswith("//"):
+            changed = files.setdefault(entry[2:], set())
+        elif entry:
+            changed.add(entry)
+    return files
 
 
 def file_version(repo: Path, path: Path) -> str | None:

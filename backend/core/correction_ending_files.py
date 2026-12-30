@@ -1,31 +1,46 @@
 """The file that a workflow or lesson ending opens, for the rows of one page.
 
-An ending names a workflow by the version that carries the correction, and a lesson by its id. Neither is a
-path, so each is matched to one current file of the agent that wrote it, or to none: a version no task ran
-under, one that two workflows share, a workflow name or an id in no file or in two, and a file outside the
-workspace all open nothing. Finding a file writes none: the System files are looked at as they are.
+An ending names a workflow by the version that carries the correction, and a lesson by its id. A workflow's
+version is the commit that last changed its file, so the history says which file that is, whatever has its
+name today; a System version holds its path. A lesson is in the file that holds its id. Each is matched to
+one file its agent has now, or to none: a commit the history doesn't hold, one that changed two of the
+agent's skills, an id in two files, and a file outside the workspace all open nothing. Finding a file writes none.
 """
 
 from __future__ import annotations
 
-import json
+import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.context_links import LEFT_OUT
+from loguru import logger
+
 from core.lesson_files import CAPTURE_DIR
 from core.lesson_report_inventory import source_record
 from core.skill_scanning import WantedSkills, skill_files
+from core.skill_sidecar import SIDECAR_FILE
 from core.system_projection import projected_skill_file
-from infra.guidance_history_paths import SYSTEM_VERSION_PREFIX
+from infra.guidance_history_paths import SYSTEM_VERSION_PREFIX, committed_files, read_regular
 
 # What each ending names its file by.
 _NAMED_BY = {"workflow": "workflow_version", "lesson": "lesson_id"}
+_SKILL_FILE = "SKILL.md"
+_SYSTEM_VERSION = re.compile(rf"{SYSTEM_VERSION_PREFIX}skills/([A-Za-z0-9][A-Za-z0-9_.-]*)/SKILL\.md:.+")
+_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 Ended = tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class _Held:
+    """What one of an agent's folders holds now: each file where it really is, and those with each lesson."""
+
+    files: set[Path]
+    lessons: dict[str, set[Path]]
 
 
 def ended_in(agent_id: str, ending: dict[str, Any]) -> Ended | None:
@@ -37,115 +52,99 @@ def ended_in(agent_id: str, ending: dict[str, Any]) -> Ended | None:
 
 def ending_files(db: sqlite3.Connection, ended: Iterable[Ended]) -> dict[Ended, str]:
     """The stored path of each ending's one file; an ending with none is left out."""
-    from infra.config import WORKSPACE
-
-    asked: dict[str, dict[str, set[str]]] = {outcome: defaultdict(set) for outcome in _NAMED_BY}
-    for agent, outcome, named in ended:
-        asked[outcome][agent].add(named)
-    # Answered here as not available, so no scan asks for the System root: asking can rewrite its files.
-    wanted = WantedSkills(system={WORKSPACE: None})
-    return {**_workflow_files(db, asked["workflow"], wanted), **_lesson_files(db, asked["lesson"], wanted)}
-
-
-def _workflow_files(db: sqlite3.Connection, asked: dict[str, set[str]], wanted: WantedSkills) -> dict[Ended, str]:
-    from infra.config import WORKSPACE
-
-    names = _workflow_names(db, set().union(*asked.values()))
-    found: dict[Ended, str] = {}
-    for agent, versions in asked.items():
-        known = {version: names[version] for version in versions if version in names}
-        system = {version for version in known if version.startswith(SYSTEM_VERSION_PREFIX)}
-        own = _skills_named(db, agent, wanted.naming(known[version] for version in known.keys() - system))
-        for version, name in known.items():
-            files = {projected_skill_file(WORKSPACE, name)} if version in system else own.get(name, set())
-            if len(files) == 1 and (file := files.pop()) is not None and _inside(file):
-                found[agent, "workflow", version] = _stored(file)
-    return found
-
-
-def _skills_named(db: sqlite3.Connection, agent: str, wanted: WantedSkills) -> dict[str, set[Path]]:
-    """Every file the agent may read that declares each name, the ones another file overrides too.
-
-    A version doesn't say which of two files with one name it belongs to.
-    """
-    from core.skill_resolution import resolve_effective_skills
-    from infra.config import WORKSPACE
-
-    found: dict[str, set[Path]] = defaultdict(set)
-    if wanted.names:
-        skills = resolve_effective_skills(
-            thread_id=agent, project_id=_project(db, agent), workspace=WORKSPACE, db=db, wanted=wanted)
-        for skill in (*skills.included, *skills.omitted):
-            if LEFT_OUT not in skill.errors:
-                found[skill.name].add(skill.path)
-    return found
-
-
-def _project(db: sqlite3.Connection, agent: str) -> str | None:
-    return db.execute("SELECT project_id FROM threads WHERE id=?", (agent,)).fetchone()["project_id"]
-
-
-def _workflow_names(db: sqlite3.Connection, versions: set[str]) -> dict[str, str]:
-    """The one workflow whose tasks ran under each version. Two files saved together can share one."""
-    return {row["workflow_version"]: row["name"] for row in db.execute(
-        "SELECT workflow_version,MIN(workflow_ref) AS name FROM plan_nodes WHERE workflow_ref IS NOT NULL "
-        "AND workflow_version IN (SELECT value FROM json_each(?)) "
-        "GROUP BY workflow_version HAVING COUNT(DISTINCT workflow_ref)=1", (json.dumps(sorted(versions)),),
-    )}
-
-
-def _lesson_files(db: sqlite3.Connection, asked: dict[str, set[str]], wanted: WantedSkills) -> dict[Ended, str]:
     from core.skill_resolution import scope_roots
-    from infra.config import WORKSPACE
-
-    ids = set().union(*asked.values())
-    held: dict[Path, dict[str, set[Path]]] = {}
-    found: dict[Ended, str] = {}
-    for agent, lessons in asked.items():
-        roots, _reason = scope_roots(
-            thread_id=agent, project_id=_project(db, agent), workspace=WORKSPACE, db=db, wanted=wanted)
-        for root, _scope, _id in roots:
-            if root not in held:
-                held[root] = _lessons_in(root, ids)
-        for lesson in lessons:
-            files = set().union(*(held[root].get(lesson, set()) for root, _scope, _id in roots))
-            if len(files) == 1:
-                found[agent, "lesson", lesson] = _stored(files.pop())
-    return found
-
-
-def _lessons_in(root: Path, ids: set[str]) -> dict[str, set[Path]]:
-    """The files under one root that hold each lesson now; a capture that became a trial no longer does."""
-    found: dict[str, set[Path]] = defaultdict(set)
-    for path in (*skill_files(root), *root.joinpath(*CAPTURE_DIR).glob("*.md")):
-        if not _inside(path):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):  # a file that can't be read can't be opened from the row either
-            continue
-        if not any(lesson in text for lesson in ids):  # parsing every skill would cost far more than reading it
-            continue
-        record = source_record(text, str(path))
-        if record is not None and record["id"] in ids and record["state"] != "superseded":
-            found[record["id"]].add(path)
-    return found
-
-
-def _inside(path: Path) -> bool:
-    """Whether the file really is in the workspace; asked before one is read, as the lesson report does."""
     from core.workspace_layout import resolve_workspace_root
     from infra.config import WORKSPACE
 
+    asked: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    named: dict[str, set[str]] = {outcome: set() for outcome in _NAMED_BY}
+    for agent, outcome, name in ended:
+        asked[agent].add((outcome, name))
+        named[outcome].add(name)
+    workspace = resolve_workspace_root(WORKSPACE)
+    changed = _changed_by(workspace, named["workflow"])
+    # Answered here as not available, so no scan asks for the System root: asking can rewrite its files.
+    wanted = WantedSkills(system={WORKSPACE: None})
+    held: dict[Path, _Held] = {}
+    found: dict[Ended, str] = {}
+    for agent, endings in asked.items():
+        project = db.execute("SELECT project_id FROM threads WHERE id=?", (agent,)).fetchone()["project_id"]
+        roots, _reason = scope_roots(thread_id=agent, project_id=project, workspace=WORKSPACE, db=db, wanted=wanted)
+        for root, _scope, _id in roots:
+            if root not in held:
+                held[root] = _held_in(root, workspace, named["lesson"])
+        has = [held[root] for root, _scope, _id in roots]
+        for outcome, name in endings:
+            if outcome == "lesson":
+                files = set().union(*(folder.lessons.get(name, set()) for folder in has))
+            elif system := _SYSTEM_VERSION.fullmatch(name):
+                files = _system_file(workspace, system[1])
+            else:
+                files = changed.get(name, set()).intersection(set().union(*(folder.files for folder in has)))
+            if len(files) == 1:
+                found[agent, outcome, name] = files.pop().relative_to(workspace).as_posix()
+    return found
+
+
+def _system_file(workspace: Path, name: str) -> set[Path]:
+    on_disk = projected_skill_file(workspace, name)
+    file = None if on_disk is None else _real(on_disk, workspace)
+    return set() if file is None else {file}
+
+
+def _changed_by(workspace: Path, versions: set[str]) -> dict[str, set[Path]]:
+    """The skill files that each version's commit changed.
+
+    A version is the commit of its ``SKILL.md``, then of its ``corsia.yaml`` when it has one: both have to fit.
+    """
+    from infra.guidance_git import GitFault
+
+    split = {version: version.split("+") for version in versions}
+    commits = {version: parts for version, parts in split.items() if all(map(_COMMIT.fullmatch, parts))}
     try:
-        return path.resolve().is_relative_to(resolve_workspace_root(WORKSPACE).resolve())
+        files = committed_files(workspace, set().union(*commits.values()), (_SKILL_FILE, SIDECAR_FILE))
+    except GitFault as exc:
+        logger.warning("the corrections list links no workflow file: {}", exc)
+        return {}
+    return {
+        version: {
+            workspace / path for path in files.get(skill, ())
+            if path.endswith(f"/{_SKILL_FILE}")
+            and all(path.removesuffix(_SKILL_FILE) + SIDECAR_FILE in files.get(commit, ()) for commit in sidecar)
+        }
+        for version, (skill, *sidecar) in commits.items()
+    }
+
+
+def _held_in(root: Path, workspace: Path, lessons: set[str]) -> _Held:
+    """One folder's skills and captures. A capture that became a trial no longer holds its lesson."""
+    held = _Held(set(), defaultdict(set))
+    for path in (*skill_files(root), *root.joinpath(*CAPTURE_DIR).glob("*.md")):
+        file = _real(path, workspace)
+        if file is None:
+            continue
+        held.files.add(file)
+        if not lessons:
+            continue
+        try:
+            text = (read_regular(file) or b"").decode()
+        except (OSError, UnicodeError):  # a file that can't be read can't be opened from the row either
+            continue
+        if not any(lesson in text for lesson in lessons):  # parsing every skill would cost far more than reading it
+            continue
+        record = source_record(text, str(file))
+        if record is not None and record["id"] in lessons and record["state"] != "superseded":
+            held.lessons[record["id"]].add(file)
+    return held
+
+
+def _real(path: Path, workspace: Path) -> Path | None:
+    """Where the file really is, or None outside the workspace.
+
+    The answer is what gets read and sent, never the path asked about, so a link changed since isn't followed.
+    """
+    try:
+        file = path.resolve()
     except (OSError, RuntimeError):  # a link that loops leads to no file
-        return False
-
-
-def _stored(path: Path) -> str:
-    """The path in the form an ending's instruction file is stored in."""
-    from infra.config import WORKSPACE
-    from tools.filesystem_gate import canonical_target_path
-
-    return canonical_target_path(str(path), workspace=WORKSPACE)
+        return None
+    return file if file.is_relative_to(workspace) else None
