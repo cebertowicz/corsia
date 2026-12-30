@@ -175,6 +175,29 @@ def test_a_link_from_another_project_into_a_local_only_projects_repository_is_fo
         "shelf/docs/plan.md": True, "shelf/docs/other.md": True, "plan.md": True, "letter.md": False, "shelf/..": False}
 
 
+def test_a_path_is_tidied_before_it_is_resolved(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    for name in ("home", "sealed"):
+        (tmp_path / "projects" / name).mkdir(parents=True)
+    loop = tmp_path / "projects" / "sealed" / "loop.md"
+    loop.symlink_to(loop)
+    (tmp_path / "projects" / "home" / "notes.md").symlink_to(loop)
+    assert LocalOnly(db).file("projects/home/notes.md//x.md")
+
+
+def test_a_path_that_goes_up_from_a_looping_link_is_still_followed_through_the_next_link(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    home, sealed = tmp_path / "projects" / "home", tmp_path / "projects" / "sealed"
+    home.mkdir(parents=True)
+    sealed.mkdir()
+    (home / "loop").symlink_to(home / "loop")
+    (home / "shelf").symlink_to(sealed, target_is_directory=True)
+    assert LocalOnly(db).file("projects/home/loop/../shelf/letter.md")
+    assert not LocalOnly(db).file("projects/home/loop/../letter.md")
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)
