@@ -24,6 +24,7 @@ vi.mock('$lib/stores/liveDocuments', async (original) => ({
 }));
 
 import ActivityView from './ActivityView.svelte';
+import ActivityScopeHost from './ActivityScopeHost.test.svelte';
 import { startArtifactRevisionWatch } from '$lib/artifactRevisionWatch';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import {
@@ -695,5 +696,43 @@ describe('Activity on a phone, over the chat’s tabs', () => {
 		await leaving.finish();
 		expect(pane().querySelector('[data-doc-jump]')).toBeNull();
 		expect(get(activityPhoneItem)?.artifact?.title).toBe('art-second.md');
+	});
+});
+
+it.each([
+	{ from: 'workspace', to: 'project', fromId: null, toId: 'project-2' },
+	{ from: 'project', to: 'project', fromId: 'project-1', toId: 'project-2' },
+	{ from: 'project', to: 'workspace', fromId: 'project-1', toId: null },
+])('opens $to Activity while a $from review closes', async ({ fromId, toId }) => {
+	uiScope.set(fromId ? { id: fromId, name: 'First project', color: '#000' } : null);
+	served = [review('art-first')];
+	asked = ['art-first', 'art-next'];
+	const originalTab = openInChat('art-mine');
+	const destinationQueue = Promise.withResolvers<Response>();
+	const base = vi.mocked(fetch).getMockImplementation()!;
+	vi.mocked(fetch).mockImplementation((input, init) => {
+		const url = new URL(String(input), 'http://localhost');
+		if (url.pathname === '/api/attention/queue' && url.searchParams.get('project_id') === toId) return destinationQueue.promise;
+		return base(input, init);
+	});
+	component = mount(ActivityScopeHost, { target: host });
+	await vi.waitFor(() => expect(pane().querySelector('.cm-content')?.textContent ?? '').toContain('Text of art-first'));
+
+	uiScope.set(toId ? { id: toId, name: 'Next project', color: '#000' } : null);
+	await settle();
+	const destinationReview = {
+		...review('art-next'),
+		source: {
+			...activitySource('Destination conductor', 'thread-destination'),
+			project_id: toId,
+			project_label: toId ? 'Next project' : null,
+		},
+	};
+	destinationQueue.resolve(respond(200, activityQueueBody([destinationReview], [])));
+
+	await vi.waitFor(() => {
+		expect(rows().map((row) => row.querySelector('strong')?.textContent)).toEqual(['Review art-next']);
+		expect(pane().querySelector('.cm-content')?.textContent ?? '').toContain('Text of art-next');
+		expect(inFront()?.instanceId).toBe(originalTab);
 	});
 });

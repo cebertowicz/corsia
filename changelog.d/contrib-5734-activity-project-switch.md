@@ -1,0 +1,1 @@
+- Switching projects while an Activity review is open no longer leaves the next project stuck loading.
