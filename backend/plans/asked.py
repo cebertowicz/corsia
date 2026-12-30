@@ -48,8 +48,9 @@ class RunGoal:
 class Asked:
     """The piece of work a task belongs to; ``plan_thread`` owns the plan it is in.
 
-    ``run_source`` is the node the run's goal is read from, also when that goal says no
-    more than the piece's and ``run_goal`` is left out.
+    ``source`` is the node the piece's goal is read from, the piece itself unless it takes
+    another task's. ``run_source`` is the one the run's goal is read from, also when that
+    goal says no more than the piece's and ``run_goal`` is left out.
     """
 
     node_id: str
@@ -60,6 +61,7 @@ class Asked:
     plan_thread: str | None
     run_goal: RunGoal | None = None
     run_source: str | None = None
+    source: str | None = None
 
 
 @dataclass
@@ -125,20 +127,15 @@ class Reads:
 
     def told(self, value: str, node, reader: str | None) -> str:
         """``value``, from ``node``'s plan, as ``reader`` may read it (``withheld_projection``)."""
-        from llm.locality import cloud_off_project_ids
         from plans import withheld_projection
 
         owner = self.plan_thread(node)
         if owner is None or owner == reader:
             return value
 
-        def fenced() -> bool:
-            local_only = self._once(("local only",), lambda: frozenset(cloud_off_project_ids(db=self.db)))
-            withheld = self._once(
-                ("withheld", reader), lambda: withheld_projection.outside(reader, local_only, db=self.db))
-            return withheld_projection.fences_thread(self.db, reader, owner, withheld=withheld)
-
-        return withheld_projection.project(value) if self._once(("fence", reader, owner), fenced) else value
+        fenced = self._once(
+            ("fence", reader, owner), lambda: withheld_projection.fences_thread(self.db, reader, owner))
+        return withheld_projection.project(value) if fenced else value
 
 
 def resolve(
@@ -177,7 +174,7 @@ def resolve(
         requirements_revision=int(piece["requirements_revision"]), intent=told(asked_for, source),
         acceptance_criteria=told(str(piece["acceptance_criteria"]), piece),
         plan_thread=reads.plan_thread(piece), run_goal=run_goal,
-        run_source=None if goal is None else str(goal["id"]),
+        run_source=None if goal is None else str(goal["id"]), source=str(source["id"]),
     )
 
 

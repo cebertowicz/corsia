@@ -146,6 +146,7 @@ def append(
     account_hold_state: Literal['unready', 'pending_resume'] | None = None,
     chip: str | None = None,
     keep_for_model: bool = False,
+    with_message: bool = False,
 ) -> str | None:
     """Append one news wake to a recipient thread.
 
@@ -161,6 +162,7 @@ def append(
     Repeated observations cannot re-send even when their text changes. ``chip``
     replaces the kind's fixed transcript line, to name the object it is about.
     ``keep_for_model`` queues news nothing offers again for a recipient with no model, as an answer is kept.
+    ``with_message`` corrects the message queued before it, so it is read with that message, stopped or not.
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -184,8 +186,9 @@ def append(
             continuation=wake_currency.condition(
                 plan_id=plan_id, kind=kind, subject_id=subject_id, revision=revision,
                 delegated_step_id=delegated_step_id, delegated_worker=delegated_worker, open_node_id=open_node_id,
+                with_message=with_message,
             ),
-            skip_when_model_less=not keep_for_model,
+            skip_when_model_less=not (keep_for_model or with_message),
         )
     except StaleContinuation:
         # The wake stopped being worth a Turn between deciding to send it and
@@ -233,8 +236,9 @@ def with_next(db, plan_id: str, executor: str, line: str, *, shorter: dict | Non
     A task the wake puts in the executor's hands brings what was asked, unless the
     wake already says it about its own subject: one message never carries two.
     ``shorter`` holds the facts that replace their longer selves when the finished text
-    would pass ``REVISION_BRIEF_MAX_BYTES``. It bounds what those facts add, not the text:
-    the others keep their own limits, and past them the text is longer by the short form alone.
+    would pass ``REVISION_BRIEF_MAX_BYTES``, and the next task's row then goes without its
+    goal. It bounds what those facts add, not the text: the others keep their own limits, and past
+    them the text is longer by the short form alone.
     """
     from plans import close_next, handoff_brief
     from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
@@ -247,6 +251,8 @@ def with_next(db, plan_id: str, executor: str, line: str, *, shorter: dict | Non
     text = f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
     if not shorter or len(text.encode()) <= REVISION_BRIEF_MAX_BYTES:
         return text
+    if block["selected"]:
+        block["selected"].pop("intent", None)
     return f"{line}\n{json.dumps({**facts, **shorter, 'next': block}, sort_keys=True)}"
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 import sqlite3
 
@@ -54,9 +55,13 @@ def admit_input(
     delivery_options: dict | None = None,
     continuation: dict | None = None,
     materialize_passive_digest: bool = True,
+    before_claim: Callable[[], None] | None = None,
     db: sqlite3.Connection | None = None,
 ) -> InputAdmission:
-    """Accept one FIFO input and atomically choose the idle Turn winner."""
+    """Accept one FIFO input and atomically choose the idle Turn winner.
+
+    ``before_claim`` queues what an idle thread has to read in the same Turn as this input.
+    """
     from connections.fact_memo import fact_reads
     # Shared account, catalog, policy and home facts stay unchanged; close before commit.
     with write_transaction(db, scope="admit_input") as connection, fact_reads():
@@ -78,6 +83,8 @@ def admit_input(
             created_at=admitted_at,
             db=connection,
         )
+        if before_claim is not None and not accepted.duplicate:
+            before_claim()
         held_for_restart = holds_new_turns(db=connection)
         batch = (
             None
@@ -99,7 +106,7 @@ def admit_within(within: InputWrite, thread_id: str, *, content: str, db: sqlite
     with write_transaction(db, scope="admit_within") as connection:
         return within(
             connection, thread_id,
-            lambda text: admit_input(thread_id, content=text, db=connection, **admission),
+            lambda text, **more: admit_input(thread_id, content=text, db=connection, **admission, **more),
         )
 
 

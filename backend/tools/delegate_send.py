@@ -17,7 +17,7 @@ from infra.send_service import SendRejected
 from infra.send_types import InboxQueuedInput
 import tools.delegation as delegation
 from tools.base import Tool
-from tools.handed_task import VERSION_FIELD, sending, version_refusal, with_task_line
+from tools.handed_task import VERSION_FIELD, repeated, sending, version_refusal, with_task_line
 from tools.delegation_send_context import fetch_send_target, native_send_scope_error
 
 
@@ -170,6 +170,8 @@ async def deliver(
     handed = None
     if step is not None and not step.already_attached:
         handed = public.LaterMessage(step, current, text, version=kwargs.get("version"))
+    elif step is not None:
+        handed = repeated(step, current, text)
     sent = await sending(handed, _send(thread_id, target, text, from_thread_id, current, kwargs, within=handed))
     if isinstance(sent, str):
         return sent

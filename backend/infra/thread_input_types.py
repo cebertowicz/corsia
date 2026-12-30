@@ -61,6 +61,10 @@ class ClaimedBatch:
         own id (Claude Code frame ``uuid``, Codex ``clientUserMessageId``)."""
         return self.items[-1].message_id
 
+    def sent(self, message_id: str | None = None) -> ClaimedInput:
+        """The input a receipt names: the one just sent, or the newest when none was or it is not here."""
+        return next((item for item in self.items if item.message_id == message_id), self.items[-1])
+
 
 @dataclass(frozen=True, slots=True)
 class FailedInputBatch:

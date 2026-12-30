@@ -390,8 +390,83 @@ def test_telling_workers_while_a_local_only_project_exists_never_lists_every_pro
     for title in ("Estimate", "Review"):
         assert told(db, title)[1]["intent_revision"]["intent"] == NEW_GOAL
     assert [sql for sql in statements if "FROM projects" in sql and "WHERE" not in sql] == []
-    # Which projects are Local only is read once for the edit, not once for each worker told.
-    assert len([sql for sql in statements if "WHERE cloud_models_off = 1" in sql]) == 1
+    # Only the switch of the project the goal is in is read, never every project's.
+    assert every_switch_read(statements) == []
+
+
+def every_switch_read(statements: list[str]) -> list[str]:
+    return [
+        sql for sql in statements
+        if "FROM project_inference_policies" in sql and "project_id" not in sql.split("WHERE")[-1]
+    ]
+
+
+@pytest.mark.parametrize("local_only", [True, False])
+@pytest.mark.parametrize(("reader", "project", "fenced"), [
+    ("an agent of the project", "project-1", False),
+    ("an agent of another project", "project-2", True),
+    ("the CORSIA agent", None, True),
+])
+def test_a_goal_is_withheld_from_the_same_readers_without_reading_every_project(db, reader, project, fenced, local_only):
+    from plans.asked import Reads
+    from plans.withheld_projection import project as withheld
+
+    whole = piece(db)
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('project-2','Other','t','t')")
+    for name, off in (("project-1", int(local_only)), ("project-2", 1)):
+        db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES (?,?)", (name, off))
+    thread(db, "reader")
+    db.execute("UPDATE threads SET project_id=? WHERE id='reader'", (project,))
+    if project is None:
+        db.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
+                   (json.dumps({"thread_id": "reader"}),))
+    db.commit()
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        told_goal = Reads(db).told(GOAL, service._node_row(db, whole.id), "reader")
+    finally:
+        db.set_trace_callback(None)
+
+    assert told_goal == (withheld(GOAL) if fenced and local_only else GOAL)
+    assert every_switch_read(statements) == []
+
+
+@pytest.mark.parametrize("long", [True, False])
+@pytest.mark.parametrize("notice", ["returned", "sent back"])
+def test_a_long_notice_leaves_out_the_goal_of_the_other_job_in_hand(db, monkeypatch, notice, long):
+    """An owner whose own job, with a goal as long as one can be, is in hand when news of another task comes."""
+    from plans import plan_wake
+
+    plan = service.ensure_plan("thread", AUTHOR, db=db)
+    job = service.add_node(
+        plan.id, kind="task", title="Another job", acceptance_criteria="It is done.", intent="g" * 600, db=db)
+    db.commit()
+    assert not isinstance(act(db, plan.id, "activate", job.id), str)
+    _whole, _phase, steps = shop(db)
+    if notice == "returned":
+        attach(db, steps["Estimate"], "helper")
+        submit(db, "helper")
+        if long:
+            rows = delegation_harvest.return_rows
+            monkeypatch.setattr(delegation_harvest, "return_rows", lambda *args: list(rows(*args)) * 12)
+            monkeypatch.setattr(review_evidence, "latest", lambda *_args, **_kwargs: {
+                "evidence": "Counted.", "artifact_ids": [f"{index:036}" for index in range(60)]})
+        harvest(db)
+        (sent,) = wakes(db, "child_returned", AUTHOR)
+    else:
+        words = "c" * 8100 if long else "Redo the sums."
+        edit(db, steps["Estimate"], acceptance_criteria=words)
+        plan_wake.notify_revision(db, steps["Estimate"], recipient=AUTHOR, feedback=words)
+        sent = wakes(db, "revision_requested", AUTHOR)[-1]
+
+    head, facts = sent.split("\n", 1)
+    facts = json.loads(facts)
+    assert facts["next"]["selected"]["title"] == "Another job"
+    assert ("cut" in facts["asked"], "intent" in facts["next"]["selected"]) == (long, not long)
+    if long:
+        del facts["asked"]
+        assert len(sent) - len(f"{head}\n{json.dumps(facts, sort_keys=True)}") <= SHORT_FORM_MAX
 
 
 # Two edits, unread

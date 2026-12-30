@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from ipaddress import ip_address
 from urllib.parse import urlparse
@@ -126,8 +127,17 @@ def project_cloud_models_off(project_id: str | None, *, db) -> bool:
     return bool(row and row["cloud_models_off"])
 
 
-def cloud_off_project_ids(*, db) -> set[str]:
-    """Every project that turned cloud models off, in one read, for views that cover all projects."""
+def cloud_off_project_ids(*, db, among: frozenset[str] | None = None) -> set[str]:
+    """Every project that turned cloud models off, in one read; ``among`` reads these projects alone."""
+    if among is not None:
+        return {
+            str(row["project_id"])
+            for row in db.execute(
+                "SELECT project_id FROM project_inference_policies"
+                " WHERE cloud_models_off = 1 AND project_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(among)),),
+            )
+        }
     return {
         str(row["project_id"])
         for row in db.execute(

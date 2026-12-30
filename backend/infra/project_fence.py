@@ -213,8 +213,7 @@ def fenced_project_ids(
     if caller.inside_every_project:
         return frozenset()
     if caller.is_corsia_agent:
-        local_only = frozenset(cloud_off_project_ids(db=db))
-        return local_only if among is None else local_only & among
+        return frozenset(cloud_off_project_ids(db=db, among=among))
     every = among if among is not None else frozenset(str(row["id"]) for row in db.execute("SELECT id FROM projects"))
     own = caller.project_id
     return every if own is None else every - {str(own)}

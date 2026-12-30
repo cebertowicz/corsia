@@ -49,14 +49,16 @@ def notify(db, node_id: str, *, causing_executor: str | None) -> None:
         _send(db, node, thread, reader)
 
 
-def tell(db, node, step, reads: piece.Reads, *, thread: str, who: dict[str, str], repeat: int) -> None:
-    """Send whoever has ``step`` the notice of ``node``'s edit; ``repeat`` counts the earlier ones never read."""
+def tell(
+    db, node, step, reads: piece.Reads, *, thread: str, who: dict[str, str], repeat: int, with_message: bool = False,
+) -> None:
+    """Send whoever has ``step`` the notice of ``node``'s edit; ``repeat`` counts the earlier ones."""
     change = _change(db, node, step, reads, **who)
     if change is not None:
-        _send(db, node, thread, _Reader(change, step), repeat=repeat)
+        _send(db, node, thread, _Reader(change, step), repeat=repeat, with_message=with_message)
 
 
-def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0) -> None:
+def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0, with_message: bool = False) -> None:
     from plans import plan_wake
 
     step = reader.step
@@ -71,6 +73,7 @@ def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0) -> None:
         delegated_step_id=None if step is None else str(step["id"]),
         delegated_worker=None if step is None else str(step["spawned_thread_id"]),
         content=_content(db, node, thread, reader.change),
+        with_message=with_message,
     )
 
 
@@ -122,7 +125,7 @@ def _change(db, node, step, reads: piece.Reads, **who: str) -> _Change | None:
         if asked.node_id == node["id"]:
             return _Change(asked, True)
         own = piece.alone(db, node, reader=who.get("holder") or who["reader"], reads=reads)
-        return _Change(own, asked.run_source == node["id"])
+        return _Change(own, node["id"] in (asked.source, asked.run_source))
 
     return piece.or_today(str(step["id"]), compose)
 

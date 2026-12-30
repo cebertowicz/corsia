@@ -86,6 +86,16 @@ def asked_cut(node_id: str, thread_id: str | None, run_read: tuple[str, str | No
     return _cut(_CUT, node_id, thread_id, run_read)
 
 
+def says_whole(words: str) -> bool:
+    """Whether a hand-over's words hold what was asked, and not only the read that returns it."""
+    return _CUT.partition("{")[0] not in words
+
+
+def says_asked(message: str) -> bool:
+    """Whether a message says what was asked in any form, and does not only name the task."""
+    return "What was asked" in message or REVIEWER_BRIEF.partition("{")[0] in message
+
+
 def standard_sent(path: str, revision: str | None) -> str:
     """One standards file of the step in hand, with the revision this step was sent, if it was."""
     return path if revision is None else f"{path} (revision {revision})"

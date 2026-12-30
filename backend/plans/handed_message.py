@@ -78,26 +78,28 @@ class LaterMessage(HandedMessage):
     """A message to a worker the sender already has. A refused attach sends nothing.
 
     Its words stay as the sender wrote them, or as the person released them, so a task
-    edited since then is told right after the message.
+    edited since then is told right after the message, in the same Turn.
     """
 
     via = "delegate_send"
 
     def __call__(self, db, worker: str, admit):
         floor = notifications.capture_message_floor(db)
-        try:
-            attached = self._attach(db, worker)
-        except Exception as error:
-            self.error = error
-            raise
-        admission = admit(self.text)
-        self._tell_if_outdated(db, worker)
+        attached = self._attach(db, worker)
+        admission = admit(self.text, before_claim=lambda: self._tell_if_outdated(db, worker))
         deferred = notifications.deferred_mutation(  # again, to cover the notice
             attached.result, (), db=db, message_floor=floor,
             drives=notifications.wake_recipients(floor, db=db),
         )
         after_commit(db, lambda: self._committed(worker, deferred))
         return admission
+
+    def _attach(self, db, worker: str):
+        try:
+            return super()._attach(db, worker)
+        except Exception as error:
+            self.error = error
+            raise
 
     def _tell_if_outdated(self, db, worker: str) -> None:
         from plans import plan_wake_missed
@@ -108,7 +110,18 @@ class LaterMessage(HandedMessage):
         words = now.brief or now.task_line
         edited = now.requirements_revision != self.step.requirements_revision
         if edited or (words is not None and words not in self.text):
-            plan_wake_missed.handed_outdated(db, service._node_row(db, self.step.node_id), sender=self.sender)
+            plan_wake_missed.handed_outdated(
+                db, service._node_row(db, self.step.node_id), sender=self.sender, again=self.step.already_attached)
+
+
+class RepeatedMessage(LaterMessage):
+    """A message written before its worker had the task and released after: it hands nothing over.
+
+    It says what the task was when it was written, so a change the worker was already told of is told again.
+    """
+
+    def _attach(self, db, worker: str):
+        return notifications.deferred_mutation({}, (), db=db, message_floor=notifications.capture_message_floor(db))
 
 
 def take_back(first: FirstMessage, *, db=None):

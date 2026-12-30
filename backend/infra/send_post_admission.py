@@ -173,7 +173,8 @@ async def resolve_claimed_target(
     from infra.unavailable_model_recovery import hold_unless_runnable
 
     try:
-        return await hold_unless_runnable(await resolve(), admission.batch)
+        return await hold_unless_runnable(
+            await resolve(), admission.batch, sent_id=admission.accepted.message_id)
     except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
         raise
     except BaseException as error:

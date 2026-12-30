@@ -81,9 +81,9 @@ class Step:
     """The plan task a worker will take over, or already took on a send retry.
 
     ``brief`` is a reviewer step's own brief, set on every hand-over of it and left out
-    of a send to the worker already on it.
-    ``task_line`` names a helper's task with what was asked (``plans.asked``); None
-    leaves the line that only names the task. ``requirements_revision`` is the task's own
+    of a send to a worker already on it that was given it.
+    ``task_line`` names a helper's task with what was asked (``plans.asked``), left out the
+    same way; None leaves the line that only names the task. ``requirements_revision`` is the task's own
     when it was chosen: its line names the task and does not quote it.
     """
 
@@ -229,18 +229,29 @@ def is_doing_open_step(db, thread_id: str, node_id: str) -> bool:
     ).fetchone() is not None
 
 
+def read_call(sender: str, node_id: str) -> str:
+    """The read every message that hands ``sender``'s task to a worker names."""
+    return f"plan_read(thread_id='{sender}', node_id='{node_id}')"
+
+
 def _step(db, node, sender: str, worker: str | None, *, already_attached: bool = False) -> Step:
     """``node`` as ``sender`` hands it to ``worker``, None when that worker is not started yet.
 
-    A reviewer is told what was asked in its brief, any other worker in its task line.
+    A reviewer is told what was asked in its brief, any other worker in its task line. A
+    worker already on it that was given it then, and told of each change since, is not told again.
     """
-    from plans import asked
+    from plans import asked, plan_wake_missed
 
     brief = task_line = None
     if not _checked_by_reviewer(db, node):
         task_line = asked.task_line(db, node, sender=sender, worker=worker)
-    elif not already_attached:
+    else:
         brief = _reviewer_brief(db, node, worker=worker, reader=sender)
+    words = brief or task_line
+    if already_attached and worker and words and plan_wake_missed.given(
+        db, node, worker, words, read=read_call(sender, str(node["id"])),
+    ):
+        brief = task_line = None
     return Step(
         str(node["plan_id"]), str(node["id"]), str(node["title"]), already_attached, brief, task_line,
         int(node["requirements_revision"]),
@@ -281,6 +292,18 @@ def choose_for_send(
                 " close it before handing it another, or send without plan_node_id"
             )
         return step
+
+
+def step_in_hand(worker: str, *, db=None) -> tuple[Step, str] | None:
+    """The open task ``worker`` was handed, as a message to it now would name it, and whose plan it is in."""
+    from plans import delegation
+
+    with service._connection(db) as connection:
+        node = delegation.handed_task(worker, db=connection)
+        if node is None:
+            return None
+        sender = str(service._plan_row(connection, node["plan_id"])["owner_id"])
+        return _step(connection, node, sender, worker, already_attached=True), sender
 
 
 def send_note(parent_thread_id: str, child_thread_id: str, *, db=None) -> str | None:

@@ -273,9 +273,9 @@ async def _deliver_admission(
             admission.batch,
             thread_row=dict(thread_row),
             target=resolved,
-            user=user,
-            ws=ws,
+            user=user, ws=ws,
             after_persist_before_dispatch=after_persist_before_dispatch,
+            sent_id=admission.accepted.message_id,
         )
     except StoppedBeforeWrite:
         return queued  # send_thread_input asks this input's own row
