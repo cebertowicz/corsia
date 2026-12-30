@@ -10,6 +10,8 @@ Two steps, so the costly read is rare:
    answered requests, less than half of the prompt tokens came from the cache. The first reading
    with an answer after ``IDLE_SECONDS`` without use, or after CORSIA itself started, is judged
    alone: a folder lost while nobody was calling would otherwise cost another 20 slow requests.
+   Totals are only subtracted when one process gave both and the later was asked for after the
+   earlier arrived. Several sweeps can run at once, so ``Asked`` carries what decides that.
 2. Proof, from oMLX itself: the cache files it lists in memory for one model against the ones it
    finds when it walks the folder. A server that lists files and finds none has lost the folder.
    A cache that is merely cold, cleared or small agrees with itself, and one still being written
@@ -52,10 +54,25 @@ IDLE_SECONDS = 600
 _TOTALS = ("total_requests", "total_prompt_tokens", "total_cached_tokens")
 
 
+@dataclass(frozen=True)
+class Asked:
+    """What a sweep notes before it asks the server anything."""
+
+    at: float
+    process: str  # as the spawn record names it, which is rewritten before a new process can answer
+
+
+async def about_to_ask(server_id: str) -> Asked:
+    process = await asyncio.to_thread(_spawned, server_id)
+    return Asked(time.monotonic(), process)
+
+
 @dataclass
 class _Window:
+    process: str
     start: tuple[int, ...]
     seen: tuple[int, ...]  # the totals at the last reading
+    read_at: float  # when that reading arrived
     used_at: float  # when a reading last showed the server in use
     needed: int = WINDOW_REQUESTS  # answered requests that make the next judgment; 1 judges a reading alone
 
@@ -63,7 +80,7 @@ class _Window:
 _windows: dict[str, _Window] = {}
 
 
-def reuse_looks_lost(server_id: str, payload: dict) -> bool:
+def reuse_looks_lost(server_id: str, payload: dict, asked: Asked) -> bool:
     """Whether the window that ends with this status reading reused too little of its prompt tokens."""
     from llm.providers.omlx_public_probe import status_in_use
 
@@ -73,11 +90,14 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     now = time.monotonic()
     window = _windows.get(server_id)
     if window is None:  # CORSIA just started, and can't tell how long the server has been idle
-        _windows[server_id] = _Window(totals, totals, now, needed=1)
+        _windows[server_id] = _Window(asked.process, totals, totals, now, now, needed=1)
         return False
-    if totals[0] < window.seen[0]:  # a new process counts from zero; a late older reading looks the same
-        _windows[server_id] = _Window(totals, totals, now)
+    if asked.at < window.read_at:  # overlapped the last reading, so it may be the older of the two
         return False
+    if asked.process != window.process or any(new < old for new, old in zip(totals, window.seen)):
+        _windows[server_id] = _Window(asked.process, totals, totals, now, now)  # oMLX counts from zero again
+        return False
+    window.read_at = now
     if totals[0] != window.seen[0] or status_in_use(payload):
         if now - window.used_at >= IDLE_SECONDS:
             window.start, window.needed = window.seen, 1
@@ -159,14 +179,16 @@ async def cache_out_of_reach(server_id: str) -> bool:
     return lost
 
 
-async def check_after_sweep(server_id: str, payload: dict | None) -> None:
+async def check_after_sweep(server_id: str, payload: dict | None, asked: Asked) -> None:
     """Restart CORSIA's own server when a sweep shows that it lost its cache, or that it can be asked again."""
     from llm.providers.omlx_public_probe import status_in_use
     from llm.providers.omlx_supervisor import is_restarting, schedule_cache_restart
 
     if payload is None or is_restarting(server_id):
         return
-    if reuse_looks_lost(server_id, payload):
+    if await asyncio.to_thread(_spawned, server_id) != asked.process:
+        return  # replaced during the sweep: either process may have given this reading
+    if reuse_looks_lost(server_id, payload, asked):
         if await cache_out_of_reach(server_id):
             schedule_cache_restart(server_id)
     elif status_in_use(payload) is False:

@@ -27,26 +27,32 @@ def _totals(requests: int, prompt: int, cached: int) -> dict:
     return {"total_requests": requests, "total_prompt_tokens": prompt, "total_cached_tokens": cached}
 
 
+def _judge(payload: dict, *, process: str = "first", asked_at: float | None = None) -> bool:
+    """A reading that arrives now, asked for now unless ``asked_at`` says earlier."""
+    at = omlx_cache_loss.time.monotonic() if asked_at is None else asked_at
+    return omlx_cache_loss.reuse_looks_lost("seat", payload, omlx_cache_loss.Asked(at, process))
+
+
 @pytest.mark.parametrize(("later", "suspected"), [
     (_totals(120, 3_000_000, 1_060_000), True),  # 6% of the new prompt tokens reused
     (_totals(120, 3_000_000, 2_900_000), False),  # 95% reused
     (_totals(119, 3_000_000, 1_060_000), False),  # too few requests to say
     (_totals(120, 1_000_000, 1_000_000), False),  # requests that carried no prompt
-    (_totals(30, 600_000, 0), False),  # a new process, counting from zero
+    (_totals(30, 600_000, 0), False),  # counting from zero again
     ({"status": "ok"}, False),  # a server that reports no totals
 ])
 def test_low_reuse_is_read_from_the_change_in_totals(later, suspected):
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(99, 990_000, 990_000))
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(100, 1_000_000, 1_000_000))
-    assert omlx_cache_loss.reuse_looks_lost("seat", later) is suspected
+    assert not _judge(_totals(99, 990_000, 990_000))
+    assert not _judge(_totals(100, 1_000_000, 1_000_000))
+    assert _judge(later) is suspected
 
 
 def test_each_window_is_read_once():
-    omlx_cache_loss.reuse_looks_lost("seat", _totals(0, 0, 0))
-    assert omlx_cache_loss.reuse_looks_lost("seat", _totals(20, 100_000, 0))
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(20, 100_000, 0))
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _totals(39, 200_000, 0))
-    assert omlx_cache_loss.reuse_looks_lost("seat", _totals(40, 200_000, 0))
+    _judge(_totals(0, 0, 0))
+    assert _judge(_totals(20, 100_000, 0))
+    assert not _judge(_totals(20, 100_000, 0))
+    assert not _judge(_totals(39, 200_000, 0))
+    assert _judge(_totals(40, 200_000, 0))
 
 
 @pytest.fixture
@@ -61,26 +67,25 @@ def _reading(requests: int, prompt: int, cached: int, *, running: int = 0) -> di
 
 
 def test_the_first_request_after_an_idle_stretch_is_judged_by_itself(clock):
-    read = omlx_cache_loss.reuse_looks_lost
-    assert not read("seat", _reading(100, 1_000_000, 900_000))
-    assert not read("seat", _reading(101, 1_040_000, 936_000))  # settled: CORSIA has seen it answer
+    assert not _judge(_reading(100, 1_000_000, 900_000))
+    assert not _judge(_reading(101, 1_040_000, 936_000))  # settled: CORSIA has seen it answer
     clock.seconds += omlx_cache_loss.IDLE_SECONDS
-    assert not read("seat", _reading(101, 1_040_000, 936_000, running=1))  # still being answered
+    assert not _judge(_reading(101, 1_040_000, 936_000, running=1))  # still being answered
     clock.seconds += 10
-    assert read("seat", _reading(102, 1_080_000, 936_000))
+    assert _judge(_reading(102, 1_080_000, 936_000))
     clock.seconds += 10
-    assert not read("seat", _reading(103, 1_120_000, 936_000))  # once for each idle stretch
+    assert not _judge(_reading(103, 1_120_000, 936_000))  # once for each idle stretch
 
 
 def test_the_first_request_corsia_sees_answered_is_judged_by_itself(clock):
     """CORSIA's own restart forgets when the server was last used, and an app update is such a restart."""
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(100, 1_000_000, 900_000))
-    assert omlx_cache_loss.reuse_looks_lost("seat", _reading(101, 1_040_000, 900_000))
+    assert not _judge(_reading(100, 1_000_000, 900_000))
+    assert _judge(_reading(101, 1_040_000, 900_000))
 
 
 def test_a_first_request_that_reused_the_cache_raises_nothing(clock):
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(100, 1_000_000, 900_000))
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(101, 1_040_000, 936_000))
+    assert not _judge(_reading(100, 1_000_000, 900_000))
+    assert not _judge(_reading(101, 1_040_000, 936_000))
 
 
 @pytest.mark.parametrize(("cached", "suspected"), [
@@ -89,28 +94,41 @@ def test_a_first_request_that_reused_the_cache_raises_nothing(clock):
 ])
 def test_quick_followups_do_not_hide_a_first_request_that_read_everything_again(clock, cached, suspected):
     """One sweep can find several answers since the last, and the totals don't say which one reused what."""
-    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(100, 1_000_000, 900_000))
-    assert omlx_cache_loss.reuse_looks_lost("seat", _reading(103, 1_126_000, cached)) is suspected
+    assert not _judge(_reading(100, 1_000_000, 900_000))
+    assert _judge(_reading(103, 1_126_000, cached)) is suspected
 
 
-def test_a_late_older_reading_does_not_start_a_second_check(clock):
-    """Turning a server on sweeps it at once, beside the regular sweep, so two readings can arrive swapped."""
-    read = omlx_cache_loss.reuse_looks_lost
-    assert not read("seat", _reading(100, 1_000_000, 900_000))
-    assert read("seat", _reading(101, 1_040_000, 900_000))
-    assert not read("seat", _reading(100, 1_000_000, 900_000))
-    assert not read("seat", _reading(101, 1_040_000, 900_000))
+def test_a_reading_that_overlapped_the_last_one_is_not_used(clock):
+    """Several sweeps can run at once, so an older reading can arrive after a newer one."""
+    assert not _judge(_reading(100, 1_000_000, 990_000))
+    clock.seconds += omlx_cache_loss.IDLE_SECONDS
+    assert _judge(_reading(120, 1_800_000, 1_000_000))
+    assert not _judge(_reading(100, 1_000_000, 990_000), asked_at=clock.seconds - 1)
+    assert not _judge(_reading(120, 1_800_000, 1_000_000))  # the same answers, already judged
+
+
+def test_two_processes_are_not_compared(clock):
+    """A replacement can pass its predecessor's count before a sweep reads it."""
+    assert not _judge(_reading(2, 100_000, 80_000))
+    assert not _judge(_reading(3, 3_000, 2_500), process="second")
+    assert not _judge(_reading(4, 103_000, 2_500), process="second")  # a new process needs the 20
+    assert _judge(_reading(23, 200_000, 2_500), process="second")
+
+
+def test_totals_cleared_by_a_running_server_start_again(clock):
+    assert not _judge(_reading(2, 100_000, 80_000))
+    assert not _judge(_reading(3, 3_000, 2_500))
+    assert not _judge(_reading(4, 103_000, 2_500))
 
 
 def test_one_long_reply_is_not_an_idle_stretch(clock):
-    read = omlx_cache_loss.reuse_looks_lost
-    read("seat", _reading(100, 1_000_000, 900_000))
-    read("seat", _reading(101, 1_040_000, 936_000))
+    _judge(_reading(100, 1_000_000, 900_000))
+    _judge(_reading(101, 1_040_000, 936_000))
     for _sweep in range(3):
         clock.seconds += omlx_cache_loss.IDLE_SECONDS / 2
-        assert not read("seat", _reading(101, 1_040_000, 936_000, running=1))
+        assert not _judge(_reading(101, 1_040_000, 936_000, running=1))
     clock.seconds += 10
-    assert not read("seat", _reading(102, 1_080_000, 936_000))
+    assert not _judge(_reading(102, 1_080_000, 936_000))
 
 
 def _server_says(monkeypatch, *, found: int, free: list[int], listed: int = 0, models: list[dict] | None = None,
@@ -268,7 +286,7 @@ def _goes_quiet(monkeypatch, *then: str) -> list[int]:
 
 
 async def _sweep(payload: dict | None) -> None:
-    await omlx_cache_loss.check_after_sweep("seat", payload)
+    await omlx_cache_loss.check_after_sweep("seat", payload, await omlx_cache_loss.about_to_ask("seat"))
     if owner := omlx_supervisor._life["seat"].restart:
         await asyncio.wait_for(owner, 2)
 
@@ -579,11 +597,10 @@ async def test_a_server_being_stopped_or_not_run_by_corsia_is_left_alone(isolate
     assert omlx_supervisor.schedule_cache_restart("seat") is None
 
 
-@pytest.mark.parametrize(("managed", "restarts"), [(True, ["seat"]), (False, [])])
-async def test_the_sweep_restarts_only_corsias_own_server(isolated_db, monkeypatch, managed, restarts):
+def _real_sweeps(monkeypatch, answer, *, managed: bool = True):
+    """The sweep as it runs, with ``answer`` as the server: one pass for each call. Also the restarts asked for."""
     asked: list[str] = []
-    _server_says(monkeypatch, listed=490 * GB, found=0, free=[980 * GB, 980 * GB])
-    readings = iter([_totals(100, 1_000_000, 1_000_000), _totals(120, 3_000_000, 1_060_000)])
+    _server_says(monkeypatch, listed=490 * GB, found=0, free=[980 * GB] * 4)
 
     async def db(fn, *args, **kwargs):
         return [{"host": "test"}] if fn is network_discovery.get_endpoints else None
@@ -594,15 +611,78 @@ async def test_the_sweep_restarts_only_corsias_own_server(isolated_db, monkeypat
     async def reachable(*args, **kwargs):
         pass
 
+    async def respond(_request):
+        return httpx.Response(200, json={"status": "ok", "loaded_models": [], **await answer()})
+
     monkeypatch.setattr(network_discovery, "run_in_db", db)
     monkeypatch.setattr(server_observation, "run_in_db", db)
     monkeypatch.setattr(managed_sweep, "record_reachable", reachable)
     monkeypatch.setattr("llm.providers.omlx_public_probe.public_headers", headers)
     monkeypatch.setattr("llm.managed_omlx_binary.is_corsia_managed_server", lambda _server: managed)
     monkeypatch.setattr(omlx_supervisor, "schedule_cache_restart", asked.append)
-    transport = httpx.MockTransport(
-        lambda _request: httpx.Response(200, json={"status": "ok", "loaded_models": [], **next(readings)}))
-    async with httpx.AsyncClient(transport=transport) as client:
-        for _ in range(2):
+
+    async def sweep() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             await network_discovery._sweep_managed(client, {"id": "seat", "port": 1234, "status": "online"})
+
+    return sweep, asked
+
+
+@pytest.mark.parametrize(("managed", "restarts"), [(True, ["seat"]), (False, [])])
+async def test_the_sweep_restarts_only_corsias_own_server(isolated_db, monkeypatch, managed, restarts):
+    readings = iter([_totals(100, 1_000_000, 1_000_000), _totals(120, 3_000_000, 1_060_000)])
+
+    async def answer():
+        return next(readings)
+
+    sweep, asked = _real_sweeps(monkeypatch, answer, managed=managed)
+    for _ in range(2):
+        await sweep()
     assert asked == restarts
+
+
+async def test_a_sweep_overtaken_by_another_changes_nothing(isolated_db, monkeypatch):
+    held, release = asyncio.Event(), asyncio.Event()
+    readings = iter([_totals(80, 900_000, 890_000), _totals(100, 1_000_000, 990_000),
+                     _totals(120, 1_800_000, 1_000_000), _totals(120, 1_800_000, 1_000_000)])
+
+    async def answer():
+        reading = next(readings)
+        if reading["total_requests"] == 100:
+            held.set()
+            await release.wait()
+        return reading
+
+    sweep, asked = _real_sweeps(monkeypatch, answer)
+    await sweep()
+    slow = asyncio.create_task(sweep())
+    await asyncio.wait_for(held.wait(), 2)
+    await sweep()
+    assert asked == ["seat"]
+    release.set()
+    await asyncio.wait_for(slow, 2)
+    await sweep()
+    assert asked == ["seat"]  # the same answers are not checked again
+
+
+async def test_a_process_replaced_during_a_sweep_leaves_no_reading(isolated_db, monkeypatch, tmp_path):
+    monkeypatch.setattr("infra.config.RUNTIME_DIR", tmp_path)
+
+    def spawned(pid: int) -> None:
+        (tmp_path / "omlx-seat.pid").write_text(json.dumps({"pid": pid, "create_time": 1767225600.0 + pid}))
+
+    readings = iter([_totals(100, 1_000_000, 990_000), _totals(101, 1_100_000, 990_000), _totals(102, 1_200_000, 990_000)])
+
+    async def answer():
+        reading = next(readings)
+        if reading["total_requests"] == 101:
+            spawned(2)
+        return reading
+
+    spawned(1)
+    sweep, asked = _real_sweeps(monkeypatch, answer)
+    for _ in range(3):
+        await sweep()
+    assert asked == []
+    window = omlx_cache_loss._windows["seat"]
+    assert window.start[0] == 102 and window.needed == omlx_cache_loss.WINDOW_REQUESTS

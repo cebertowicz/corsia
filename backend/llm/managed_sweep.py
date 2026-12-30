@@ -16,13 +16,14 @@ async def sweep_managed(client: httpx.AsyncClient, server: dict) -> None:
     """Ping known endpoints and aggregate the managed (oMLX) server status."""
     from llm import network_discovery as nd
     from llm.managed_omlx_binary import is_corsia_managed_server
-    from llm.providers.omlx_cache_loss import check_after_sweep
+    from llm.providers.omlx_cache_loss import about_to_ask, check_after_sweep
     from llm.providers.omlx_public_probe import probe_registered_with_cause
 
     sid = server["id"]
     generation = nd.observation_generation(sid)
     port = server["port"]
     endpoints = await nd.run_in_db(nd.get_endpoints, sid)
+    asked = await about_to_ask(sid) if is_corsia_managed_server(server) else None
 
     any_ok = False
     fastest_latency: int | None = None
@@ -63,7 +64,7 @@ async def sweep_managed(client: httpx.AsyncClient, server: dict) -> None:
             gpu_info=latest_data.get("device"),
             machine_id=latest_data.get("machine_id"),
         )
-        if is_corsia_managed_server(server):
-            await check_after_sweep(sid, latest_data)
+        if asked:
+            await check_after_sweep(sid, latest_data, asked)
     else:
         await record_unreachable(server, generation=generation)
