@@ -1,1 +1,0 @@
-- You can now add a local model from the chat's model picker with a mouse or by touch. Before, the Add model window closed at the first press inside it, and nothing was downloaded.

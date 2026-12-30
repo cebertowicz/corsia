@@ -1,1 +1,0 @@
-- Pressing Ctrl-C while `corsia stop` or `corsia restart` waits for agents' running turns is now much less likely to be ignored. If it ever is, press it again.

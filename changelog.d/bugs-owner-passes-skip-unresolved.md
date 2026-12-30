@@ -1,1 +1,0 @@
-- When one project's folder can't be used, for example because it was replaced by a link, starting CORSIA still gives the other projects' instruction and priorities files their owners and finishes their interrupted saves. Before, that one folder could hold up every project.

@@ -1,1 +1,0 @@
-- When you correct work in which an agent sent an email or a calendar invite from a Microsoft account, CORSIA now proposes treating the correction as Serious, as it already did for Gmail, Google Calendar and text messages.

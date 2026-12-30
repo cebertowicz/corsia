@@ -1,1 +1,0 @@
-- In what an agent reads, a password or key is hidden also when it comes straight after a line break or tab written as `\n` or `\t`, as in JSON text.
