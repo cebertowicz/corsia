@@ -362,7 +362,6 @@ export async function serveMeasurement(page: Page, seeded: Seeded, state: string
 		await route.fulfill({ response: answer, body: (await answer.text()).replaceAll('Mock Test Model', 'Claude Sonnet') });
 	});
 	let trendReads = 0;
-	const opened = Date.now();
 	await page.route('**/api/measurement/**', async (route) => {
 		const url = new URL(route.request().url());
 		const path = url.pathname;
@@ -371,8 +370,6 @@ export async function serveMeasurement(page: Page, seeded: Seeded, state: string
 			if (state === 'error' || state === 'ov-trend-failed') return route.fulfill({ status: 500, json: FAILURE });
 			// Fails once and then never answers, so the line said before Retry is offered stays on screen.
 			if (state === 'ov-trend-retrying') return ++trendReads > 1 ? new Promise<void>(() => {}) : route.fulfill({ status: 500, json: FAILURE });
-			// Fails for its first seconds, whichever unit is asked for, and then answers.
-			if (state === 'ov-trend-offered' && Date.now() - opened < 4_000) return route.fulfill({ status: 500, json: FAILURE });
 			const { lists, narrowedTo } = scoped(state, seeded, url);
 			return route.fulfill({ json: trendBody(narrowedTo && state !== 'ov-agent-late' ? 'ov-agent' : state, lists, url.searchParams.get('grain') === 'weeks' ? 'weeks' : 'days') });
 		}

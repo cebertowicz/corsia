@@ -796,7 +796,7 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('.loaded'))).toBe('No corrections recorded.'); });
 		expect(host.querySelector('.trend, [role="alert"]')).toBeNull();
 	});
-	it('holds the loading unit’s height only while its first read is out: not with the failure shown, nor once drawn', async () => {
+	it('holds the loading unit’s height while its first read is out: not once it fails out of the window, nor once drawn', async () => {
 		const held = () => ['holding', 'by-day'].map((name) => trendBox().classList.contains(name));
 		const again = async () => { await unmount(component!); component = null; host.remove(); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); await shown({}); };
 		silentTrend = true;
@@ -830,6 +830,8 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		connectionState.set('connected');
 		await vi.waitFor(() => { flushSync(); expect(button('Show the chart')).toBeDefined(); });
 		expect(chart()).toBeNull();
+		// It failed in the window, so it keeps the loading height until the chart is drawn.
+		expect(trendBox().classList.contains('holding')).toBe(true);
 		// The failure keeps its height, unseen, under the button.
 		expect(trendBox().querySelector('.gone [role="alert"]')).not.toBeNull();
 		failTrend = true;
@@ -841,12 +843,14 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		failTrend = false;
 		button('Retry')!.click();
 		await vi.waitFor(() => { flushSync(); expect(chart()).not.toBeNull(); });
+		expect(trendBox().classList.contains('holding')).toBe(false);
 		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
 	});
 	it('draws a chart that can be read again with no press where its failure is out of the window', async () => {
 		failTrend = true;
 		await shown({}, {}, true);
 		await vi.waitFor(() => { flushSync(); expect(words(trendBox())).toContain('Couldn’t load the chart.'); });
+		expect(trendBox().classList.contains('holding')).toBe(false);
 		failTrend = false; trendAnswer = DRAWN;
 		connectionState.set('connected');
 		await vi.waitFor(() => { flushSync(); expect(chart()).not.toBeNull(); });

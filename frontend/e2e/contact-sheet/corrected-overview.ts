@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Route } from '@playwright/test';
 import { countButton, FAILURE, openAndReturn, section } from '../support/corrected-mistakes-fixture';
 
 // The overview's frames, numbered as in the design's frames brief. Each state's data is in
@@ -66,6 +66,22 @@ const OPENING = async (page: Page) => {
 	await expect(overview(page)).toContainText('· Opening…');
 };
 
+/** Opens the page again with the chart's first read out, brings its place into the window, and fails the read. The returned function lets the next one answer. */
+async function failInWindow(page: Page) {
+	const reads = '**/corrected-mistakes/trend**';
+	let release = () => {};
+	const held = new Promise<void>((done) => { release = done; });
+	const fail = async (route: Route) => { await held; await route.fulfill({ status: 500, json: FAILURE }); };
+	await page.route(reads, fail);
+	await page.reload();
+	await expect(overview(page)).toBeVisible({ timeout: 30_000 });
+	await useGrain(page, 'Weeks');
+	await trend(page).evaluate((el) => el.scrollIntoView({ block: 'end' }));
+	release();
+	await expect(trend(page)).toContainText('Couldn’t load the chart.');
+	return () => page.unroute(reads, fail);
+}
+
 /** The alternative the design names for frame 22: the table beside the trend at 1440. A look, not a second design. */
 const BESIDE = `@media (min-width: 1200px) {
 	.measurement-page { max-width: none !important; }
@@ -122,8 +138,11 @@ export const FRAMES: Frame[] = [
 	// The same, by day: the space held for the trend is the unit's own.
 	{ state: 'ov-loading-days', days: true, around: true },
 	{ state: 'ov-trend-failed', then: CHART_FAILED },
-	// The same once it can be read: it is offered where the failure stood, and drawn on a press.
-	{ state: 'ov-trend-offered', then: async (page) => {
+	// The same failing while its place is in the window, which keeps its height; then offered there once it can be read.
+	{ state: 'ov-trend-kept', around: true, then: async (page) => { await failInWindow(page); await CHART_FAILED(page); } },
+	{ state: 'ov-trend-offered', around: true, then: async (page) => {
+		const answers = await failInWindow(page);
+		await answers();
 		await expect(trend(page).getByRole('button', { name: 'Show the chart' })).toBeVisible({ timeout: 40_000 });
 		await expect(trend(page).locator('svg[role="img"]:visible')).toHaveCount(0);
 	} },

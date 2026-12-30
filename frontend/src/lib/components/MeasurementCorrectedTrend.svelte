@@ -31,14 +31,18 @@
  const drawing = $derived(shown ? `${shown.key}:${shown.grain}` : null);
  let was: string | null = null;
  let wasFailed = false;
+ /** The first read failed with this part in the window: it keeps its loading height until a chart is drawn, so nothing around it moves. */
+ let kept = $state(false);
+ const inWindow = () => { const box = shell?.closest<HTMLElement>('.measurement-scroller'); return !!box && inView(box)(shell!); };
  const holds = new WeakMap<HTMLElement, object>();
  $effect.pre(() => {
   const next = drawing;
   const failing = !next && !!failed;
   untrack(() => {
    // During recovery the period disclosure appears with the chart, so hold the entire trend. Out of sight there is nothing to ease.
-   if (shell && wasFailed && next) { const box = shell.closest<HTMLElement>('.measurement-scroller'); if (box && inView(box)(shell)) void hold(shell); }
+   if (shell && wasFailed && next) { if (inWindow()) void hold(shell); }
    else if (space && was && next && next !== was) void hold(space);
+   if (failing !== wasFailed) kept = failing && inWindow();
    was = next;
    wasFailed = failing;
   });
@@ -66,7 +70,7 @@
 </script>
 
 <div class="trend-shell" bind:this={shell}>
-<div class="trend" class:holding={!shown && !failed} class:by-day={grain === 'days'} data-testid="corrected-trend">
+<div class="trend" class:holding={!shown && (!failed || kept)} class:by-day={grain === 'days'} data-testid="corrected-trend">
  <h4 data-hold>{heading(shown?.trend ?? null, drawn).replace(/\b([A-Z][a-z]{2}) (\d)/g, '$1\u00a0$2')}</h4>
  <div class="space" bind:this={space}>
   {#if !shown && !failed}<div class="skeleton" role="status" aria-label="Loading corrections over time" out:peerFade></div>
@@ -119,8 +123,8 @@
  /* The skeleton and what replaces it share one place while they cross. */
  .space > :global(*){grid-area:1 / 1}
  .view{align-self:start;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);align-content:start;min-width:0}
- /* While the first read is out and no failure is shown: the height the chart draws at for the unit being read, so little
-  * below moves when it arrives. Wide, days and weeks draw alike. A failure's message takes only its own height. */
+ /* While the first read is out: the height the chart draws at for the unit being read, so little below moves when it
+  * arrives. Wide, days and weeks draw alike. A failure keeps it if this part was in the window, else takes its own height. */
  .holding{--chart-loading-block-size:402px;min-height:var(--chart-loading-block-size);grid-template-rows:auto 1fr}
  @container corrected (max-width:30rem){ .holding{--chart-loading-block-size:674px} .holding.by-day{--chart-loading-block-size:613px} }
  .skeleton{border-radius:var(--radius-xs);background:var(--bg-hover)}

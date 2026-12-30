@@ -158,14 +158,14 @@ export async function measureOverview(page: Page) {
 }
 
 const TREND = '**/corrected-mistakes/trend**';
-type Where = 'beside' | 'above' | 'below';
-/** Puts the chart's part beside the section under it, or just out of the window above or below. */
+type Where = 'beside' | 'between' | 'above' | 'below';
+/** Puts the section under the chart in the window, that and the end of the table over it, or the chart just out of the window above or below. */
 const place = (page: Page, where: Where) => page.evaluate((where) => {
 	const box = document.querySelector<HTMLElement>('.measurement-scroller')!, view = box.getBoundingClientRect();
 	const root = document.querySelector<HTMLElement>('[data-testid="measurement-corrected-mistakes"]')!;
 	const part = root.querySelector('.trend-shell')!.getBoundingClientRect();
 	const next = root.nextElementSibling!.getBoundingClientRect();
-	box.scrollTop += where === 'beside' ? next.top - view.top - view.height * 0.6 : where === 'above' ? part.bottom - view.top + 4 : part.top - view.bottom - 4;
+	box.scrollTop += where === 'beside' ? next.top - view.top - view.height * 0.6 : where === 'between' ? next.top - view.bottom + 40 : where === 'above' ? part.bottom - view.top + 4 : part.top - view.bottom - 4;
 }, where);
 /** How far the next section, the chart's heading and the table moved in the window, at most. */
 const moved = (looks: Look[]) => looks[0].places.map((_, index) => Math.round(spread(looks.map((look) => look.places[index])) * 10) / 10);
@@ -225,15 +225,30 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 		}
 	}
 
-	// The first failure: the space held while the first read is out goes when it fails. Measured, not judged here.
-	for (const where of ['beside', 'above'] as const) {
+	// The first failure: in the window it keeps the space held while the read was out, and out of it takes its own height.
+	const failsFirst = async (where: Where) => {
 		let release = () => {};
 		const held = new Promise<void>((done) => { release = done; });
 		await visit(async (route) => { await held; await fail(route); });
 		await place(page, where);
 		const drops = await watch(page, async () => { release(); await expect(failed).toBeAttached({ timeout: 30_000 }); });
 		console.log(`${width} ${motion} first failure, chart ${where}: moved`, moved(drops), 'next section', path(drops, (look) => look.places[0]), 'heights', path(drops, (look) => look.trendHeight));
-	}
+		if (where === 'above') expect(moved(drops)[0], 'the section being read moved').toBeLessThanOrEqual(1);
+		else expect(Math.max(...moved(drops)), 'a failure in the window moved something').toBeLessThanOrEqual(1);
+	};
+	await failsFirst('above');
+	await failsFirst('beside');
+	await failsFirst('between');
+	const inPlace = await watch(page, async () => { await recovers(); await expect(offered).toBeVisible({ timeout: 40_000 }); }, 1_500);
+	console.log(`${width} ${motion} offered in the kept space: moved`, moved(inPlace), 'heights', path(inPlace, (look) => look.trendHeight));
+	expect(Math.max(...moved(inPlace)), 'something moved with nothing pressed').toBeLessThanOrEqual(1);
+	const fills = await watch(page, async () => { await offered.click(); await expect(drawn).toBeVisible(); });
+	console.log(`${width} ${motion} chart drawn on the press in the kept space: moved`, moved(fills), 'heights', path(fills, (look) => look.trendHeight));
+	await failsFirst('between');
+	await place(page, 'above');
+	const unseen = await watch(page, async () => { await recovers(); await expect(drawn).toBeAttached({ timeout: 40_000 }); }, 1_500);
+	console.log(`${width} ${motion} kept space scrolled out of the window, then drawn: moved`, moved(unseen), 'heights', path(unseen, (look) => look.trendHeight));
+	expect(moved(unseen)[0], 'the section being read moved').toBeLessThanOrEqual(1);
 }
 
 export async function overviewMotion(step: Step, seeded: Seeded) {
