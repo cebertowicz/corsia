@@ -513,12 +513,14 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await drawn(page), 'the button moved something').toEqual(before);
 			await shot(page, `first-ready-${width}`);
 			await takesTap(page, show, seen);
-			await failsAgain(page, show, /\/corrected-mistakes\/overview\?/, section(page).locator('.none'));
-			await expect(show).toBeVisible({ timeout: 60_000 });
+			// It draws what was already read, so the counts are not asked for again and a server that fails now takes nothing away.
+			let reads = 0;
+			await page.route(/\/corrected-mistakes\/overview\?/, (route) => { reads += 1; return route.fulfill({ status: 500, json: FAILURE }); });
 			await show.click();
 			await expect(countButton(page, 'sorted')).toBeVisible();
+			expect(reads, 'the press read the counts again').toBe(0);
 			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show your corrections');
-			seen.push('"Show your corrections" took the line\'s place and nothing moved; pressed, the counts showed');
+			seen.push('"Show your corrections" took the line\'s place and nothing moved; pressed, the counts showed with no new read');
 		});
 		for (const state of ['stale', 'empty']) await step(`4h. All of the counts' Retry takes a tap: ${state}`, state, async (page, seen) => {
 			let reads = 0;

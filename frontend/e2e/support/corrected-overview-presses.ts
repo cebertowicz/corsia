@@ -7,8 +7,12 @@ export type By = 'click' | 'tap' | 'key';
 /** Where a name under a point is followed from, and what it opens. */
 export type From = { key: string; name: string; kind: 'task' | 'document' | 'chat' };
 
-/** A sentence of the instruction file, which the frames' workflow and lesson endings open too. */
-const IN_THE_FILE = 'Use the name the person signs with.';
+/** A sentence only that name's own file has: the document open before can still be showing when the next one is pressed. */
+const IN_THE_FILE: Record<string, string> = {
+	'client-letters.md': 'Use the name the person signs with.',
+	'Written into a workflow': 'Check the room list and the venue terms before confirming a room',
+	'Saved as a lesson': 'Check venue terms before committing a booking.',
+};
 
 export const isOpen = (count: Locator, open: boolean) => expect(count).toHaveAttribute('aria-expanded', String(open));
 const top = async (target: Locator) => Math.round((await target.boundingBox())!.y);
@@ -94,7 +98,7 @@ export async function thereAndBack(page: Page, seen: string[], from: From, by: B
 	const pressed = await section(page).locator('.segmented .active').textContent();
 	await press(page, opener, by);
 	await expect(page.locator('.measurement-scroller')).toHaveCount(0, { timeout: 20_000 });
-	if (from.kind === 'document') await expect(page.getByText(IN_THE_FILE).first()).toBeVisible({ timeout: 20_000 });
+	if (from.kind === 'document') await expect(page.getByText(IN_THE_FILE[from.name]).first()).toBeVisible({ timeout: 20_000 });
 	await page.waitForTimeout(800);
 	await back(page, from, by, narrow);
 	await expect(opener).toBeVisible({ timeout: 20_000 });
