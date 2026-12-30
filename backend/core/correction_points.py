@@ -182,6 +182,7 @@ def correction_list(
 
 def list_items(db: sqlite3.Connection, rows: list[sqlite3.Row], private: LocalOnly) -> list[dict[str, Any]]:
     """Each row as the lists show it, with what a Local only row withholds left out."""
+    private.judge(row["agent_id"] for row in rows)
     agents = agent_names(db, rows)
     endings = point_endings(db, rows)
     tasks = _Tasks(db, rows)

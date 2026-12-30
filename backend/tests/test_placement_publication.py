@@ -254,3 +254,13 @@ def test_a_thread_that_cannot_be_read_is_local_only(worker_env) -> None:
     _, db, _, _, _, _ = worker_env
     assert is_local_only(db, "no-such-thread")
     assert not is_local_only(db, "thread-1")
+
+
+def test_many_threads_are_judged_as_each_alone_is(worker_env) -> None:
+    from core.placement_proposal import is_local_only, local_only_threads
+
+    _, db, _, _, _, _ = worker_env
+    asked = ["thread-1", "no-such-thread"]
+    for change in (lambda _db: None, _project_is_local_only, _thread_is_local_only):
+        change(db)
+        assert local_only_threads(db, asked) == {thread for thread in asked if is_local_only(db, thread)}

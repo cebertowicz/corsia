@@ -180,3 +180,13 @@ def test_a_break_is_the_day_a_later_version_first_judged_anything(db):
     # A correction recorded without a classifier is no version of one.
     seed.message(db, "by-hand", "agent", "2026-09-25T09:00:00Z")
     assert len(_trend(db)["breaks"]) == 1
+
+
+@pytest.mark.parametrize("start", ["9999-12-31", "0001-01-01", "2026-09-30"])
+@pytest.mark.parametrize("grain", ["days", "weeks"])
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Honolulu"])
+def test_a_period_nothing_can_be_in_is_empty(db, start, grain, zone):
+    empty = {"items": [], "next_offset": None}
+    assert _listed(db, start, grain=grain, zone=zone) == empty
+    seed.message(db, "first", "agent", FIRST)
+    assert _listed(db, start, grain=grain, zone=zone) == empty

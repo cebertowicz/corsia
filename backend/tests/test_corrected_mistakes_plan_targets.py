@@ -172,7 +172,7 @@ def test_a_task_whose_chat_was_deleted_opens_nothing(db):
 
 def test_each_chat_is_judged_once_for_the_whole_reply(db, monkeypatch):
     judged = []
-    monkeypatch.setattr(correction_points_private, "is_local_only", lambda _db, thread: judged.append(thread) or False)
+    monkeypatch.setattr(correction_points_private, "local_only_threads", lambda _db, threads: judged.extend(threads) or set())
     tasks = [_task(db, "owner"), _task(db, "agent")]
 
     assert None not in _targets(db, *({"task_id": task} for task in tasks))

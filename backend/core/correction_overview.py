@@ -54,6 +54,7 @@ def _sorted_points(
     rows = db.execute(list_sql("l.bucket=:bucket"), params).fetchall()
     endings = point_endings(db, rows)
     agents = agent_names(db, rows)
+    private.judge(row["agent_id"] for row in rows)
     hidden = [private.correction(row["agent_id"], row["path"]) for row in rows]
     named = {row["agent_id"] for row, is_hidden in zip(rows, hidden, strict=True)
              if not is_hidden or agents[row["agent_id"]][1]}

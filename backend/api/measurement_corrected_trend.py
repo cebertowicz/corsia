@@ -16,7 +16,7 @@ from api.measurement_scope import query_params, scope_cte
 from core.correction_points import FIRST_ASKED_SQL, LISTED, list_items, list_sql
 from core.correction_points_private import LocalOnly
 from core.corrections_recording import CORRECTION_EVENT, version_key_sql
-from core.measurement_scope import Grain, MeasurementScope, local_midnights, parse_zone
+from core.measurement_scope import Grain, MeasurementScope, local_midnights, local_today, parse_zone
 from infra.time import utc_storage_datetime
 
 # Stored timestamps come in ``T`` and space forms; to the minute, which every local midnight falls on.
@@ -52,13 +52,16 @@ def correction_trend(db: sqlite3.Connection, user_id: str, scope: MeasurementSco
         return {"since": None, "periods": [], "pending": None, "breaks": []}
     first = since.isoformat()
     periods = [period for period in grain.served if grain.period_end(period) >= first]
-    params = query_params({**scope.params(user_id), "grain": grain}) | {"since": _midnight(since, grain.zone)}
+    # From the first period drawn to the end of the last: nothing outside them is counted.
+    drawn = (max(periods[0], first), grain.current) if periods else (first, first)
+    params = query_params({**scope.params(user_id), "grain": grain}) | {
+        name: _midnight(date.fromisoformat(day), grain.zone) for name, day in zip(("from", "to"), drawn, strict=True)}
     made = {row["period"]: row for row in db.execute(LISTED + f"""
         SELECT {grain.bucket('l.made_at')} AS period,COUNT(DISTINCT l.subject_key) AS corrections,COUNT(*) AS listed
-        FROM listed l WHERE {_MADE_AT}>=:since GROUP BY period
+        FROM listed l WHERE {_MADE_AT}>=:from AND {_MADE_AT}<:to GROUP BY period
     """, params)}
     outcomes = {row["period"]: row["outcomes"] for row in db.execute(scope_cte() + outcome_ctes(grain) + f"""
-        SELECT period,COUNT(*) AS outcomes FROM outcome_rows WHERE {_MINUTE.format('settled_at')}>=:since GROUP BY period
+        SELECT period,COUNT(*) AS outcomes FROM outcome_rows WHERE {_MINUTE.format('settled_at')}>=:from GROUP BY period
     """, params)}
     return {
         "since": first,
@@ -85,8 +88,10 @@ def period_list(
     """One page of everything made in the period that holds ``start``, each row with the list it is in."""
     since = _since(db, zone)
     first = start if kind == "days" else start - timedelta(days=start.weekday())
+    if since is None or first > local_today(parse_zone(zone)):  # nothing was asked about yet, or the period hasn't begun
+        return {"items": [], "next_offset": None}
     after = first + timedelta(days=1 if kind == "days" else 7)
-    params = {**scope.params(user_id), "from": _midnight(max(first, since or first), zone), "to": _midnight(after, zone),
+    params = {**scope.params(user_id), "from": _midnight(max(first, since), zone), "to": _midnight(after, zone),
               "limit": limit + 1, "offset": offset}
     found = db.execute(list_sql(f"{_MADE_AT}>=:from AND {_MADE_AT}<:to"), params).fetchall()
     rows = found[:limit]

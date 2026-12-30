@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,7 +60,12 @@ def issue_marker(thread_id: str, entry_id: int, revision: int) -> str:
 
 
 def is_local_only(db: sqlite3.Connection, thread_id: str) -> bool:
-    """Whether the thread, or a project it is or was in, keeps its content on this computer.
+    """Whether the thread, or a project it is or was in, keeps its content on this computer."""
+    return thread_id in local_only_threads(db, [thread_id])
+
+
+def local_only_threads(db: sqlite3.Connection, thread_ids: Iterable[str]) -> set[str]:
+    """Those of the threads that keep their content on this computer, or whose project does or did.
 
     A thread that left a Local only project has a cut (``project_fence``), which
     is 0 when it left with no messages. The whole thread counts, lessons saved
@@ -69,15 +75,14 @@ def is_local_only(db: sqlite3.Connection, thread_id: str) -> bool:
     """
     from llm.locality import locality_cause, project_cloud_models_off
 
-    row = db.execute(
-        "SELECT local_only, project_id, local_only_cut_seq FROM threads WHERE id=?", (thread_id,)
-    ).fetchone()
-    if row is None or row["local_only_cut_seq"] is not None:
-        return True
-    return locality_cause(
-        thread_local_only=bool(row["local_only"]),
-        cloud_off=project_cloud_models_off(row["project_id"], db=db),
-    ) is not None
+    asked = set(thread_ids)
+    rows = db.execute(
+        "SELECT id, local_only, project_id, local_only_cut_seq FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(asked)),),
+    ).fetchall()
+    cloud_off = {project: project_cloud_models_off(project, db=db) for project in {row["project_id"] for row in rows}}
+    return asked - {row["id"] for row in rows if row["local_only_cut_seq"] is None and locality_cause(
+        thread_local_only=bool(row["local_only"]), cloud_off=cloud_off[row["project_id"]]) is None}
 
 
 def _tokens(text: str) -> list[str]:

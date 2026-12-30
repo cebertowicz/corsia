@@ -10,6 +10,8 @@ from infra.fs_durability import stage_beside
 
 # Appended to a file's last commit when its working copy differs: two drafts can share it.
 LOCAL_EDIT_MARK = "·dirty"
+#: Opens the version of a workflow that ships with CORSIA; any other names a commit.
+SYSTEM_VERSION_PREFIX = "system:"
 
 
 def digest(content: str | bytes | None) -> str | None:

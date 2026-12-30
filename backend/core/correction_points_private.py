@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
-from core.placement_proposal import is_local_only
+from core.placement_proposal import local_only_threads
 
 
 class LocalOnly:
@@ -30,9 +31,14 @@ class LocalOnly:
         return self.thread(agent_id) or (document_path is not None and self.file(document_path))
 
     def thread(self, thread_id: str) -> bool:
-        if thread_id not in self._threads:
-            self._threads[thread_id] = is_local_only(self._db, thread_id)
+        self.judge([thread_id])
         return self._threads[thread_id]
+
+    def judge(self, thread_ids: Iterable[str]) -> None:
+        """Judge many chats in one read, before each is asked about."""
+        if new := set(thread_ids) - self._threads.keys():
+            private = local_only_threads(self._db, new)
+            self._threads |= {thread_id: thread_id in private for thread_id in new}
 
     def file(self, path: str) -> bool:
         """Whether a file, named absolutely or from the workspace, belongs to a Local only project.

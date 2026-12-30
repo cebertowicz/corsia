@@ -16,7 +16,7 @@ from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
 from infra.guidance_git import GitFault, file_version, workspace_repository
-from infra.guidance_history_paths import LOCAL_EDIT_MARK
+from infra.guidance_history_paths import LOCAL_EDIT_MARK, SYSTEM_VERSION_PREFIX
 from infra.guidance_states import history_is_off
 from infra.system_package import system_package_dir
 from plans.public import PlanInputError
@@ -322,7 +322,7 @@ def _system_workflow_version(skill) -> str | None:
         if entry is None or any(item.path == item_path for item in manifest.mismatches):
             return None
         digests.append(entry.sha256)
-    return f"system:{relative}:{manifest.version}:{'+'.join(digests)}"
+    return f"{SYSTEM_VERSION_PREFIX}{relative}:{manifest.version}:{'+'.join(digests)}"
 
 
 START_NOTICE = (

@@ -108,6 +108,62 @@ def test_a_workflow_version_that_names_no_one_workflow_opens_nothing(db, tmp_pat
     assert item["ending_file"] is None
 
 
+@pytest.mark.parametrize("root", ["projects/home/.threads/agent", "."])
+def test_a_second_workflow_with_the_same_name_leaves_no_link(db, tmp_path, root):
+    """A version doesn't say which of the two it belongs to, and the one the agent uses today may be the other."""
+    _workflow(tmp_path / "projects" / "home", "send-letters")
+    _workflow(tmp_path / root, "send-letters")
+    _ran(db, "send-letters")
+    assert _ending(db, outcome="workflow", workflow_version=VERSION)["ending_file"] is None
+
+
+def test_a_system_workflow_opens_the_file_on_disk_beside_one_of_that_name(db, tmp_path):
+    version = "system:skills/send-letters/SKILL.md:1:abc"
+    _workflow(tmp_path / "projects" / "home", "send-letters")
+    _ran(db, "send-letters", version)
+    assert _ending(db, outcome="workflow", workflow_version=version)["ending_file"] is None
+    path = _workflow(tmp_path / ".corsia", "send-letters")
+    (item,) = seed.listed(db, "sorted")["items"]
+    assert item["ending_file"]["path"] == path.relative_to(tmp_path).as_posix()
+
+
+@pytest.mark.parametrize("ending", [{"outcome": "lesson", "lesson_id": LESSON}, {"outcome": "workflow", "workflow_version": VERSION}])
+def test_finding_a_file_never_brings_the_system_files_up_to_date(db, tmp_path, monkeypatch, ending):
+    from core import system_projection
+
+    asked = []
+    monkeypatch.setattr(system_projection, "ensure_system_projection", asked.append)
+    _lesson(tmp_path / "projects" / "home")
+    _workflow(tmp_path / "projects" / "home", "send-letters")
+    _ran(db, "send-letters")
+    assert _ending(db, **ending)["ending_file"]["path"]
+    assert asked == []
+
+
+@pytest.mark.parametrize("make, ending", [
+    (_lesson, {"outcome": "lesson", "lesson_id": LESSON}),
+    (lambda root: _workflow(root, "send-letters"), {"outcome": "workflow", "workflow_version": VERSION}),
+])
+def test_a_file_linked_from_outside_the_workspace_opens_nothing(db, tmp_path, tmp_path_factory, make, ending):
+    kept = make(tmp_path_factory.mktemp("elsewhere"))
+    link = tmp_path / "projects" / "home" / "skills" / kept.parent.name
+    link.parent.mkdir(parents=True)
+    link.symlink_to(kept.parent, target_is_directory=True)
+    _ran(db, "send-letters")
+    assert _ending(db, **ending)["ending_file"] is None
+
+
+def test_a_lesson_outside_the_workspace_is_not_read(db, tmp_path, tmp_path_factory, monkeypatch):
+    kept = _lesson(tmp_path_factory.mktemp("elsewhere"))
+    link = tmp_path / "projects" / "home" / "skills" / "check-the-price"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(kept.parent, target_is_directory=True)
+    read, text = [], Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *args, **kwargs: read.append(self.resolve()) or text(self, *args, **kwargs))
+    _ending(db, outcome="lesson", lesson_id=LESSON)
+    assert kept.resolve() not in read
+
+
 def test_a_workflow_its_agent_does_not_have_opens_nothing(db, tmp_path):
     _workflow(tmp_path / "projects" / "home" / ".threads" / "other", "send-letters")
     _ran(db, "send-letters", owner="other")

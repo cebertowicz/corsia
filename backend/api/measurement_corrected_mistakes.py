@@ -17,6 +17,7 @@ from core.correction_points import correction_counts, correction_list
 from core.correction_points_private import LocalOnly
 from core.measurement_scope import MeasurementScope
 from doceditor.document_scope import ProjectNotFound, scope_bases
+from history.projection import in_read_snapshot
 import infra.config as config
 from infra.auth import require_human_user
 from infra.database import get_db
@@ -54,7 +55,9 @@ async def _scoped(read, project: str, agent: str, user: dict, *args: Any, **page
     def query() -> dict[str, Any]:
         db = get_db()
         try:
-            return read(db, user["id"], validate_scope(db, user["id"], project, agent), *args, **page)
+            # One state of the database for the whole reply, so figures read apart still add up.
+            return in_read_snapshot(
+                db, lambda db: read(db, user["id"], validate_scope(db, user["id"], project, agent), *args, **page))
         finally:
             db.close()
 
@@ -78,6 +81,7 @@ def list_with_openings(
     tasks = [task for item in page["items"] for task in item.get("about") or ()]
     rows = [_plan_row(task) for task in tasks]
     found = fetch_all(db, _SHOWN_IN_SQL, {"nodes": json.dumps(sorted({row for row in rows if row is not None}))})
+    private.judge(row["thread_id"] for row in found)
     targets = {row["node_id"]: dict(row) for row in found if not private.thread(row["thread_id"])}
     for task, row in zip(tasks, rows, strict=True):
         task["plan_target"] = targets.get(row)
@@ -168,4 +172,4 @@ def _rows_asked(name, breakdown, group, known, period, grain, timezone) -> tuple
         return group_list, breakdown, group, frozenset(known.split(","))
     if period is None and name and not (breakdown or group):
         return correction_list, name
-    raise HTTPException(422, "ask for a list, for a breakdown and group of the sorted list, or for a period with its grain and timezone")
+    raise HTTPException(422, "Choose one list, one group of the sorted corrections, or one day or week.")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -190,3 +191,49 @@ def test_nothing_recorded_yet_is_all_zero(db):
     reply = _overview(db)
     assert reply["since"] is None
     assert reply["groups"] == {"missed": 0, "detail": 0, "local": 0, "cause": [], "ended": [], "agent": []}
+
+
+@pytest.mark.asyncio
+async def test_a_point_sorted_while_the_reply_is_built_is_in_all_of_it_or_none(db, monkeypatch):
+    from api.measurement_corrected_mistakes import _scoped
+    from core import correction_overview as module
+
+    _point(db, "m1", "agent", cause="rule_gap")
+    db.commit()
+    count = module.correction_counts
+
+    def sorted_meanwhile(*args):
+        counted = count(*args)
+
+        def sort_another() -> None:
+            other = get_db()
+            _point(other, "m2", "agent", cause="rule_gap")
+            other.commit()
+
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(sort_another).result()
+        return counted
+
+    monkeypatch.setattr(module, "correction_counts", sorted_meanwhile)
+    reply = await _scoped(correction_overview, "all", "none", {"id": PERSON}, resolve_grain("weeks", "UTC"))
+    groups = reply["groups"]
+    assert groups["missed"] + groups["detail"] + groups["local"] == reply["sorted_points"] == 1
+    monkeypatch.setattr(module, "correction_counts", count)
+    assert _overview(db)["sorted_points"] == 2
+
+
+def test_more_chats_take_no_more_reads(db):
+    def reads() -> int:
+        said: list[str] = []
+        db.set_trace_callback(said.append)
+        _overview(db)
+        _rows(db, "agent", "agent")
+        db.set_trace_callback(None)
+        return len(said)
+
+    _point(db, "m1", "agent")
+    few = reads()
+    for number in range(12):
+        seed.add_thread(db, f"more-{number}", project="home")
+        _point(db, f"n{number}", f"more-{number}")
+    assert reads() == few
