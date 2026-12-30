@@ -676,7 +676,7 @@ async def test_delegate_send_holds_a_cloud_bound_message_at_send_time(
         "infra.local_only._is_cloud", lambda selector, **_kwargs: selector == "cloud",
     )
     monkeypatch.setattr(delegate_send, "native_send_scope_error", lambda **_kwargs: None)
-    monkeypatch.setattr(delegate_send, "_plan_task", no_plan)
+    monkeypatch.setattr(delegate_send, "_prepare_plan_task", no_plan)
     monkeypatch.setattr(delegate_send, "_send", deliver)
 
     result = await delegate_send.DelegateSendTool().execute(

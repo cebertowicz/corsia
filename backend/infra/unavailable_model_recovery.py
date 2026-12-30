@@ -74,9 +74,9 @@ def _held_thread_ids() -> list[str]:
 
 
 async def hold_unavailable_model_input(
-    batch: ClaimedBatch, target: ExecutionTarget, *, sent_id: str | None = None,
+    batch: ClaimedBatch, target: ExecutionTarget,
 ) -> InboxQueuedInput:
-    """Preserve a batch whose selected model cannot run at its FIFO boundary; the receipt names ``sent_id``.
+    """Preserve a batch whose selected model cannot run at its FIFO boundary.
 
     When policy forbids the model, the hold's durable cause is the locality refusal
     itself, so every reader (release, stalled kind, parent wake) tells it from an outage.
@@ -103,7 +103,7 @@ async def hold_unavailable_model_input(
         outcome="error", error=_held_error(batch.thread_id, target),
         turn_id=batch.turn_id,
     )
-    latest = batch.sent(sent_id)
+    latest = batch.items[-1]
     receipt = InboxQueuedInput(InputReceipt(
         batch.thread_id, latest.message_id, latest.input_order,
         latest.revision + 1, latest.created_at,
@@ -115,7 +115,7 @@ async def hold_unavailable_model_input(
 
 
 async def hold_unless_runnable(
-    target: ExecutionTarget, batch: ClaimedBatch, *, sent_id: str | None = None,
+    target: ExecutionTarget, batch: ClaimedBatch,
 ) -> ExecutionTarget | InboxQueuedInput:
     """The admission seam: run a runnable target, hold the FIFO head otherwise.
 
@@ -128,7 +128,7 @@ async def hold_unless_runnable(
     if admission == "run":
         return target
     if admission == "wait":
-        return await hold_unavailable_model_input(batch, target, sent_id=sent_id)
+        return await hold_unavailable_model_input(batch, target)
     reason = target.availability_reason or "target_unavailable"
     raise TargetUnavailable(
         f"Selected target cannot run: {target.catalog_id} ({reason})",

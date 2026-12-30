@@ -35,20 +35,30 @@ APPLIES_CUT = (
 _ASKED = "What was asked (revision {requirements_revision}): {intent}\nDone when: {acceptance_criteria}"
 _RUN_GOAL = (
     "\n\nThe workflow's own goal (revision {requirements_revision}): {intent}\n\n"
-    '"What was asked" and "Done when" are the task\'s and current: they win where the workflow\'s own '
+    '"What was asked" and "Done when" are the task\'s: they win where the workflow\'s own '
     "goal conflicts. A condition only in the workflow's own goal still applies; name it in your result."
+)
+#: Under every copy in a message: it may be read late or sent again, after an edit whose notice was lost.
+_AS_OF = (
+    "\n\nThis is as of hand-over. plan_read on your task returns what was asked as it is now: where the two "
+    "differ, go by the read."
 )
 _CUT = (
     "What was asked and Done when are too long to include here. plan_read({where}node_id='{node_id}') "
     "returns them. Read them before you continue; if you can't, say so in your result."
 )
-#: Added to either cut line when the workflow's own goal is left out with it.
+#: In the brief of a reviewer the sender already has: the message may wait, and the read says it as it is then.
+_READ = (
+    "What was asked and Done when: plan_read({where}node_id='{node_id}') returns them as they are now. "
+    "Read them before you judge; if you can't, say so in your result."
+)
+#: Added to any of these lines when the workflow's own goal is left out with it.
 _RUN_GOAL_CUT = " plan_read({where}node_id='{node_id}') returns the workflow's own goal."
 
 _TASK_HEAD = 'Your plan task: "{title}" ({node_id}).\n\n'
 _WHOLE_PIECE = (
     '\n\nThese are for the whole piece of work, "{title}". Your result has to meet every line your '
-    "part touches. If they change, you'll be sent the new ones."
+    "part touches."
 )
 _TASK_READ = (
     "\n\nBefore you start, read your task with plan_read(thread_id='{thread_id}', node_id='{node_id}'). "
@@ -86,14 +96,9 @@ def asked_cut(node_id: str, thread_id: str | None, run_read: tuple[str, str | No
     return _cut(_CUT, node_id, thread_id, run_read)
 
 
-def says_whole(words: str) -> bool:
-    """Whether a hand-over's words hold what was asked, and not only the read that returns it."""
-    return _CUT.partition("{")[0] not in words
-
-
-def says_asked(message: str) -> bool:
-    """Whether a message says what was asked in any form, and does not only name the task."""
-    return "What was asked" in message or REVIEWER_BRIEF.partition("{")[0] in message
+def asked_read(node_id: str, thread_id: str | None, run_read: tuple[str, str | None] | None) -> str:
+    """The line that names the read, for a reviewer the sender already has."""
+    return _cut(_READ, node_id, thread_id, run_read)
 
 
 def standard_sent(path: str, revision: str | None) -> str:
@@ -107,7 +112,7 @@ def standards_read(node_id: str, thread_id: str | None) -> str:
 
 
 def asked_whole(block: dict) -> str:
-    """The goal and the done-when list, then the workflow's own goal when the block has one."""
+    """The goal and the done-when list, the workflow's own goal when the block has one, and what the copy is as of."""
     text = _ASKED.format(
         requirements_revision=block["requirements_revision"], intent=block["intent"],
         acceptance_criteria=block["acceptance_criteria"],
@@ -117,7 +122,7 @@ def asked_whole(block: dict) -> str:
         text += _RUN_GOAL.format(
             requirements_revision=run_goal["requirements_revision"], intent=run_goal["intent"],
         )
-    return text
+    return text + _AS_OF
 
 
 def task_line(*, title: str, node_id: str, thread_id: str, asked: str, piece_title: str | None) -> str:

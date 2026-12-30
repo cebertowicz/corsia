@@ -176,12 +176,9 @@ async def retry_thread_delivery_now(
     content, metadata = _retry_content(message)
     # send_thread_input owns the empty-input rule.
     from infra.send_service import SendRejected, send_thread_input
-    from tools.handed_task import retried, sending
 
-    # A copy that hands over a task says what was asked when it was written.
-    handed = await run_in_db(retried, thread_id, content)
     try:
-        result = await sending(handed, send_thread_input(
+        result = await send_thread_input(
             thread_id,
             thread_row,
             content,
@@ -194,8 +191,7 @@ async def retry_thread_delivery_now(
             # The stored content was normalized when first accepted; the
             # retry resends that exact input.
             trim_content=False,
-            within=handed,
-        ))
+        )
     except SendRejected as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
     except RetriedInputRuns:  # a stopped start put it back in the queue since the read above, so it runs itself

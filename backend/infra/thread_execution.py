@@ -187,7 +187,7 @@ async def execute_claimed_batch(
     user: dict | None = None,
     ws=None,
     after_persist_before_dispatch=None,
-    after_manifest_before_dispatch=None, announce_claim: bool = False, sent_id: str | None = None,
+    after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
     evidence = ProviderWriteEvidence()
@@ -198,7 +198,7 @@ async def execute_claimed_batch(
         return await _execute_claimed_batch(
             batch, evidence=evidence, thread_row=dict(thread_row), target=target, user=user, ws=ws,
             after_persist_before_dispatch=after_persist_before_dispatch,
-            after_manifest_before_dispatch=after_manifest_before_dispatch, sent_id=sent_id,
+            after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
     except BaseException as error:
         from infra.failed_child_admission import end_failed_start
@@ -221,9 +221,8 @@ async def _execute_claimed_batch(
     ws,
     after_persist_before_dispatch,
     after_manifest_before_dispatch=None,
-    sent_id: str | None = None,
 ) -> SendResult | InboxQueuedInput:
-    latest = batch.sent(sent_id)
+    latest = batch.items[-1]
     queued = InboxQueuedInput(InputReceipt(batch.thread_id, latest.message_id, latest.input_order,
                                            latest.revision, latest.created_at))
     prepared = await _prepare_batch(batch, thread_row=thread_row, target=target)
@@ -253,7 +252,7 @@ async def _execute_claimed_batch(
     )
     if identity != batch.identity:
         raise RuntimeError("provider accepted a different Turn identity")
-    if latest.message_id != batch.sent(latest.message_id).message_id:
+    if latest.message_id != batch.items[-1].message_id:
         return queued
     seq = await run_in_db(message_transcript_seq, batch.thread_id, latest.message_id)
     return SendResult(

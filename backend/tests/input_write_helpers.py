@@ -12,11 +12,5 @@ def sent_within(within, thread_id: str, text: str, admit=lambda _text: None, *, 
             admit(text)
             return text
 
-        def admitted(words, *, before_claim=None):
-            admission = admit(words)
-            if before_claim is not None:
-                before_claim()
-            return admission
-
-        within(connection, thread_id, admitted)
+        within(connection, thread_id, admit)
         return within.text

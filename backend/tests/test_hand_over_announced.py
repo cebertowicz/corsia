@@ -1,7 +1,7 @@
 """What a hand-over tells the app, and what is left when SQLite itself ends the write.
 
-The attach runs inside the write that admits the message, so nothing of it is committed when the
-plan write returns: its plan is announced, and a notice about an edit is shown, only after that.
+A new worker is attached inside the write that admits its first message, so nothing of it is
+committed when the plan write returns: its plan is announced only after that.
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ from delegation_fixtures import deleg_db  # noqa: F401
 from infra.tool_result_errors import is_error_result
 from plans import delegate_attach, service
 from tests.rule_worker_helpers import world  # noqa: F401
-from tests.test_asked_change_notice import edit, notices
-from tests.test_hand_over_one_write import NEW_DONE, claude_code, native, start  # noqa: F401
+from tests.test_hand_over_one_write import claude_code, native, start  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
@@ -60,51 +59,7 @@ async def test_a_new_workers_hand_over_is_announced(start, sent):  # noqa: F811
     assert plan_id in announced(sent)
 
 
-@pytest.fixture
-def helper(native):  # noqa: F811
-    """A worker the caller already has."""
-    native.db.execute(
-        "INSERT INTO threads (id,user_id,project_id,model,title,spawned_by,created_at,updated_at) "
-        "VALUES ('helper','u-test','proj-1','omlx@local/qwen','Helper',?,'t','t')", (native.caller,))
-    native.db.commit()
-    return "helper"
-
-
-async def send(caller: str, worker: str, node_id: str):
-    from tools.delegate_send import DelegateSendTool
-
-    return await DelegateSendTool().execute(worker, "go on", _thread_id=caller, plan_node_id=node_id)
-
-
-def edit_before_the_write(monkeypatch, start, whole: str, sent: list[dict]) -> None:  # noqa: F811
-    """Change the piece of work once a later message is written and before it is sent, so a notice follows it."""
-    from tools import delegate_send
-
-    check = delegate_send.version_refusal
-
-    async def edited(step, version):
-        edit(start.db, whole, acceptance_criteria=NEW_DONE)
-        await listen(sent)
-        return await check(step, version)
-
-    monkeypatch.setattr(delegate_send, "version_refusal", edited)
-
-
-async def test_a_later_message_is_announced_and_its_correction_is_shown(native, helper, sent, monkeypatch):  # noqa: F811
-    whole, node_id = native.work("Estimate")
-    plan_id = service._node_row(native.db, node_id)["plan_id"]
-    edit_before_the_write(monkeypatch, native, whole, sent)
-
-    await send(native.caller, helper, node_id)
-    await asyncio.sleep(SETTLE)
-
-    (told,) = notices(native.db, helper)
-    assert native.on(node_id) == helper
-    assert plan_id in announced(sent)
-    assert told["id"] in json.dumps(sent, default=str)
-
-
-async def test_a_message_that_is_not_admitted_announces_nothing(native, helper, sent, monkeypatch):  # noqa: F811
+async def test_a_message_that_is_not_admitted_announces_nothing(native, sent, monkeypatch):  # noqa: F811
     from infra import thread_driver
     from infra.send_types import SendRejected
 
@@ -116,21 +71,20 @@ async def test_a_message_that_is_not_admitted_announces_nothing(native, helper, 
 
     monkeypatch.setattr(thread_driver, "accept_thread_input", refuse)
 
-    await send(native.caller, helper, node_id)
+    out = await native.delegate(node_id)
     await asyncio.sleep(SETTLE)
 
+    assert is_error_result(out), out
     assert native.on(node_id) is None
     assert announced(sent) == set()
 
 
-@pytest.mark.parametrize("path", ["new worker", "later message"])
-async def test_a_write_that_fails_to_commit_shows_and_wakes_nothing(native, helper, sent, monkeypatch, path):  # noqa: F811
+async def test_a_write_that_fails_to_commit_shows_and_wakes_nothing(native, sent, monkeypatch):  # noqa: F811
     from infra import thread_execution
     from infra.db_connection import PooledConnection
-    from plans.handed_message import HandedMessage
+    from plans.handed_message import FirstMessage
 
-    whole, node_id = native.work("Estimate")
-    edit_before_the_write(monkeypatch, native, whole, sent)
+    _whole, node_id = native.work("Estimate")
     await listen(sent)
     driven: list[str] = []
 
@@ -138,7 +92,7 @@ async def test_a_write_that_fails_to_commit_shows_and_wakes_nothing(native, help
         driven.append(thread_id)
 
     monkeypatch.setattr(thread_execution, "drive_thread", drive)
-    attach, commit = HandedMessage._attach, PooledConnection.commit
+    attach, commit = FirstMessage._attach, PooledConnection.commit
     failing: list[PooledConnection] = []
 
     def uncommittable(self, db, worker):
@@ -153,10 +107,10 @@ async def test_a_write_that_fails_to_commit_shows_and_wakes_nothing(native, help
         commit(connection)
 
     monkeypatch.setattr(PooledConnection, "commit", full)
-    monkeypatch.setattr(HandedMessage, "_attach", uncommittable)
+    monkeypatch.setattr(FirstMessage, "_attach", uncommittable)
 
     try:
-        out = await (native.delegate(node_id) if path == "new worker" else send(native.caller, helper, node_id))
+        out = await native.delegate(node_id)
     except Exception as raised:  # noqa: BLE001 - either way the caller is told
         out = f"Error: {raised}"
     await asyncio.sleep(SETTLE)

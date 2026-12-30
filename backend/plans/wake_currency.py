@@ -19,9 +19,7 @@ was since replaced or released is not about the step any more. One that names th
 step as its open task too outlives a hold on it, never the worker's replacement.
 
 A notice that a task's requirements changed is worth reading only at the latest
-revision: a newer edit makes it stale, whatever else would keep it current. One that
-corrects a message queued just before it is current whatever is held or paused: the
-message is read either way. Alone in the queue it still starts no paused agent's Turn.
+revision: a newer edit makes it stale, whatever else would keep it current.
 
 The end of a step the system opened for the person (``plans.system_user_steps``)
 is news to the agent whatever else its plan holds: the agent was told to end its
@@ -75,12 +73,9 @@ def condition(
     delegated_step_id: str | None = None,
     delegated_worker: str | None = None,
     open_node_id: str | None = None,
-    with_message: bool = False,
 ) -> dict:
     """Return the currency condition one wake travels with."""
-    details: dict[str, str | bool] = {"plan_id": plan_id}
-    if with_message:
-        details["with_message"] = True
+    details = {"plan_id": plan_id}
     if delegated_step_id is not None:
         details["delegated_step_id"] = delegated_step_id
     if delegated_worker is not None:
@@ -136,8 +131,6 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
     kind, _, revision = str(condition.get("transition") or "").partition(":")
     if kind == INTENT_REVISED and _revised_since(db, str(condition.get("subject_id") or ""), revision):
         return False
-    if details.get("with_message"):
-        return True
     if plan["state"] == "paused":
         # Only the plan's own agent is paused with it: for anyone else the news
         # would start a Turn about work that is stopped.

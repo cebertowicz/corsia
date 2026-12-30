@@ -146,7 +146,6 @@ def append(
     account_hold_state: Literal['unready', 'pending_resume'] | None = None,
     chip: str | None = None,
     keep_for_model: bool = False,
-    with_message: bool = False,
 ) -> str | None:
     """Append one news wake to a recipient thread.
 
@@ -162,7 +161,6 @@ def append(
     Repeated observations cannot re-send even when their text changes. ``chip``
     replaces the kind's fixed transcript line, to name the object it is about.
     ``keep_for_model`` queues news nothing offers again for a recipient with no model, as an answer is kept.
-    ``with_message`` corrects the message queued before it, so it is read with that message, stopped or not.
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -186,9 +184,8 @@ def append(
             continuation=wake_currency.condition(
                 plan_id=plan_id, kind=kind, subject_id=subject_id, revision=revision,
                 delegated_step_id=delegated_step_id, delegated_worker=delegated_worker, open_node_id=open_node_id,
-                with_message=with_message,
             ),
-            skip_when_model_less=not (keep_for_model or with_message),
+            skip_when_model_less=not keep_for_model,
         )
     except StaleContinuation:
         # The wake stopped being worth a Turn between deciding to send it and

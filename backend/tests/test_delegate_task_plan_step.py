@@ -333,6 +333,8 @@ async def test_the_workers_first_input_names_its_task_and_the_read_that_works(de
         "do the work\n\n"
         f'Your plan task: "Build the thing" ({node_id}).\n\n'
         "What was asked (revision 1): Build the thing\nDone when: Build the thing done\n\n"
+        "This is as of hand-over. plan_read on your task returns what was asked as it is now: where the two "
+        "differ, go by the read.\n\n"
         f"Before you start, read your task with plan_read(thread_id='{_PARENT}', node_id='{node_id}'). "
         "For a workflow step it returns the step's instruction and check, and its standards: read each "
         "standards file whose text is not included."

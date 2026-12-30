@@ -81,19 +81,30 @@ def asked_lines(node, *, goal: str = GOAL, done: str = DONE) -> str:
 def run_lines(goal: str = RUN_GOAL, revision: int = 1) -> str:
     return (
         f"\n\nThe workflow's own goal (revision {revision}): {goal}\n\n"
-        '"What was asked" and "Done when" are the task\'s and current: they win where the workflow\'s own goal '
+        '"What was asked" and "Done when" are the task\'s: they win where the workflow\'s own goal '
         "conflicts. A condition only in the workflow's own goal still applies; name it in your result."
     )
+
+
+AS_OF = (
+    "\n\nThis is as of hand-over. plan_read on your task returns what was asked as it is now: where the two differ, "
+    "go by the read."
+)
+
+
+def _dated(asked: str) -> str:
+    """``asked`` as a message carries it: a copy says when it is from, a line that names the read has no need to."""
+    return asked + AS_OF if asked.startswith("What was asked (revision ") else asked
 
 
 def helper_text(node_id: str, title: str, asked: str, *, whole: str | None, sender: str = AUTHOR) -> str:
     """The whole message a helper gets; ``whole`` is the piece's title when the task is a part of it."""
     part = "" if whole is None else (
         f'\n\nThese are for the whole piece of work, "{whole}". Your result has to meet every line your part '
-        "touches. If they change, you'll be sent the new ones."
+        "touches."
     )
     return (
-        f'Go.\n\nYour plan task: "{title}" ({node_id}).\n\n{asked}{part}\n\n'
+        f'Go.\n\nYour plan task: "{title}" ({node_id}).\n\n{_dated(asked)}{part}\n\n'
         f"Before you start, read your task with plan_read(thread_id='{sender}', node_id='{node_id}'). For a "
         "workflow step it returns the step's instruction and check, and its standards: read each standards file "
         "whose text is not included."
@@ -112,7 +123,7 @@ def reviewer_head(asked: str) -> str:
     """The reviewer's whole brief for the ``review`` step of ``STEPS``."""
     return (
         'You are the reviewer for the workflow step "Review". Judge the work against this step and what was asked, '
-        f"not against how its author describes it.\n\n{asked}\n\n"
+        f"not against how its author describes it.\n\n{_dated(asked)}\n\n"
         "The step's check, as of hand-over: Someone else can follow it\n\nHow to review: Redo the sums.\n\n"
         "When you finish, submit your plan task with request_review and verdict 'pass' or 'fail', with your findings "
         "in evidence, worst first. The verdict settles the review; you change nothing yourself."

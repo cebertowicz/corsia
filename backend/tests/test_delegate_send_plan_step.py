@@ -12,10 +12,8 @@ import json
 import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
-from infra.send_types import SendRejected
 from plans import service
 from plans.delegate_attach import SEND_UNATTACHED
-from tests.input_write_helpers import sent_within
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,15 +64,14 @@ def sent(deleg_db, monkeypatch):
     """Record every delivered message; the real send queues it for the worker."""
     delivered: list[tuple[str, str]] = []
 
-    async def _send(thread_id, _row, text, *, within=None, **_kwargs):
-        def admit(words):
-            deleg_db.execute(
-                "INSERT INTO messages (thread_id,role,content,seq,input_order,"
-                "delivery_state,created_at) VALUES (?,'user',?,1,1,'queued','t')",
-                (thread_id, words),
-            )
-
-        delivered.append((thread_id, sent_within(within, thread_id, text, admit, db=deleg_db)))
+    async def _send(thread_id, _row, text, **_kwargs):
+        deleg_db.execute(
+            "INSERT INTO messages (thread_id,role,content,seq,input_order,"
+            "delivery_state,created_at) VALUES (?,'user',?,1,1,'queued','t')",
+            (thread_id, text),
+        )
+        deleg_db.commit()
+        delivered.append((thread_id, text))
         return type("Sent", (), {"driver": "turn_engine", "duplicate": False})()
 
     monkeypatch.setattr("tools.delegation.send_thread_input", _send)
@@ -111,24 +108,21 @@ async def test_naming_a_task_hands_it_to_a_worker_whose_step_settled(deleg_db, s
     assert receipt["plan_task"]["node_id"] == later
 
 
-async def test_a_send_refused_before_it_is_written_leaves_the_named_task_with_the_sender(
+async def test_a_send_failure_leaves_the_named_task_attached_for_retry(
     deleg_db, monkeypatch,
 ):
     plan_id = _seed(deleg_db)
     named = _task(deleg_db, plan_id, "Retry this job")
 
-    def refuse(_text):
-        raise SendRejected(400, "transport failed")
+    async def _fail(*args, **kwargs):
+        return "Error: transport failed"
 
-    async def _fail(thread_id, _row, text, *, within=None, **_kwargs):
-        sent_within(within, thread_id, text, refuse, db=deleg_db)
-
-    monkeypatch.setattr("tools.delegation.send_thread_input", _fail)
+    monkeypatch.setattr("tools.delegate_send._send", _fail)
 
     result = await _send_to(plan_node_id=named, idempotency_key="retry-key")
 
     assert result == "Error: transport failed"
-    assert _worker_of(deleg_db, named) is None
+    assert _worker_of(deleg_db, named) == _WORKER
 
 
 async def test_retrying_the_same_named_task_reaches_idempotent_send(
@@ -138,8 +132,7 @@ async def test_retrying_the_same_named_task_reaches_idempotent_send(
     named = _task(deleg_db, plan_id, "Retry this job")
     calls: list[str | None] = []
 
-    async def _send(thread_id, _row, text, *, within=None, **kwargs):
-        sent_within(within, thread_id, text, db=deleg_db)
+    async def _send(thread_id, _row, text, **kwargs):
         calls.append(kwargs.get("idempotency_key"))
         return type(
             "Sent", (), {"driver": "turn_engine", "duplicate": len(calls) > 1},
@@ -280,15 +273,13 @@ async def test_a_task_that_cannot_be_handed_over_is_refused_before_sending(
 
 def _line(title: str, node_id: str) -> str:
     return (
-        f'Your plan task: "{title}" ({node_id}).\n\n'
-        f"What was asked (revision 1): {title}\nDone when: {title} done\n\n"
-        f"Before you start, read your task with plan_read(thread_id='{_PARENT}', node_id='{node_id}'). "
-        "For a workflow step it returns the step's instruction and check, and its standards: read each "
-        "standards file whose text is not included."
+        f'Your plan task: "{title}" ({node_id}). Read its intent and acceptance criteria with '
+        f"plan_read(thread_id='{_PARENT}', node_id='{node_id}') before you start, and again "
+        "if you're told it changed."
     )
 
 
-async def test_a_handed_task_carries_what_was_asked_and_the_child_can_read_it(deleg_db, sent):
+async def test_a_handed_task_is_named_by_reference_and_the_child_can_read_it(deleg_db, sent):
     from tools.plans import PlanReadTool
 
     plan_id = _seed(deleg_db)
@@ -298,6 +289,7 @@ async def test_a_handed_task_carries_what_was_asked_and_the_child_can_read_it(de
 
     text = sent[0][1]
     assert _line("Second job", node_id) in text
+    assert "Second job done" not in text  # criteria are read, never copied
     read = json.loads(await PlanReadTool().execute(
         node_id=node_id, thread_id=_PARENT, _thread_id=_WORKER,
     ))

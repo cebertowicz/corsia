@@ -50,15 +50,15 @@ def notify(db, node_id: str, *, causing_executor: str | None) -> None:
 
 
 def tell(
-    db, node, step, reads: piece.Reads, *, thread: str, who: dict[str, str], repeat: int, with_message: bool = False,
+    db, node, step, reads: piece.Reads, *, thread: str, who: dict[str, str], repeat: int,
 ) -> None:
     """Send whoever has ``step`` the notice of ``node``'s edit; ``repeat`` counts the earlier ones."""
     change = _change(db, node, step, reads, **who)
     if change is not None:
-        _send(db, node, thread, _Reader(change, step), repeat=repeat, with_message=with_message)
+        _send(db, node, thread, _Reader(change, step), repeat=repeat)
 
 
-def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0, with_message: bool = False) -> None:
+def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0) -> None:
     from plans import plan_wake
 
     step = reader.step
@@ -73,7 +73,6 @@ def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0, with_messa
         delegated_step_id=None if step is None else str(step["id"]),
         delegated_worker=None if step is None else str(step["spawned_thread_id"]),
         content=_content(db, node, thread, reader.change),
-        with_message=with_message,
     )
 
 

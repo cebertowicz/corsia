@@ -248,20 +248,20 @@ def _branch(reads: Reads, node, seen: set[str]) -> list:
 def _withheld(reads: Reads, trail: _Trail, worker: str | None, *, holder: str | None = None) -> bool:
     """Whether this message leaves out what was asked, for a reviewer whose findings are posted in public.
 
-    True for a step that names a settle script, for anything handed on from under one
-    at any depth, and for a worker that a settle-script step of the same piece still
-    names. A finished review counts: its reviewer may be sent the next round. A step in
-    ``holder``'s own plan does not: that agent asked for the review and set its goal.
+    True for a step that names a settle script, for anything handed on from under one, and for a worker
+    still named by such a step of a piece with the same goal, finished or not: it may be sent the next
+    round. A step in ``holder``'s own plan does not count: that agent asked for the review and set its goal.
     """
     above = trail.nodes if holder is None else [row for row in trail.nodes if reads.plan_thread(row) != holder]
     if any(reads.settles_by_script(str(row["id"])) for row in above):
         return True
+    goal = reads.goal(str(trail.piece["id"]))["id"]
     climbed = {row["id"] for row in trail.nodes}
     for thread in {name for name in (worker, *trail.workers) if name is not None}:
         for named in reads.named_on(thread):
             if named in climbed or not reads.settles_by_script(named):
                 continue
-            if _trail(reads, named).piece["id"] == trail.piece["id"]:
+            if reads.goal(str(_trail(reads, named).piece["id"]))["id"] == goal:
                 return True
     return False
 
@@ -343,10 +343,13 @@ def _worded(asked: Asked, max_bytes: int) -> str:
     fitted = block(asked, reader_thread=None, max_bytes=max_bytes)
     if "cut" not in fitted:
         return text.asked_whole(fitted)
+    return _read(asked, text.asked_cut)
+
+
+def _read(asked: Asked, line: Callable[..., str]) -> str:
+    """What was asked as the read that returns it, in ``line``'s words."""
     run = asked.run_goal
-    return text.asked_cut(
-        asked.node_id, asked.plan_thread, None if run is None else (run.node_id, run.plan_thread),
-    )
+    return line(asked.node_id, asked.plan_thread, None if run is None else (run.node_id, run.plan_thread))
 
 
 def or_today(node_id: str, compose: Callable[[], T | None]) -> T | None:
@@ -379,8 +382,10 @@ def task_line(db, node, *, sender: str, worker: str | None) -> str | None:
     return or_today(str(node["id"]), compose)
 
 
-def reviewer_brief(db, node, *, worker: str | None, reader: str | None, max_bytes: int) -> str | None:
-    """The head of a reviewer's brief, with what was asked; None sends the plain head."""
+def reviewer_brief(
+    db, node, *, worker: str | None, reader: str | None, max_bytes: int, copied: bool,
+) -> str | None:
+    """The head of a reviewer's brief, with what was asked, or its read when not ``copied``; None sends the plain head."""
     from prompts import asked as text
 
     def compose() -> str | None:
@@ -388,7 +393,8 @@ def reviewer_brief(db, node, *, worker: str | None, reader: str | None, max_byte
         if asked is None:
             return None
         return text.REVIEWER_BRIEF.format(
-            title=node["title"], asked=_worded(asked, max_bytes), check=node["acceptance_criteria"],
+            title=node["title"], check=node["acceptance_criteria"],
+            asked=_worded(asked, max_bytes) if copied else _read(asked, text.asked_read),
         )
 
     return or_today(str(node["id"]), compose)

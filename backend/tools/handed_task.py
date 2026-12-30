@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable
-from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -40,9 +39,9 @@ def with_task_line(message: str, step, parent_thread_id: str) -> str:
     """Add the line naming the handed plan task, or return ``message`` unchanged.
 
     The task is named by reference: its fields can be revised after dispatch,
-    so the line points to a live read. What was asked is copied as of hand-over,
-    the goal and done-when list of the whole piece of work: into ``step.task_line``
-    for a helper, into the brief for a reviewer (``plans.asked``). The brief also
+    so the line points to a live read. A new worker's message also copies what was
+    asked as of hand-over, the goal and done-when list of the whole piece of work: into
+    ``step.task_line`` for a helper, into the brief for a reviewer (``plans.asked``). The brief also
     states the step's check, so the reviewer judges against the step and not the
     author's framing; the task line follows the brief, outside the author's text,
     and the live read it names wins if the step changed. The task is in the
@@ -57,30 +56,6 @@ def with_task_line(message: str, step, parent_thread_id: str) -> str:
         f"acceptance criteria with plan_read(thread_id='{parent_thread_id}', "
         f"node_id='{step.node_id}') before you start, and again if you're told it changed."
     ))
-
-
-def repeated(step, parent, text: str):
-    """``text``, to a worker already on ``step``, as a message that says what was asked when it was written.
-
-    None when it only names the task, as one written to a worker that was given it does.
-    """
-    from plans import public
-
-    plain = replace(step, brief=None, task_line=None)
-    if text.endswith(with_task_line("", plain, str(parent["id"])).strip()):
-        return None
-    return public.RepeatedMessage(step, parent, text)
-
-
-def retried(worker: str, text: str):
-    """The same for the copy a person's Retry sends, or None when it hands over no task ``worker`` has now."""
-    from plans import public
-
-    held = public.step_in_hand(worker)
-    if held is None:
-        return None
-    step, sender = held
-    return repeated(step, {"id": sender}, text) if public.handed_read_call(sender, step.node_id) in text else None
 
 
 async def version_refusal(step, version) -> str | None:
@@ -118,22 +93,6 @@ async def handing_over(first, start: Awaitable[dict[str, Any] | str]) -> dict[st
     _log_refused(first)
     await _announce(first)
     return started
-
-
-async def sending(later, send: Awaitable[dict[str, Any] | str]) -> dict[str, Any] | str:
-    """Await the ``send`` of a message to a worker the caller has; a refused hand-over is its error."""
-    try:
-        sent = await send
-    except GeneratorExit:  # discarded, so no await can finish
-        raise
-    except BaseException as error:
-        await _announce(later)
-        if later is None or error is not later.error:
-            raise
-        _log_refused(later)
-        return f"Error: invalid request, fix and resend - {error}"
-    await _announce(later)
-    return sent
 
 
 async def _announce(handed) -> None:

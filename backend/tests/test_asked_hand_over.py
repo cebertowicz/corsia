@@ -20,7 +20,6 @@ from tests.asked_helpers import (
 )
 from tests.child_parent_notice_helpers import db
 from tests.review_settle_helpers import AUTHOR, thread
-from tests.test_asked_outdated_hand_over import sent, written
 
 __all__ = ["db"]
 
@@ -275,7 +274,7 @@ def test_a_seeded_brief_keeps_the_steps_check_and_verdict_when_the_list_is_long(
 def test_a_further_send_to_a_reviewer_only_names_its_task(db):
     whole = piece(db)
     _phase, steps = run(db, parent=whole)
-    sent(db, *written(db, steps["Review"]), "reviewer")
+    attach(db, steps["Review"], "reviewer")
 
     assert message(db, steps["Review"], worker="reviewer") == f"Go.\n\n{plain_line(steps['Review'], 'Review')}"
 
