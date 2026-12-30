@@ -8,6 +8,7 @@ import { connectionState } from '$lib/stores/connection';
 import { measurementScope } from '$lib/stores/measurement';
 import { measurementGrain } from '$lib/stores/measurementGrain';
 import { toasts } from '$lib/stores/toast';
+import { keyFor, rowsKept } from './correctedMistakesKept';
 import { keepReturn } from './correctedMistakesRead';
 import type { Counts, ListId, Point } from './correctedPoints';
 import MeasurementCorrectedMistakes from './MeasurementCorrectedMistakes.svelte';
@@ -43,7 +44,7 @@ let groupsAnswer: Groups = GROUPS;
 let afterPage: (() => void) | null = null;
 /** A list whose reads never answer. */
 let silent: ListId | null = null;
-/** The failure of a list comes without a reference. */
+/** The failure of a list or of the trend comes without a reference. */
 let noReference = false;
 /** Lists answer once this has. */
 let slow: Promise<void> | null = null;
@@ -70,7 +71,7 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 		if (silentTrend && url.pathname.endsWith('/trend')) return new Promise(() => {});
 		if (url.pathname.endsWith('/trend')) {
 			if (reads) await reads.trend;
-			return failTrend ? { ok: false, status: 500, json: async () => ({ reference: 'ref-2' }) } : { ok: true, status: 200, json: async () => trendAnswer };
+			return failTrend ? { ok: false, status: 500, json: async () => noReference ? {} : { reference: 'ref-2' } } : { ok: true, status: 200, json: async () => trendAnswer };
 		}
 		asked.push(url);
 		if (reads && url.pathname.endsWith('/overview')) await reads.counts;
@@ -222,6 +223,35 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		button('Retry')!.click();
 		await vi.waitFor(() => { flushSync(); expect(host.textContent).not.toContain('Couldn’t refresh'); });
 		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
+	});
+	it('leaves the focus where the person has gone while its Retry was being read', async () => {
+		const reads = { counts: Promise.resolve(), trend: Promise.resolve() };
+		await shown({}, {}, false, '.loaded', reads);
+		failCounts = true;
+		measurementGrain.set('weeks');
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh'); });
+		const answered = Promise.withResolvers<void>();
+		reads.counts = answered.promise;
+		failCounts = false;
+		button('Retry')!.focus();
+		button('Retry')!.click();
+		const elsewhere = document.body.appendChild(document.createElement('input'));
+		elsewhere.focus();
+		answered.resolve();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).not.toContain('Couldn’t refresh'); });
+		await new Promise((done) => setTimeout(done, 20));
+		expect(document.activeElement).toBe(elsewhere);
+		elsewhere.remove();
+	});
+	it('keeps the rows of the lists left open, and of no other', async () => {
+		await shown({ waiting: 2 }, { sorted: many(3), waiting: many(2) });
+		await opened('sorted');
+		await opened('waiting');
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); });
+		count('waiting').click();
+		flushSync();
+		await leave();
+		expect(Object.keys(rowsKept(keyFor(get(measurementScope))))).toEqual(['sorted']);
 	});
 	it('keeps an open list’s rows and says it could not be refreshed', async () => {
 		await shown({}, { sorted: many(3) });
@@ -867,6 +897,17 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		Element.prototype.scrollTo = vi.fn();
 		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 100 } as DOMRect);
 	};
+	it('shows the first failure’s reference while it tries again, and a blank line in its place when there is none', async () => {
+		failTrend = true;
+		await shown({});
+		await vi.waitFor(() => { flushSync(); expect(words(trendBox())).toContain('Trying again.'); });
+		const line = () => trendBox().querySelector('.trying > .reference');
+		expect(words(line())).toBe('Reference: ref-2');
+		expect(line()!.closest('[aria-hidden="true"], [inert]')).toBeNull();
+		noReference = true;
+		measurementScope.set({ project: `prj-${++scopes}`, agent: null });
+		await vi.waitFor(() => { flushSync(); expect(words(line())).toBe(''); });
+	});
 	it('offers a chart that can be read again where its failure is in the window, and draws it on a press', async () => {
 		allInWindow();
 		failTrend = true;
@@ -977,6 +1018,86 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		await shown({});
 	}
 	const refreshLines = () => [...host.querySelectorAll('[role="alert"]')].map(words);
+	const refreshing = () => host.querySelector('.refreshing')!.classList.contains('on');
+	const lastList = () => asked.filter((url) => url.pathname.endsWith('/list')).at(-1)!;
+	/** A project's chart is on screen with its periods shown, then another project is chosen, whose reads answer when told to. */
+	async function switched() {
+		trendAnswer = DRAWN;
+		const reads = { counts: Promise.resolve(), trend: Promise.resolve() };
+		await shown({}, { sorted: [point()] }, false, '.loaded', reads);
+		await vi.waitFor(() => { flushSync(); expect(button('Show corrections by day')).toBeDefined(); });
+		button('Show corrections by day')!.click();
+		flushSync();
+		const counts = Promise.withResolvers<void>(), chart = Promise.withResolvers<void>();
+		Object.assign(reads, { counts: counts.promise, trend: chart.promise });
+		const before = get(measurementScope).project, after = `prj-${++scopes}`;
+		measurementScope.set({ project: after, agent: null });
+		flushSync();
+		return { before, after, counts, chart };
+	}
+	it('opens a period for the project its chart was read for, when the new chart lands before the new counts', async () => {
+		const { after, counts, chart } = await switched();
+		const old = count('day/2026-12-07');
+		trendAnswer = { ...DRAWN, periods: [{ ...DRAWN.periods[0], corrections: 9 }] };
+		chart.resolve();
+		await vi.waitFor(() => { flushSync(); expect(words(count('day/2026-12-07'))).toBe('9'); });
+		expect(old).toBeDefined();
+		expect(refreshing()).toBe(true);
+		await opened('day/2026-12-07');
+		expect(lastList().searchParams.get('project')).toBe(after);
+		// The counts landing closes their own lists only: this one is already the new project's.
+		counts.resolve();
+		await vi.waitFor(() => { flushSync(); expect(refreshing()).toBe(false); }, { timeout: 5_000 });
+		expect(rows()).toHaveLength(1);
+	});
+	it('says it is refreshing until the chart has landed too, and opens the old chart’s periods for the old project', async () => {
+		const { before, counts, chart } = await switched();
+		counts.resolve();
+		await vi.waitFor(() => { flushSync(); expect(asked.filter((url) => url.pathname.endsWith('/overview'))).toHaveLength(2); });
+		await new Promise((done) => setTimeout(done, 1_000));
+		flushSync();
+		expect(refreshing()).toBe(true);
+		await opened('day/2026-12-07');
+		expect(lastList().searchParams.get('project')).toBe(before);
+		chart.resolve();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(0); });
+		await vi.waitFor(() => { flushSync(); expect(refreshing()).toBe(false); }, { timeout: 5_000 });
+	});
+	describe('with an open period that could not be refreshed', () => {
+		const trendReads = () => vi.mocked(fetch).mock.calls.filter(([address]) => String(address).includes('/trend')).map(([, init]) => init!.signal!);
+		beforeEach(async () => {
+			trendAnswer = DRAWN;
+			await shown({}, { sorted: [point()] });
+			await vi.waitFor(() => { flushSync(); expect(button('Show corrections by day')).toBeDefined(); });
+			button('Show corrections by day')!.click();
+			flushSync();
+			await opened('day/2026-12-07');
+			// The same selection read again, its list failing.
+			failList = true;
+			measurementScope.set({ ...get(measurementScope) });
+			measurementGrain.set('weeks'); flushSync();
+			measurementGrain.set('days'); flushSync();
+			await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual(['Couldn’t refresh.']); });
+			silentTrend = true;
+		});
+		it('Retry stops the chart’s read already out before it starts its own', async () => {
+			const before = trendReads().length;
+			connectionState.set('connected');
+			await vi.waitFor(() => expect(trendReads()).toHaveLength(before + 1));
+			button('Retry')!.click();
+			await vi.waitFor(() => expect(trendReads()).toHaveLength(before + 2));
+			expect(trendReads().filter((signal) => !signal.aborted && trendReads().indexOf(signal) >= before)).toHaveLength(1);
+		});
+		it('and a chart that then fails too, it is one read that tries again, not two', async () => {
+			silentTrend = false; failTrend = true;
+			button('Retry')!.click();
+			await vi.waitFor(() => { flushSync(); expect(host.querySelector('.old')?.textContent).toContain('ref-2'); });
+			const before = trendReads().length;
+			connectionState.set('connected');
+			await new Promise((done) => setTimeout(done, 100));
+			expect(trendReads()).toHaveLength(before + 1);
+		});
+	});
 	it('drops the previous period refresh notice when a new selection’s chart fails', async () => {
 		trendAnswer = DRAWN;
 		await shown({}, { sorted: [point()] });

@@ -11,12 +11,13 @@
 {:else}
 	<div class="trying">
 		<p role="alert">Couldn’t load the chart. Trying again.</p>
-		<!-- The room the message with Retry takes, so the change to it moves nothing. -->
-		<div class="room" aria-hidden="true" inert><p>Couldn’t load the chart. <Button variant="ghost" size="sm">Retry</Button></p><ErrorReference space /></div>
+		<!-- The room the line with Retry takes, so the change to it moves nothing. -->
+		<p class="room" aria-hidden="true" inert>Couldn’t load the chart. <Button variant="ghost" size="sm">Retry</Button></p>
+		<ErrorReference reference={problem.reference} space />
 	</div>
 {/if}
 
 <style>
 	p{margin:0;color:var(--text-primary);font-size:var(--text-subhead);overflow-wrap:anywhere}
-	.trying{display:grid} .trying > :global(*){grid-area:1 / 1} .room{visibility:hidden}
+	.trying{display:grid;grid-template-columns:minmax(0,1fr)} .trying > p{grid-area:1 / 1} .room{visibility:hidden}
 </style>

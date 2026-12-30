@@ -10,7 +10,7 @@ import { measurementScope } from '$lib/stores/measurement';
 import { toasts } from '$lib/stores/toast';
 import { FAILED, find, isGone, LEFT, openFound, type Failure, type Gone } from './correctedPointOpen';
 import { keyOf, type ListId, type Opens, type Page, type Point } from './correctedPoints';
-import { keepList, listsKept, type Shown } from './correctedMistakesKept';
+import { keepRows, keyFor, rowsKept, type Shown } from './correctedMistakesKept';
 import { backToLine, dropReturn, easeHeight, keepFocus, keepReturn, offer, readRows, referenceOf, retryIn, superseded, type Flags, type Return } from './correctedMistakesRead';
 import type { Failed } from './MeasurementReadFailed.svelte';
 import { rowMotion } from './correctedRowMotion';
@@ -22,7 +22,8 @@ export const OPENING = FIRST + 1;
 
 export type Problem = Failed & { all: boolean };
 export type ListsHost = {
-	shown: () => Shown | null;
+	/** The read a list's count was drawn from, which its rows are read for too: the chart's for a period, the counts' for the rest. */
+	from: (id: string) => Pick<Shown, 'scope' | 'key'> | null;
 	root: () => HTMLElement | undefined;
 	scroller: () => HTMLElement | null;
 	/** Puts a change on the page without moving what the person is looking at. */
@@ -57,7 +58,7 @@ export class CorrectedLists {
 	constructor(host: ListsHost, saved: Return | null, key: string) {
 		this.#host = host;
 		if (!saved) return;
-		this.rows = listsKept(key, saved.open);
+		this.rows = rowsKept(key);
 		this.open = { ...saved.open };
 		this.full = { ...saved.full };
 		this.names = { ...saved.names };
@@ -77,15 +78,19 @@ export class CorrectedLists {
 		for (const reading of this.#reads.values()) reading.abort();
 		this.#reads.clear();
 	}
-	closeAll() {
+	/** The person left: what is open is kept for their return, where it was read for the selection they return to. */
+	leave() {
+		const key = keyFor(get(measurementScope));
+		keepRows(key, Object.fromEntries(Object.entries(this.rows).filter(([id]) => this.open[id] && this.#host.from(id)?.key === key)));
 		this.stop();
-		this.open = {}; this.full = {}; this.names = {}; this.rows = {}; this.busy = {}; this.failed = {}; this.failure = null;
 	}
-	/** Closes the lists whose names start so. */
-	closeWhere(starts: string) {
-		for (const id of new Set([...Object.keys(this.open), ...Object.keys(this.failed), ...Object.keys(this.busy)])) {
-			if (id.startsWith(starts)) this.#close(id);
-		}
+	/** Closes these lists and forgets what they held. */
+	close(includes: (id: string) => boolean) {
+		const held = (row: string) => includes(row.split(':')[0]);
+		for (const id of new Set([this.open, this.full, this.failed, this.busy].flatMap((of) => Object.keys(of)))) if (includes(id)) this.#close(id);
+		this.rows = Object.fromEntries(Object.entries(this.rows).filter(([id]) => !includes(id)));
+		this.names = Object.fromEntries(Object.entries(this.names).filter(([row]) => !held(row)));
+		if (this.failure && held(this.failure.row)) this.failure = null;
 	}
 	#close(id: string) {
 		this.#reads.get(id)?.abort(); this.#reads.delete(id);
@@ -101,11 +106,10 @@ export class CorrectedLists {
 
 	/** A background probe offers the action in place without displaying new rows. */
 	async tryFailed(signal: AbortSignal) {
-		const shown = this.#host.shown();
-		if (!shown) return;
 		await Promise.allSettled(Object.entries(this.failed).map(async ([id, problem]) => {
-			if (!problem || problem.ready || this.busy[id]) return;
-			await readRows(queryFor(id), shown.scope, 1, signal);
+			const from = this.#host.from(id);
+			if (!from || !problem || problem.ready || this.busy[id]) return;
+			await readRows(queryFor(id), from.scope, 1, signal);
 			if (!signal.aborted && this.failed[id] === problem && !this.busy[id]) await offer(problem, this.listOf(id)?.querySelector('.problem'));
 		}));
 	}
@@ -116,16 +120,13 @@ export class CorrectedLists {
 
 	/** Null when something newer took over. */
 	async #readList(id: string, size: number): Promise<Page | null> {
-		const shown = this.#host.shown();
-		if (!shown) return null;
-		const { scope, key } = shown;
+		const from = this.#host.from(id);
+		if (!from) return null;
 		this.#reads.get(id)?.abort();
 		const next = new AbortController(); this.#reads.set(id, next);
 		try {
-			const page = await readRows(queryFor(id), scope, size, next.signal);
-			if (this.#reads.get(id) !== next) return null;
-			keepList(key, id, page);
-			return page;
+			const page = await readRows(queryFor(id), from.scope, size, next.signal);
+			return this.#reads.get(id) === next ? page : null;
 		} catch (problem) {
 			if (this.#reads.get(id) !== next) return null;
 			throw problem;

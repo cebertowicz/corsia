@@ -105,14 +105,16 @@
  </div>
  <div class="views" bind:this={views}>
   {#key view}
+   {@const parts = sections(view)}
+   {@const most = largest(parts)}
    <div class="view" in:peerFade out:peerFade>
     {#if view === 'cause' && noCause}<p class="note">{noCause}</p>{/if}
     <table aria-labelledby="corrected-points">
      <thead><tr><th scope="col">{BREAKDOWNS.find((item) => item.id === view)?.column}</th><th scope="col" class="num">Points</th></tr></thead>
-     {#each sections(view) as section, index (section.head?.key ?? index)}
+     {#each parts as section, index (section.head?.key ?? index)}
       <tbody>
-       {#if section.head}{@render group(section.head, 'part', 'rowgroup', largest(sections(view)))}{/if}
-       {#each section.rows as row (row.key)}{@render group(row, section.head ? 'cause' : 'plain', 'row', largest(sections(view)))}{/each}
+       {#if section.head}{@render group(section.head, 'part', 'rowgroup', most)}{/if}
+       {#each section.rows as row (row.key)}{@render group(row, section.head ? 'cause' : 'plain', 'row', most)}{/each}
       </tbody>
      {/each}
     </table>
