@@ -48,6 +48,28 @@ async function slowSaves(page: Page) {
 	return state;
 }
 
+/** Lists each save the page sends for a document, with whether the server refused it. Call before the page connects. */
+function watchSaves(page: Page) {
+	const sent: { artifactId: string; request: string; refused?: boolean }[] = [];
+	const read = (payload: string | Buffer, types: string[]) => {
+		if (!types.some((type) => String(payload).includes(`"${type}"`))) return null;
+		const frame = JSON.parse(String(payload));
+		return types.includes(frame.type) ? frame : null;
+	};
+	page.on('websocket', (socket) => {
+		socket.on('framesent', ({ payload }) => {
+			const save = read(payload, ['doc_flush']);
+			if (save) sent.push({ artifactId: save.artifact_id, request: save.request_id });
+		});
+		socket.on('framereceived', ({ payload }) => {
+			const answer = read(payload, ['doc_saved', 'doc_error']);
+			const save = answer && sent.find(({ request }) => request === answer.request_id);
+			if (save) save.refused = answer.type === 'doc_error' && answer.kind === 'refused';
+		});
+	});
+	return (artifactId: string) => sent.filter((save) => save.artifactId === artifactId);
+}
+
 for (const how of ['refused', 'dropped'] as const) test(`a save ${how} late leaves the person typing where they are, and keeps the item’s text`, async ({ page, request }) => {
 	page.setDefaultTimeout(15_000);
 	await page.setViewportSize(size());
@@ -93,6 +115,7 @@ for (const names of ['short', 'long'] as const) test(`a document whose save was 
 	await page.setViewportSize(size());
 	const { item: left } = await chatWithItem(page, request, 'walter', names === 'short');
 	const { own, item: next } = await chatWithItem(page, request, 'yolanda', names === 'short');
+	const saves = watchSaves(page);
 	await loginByUrl(page);
 	await openActivity(page);
 	await row(page, 'Check walter').click();
@@ -124,12 +147,17 @@ for (const names of ['short', 'long'] as const) test(`a document whose save was 
 	await expect(text).toContainText(next.body);
 	await frame(page, `${names}-listed`);
 
+	// A file has one save under way at a time, so opening it before this one is answered would send no save of its own.
+	await expect.poll(() => saves(left.artifactId).at(-1)?.refused, 'the save made on leaving it was refused').toBe(true);
+	const before = saves(left.artifactId).length;
 	await pick(left);
 	await expect(text, 'what was typed is still there').toContainText(TYPED.trim());
 	const retry = page.locator('.pane-col').getByRole('button', { name: 'Retry', exact: true });
 	await expect(retry).toBeVisible();
 	await frame(page, `${names}-picked`);
 
+	// Opening the file tries its save again by itself. Once that one is refused too, only the press can save it.
+	await expect.poll(() => saves(left.artifactId).slice(before).at(-1)?.refused, 'opening it tried the save again, and that was refused').toBe(true);
 	refuse(left, false);
 	await retry.click();
 	await expect(retry).toBeHidden();

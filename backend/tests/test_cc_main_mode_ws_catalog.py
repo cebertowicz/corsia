@@ -180,11 +180,9 @@ class TestModelsCatalog:
     @pytest.mark.asyncio
     async def test_models_missing_context_window_are_not_ready(self, monkeypatch):
         import api.models as am
-        from llm import capabilities
         from llm import catalog as model_catalog
         from llm import network_discovery
 
-        monkeypatch.setattr(capabilities, "get_active_local_threads", lambda _active: [])
         monkeypatch.setattr(network_discovery, "get_servers", lambda: [
             {"id": "srv-local", "status": "online"},
         ])

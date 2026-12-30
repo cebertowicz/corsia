@@ -154,27 +154,6 @@ async def test_automatic_input_delivers_without_obsolete_write_receipt(
     assert thread_id not in state._active_turn_tasks
 
 
-def test_record_browser_turn_activity_uses_thread_state():
-    from infra import state
-    from ws.turn_helpers import record_browser_turn_activity
-
-    thread_id = "browser-activity-thread"
-    activity_key = f"web:owner-1:{thread_id}"
-    record_browser_turn_activity(thread_id, "owner-1", "omlx@srv/model")
-
-    try:
-        model_state = state._active_thread_models[thread_id]
-        assert model_state == {
-            "model_id": "omlx@srv/model",
-            "last_active": state._browser_thread_last_activity[activity_key],
-            "ws_connected": True,
-        }
-    finally:
-        state._active_thread_models.pop(thread_id, None)
-        state._browser_thread_last_activity.pop(activity_key, None)
-
-
-
 @pytest.mark.asyncio
 async def test_event_success_uses_d3_lifecycle_once(
     isolated_db,
@@ -247,8 +226,6 @@ async def test_event_success_uses_d3_lifecycle_once(
         assert result.turn_task is not None
         cancelled = await result.turn_task
     finally:
-        state._active_thread_models.pop(thread_id, None)
-        state._browser_thread_last_activity.pop(f"web:owner-1:{thread_id}", None)
         if seen_identity:
             turn_buffers.clear(thread_id, seen_identity[0])
 
@@ -275,8 +252,6 @@ async def test_event_success_uses_d3_lifecycle_once(
     assert provider_call["user_content"] == provider_input
     assert provider_call["media"] is None
     assert provider_call["reasoning_effort"] is None
-    assert thread_id not in state._active_thread_models
-    assert f"web:owner-1:{thread_id}" not in state._browser_thread_last_activity
     assert seen_identity
     assert all(identity == seen_identity[0] for identity in seen_identity)
     assert turn_buffers.snapshot(thread_id, seen_identity[0]) is None

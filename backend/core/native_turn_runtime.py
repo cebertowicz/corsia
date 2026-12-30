@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable
 from core.turn_core import (
     terminal_error_detail,
     TurnIdentity as _TurnIdentity,
+    TurnNotPreadmittedError as _TurnNotPreadmittedError,
     TurnTerminalOwnershipError as _TurnTerminalOwnershipError,
     commit_turn_terminal,
     drive_turn_settlement,
@@ -80,6 +81,10 @@ def make_runtime_bindings(
     turn_task = asyncio.current_task()
 
     def _bind(identity: _TurnIdentity) -> None:
+        bound = state._active_turns.get(thread_id)
+        if bound is not None and bound.turn_identity.turn_order > identity.turn_order:  # type: ignore[attr-defined]
+            # This start outlived its stopped Turn: Stop needs the later Turn's handles.
+            raise _TurnNotPreadmittedError(f"Turn {identity.turn_id} ended before its runtime bound it")
         cancel_event.bind_turn_identity(identity)
         handler.bind_turn_identity(identity)
         state._active_turns[thread_id] = cancel_event
