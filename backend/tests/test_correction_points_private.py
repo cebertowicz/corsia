@@ -198,6 +198,18 @@ def test_a_path_that_goes_up_from_a_looping_link_is_still_followed_through_the_n
     assert not LocalOnly(db).file("projects/home/loop/../letter.md")
 
 
+def test_a_plain_path_is_followed_through_a_link_whose_own_target_goes_up(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    home, sealed = tmp_path / "projects" / "home", tmp_path / "projects" / "sealed"
+    home.mkdir(parents=True)
+    sealed.mkdir()
+    (home / "loop").symlink_to(home / "loop")
+    (home / "shelf").symlink_to(sealed, target_is_directory=True)
+    (home / "letter.md").symlink_to("loop/../shelf/letter.md")
+    assert LocalOnly(db).file("projects/home/letter.md")
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)

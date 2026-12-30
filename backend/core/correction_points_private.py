@@ -44,7 +44,7 @@ class LocalOnly:
             return False
         if path not in self._files:
             from infra.config import WORKSPACE
-            from registry.shared_principals import project_holding, project_roots, resolved_project_holding
+            from registry.shared_principals import project_roots, resolved_project_holding
             from tools.host_path_resolution import containment_key, key_contains
             from tools.macos_path_names import system_name
             from tools.project_fence import fence_for_project
@@ -56,11 +56,9 @@ class LocalOnly:
                     project_roots(workspace=WORKSPACE, db=self._db))
             fenced, stored = self._folders
             written = str(WORKSPACE / path)
-            resolved = self._resolved(written)
-            # Resolved once is enough for a plain path. With ``..`` in it, realpath before Python 3.13 can answer
-            # with a path that still has a link in it, so that one is resolved again.
-            plain = os.path.normpath(written) == written
-            holding = resolved_project_holding(Path(resolved), stored) if plain else project_holding(resolved, stored)
+            # Twice: before Python 3.13, realpath can answer with a path that still has a link in it.
+            resolved = self._resolved(self._resolved(written))
+            holding = resolved_project_holding(Path(resolved), stored)
             # As written and as it resolves. By realpath: before Python 3.13 the fence's own lookup raises
             # on a link that loops, and one such file would fail the whole list.
             places = [containment_key(place) for place in (Path(os.path.abspath(written)), system_name(Path(resolved)))]
