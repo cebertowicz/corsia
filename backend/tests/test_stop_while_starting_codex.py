@@ -72,8 +72,18 @@ def codex(main_db, monkeypatch):
     _reset_runtime()
 
 
+def _limit(*, reached: bool) -> None:
+    """Save what Codex reports of the account's plan limit, as the app does before it stops Turns and when it lifts."""
+    from connections.harness_usage import record_rate_limits_read
+    from vendor_account_fixtures import default_receipt
+
+    record_rate_limits_read(
+        {"ordinaryUsageAllowed": not reached, "rateLimits": {}}, provider="codex", receipt=default_receipt("codex"))
+
+
 def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold the first Codex start that reaches ``point`` until the second event is set."""
+    from core import turn_core
     from infra import thread_execution
     from subagents import codex_turn_settlement, codex_turn_spawn
 
@@ -82,6 +92,7 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
         "fenced": (thread_execution, "_dispatch_prepared"),
         "start": (codex_turn_spawn, "_configure_spec_app_server_input"),
         "bind": (codex_turn_settlement, "bind_preadmitted_turn"),
+        "bound": (turn_core, "run_in_db"),  # its first use reads whether the Turn just bound is still open
         "fit": (codex_turn_spawn, "_maintain_codex_initial_boundary"),
     }[point]
     real, entered, release = getattr(owner, name), asyncio.Event(), asyncio.Event()
@@ -99,7 +110,7 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first", FIRST)
 @pytest.mark.parametrize("stop", [_person_stop, _limit_stop])
-@pytest.mark.parametrize("point", POINTS)
+@pytest.mark.parametrize("point", [*POINTS, "bound"])
 async def test_the_stop_decides_what_happens_to_the_message_and_the_chat_goes_on(
     main_db, codex, shown, monkeypatch, drained, point, stop, first,  # noqa: F811
 ):
@@ -113,10 +124,6 @@ async def test_the_stop_decides_what_happens_to_the_message_and_the_chat_goes_on
         bound = live is not None and live.corsia_turn is not None
         return live.checkpoint_wait_scope.stop_requested if bound else being_stopped(turn_id)
 
-    def delivered() -> set[str]:
-        return {row[0] for row in main_db.execute(
-            "SELECT id FROM messages WHERE thread_id='main-1' AND delivery_state='delivered'")}
-
     monkeypatch.setattr(codex, "_LOOP", asyncio.get_running_loop())  # the app sets this at startup
     if first == FIRST[0]:
         monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
@@ -125,6 +132,8 @@ async def test_the_stop_decides_what_happens_to_the_message_and_the_chat_goes_on
     await asyncio.wait_for(entered.wait(), HANG_GUARD)
     turn_id = main_db.execute("SELECT id FROM active_turns WHERE thread_id='main-1'").fetchone()["id"]
 
+    if stop is _limit_stop:
+        _limit(reached=True)
     stopping = asyncio.create_task(stop(turn_id))
     await _until(lambda: _turn_ended(main_db, turn_id) or (first == FIRST[1] and stop_reached_the_start()))
     release.set()
@@ -137,9 +146,12 @@ async def test_the_stop_decides_what_happens_to_the_message_and_the_chat_goes_on
         chat = dict(main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone())
         await asyncio.wait_for(
             send_thread_input("main-1", chat, "next", input_id="next", native_mode="event"), HANG_GUARD)
-        await _until(lambda: "next" in delivered())
-    else:  # no limit is in force here, so the chat carries on at once, with the message or the notice to continue
+        await _until(lambda: main_db.execute(
+            "SELECT delivery_state FROM messages WHERE id='next'").fetchone()[0] == "delivered")
+    else:
         assert not call.result().startswith("Error"), call.result()
-        await _until(delivered)
-        assert _hello(main_db)["delivery_state"] in {"queued", "delivered"}
+        assert _hello(main_db)["delivery_state"] == "queued"
+        await _until(lambda: shown(main_db))
+        _limit(reached=False)
+        await _until(lambda: _hello(main_db)["delivery_state"] == "delivered")
     await _until(lambda: shown(main_db))
