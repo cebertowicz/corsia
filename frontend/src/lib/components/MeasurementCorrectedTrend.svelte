@@ -71,7 +71,7 @@
 
 <div class="trend-shell" bind:this={shell}>
 <div class="trend" class:holding={!shown && (!failed || kept)} class:by-day={grain === 'days'} data-testid="corrected-trend">
- <h4 data-hold>{heading(shown?.trend ?? null, drawn).replace(/\b([A-Z][a-z]{2}) (\d)/g, '$1\u00a0$2')}</h4>
+ <h4 data-hold tabindex="-1">{heading(shown?.trend ?? null, drawn).replace(/\b([A-Z][a-z]{2}) (\d)/g, '$1\u00a0$2')}</h4>
  <div class="space" bind:this={space}>
   {#if !shown && !failed}<div class="skeleton" role="status" aria-label="Loading corrections over time" out:peerFade></div>
   {:else if !shown}<div in:peerFade>{@render failed?.()}</div>
@@ -119,6 +119,7 @@
 <style>
  .trend{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}
  h4,p{margin:0;overflow-wrap:anywhere} h4{color:var(--text-primary);font-size:var(--text-subhead);font-weight:var(--fw-semibold)}
+ h4{justify-self:start} h4:focus{outline:none} h4:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  .space{display:grid;grid-template-columns:minmax(0,1fr);position:relative}
  /* The skeleton and what replaces it share one place while they cross. */
  .space > :global(*){grid-area:1 / 1}

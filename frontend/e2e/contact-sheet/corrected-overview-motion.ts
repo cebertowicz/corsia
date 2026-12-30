@@ -191,6 +191,20 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 		await page.waitForTimeout(1_000);
 	};
 	const recovers = async () => { await page.unroute(TREND); await page.route(TREND, answer); };
+	/** Presses the offer by keyboard with every read failing again: the chart already read is drawn, and the keyboard goes on from it. `titleAbove`: the button in the window and the chart's heading over it. */
+	const pressesOffer = async (titleAbove = false) => {
+		await page.unroute(TREND);
+		await page.route(TREND, fail);
+		await offered.focus();
+		if (titleAbove) await offered.evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 2; });
+		const looks = await watch(page, async () => { await page.keyboard.press('Enter'); await expect(drawn).toBeVisible(); });
+		const title = trend(page).locator('h4');
+		await expect(title).toBeFocused();
+		await expect(title).toBeInViewport({ ratio: 1 });
+		await page.keyboard.press('Tab');
+		await expect(trend(page).locator('button[data-periods]')).toBeFocused();
+		return looks;
+	};
 
 	for (const where of ['above', 'below'] as const) {
 		await visit(fail);
@@ -210,8 +224,7 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 	console.log(`${width} ${motion} chart offered in the window: moved`, moved(waits), 'heights', path(waits, (look) => look.trendHeight));
 	expect(Math.max(...moved(waits)), 'something moved with nothing pressed').toBeLessThanOrEqual(1);
 	await expect(drawn).toHaveCount(0);
-	const looks = await watch(page, async () => { await offered.click(); await expect(drawn).toBeVisible(); });
-	await expect(page.locator('#corrected-title')).toBeFocused();
+	const looks = await pressesOffer();
 	const heights = path(looks, (look) => look.trendHeight);
 	const below = path(looks, (look) => look.below);
 	console.log(`${width} ${motion} chart drawn on the press`, { heights, below });
@@ -242,8 +255,9 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 	const inPlace = await watch(page, async () => { await recovers(); await expect(offered).toBeVisible({ timeout: 40_000 }); }, 1_500);
 	console.log(`${width} ${motion} offered in the kept space: moved`, moved(inPlace), 'heights', path(inPlace, (look) => look.trendHeight));
 	expect(Math.max(...moved(inPlace)), 'something moved with nothing pressed').toBeLessThanOrEqual(1);
-	const fills = await watch(page, async () => { await offered.click(); await expect(drawn).toBeVisible(); });
-	console.log(`${width} ${motion} chart drawn on the press in the kept space: moved`, moved(fills), 'heights', path(fills, (look) => look.trendHeight));
+	// With the browser's anchoring off, pressed with the heading out of the window, which then has to come back into it.
+	const fills = await pressesOffer(!anchored);
+	console.log(`${width} ${motion} chart drawn on the press in the kept space${anchored ? '' : ', heading above the window'}: moved`, moved(fills), 'heights', path(fills, (look) => look.trendHeight));
 	await failsFirst('between');
 	await place(page, 'above');
 	const unseen = await watch(page, async () => { await recovers(); await expect(drawn).toBeAttached({ timeout: 40_000 }); }, 1_500);

@@ -19,7 +19,7 @@
  import Spinner from './ui/Spinner.svelte';
  import { countLines, keyOf, num, type ListId, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepTrend, keyFor, trendKept, type Shown, type ShownTrend } from './correctedMistakesKept';
- import { glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
+ import { focusSeen, glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
  import { CorrectedLists, FIRST, OPENING, type Problem } from './correctedLists.svelte';
  import { hasGroup, periodKey, type Breakdown } from './correctedOverview';
  import type { Trend } from './correctedTrend';
@@ -46,6 +46,8 @@
  /** The trend's last read failed, and how many times in a row. */
  let trendFailed = $state<Failed & { tries: number } | null>(null);
  let trendRetrying = $state(false);
+ /** The chart a try nobody pressed for read, which the press on "Show the chart" draws. */
+ let trendReady: ShownTrend | null = null;
  /** The last read of the trend failed with an earlier chart still drawn. */
  let trendOld = $state<Failed | null>(null);
  let chosen = $state<Breakdown>(saved?.breakdown ?? 'cause');
@@ -78,6 +80,7 @@
 
  const scroller = () => root?.closest<HTMLElement>('.measurement-scroller') ?? null;
  const heading = () => root?.querySelector<HTMLElement>('#corrected-title') ?? null;
+ const chartHeading = () => root?.querySelector<HTMLElement>('.trend h4') ?? heading();
  const periodOf = (id: string) => trend?.trend.periods.find((period) => period.rows && periodKey(trend!.grain, period.start) === id);
 
  const lists = new CorrectedLists({
@@ -161,22 +164,22 @@
  }
 
  /** The trend is read on its own, so a slow or failed one holds up neither the counts nor the breakdown. */
- async function loadTrend(by: 'scope' | 'press' | 'again' = 'scope') {
-  trendController?.abort();
+ async function loadTrend(by: 'scope' | 'press' | 'again' = 'scope', held: ShownTrend | null = null) {
+  trendController?.abort(); trendReady = null;
   const next = new AbortController(); trendController = next; trendRetrying = by === 'press';
   const scope = get(measurementScope);
   const grain = get(measurementGrain);
   const key = keyFor(scope);
   if (by === 'scope') trendFailed = trendOld = periodsFailed = null;
   try {
-   const found = await read<Trend>('/trend', scope, next.signal, { grain, timezone: viewerTimeZone() });
+   const found = held?.trend ?? await read<Trend>('/trend', scope, next.signal, { grain, timezone: viewerTimeZone() });
    if (!Array.isArray(found?.periods) || !Array.isArray(found.breaks)) throw new Error('corrected mistakes trend shape');
    if (trendController !== next) return;
    const box = scroller();
    if (by === 'again' && !trend && trendFailed && root && box) {
     // Drawing it would move what is on screen, so it waits for a press there, as the lists do. Out of sight it takes its place unseen.
     const part = root.querySelector('.trend-shell');
-    if (part && inView(box)(part)) { await offer(trendFailed, part); return; }
+    if (part && inView(box)(part)) { trendReady = { trend: found, grain, key }; await offer(trendFailed, part); return; }
     stopHolding ??= holdLookedAt(root, box, () => { stopHolding = null; });
    }
    await change(() => {
@@ -184,7 +187,7 @@
     trend = { trend: found, grain, key };
     keepTrend(trend);
     trendFailed = trendOld = null;
-   }, by === 'press');
+   }, by === 'press', trend ? undefined : chartHeading);
    const problems = await Promise.all(lists.stale(isPeriod).map((id) => lists.renew(id)));
    if (trendController !== next) return;
    await change(() => { periodsFailed = problems.find(Boolean) ?? null; }, by === 'press', () => stale ? retryIn(root) : heading());
@@ -279,9 +282,9 @@
   target.focus({ preventScroll: true });
  }
  async function retryTrend() {
-  await loadTrend('press');
+  await loadTrend('press', trendReady);
   await tick();
-  if (!trendFailed) heading()?.focus({ preventScroll: true });
+  if (!trendFailed) focusSeen(scroller(), chartHeading());
  }
 </script>
 

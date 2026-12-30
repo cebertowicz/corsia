@@ -1,5 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { holdPlace } from './correctedMistakesRead';
+import { focusSeen, holdPlace } from './correctedMistakesRead';
+
+describe('focusSeen', () => {
+	afterEach(() => document.body.replaceChildren());
+	/** A window whose top is at 60, scrolled to 300, with a heading whose top is at `top`. */
+	const focused = (top: number) => {
+		const box = document.body.appendChild(document.createElement('div'));
+		const title = box.appendChild(document.createElement('h4'));
+		title.tabIndex = -1;
+		box.scrollTop = 300;
+		box.getBoundingClientRect = () => ({ top: 60 }) as DOMRect;
+		title.getBoundingClientRect = () => ({ top }) as DOMRect;
+		const scrollTo = vi.fn((to: ScrollToOptions) => { box.scrollTop = to.top!; });
+		box.scrollTo = scrollTo as unknown as typeof box.scrollTo;
+		focusSeen(box, title);
+		expect(document.activeElement).toBe(title);
+		return { box, scrollTo };
+	};
+
+	it('brings a heading above the window back into it, with room for its focus ring', () => {
+		expect(focused(-40).box.scrollTop).toBe(196);
+	});
+
+	it('moves nothing for a heading already in the window', () => {
+		const { box, scrollTo } = focused(64);
+		expect(scrollTo).not.toHaveBeenCalled();
+		expect(box.scrollTop).toBe(300);
+	});
+});
 
 /** The page moves by `shift` each time its content changes, as a section read again above the row does. */
 describe('holdPlace', () => {

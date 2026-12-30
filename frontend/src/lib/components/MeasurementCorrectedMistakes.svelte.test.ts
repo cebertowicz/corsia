@@ -820,7 +820,10 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 	});
 	const chart = () => host.querySelector('.trend svg[role="img"]');
 	/** jsdom lays nothing out, so nothing is in the window unless a test says so. */
-	const allInWindow = () => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 100 } as DOMRect);
+	const allInWindow = () => {
+		Element.prototype.scrollTo = vi.fn();
+		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 100 } as DOMRect);
+	};
 	it('offers a chart that can be read again where its failure is in the window, and draws it on a press', async () => {
 		allInWindow();
 		failTrend = true;
@@ -834,17 +837,39 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		expect(trendBox().classList.contains('holding')).toBe(true);
 		// The failure keeps its height, unseen, under the button.
 		expect(trendBox().querySelector('.gone [role="alert"]')).not.toBeNull();
+		// The press draws the chart that was read, so a read that would fail again can't bring Retry back.
 		failTrend = true;
 		button('Show the chart')!.focus();
 		button('Show the chart')!.click();
-		await vi.waitFor(() => { flushSync(); expect(button('Show the chart')).toBeUndefined(); });
-		await vi.waitFor(() => expect(document.activeElement).toBe(trendBox().querySelector('.read-failed button')));
-		expect(words(document.activeElement)).toBe('Retry');
-		failTrend = false;
-		button('Retry')!.click();
 		await vi.waitFor(() => { flushSync(); expect(chart()).not.toBeNull(); });
+		expect(button('Retry')).toBeUndefined();
 		expect(trendBox().classList.contains('holding')).toBe(false);
-		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
+		await vi.waitFor(() => expect(document.activeElement).toBe(trendBox().querySelector('h4')));
+	});
+	it('goes to the chart’s own heading after a Retry that drew it, and never draws one read for another project', async () => {
+		allInWindow();
+		failTrend = true;
+		await shown({}, {}, true);
+		await vi.waitFor(() => { flushSync(); expect(words(trendBox())).toContain('Couldn’t load the chart.'); });
+		failTrend = false; trendAnswer = DRAWN;
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(button('Show the chart')).toBeDefined(); });
+		connectionState.set('disconnected');
+		failTrend = true;
+		measurementScope.set({ project: `prj-${++scopes}`, agent: null });
+		await vi.waitFor(() => { flushSync(); expect(button('Show the chart')).toBeUndefined(); expect(words(trendBox())).toContain('Couldn’t load the chart. Trying again.'); });
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(trendBox().querySelector('.read-failed button')).not.toBeNull(); });
+		trendBox().querySelector<HTMLButtonElement>('.read-failed button')!.click();
+		await new Promise((done) => setTimeout(done, 50));
+		flushSync();
+		expect(chart()).toBeNull();
+		failTrend = false;
+		const retry = trendBox().querySelector<HTMLButtonElement>('.read-failed button')!;
+		retry.focus();
+		retry.click();
+		await vi.waitFor(() => { flushSync(); expect(chart()).not.toBeNull(); });
+		await vi.waitFor(() => expect(document.activeElement).toBe(trendBox().querySelector('h4')));
 	});
 	it('draws a chart that can be read again with no press where its failure is out of the window', async () => {
 		failTrend = true;

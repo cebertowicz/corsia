@@ -97,6 +97,16 @@ export async function glide(box: HTMLElement, top: number) {
 	}
 }
 
+/** The focus ring's width and its offset, which `.measurement-scroller` would cut off at its edge. */
+const RING = 4;
+/** Gives `node` the focus after a press, and scrolls only if its top is above the window, so where the focus went is seen. */
+export function focusSeen(box: HTMLElement | null, node: HTMLElement | null) {
+	node?.focus({ preventScroll: true });
+	if (!box || !node) return;
+	const over = node.getBoundingClientRect().top - RING - box.getBoundingClientRect().top;
+	if (over < 0) void glide(box, box.scrollTop + over);
+}
+
 /**
  * Before a list goes back to its first rows: scrolls to its own line while the rows are still there, so the page does not
  * jump when they go. Returns how many of its rows are then not below the window.
