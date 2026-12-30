@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { focusSeen, holdPlace } from './correctedMistakesRead';
+import { focusSeen, holdPlace, movedOn } from './correctedMistakesRead';
 
 describe('focusSeen', () => {
 	afterEach(() => document.body.replaceChildren());
@@ -26,6 +26,48 @@ describe('focusSeen', () => {
 		const { box, scrollTo } = focused(64);
 		expect(scrollTo).not.toHaveBeenCalled();
 		expect(box.scrollTop).toBe(300);
+	});
+});
+
+describe('movedOn', () => {
+	let box: HTMLElement;
+	let retry: HTMLButtonElement;
+	let top = 0;
+	const pressed = () => {
+		box = document.body.appendChild(document.createElement('div'));
+		retry = box.appendChild(document.createElement('button'));
+		box.append('Outcomes');
+		top = 200; box.scrollTop = 300;
+		retry.getBoundingClientRect = () => ({ top }) as DOMRect;
+		retry.focus();
+		return movedOn(box, retry);
+	};
+	afterEach(() => { getSelection()?.removeAllRanges(); document.body.replaceChildren(); });
+
+	it('is false for someone who stayed, whatever the browser scrolled to keep the line in place', () => {
+		const left = pressed();
+		expect(left()).toBe(false);
+		box.scrollTop = 340;
+		expect(left()).toBe(false);
+		retry.remove();
+		expect(document.activeElement).toBe(document.body);
+		box.scrollTop = 300;
+		expect(left()).toBe(false);
+	});
+	it('is true after a scroll', () => {
+		const left = pressed();
+		box.scrollTop = 420; top = 80;
+		expect(left()).toBe(true);
+	});
+	it('is true once the focus is on something else', () => {
+		const left = pressed();
+		box.appendChild(document.createElement('input')).focus();
+		expect(left()).toBe(true);
+	});
+	it('is true once words are selected', () => {
+		const left = pressed();
+		getSelection()!.selectAllChildren(box);
+		expect(left()).toBe(true);
 	});
 });
 

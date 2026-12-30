@@ -440,6 +440,29 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		button('Show your corrections')!.click();
 		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.loaded')).not.toBeNull(); });
 	});
+	it('offers the counts a slow Retry read once the person has gone on to something else, and draws those on a press', async () => {
+		failCounts = true;
+		const slowCounts = { counts: Promise.resolve(), trend: Promise.resolve() };
+		await shown({}, {}, false, '.none .btn', slowCounts);
+		const answered = Promise.withResolvers<void>();
+		slowCounts.counts = answered.promise;
+		failCounts = false;
+		button('Retry')!.focus();
+		button('Retry')!.click();
+		const elsewhere = document.body.appendChild(document.createElement('input'));
+		elsewhere.focus();
+		answered.resolve();
+		await vi.waitFor(() => { flushSync(); expect(button('Show your corrections')).toBeDefined(); });
+		expect(host.querySelector('.loaded')).toBeNull();
+		expect(document.activeElement).toBe(elsewhere);
+		// Those counts are drawn, so a read that would fail again can't bring Retry back.
+		failCounts = true;
+		button('Show your corrections')!.focus();
+		button('Show your corrections')!.click();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.loaded')).not.toBeNull(); });
+		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
+		elsewhere.remove();
+	});
 	it('reads the counts again when a list it opens has emptied', async () => {
 		const lists = { sorted: many(3) };
 		const counts: Partial<Counts> = {};
@@ -870,6 +893,33 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		retry.click();
 		await vi.waitFor(() => { flushSync(); expect(chart()).not.toBeNull(); });
 		await vi.waitFor(() => expect(document.activeElement).toBe(trendBox().querySelector('h4')));
+	});
+	it('offers what a slow Retry read, without taking the focus, once the person has gone on to something else', async () => {
+		allInWindow();
+		failTrend = true;
+		const slowTrend = { counts: Promise.resolve(), trend: Promise.resolve() };
+		await shown({}, {}, true, '.loaded', slowTrend);
+		await vi.waitFor(() => { flushSync(); expect(words(trendBox())).toContain('Couldn’t load the chart.'); });
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(trendBox().querySelector('.read-failed button')).not.toBeNull(); });
+		const answered = Promise.withResolvers<void>();
+		slowTrend.trend = answered.promise;
+		failTrend = false; trendAnswer = DRAWN;
+		const retry = trendBox().querySelector<HTMLButtonElement>('.read-failed button')!;
+		retry.focus();
+		retry.click();
+		const elsewhere = document.body.appendChild(document.createElement('input'));
+		elsewhere.focus();
+		answered.resolve();
+		await vi.waitFor(() => { flushSync(); expect(button('Show the chart')).toBeDefined(); });
+		expect(chart()).toBeNull();
+		expect(document.activeElement).toBe(elsewhere);
+		failTrend = true;
+		button('Show the chart')!.focus();
+		button('Show the chart')!.click();
+		await vi.waitFor(() => { flushSync(); expect(chart()).not.toBeNull(); });
+		await vi.waitFor(() => expect(document.activeElement).toBe(trendBox().querySelector('h4')));
+		elsewhere.remove();
 	});
 	it('draws a chart that can be read again with no press where its failure is out of the window', async () => {
 		failTrend = true;

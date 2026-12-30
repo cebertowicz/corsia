@@ -164,6 +164,21 @@ export function holdPlace(page: HTMLElement, box: HTMLElement, apply: () => void
 	return stop;
 }
 
+/**
+ * Called at a press; what it returns says, once the read is in, whether the person has moved on since: they scrolled, gave
+ * the focus to something else or selected words. A scroll that left `line` where it was is the browser's, holding the place.
+ */
+export function movedOn(box: HTMLElement | null, line: Element | null | undefined) {
+	const top = () => line?.getBoundingClientRect().top ?? 0;
+	const picked = () => String(getSelection() ?? '');
+	const was = { scroll: box?.scrollTop ?? 0, top: top(), focus: document.activeElement, picked: picked() };
+	return () => {
+		const focus = document.activeElement;
+		return Math.abs((box?.scrollTop ?? 0) - was.scroll) >= 1 && Math.abs(top() - was.top) >= 1
+			|| focus !== was.focus && focus !== document.body || !!picked() && picked() !== was.picked;
+	};
+}
+
 /** Keeps what the person is looking at where it is, whatever a draw they did not press for does above it, until they move. */
 export function holdLookedAt(root: HTMLElement, box: HTMLElement, done: () => void) {
 	const held = lookedAt(root, box, false);

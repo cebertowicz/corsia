@@ -19,9 +19,9 @@
  import Spinner from './ui/Spinner.svelte';
  import { countLines, keyOf, num, type ListId, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepTrend, keyFor, trendKept, type Shown, type ShownTrend } from './correctedMistakesKept';
- import { focusSeen, glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
+ import { focusSeen, glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, movedOn, offer, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
  import { CorrectedLists, FIRST, OPENING, type Problem } from './correctedLists.svelte';
- import { hasGroup, periodKey, type Breakdown } from './correctedOverview';
+ import { hasGroup, periodKey, type Breakdown, type Overview } from './correctedOverview';
  import type { Trend } from './correctedTrend';
 
  /** `workflows`: whether the page's Workflows table has rows. */
@@ -39,6 +39,8 @@
  /** Counts or an open list could not be refreshed. */
  let failed = $state<Failed | null>(null);
  let periodsFailed = $state<Failed | null>(null);
+ /** The counts a Retry read after the person had moved on, which the press on "Show your corrections" draws. */
+ let countsReady: Overview | null = null;
  /** What the person pressed for is being read, so nothing else starts a read over it. */
  let retrying = $state(false);
  let refreshing = $state(false);
@@ -46,7 +48,7 @@
  /** The trend's last read failed, and how many times in a row. */
  let trendFailed = $state<Failed & { tries: number } | null>(null);
  let trendRetrying = $state(false);
- /** The chart a try nobody pressed for read, which the press on "Show the chart" draws. */
+ /** The chart read by a try nobody pressed for, or is still there for, which the press on "Show the chart" draws. */
  let trendReady: ShownTrend | null = null;
  /** The last read of the trend failed with an earlier chart still drawn. */
  let trendOld = $state<Failed | null>(null);
@@ -121,8 +123,9 @@
  }
 
  /** `scope`: page or filter changed. `press`: Retry or a list that emptied. */
- async function load(by: 'scope' | 'press' = 'scope') {
-  controller?.abort(); trying?.abort();
+ async function load(by: 'scope' | 'press' = 'scope', held: Overview | null = null) {
+  controller?.abort(); trying?.abort(); countsReady = null;
+  const left = by === 'press' && !shown ? movedOn(scroller(), root) : null;
   const next = new AbortController(); controller = next; retrying = by === 'press';
   const scope = get(measurementScope);
   const key = keyFor(scope);
@@ -133,8 +136,10 @@
   if (by === 'scope') failed = null;
   try {
    const grain = get(measurementGrain);
-   const counts = await readCounts(scope, next.signal, grain, viewerTimeZone());
+   const counts = held ?? await readCounts(scope, next.signal, grain, viewerTimeZone());
    if (controller !== next) return;
+   // All of the section would open over what they have gone on to, so it waits for a press, as when nobody pressed.
+   if (failed && left?.()) { countsReady = counts; retrying = false; await offer(failed, root?.querySelector('.none')); return; }
    await change(() => {
     if (shown && shown.key !== key) lists.closeAll();
     shown = { counts, scope, key, grain };
@@ -163,9 +168,10 @@
   }
  }
 
- /** The trend is read on its own, so a slow or failed one holds up neither the counts nor the breakdown. */
+ /** The trend is read on its own, so a slow or failed one holds up neither the counts nor the breakdown. Returns whether a press drew it with the person still there. */
  async function loadTrend(by: 'scope' | 'press' | 'again' = 'scope', held: ShownTrend | null = null) {
   trendController?.abort(); trendReady = null;
+  const left = by === 'press' && !trend ? movedOn(scroller(), root?.querySelector('.trend-shell')) : null;
   const next = new AbortController(); trendController = next; trendRetrying = by === 'press';
   const scope = get(measurementScope);
   const grain = get(measurementGrain);
@@ -174,12 +180,13 @@
   try {
    const found = held?.trend ?? await read<Trend>('/trend', scope, next.signal, { grain, timezone: viewerTimeZone() });
    if (!Array.isArray(found?.periods) || !Array.isArray(found.breaks)) throw new Error('corrected mistakes trend shape');
-   if (trendController !== next) return;
+   if (trendController !== next) return false;
+   const pressed = by === 'press' && !left?.();
    const box = scroller();
-   if (by === 'again' && !trend && trendFailed && root && box) {
+   if (!pressed && !trend && trendFailed && root && box) {
     // Drawing it would move what is on screen, so it waits for a press there, as the lists do. Out of sight it takes its place unseen.
     const part = root.querySelector('.trend-shell');
-    if (part && inView(box)(part)) { trendReady = { trend: found, grain, key }; await offer(trendFailed, part); return; }
+    if (part && inView(box)(part)) { trendReady = { trend: found, grain, key }; trendRetrying = false; await offer(trendFailed, part); return false; }
     stopHolding ??= holdLookedAt(root, box, () => { stopHolding = null; });
    }
    await change(() => {
@@ -187,13 +194,14 @@
     trend = { trend: found, grain, key };
     keepTrend(trend);
     trendFailed = trendOld = null;
-   }, by === 'press', trend ? undefined : chartHeading);
+   }, pressed, trend ? undefined : chartHeading);
    const problems = await Promise.all(lists.stale(isPeriod).map((id) => lists.renew(id)));
-   if (trendController !== next) return;
-   await change(() => { periodsFailed = problems.find(Boolean) ?? null; }, by === 'press', () => stale ? retryIn(root) : heading());
+   if (trendController !== next) return false;
+   await change(() => { periodsFailed = problems.find(Boolean) ?? null; }, pressed, () => stale ? retryIn(root) : heading());
    restoreFocus(isPeriod);
+   return pressed;
   } catch (problem) {
-   if (trendController !== next || next.signal.aborted) return;
+   if (trendController !== next || next.signal.aborted) return false;
    console.warn('[corrected-mistakes] trend failed', problem);
    await change(() => {
     // The old chart stays only for the selection it was read for. A switch of Days or Weeks that fails keeps it, under its own unit.
@@ -202,6 +210,7 @@
     if (!trend) trendOld = null;
     else if (by !== 'again' || !trendOld) trendOld = { reference: trendFailed.reference };
    }, by === 'press', () => retryIn(root));
+   return false;
   } finally {
    if (trendController === next) trendRetrying = false;
   }
@@ -260,7 +269,7 @@
  onDestroy(() => { controller?.abort(); controller = null; trendController?.abort(); trendController = null; trying?.abort(); lists.stop(); stopHolding?.(); });
 
  async function retry() {
-  await load('press');
+  await load('press', countsReady);
   await tick();
   if (failed || !shown) return;
   heading()?.focus({ preventScroll: true });
@@ -282,9 +291,9 @@
   target.focus({ preventScroll: true });
  }
  async function retryTrend() {
-  await loadTrend('press', trendReady);
+  const drawn = await loadTrend('press', trendReady);
   await tick();
-  if (!trendFailed) focusSeen(scroller(), chartHeading());
+  if (drawn) focusSeen(scroller(), chartHeading());
  }
 </script>
 

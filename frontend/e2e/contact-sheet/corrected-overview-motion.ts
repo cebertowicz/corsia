@@ -158,6 +158,7 @@ export async function measureOverview(page: Page) {
 }
 
 const TREND = '**/corrected-mistakes/trend**';
+const OVERVIEW = '**/corrected-mistakes/overview**';
 type Where = 'beside' | 'between' | 'above' | 'below';
 /** Puts the section under the chart in the window, that and the end of the table over it, or the chart just out of the window above or below. */
 const place = (page: Page, where: Where) => page.evaluate((where) => {
@@ -263,6 +264,63 @@ export async function measureRecovery(page: Page, reduced: boolean, anchored: bo
 	const unseen = await watch(page, async () => { await recovers(); await expect(drawn).toBeAttached({ timeout: 40_000 }); }, 1_500);
 	console.log(`${width} ${motion} kept space scrolled out of the window, then drawn: moved`, moved(unseen), 'heights', path(unseen, (look) => look.trendHeight));
 	expect(moved(unseen)[0], 'the section being read moved').toBeLessThanOrEqual(1);
+
+	// A slow Retry. Someone who stays gets the chart; someone who has gone on to the next section keeps their place and their selection.
+	const slowRetry = async (retry: Locator, address: string, leaves: Where | null, arrives: Locator) => {
+		let release = () => {};
+		const held = new Promise<void>((done) => { release = done; });
+		await page.unroute(address);
+		await page.route(address, async (route) => { await held; await (address === TREND ? answer(route) : route.fallback()); });
+		const asked = page.waitForRequest(address);
+		await retry.click();
+		await asked;
+		if (leaves) {
+			if (address === TREND) await place(page, leaves);
+			await section(page).evaluate((el, scrolls) => {
+				const title = el.nextElementSibling!.querySelector('h2, h3')!;
+				if (scrolls) title.scrollIntoView({ block: 'center', behavior: 'instant' });
+				getSelection()!.selectAllChildren(title);
+			}, address !== TREND);
+		}
+		const picked = () => page.evaluate(() => String(getSelection()));
+		const before = await picked();
+		const looks = await watch(page, async () => { release(); await expect(arrives).toBeVisible(); }, 1_200);
+		if (leaves) {
+			expect(before).not.toBe('');
+			expect(await picked()).toBe(before);
+			expect(moved(looks)[0], 'the section being read moved').toBeLessThanOrEqual(1);
+		}
+		return looks;
+	};
+	const chartRetry = trend(page).getByRole('button', { name: 'Retry', exact: true });
+	for (const leaves of [null, 'beside', 'above'] as const) {
+		await visit(fail);
+		await expect(chartRetry).toBeVisible({ timeout: 30_000 });
+		const looks = await slowRetry(chartRetry, TREND, leaves, leaves === 'beside' ? offered : drawn);
+		console.log(`${width} ${motion} slow Retry, person ${leaves ? `gone on, chart ${leaves}` : 'still there'}: moved`, moved(looks));
+		if (!leaves) await expect(trend(page).locator('h4')).toBeFocused();
+		if (leaves !== 'beside') continue;
+		await expect(drawn).toHaveCount(0);
+		// The focus was still on Retry, so the next Enter presses what took its place.
+		await expect(offered).toBeFocused();
+		await pressesOffer();
+	}
+	await page.unroute(TREND);
+	await page.route(OVERVIEW, fail);
+	await page.reload();
+	if (!anchored) await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+	const countsRetry = section(page).getByRole('button', { name: 'Retry', exact: true });
+	await expect(countsRetry).toBeVisible({ timeout: 30_000 });
+	const counts = section(page).getByRole('button', { name: 'Show your corrections' });
+	const late = await slowRetry(countsRetry, OVERVIEW, 'beside', counts);
+	console.log(`${width} ${motion} slow Retry of the counts, person gone on: moved`, moved(late));
+	await expect(counts).toBeFocused();
+	await page.unroute(OVERVIEW);
+	await page.route(OVERVIEW, fail);
+	await counts.click();
+	await expect(overview(page)).toBeVisible();
+	await expect(section(page).locator('#corrected-title')).toBeFocused();
+	await page.unroute(OVERVIEW);
 }
 
 export async function overviewMotion(step: Step, seeded: Seeded) {
