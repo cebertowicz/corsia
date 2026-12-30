@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from functools import partial
 
 from core.stop_causes import clear_stop, terminal_cause
 from core.tool_result_settlement import settle_turn_tool_lineage
@@ -27,7 +26,6 @@ from infra.thread_input_types import ClaimedBatch, HeldAdmission
 from infra.terminal_usage_limits import Recorded, TerminalLimits, Unrecorded, settle_terminal_limits
 from infra.thread_inputs import fail_claimable_prefix, is_fenced, start_idle_turn
 from infra.turn_usage_receipts import project_thread_usage_before_turn_deletion
-from infra.write_effects import after_commit
 from subagents.turn_account_error import settle_turn_login
 
 log = logging.getLogger(__name__)
@@ -244,8 +242,9 @@ def finish_turn(
         )
         notice = admission_failure_hook(connection, thread_id, turn_id) if admission_failure_hook else ((), False)
         settle_turn_login(turn_id, outcome, limited=isinstance(limits.limit, Recorded), db=connection)
-        after_commit(connection, partial(clear_stop, turn_id))  # a start must find the mark until this end is saved
     _end_turn_process_state(turn_id, outcome)
+    if usage.owns_commit:  # not saved yet otherwise, and a start must find the mark until it is
+        clear_stop(turn_id)
     wakes = tuple(dict.fromkeys(((parent,) if parent is not None else ()) + line_wakes))
     return TerminalSettlement(
         TerminalResult.APPLIED,

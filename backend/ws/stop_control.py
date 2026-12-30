@@ -12,6 +12,7 @@ from core.turn_core import TerminalSettlement, TurnIdentity
 from core.turn_core import active_turns_for_owner
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
+from infra.write_effects import after_commit
 from infra import state
 
 
@@ -165,6 +166,7 @@ def _commit_stop_terminal(
             connection, turn_id, error="Stop ended the turn after provider dispatch",
         )
         mark_stop(turn_id, cause)
+        after_commit(connection, lambda: clear_stop(turn_id))  # a start must find the mark until this is saved
         settlement = persist_turn_settlement(turn_id, "cancelled", cause, db=connection)
         if settlement.result is not TurnTerminalResult.APPLIED:
             return _turn_status(user_id, sid, turn_id, db=connection), None
