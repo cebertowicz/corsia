@@ -108,9 +108,9 @@ async def bind_preadmitted_turn(
     """
     bind(identity)
     try:
-        await run_in_db(_require_open_turn, thread_id, identity)
-        if being_stopped(identity.turn_id):  # it came before the bind, so it found no owner to flag
+        if being_stopped(identity.turn_id):  # it found no owner to flag; its mark lasts until its end is saved
             raise asyncio.CancelledError
+        await run_in_db(_require_open_turn, thread_id, identity)
     except BaseException:
         unbind(identity)
         raise
