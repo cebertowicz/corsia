@@ -92,14 +92,18 @@ def _redo_moves(artifact_id: str, ids: list[str], source: str, text: str) -> acc
     rows = comment_batch_actions._still_open_with_siblings(artifact_id, [{"id": comment_id} for comment_id in ids])
     accepted_places.bring_up_to_date(artifact_id, rows, source, accepting=False)
     changes, _skipped = comment_batch_actions._batch_changes(rows, source)
-    if comment_batch_actions._splice_all(source, changes) != text:
+    # The same text can come out with some of them left out, and those would be recorded as accepted without being applied.
+    if {row["id"] for *_place, row in changes} != set(ids) or comment_batch_actions._splice_all(source, changes) != text:
         raise _refused()
     return comment_batch_actions.moves_of(artifact_id, source, text, changes)
 
 
-def _record(event: dict, ids: list[str], direction: str, *, db=None, text: str | None = None,
+def _record(event: dict, ids: list[str], direction: str, *, db=None, text: str | None = None, wrote: bool = True,
             moves: accepted_places.Moves | None = None) -> None:
-    """Record the step, with what it does to the document's comments; ``text`` is the document after it."""
+    """Record the step, with what it does to the document's comments; ``text`` is the document after it.
+
+    ``wrote`` is False when the file already read this way. It may be made of other words, so an undo then gives none back.
+    """
     previous = 'accepted' if direction == 'undo' else 'undone'
     metadata = json.loads(event['decision_metadata'])
     owns_db = db is None
@@ -120,10 +124,10 @@ def _record(event: dict, ids: list[str], direction: str, *, db=None, text: str |
                 store.update(comment_id, fields, db=connection)
             if moves is not None:
                 moves.store(connection, event['artifact_id'])
-                suggestion_history.retake(connection, event['event_id'], metadata, moves.took)
-            elif direction == 'undo' and text is not None:
-                accepted_places.give_back(connection, event['artifact_id'], text,
-                                          {comment_id: metadata[comment_id].get('took', {}) for comment_id in ids})
+                suggestion_history.retake(connection, event['event_id'], metadata, moves.receipt)
+            if text is not None and (moves is not None or direction == 'undo'):
+                accepted_places.give_back(
+                    connection, event['artifact_id'], text, metadata, undone=direction == 'undo', wrote=wrote)
     finally:
         if owns_db:
             db.close()
@@ -154,10 +158,13 @@ async def transition_suggestion_history(
         if current_hash == source_hash:
             if direction == 'redo':
                 moves = await run_in_db(_redo_moves, artifact_id, ids, current_text, text)
+            else:
+                moves = await run_in_db(accepted_places.back_through, artifact_id, text, current_text,
+                                        json.loads(event['decision_metadata']))
             result = await write(artifact['path'], text, project_id, f'{direction.title()} suggestion acceptance',
                                  source_hash, None, (), suppress_feedback=True)
         try:
-            await run_in_db(_record, event, ids, direction, text=text, moves=moves)
+            await run_in_db(_record, event, ids, direction, text=text, wrote=current_hash == source_hash, moves=moves)
         except (sqlite3.Error, CommentActionError) as exc:
             if result is not None:
                 try:

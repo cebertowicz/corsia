@@ -9,9 +9,12 @@ the same words somewhere else. An accept knows exactly what it changes, so that 
 3. ``Moves.store`` keeps those places in the transaction that records the decision. It replaces what a listing
    concluded from the texts alone if one ran in between.
 
-A suggestion whose words an accept changed is taken: it keeps an empty place in the version it was made on
-(``comment_snapshots.taken_out``), and the accept's receipt names it. The same text can come back made of other
-words, so only undoing that accept (``give_back``) or moving the suggestion by hand gives it words to change again.
+Undoing an accept puts the others back by the same changes, turned round (``back_through``).
+
+A suggestion whose words an accept, an undo or a redo changed is taken: it keeps an empty place in the version it was
+made on (``comment_snapshots.taken_out``), and the accept's receipt names it. The same text can come back made of other
+words, so only the opposite step (``give_back``) or moving the suggestion by hand gives it words to change again.
+An undo that finds its text already in the file can't know whose words they are, and gives none back.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from doceditor import comment_snapshots, comments, health_records, live_text, snapshot_reanchor, snapshot_showing
@@ -30,8 +33,11 @@ from infra.database import get_db
 
 # One accepted change: the code-point range it replaces in the text before it, the new words, and its suggestion.
 Change = tuple[int, int, str, str]
-# The suggestions each accepted one took, with how often each had been moved by hand.
-Took = Mapping[str, Mapping[str, int]]
+# What the receipt keeps for each accepted suggestion: ``at``, the range it replaced in the text before the accept and
+# the length of its words; ``own``, where it stood itself (an insertion stands on the words it follows); and ``took``,
+# the suggestions its last step (accept, undo or redo) took. ``own`` and ``took`` come with how often each suggestion
+# had been moved by hand.
+Receipt = Mapping[str, Mapping[str, Any]]
 _PLACE_FIELDS = ("from_off", "to_off", "anchor_prefix", "anchor_suffix", "orphaned", "text_changed")
 
 
@@ -126,14 +132,14 @@ class Moves:
     """Where one accept puts the comments that were placed in the text it changed.
 
     ``kept`` are places in ``after``. ``taken`` are the suggestions whose words the accept changed, each an empty
-    place in ``before``; ``took`` says which accepted suggestion took each, for the receipt. ``seen`` is how often a
+    place in ``before``; ``receipt`` says which accepted suggestion took each, and where. ``seen`` is how often a
     person or agent had moved each comment: a later move wins.
     """
     before: str
     after: str
     kept: tuple[dict[str, Any], ...]
     taken: tuple[dict[str, Any], ...]
-    took: Took
+    receipt: Receipt
     seen: dict[str, int]
 
     def hashes(self) -> tuple[str, str]:
@@ -179,19 +185,22 @@ def through(artifact_id: str, before: str, after: str, changes: Sequence[Change]
         db.close()
     spans = [(row["from_off"], row["to_off"]) for row in rows]
     old_index, new_index = snapshot_showing.TextIndex(before), snapshot_showing.TextIndex(after)
-    accepted: dict[str, dict[str, int]] = {identifier: {} for *_change, identifier in changes}
+    accepted: dict[str, dict[str, Any]] = {
+        identifier: {"at": [start, end, len(words)], "took": {}} for start, end, words, identifier in changes}
     kept, taken = [], []
     for row, old, new in zip(rows, spans, live_text.follow_steps(spans, _steps(before, changes))[0]):
         words = _words(old_index, old)
         if not words:
             continue  # A stored place that can't be read in its own version: the next listing judges it.
         start, end = old_index.cp_at_u16(old[0]), old_index.cp_at_u16(old[1])
+        if row["id"] in accepted:
+            accepted[row["id"]]["own"] = [old[0], row["anchor_moves"]]
         taker = next((identifier for first, last, _words, identifier in changes if first < end and last > start), None)
         if (taker is not None and row["replacement"] is not None and row["decision"] != "accepted"
                 and row["id"] not in accepted):
             taken.append({"id": row["id"], "from_off": old[0], "to_off": old[0], "anchor_text": row["anchor_text"],
                           "anchor_prefix": row["anchor_prefix"], "anchor_suffix": row["anchor_suffix"]})
-            accepted[taker][row["id"]] = row["anchor_moves"]
+            accepted[taker]["took"][row["id"]] = row["anchor_moves"]
         elif _words(new_index, new) == words:
             prefix, suffix = anchor_context(after, *new) or ("", "")
             kept.append({"id": row["id"], "from_off": new[0], "to_off": new[1], "anchor_text": row["anchor_text"],
@@ -201,17 +210,48 @@ def through(artifact_id: str, before: str, after: str, changes: Sequence[Change]
                  {row["id"]: row["anchor_moves"] for row in rows if row["id"] in moved})
 
 
-def give_back(connection: sqlite3.Connection, artifact_id: str, text: str, took: Took) -> None:
-    """Give the suggestions an accept took their words again, now that undoing it has put ``text`` back.
+def back_through(artifact_id: str, before: str, after: str, receipt: Receipt) -> Moves | None:
+    """Where undoing an accept puts the comments placed in ``after``: where they were, or moved with the text.
 
-    One moved by hand since then is no longer that accept's to give back, even if a later accept took it again.
+    Comparing the texts can't say which of two equal words came back. A receipt from before ``at`` was kept can't either.
+    A suggestion on words the accept put in is taken by the undo, and a redo gives it back.
     """
-    seen = {identifier: moves for taken in took.values() for identifier, moves in taken.items()}
-    if not seen:
-        return
-    rows = connection.execute(
-        "SELECT * FROM doc_comments WHERE artifact_id=? AND snapshot_id=? AND id IN (SELECT value FROM json_each(?))",
-        (artifact_id, comment_snapshots.find(connection, text), json.dumps(list(seen)))).fetchall()
-    comments.update_positions(artifact_id, [
-        {"id": row["id"], "from_off": row["from_off"], "to_off": comment_snapshots.end_before_taken(dict(row))}
-        for row in rows if comment_snapshots.taken_out(dict(row)) and row["anchor_moves"] == seen[row["id"]]], db=connection)
+    if not all("at" in fields for fields in receipt.values()):
+        return None
+    changes, shift = [], 0
+    for (start, end, length), identifier in sorted((fields["at"], identifier) for identifier, fields in receipt.items()):
+        changes.append((start + shift, start + shift + length, before[start:end], identifier))
+        shift += length - (end - start)
+    moves = through(artifact_id, after, before, changes)
+    return replace(moves, receipt={
+        identifier: {**fields, "took": moves.receipt[identifier]["took"]} for identifier, fields in receipt.items()})
+
+
+def give_back(connection: sqlite3.Connection, artifact_id: str, text: str, receipt: Receipt, *, undone: bool,
+              wrote: bool = True) -> None:
+    """Give the suggestions an accept's last step took their words, now that the opposite step has put ``text`` back.
+
+    An undo (``undone``) also puts the suggestions it takes back where they stood. Their own rows can't say where: while
+    accepted, a listing may have moved one to the same words elsewhere. If the undo found ``text`` already in the file
+    (not ``wrote``), it may be made of other words, so nothing gets its words back. One moved by hand since is no
+    longer that accept's to place, even if a later accept took it again.
+    """
+    own = {identifier: fields["own"] for identifier, fields in receipt.items() if undone and "own" in fields}
+    took = {identifier: moves for fields in receipt.values() for identifier, moves in fields.get("took", {}).items()}
+    version = comment_snapshots.intern(connection, text)
+    rows = [dict(row) for row in connection.execute(
+        "SELECT * FROM doc_comments WHERE artifact_id=? AND id IN (SELECT value FROM json_each(?))",
+        (artifact_id, json.dumps([*own, *took]))).fetchall()]
+    updates = []
+    for row in rows:
+        still_taken = wrote and row["snapshot_id"] == version and comment_snapshots.taken_out(row)
+        start, moves = own.get(row["id"]) or (row["from_off"], took.get(row["id"]))
+        if row["anchor_moves"] != moves or not (row["id"] in own or still_taken):
+            continue
+        end = comment_snapshots.end_before_taken({**row, "from_off": start})
+        prefix, suffix = anchor_context(text, start, end, row["anchor_text"]) or ("", "")
+        updates.append({"id": row["id"], "from_off": start, "to_off": end if wrote else start,
+                        "anchor_prefix": prefix, "anchor_suffix": suffix})
+    comments.update_positions(artifact_id, updates, db=connection)
+    connection.executemany("UPDATE doc_comments SET snapshot_id=? WHERE id=?", [(version, row["id"]) for row in updates])
+    comment_snapshots.collect_candidates(connection, [version, *(row["snapshot_id"] for row in rows)])

@@ -186,7 +186,7 @@ def record_decision(
         )
         if moves is not None:
             suggestion_history.record_history(
-                connection, decision_event_id, row["artifact_id"], [row], *moves.hashes(), moves.took)
+                connection, decision_event_id, row["artifact_id"], [row], *moves.hashes(), moves.receipt)
             moves.store(connection, row["artifact_id"])
         feedback_suggestion_decisions.record_suggestion_decisions(
             connection, [row], decision=DECISIONS[decision], decided_by=decided_by,

@@ -276,8 +276,8 @@ def _digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def _step(comment, direction, source, text, then=None):
-    """Undo or redo the accept of ``comment``, as the person's page does."""
+async def _step(comment, direction, source, text, then=None, ids=None):
+    """Undo or redo the accept of ``comment``, as the person's page does; ``ids`` are all it accepted together."""
     async def write(path, words, *_args, **_kwargs):
         Path(path).write_text(words, encoding="utf-8")
         if then is not None:
@@ -290,7 +290,7 @@ async def _step(comment, direction, source, text, then=None):
         user = db.execute("SELECT user_id FROM threads WHERE id=?", (comment["author_thread_id"],)).fetchone()[0]
     finally:
         db.close()
-    await transition_suggestion_history(comment["artifact_id"], event, [comment["id"]], direction, _digest(source), text,
+    await transition_suggestion_history(comment["artifact_id"], event, ids or [comment["id"]], direction, _digest(source), text,
                                         user_id=user, write=write)
 
 

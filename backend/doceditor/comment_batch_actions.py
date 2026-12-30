@@ -227,7 +227,7 @@ def _record_batch(
             if moves is not None:
                 suggestion_history.record_history(
                     connection, decision_event_id, decided_rows[0]["artifact_id"], decided_rows,
-                    *moves.hashes(), moves.took)
+                    *moves.hashes(), moves.receipt)
                 moves.store(connection, decided_rows[0]["artifact_id"])
             by_author: dict[str | None, list[dict[str, Any]]] = {}
             for row in decided_rows:
