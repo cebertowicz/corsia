@@ -339,6 +339,45 @@ def test_a_worker_whose_step_is_in_review_or_finished_is_sent_nothing(db, how, e
     assert notices(db, "helper") == []
 
 
+# Work its owner is judging
+
+
+def returned(db, step: str, worker: str = "helper") -> None:
+    attach(db, step, worker)
+    submit(db, worker)
+    assert step in harvest(db)
+    db.commit()
+    claim(db, AUTHOR)
+
+
+@pytest.mark.parametrize("edited", ["piece", "run", "step"])
+def test_an_edit_during_the_owners_pause_reaches_it_while_it_judges_a_return(db, edited):
+    whole, phase, steps = shop(db)
+    returned(db, steps["Estimate"])
+    node_id = {"piece": whole.id, "run": phase.id, "step": steps["Estimate"]}[edited]
+    resume = stop(db, "owner", steps["Estimate"])
+    edit(db, node_id, actor="user:user-1", intent="Changed while stopped.")
+
+    resume()
+
+    told = only(db, AUTHOR)
+    assert (told["node_id"], told["requirements_revision"]) == (node_id, 2)
+    assert notices(db, "helper") == []
+
+
+def test_an_owner_judging_a_return_is_not_told_its_own_edit_or_an_earlier_one(db):
+    whole, phase, steps = shop(db)
+    edit(db, phase.id, actor="user:user-1", intent="Changed before the return.")
+    returned(db, steps["Estimate"])
+    before = len(notices(db, AUTHOR))
+    resume = stop(db, "owner", steps["Estimate"])
+    edit(db, whole.id, intent=NEW_GOAL)
+
+    resume()
+
+    assert len(notices(db, AUTHOR)) == before
+
+
 # A reviewer whose findings are posted in public
 
 

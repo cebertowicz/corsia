@@ -142,13 +142,16 @@ def shown_past_run(connection, node, *, actor) -> bool:
         str(node["id"]), lambda: asked.may_tell(connection, str(node["id"]), holder=str(actor.thread_id))))
 
 
-def detail(connection, node, *, past_run: bool) -> dict:
+def detail(connection, node, *, past_run: bool, reader: str | None) -> dict:
+    """``node``'s own goal, and the one it is read by; ``reader`` is the agent asking, None for a person."""
+    from plans.withheld_projection import for_plan
+
     result = {"intent": node["intent"], "requirements_revision": node["requirements_revision"]}
     source = _shown(connection, node, past_run)
     if source["id"] != node["id"]:
-        result["canonical_intent"] = {
-            "node_id": source["id"], "title": source["title"], "intent": source["intent"],
-        }
+        named = {"node_id": source["id"], "title": source["title"], "intent": source["intent"]}
+        result["canonical_intent"] = named if reader is None else for_plan(
+            named, recipient=reader, plan_id=source["plan_id"], db=connection)
     return result
 
 

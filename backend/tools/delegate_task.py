@@ -132,13 +132,12 @@ class DelegateTaskTool(Tool):
         refused = await version_refusal(step, version)
         if refused is not None:
             return refused
-        started = await _spawn(
-            parent_thread_id, parent, with_task_line(task.strip(), step, parent_thread_id), kwargs,
-        )
+        text = with_task_line(task.strip(), step, parent_thread_id)
+        started = await _spawn(parent_thread_id, parent, text, kwargs)
         if isinstance(started, str):
             return started
         started["plan_task"] = await _hand_over(
-            step, started["thread_id"], parent, requested, version=version,
+            step, started["thread_id"], parent, requested, version=version, text=text,
         )
         # A persistent agent may carry a spawner and is not a worker; a row
         # missing a column answers None, so a running worker keeps its receipt.
@@ -302,7 +301,7 @@ def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
 
 async def _hand_over(
     step, child_thread_id: str, parent: dict[str, Any], requested, *, via: str = "delegate_task",
-    version: str | None = None,
+    version: str | None = None, text: str,
 ) -> dict:
     """Attach the worker to its task and say what happened.
 
@@ -320,7 +319,7 @@ async def _hand_over(
         return said()
     try:
         deferred = await run_in_db(partial(
-            public.hand_over_delegated_step, step, child_thread_id, parent, via=via, version=version,
+            public.hand_over_delegated_step, step, child_thread_id, parent, via=via, version=version, text=text,
         ))
     except Exception as exc:
         if not isinstance(exc, (public.PlanError, PermissionError)):

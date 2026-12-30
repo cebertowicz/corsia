@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any, cast
 
@@ -85,23 +86,18 @@ def ensure_current_plan(
 
 
 def mutate(
-    plan_id: str,
-    operation: str,
-    params: dict[str, Any],
-    *,
-    actor: PlanActor,
-    provenance: str,
-    mutation_id: str,
-    db,
-    workflow_version: str | None = None,
-    workflow_steps: tuple = (),
+    plan_id: str, operation: str, params: dict[str, Any], *,
+    actor: PlanActor, provenance: str, mutation_id: str, db,
+    workflow_version: str | None = None, workflow_steps: tuple = (),
+    also: Callable[[], None] | None = None,
 ) -> notifications.DeferredMutation:
     """Atomically authorize, execute, and receipt one idempotent mutation.
 
     ``workflow_version`` is the server-resolved version of the workflow skill
     an ``add`` or ``insert`` names, and ``workflow_steps`` the plain steps a
     phase running it is built from (``plans.workflow_fields.build_run``);
-    neither is a caller parameter.
+    neither is a caller parameter. ``also`` is the caller's own last act in the
+    same write, not repeated on a replay; whoever it tells is woken with the rest.
     """
     fields.validate_operation_params(operation, params)
     if actor.kind == "user" and operation == "close_node" and "node_ids" in params:
@@ -145,6 +141,8 @@ def mutate(
                 fingerprint=fingerprint, result=result,
             )
             changed = True
+            if also is not None:
+                also()
             with span("mut_wake"):
                 drives = notifications.wake_recipients(message_floor, db=db)
     if changed:

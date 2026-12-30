@@ -45,7 +45,7 @@ def events(db, node_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def retired_detail(db, durable, *, clock: str, past_run: bool) -> dict[str, Any]:
+def retired_detail(db, durable, *, clock: str, past_run: bool, reader: str | None) -> dict[str, Any]:
     """Return a node no live view holds exactly: its row, outcome, cost and history.
 
     Any such node, not only a closed one: every retirement is served the
@@ -61,7 +61,7 @@ def retired_detail(db, durable, *, clock: str, past_run: bool) -> dict[str, Any]
     )
     return {
         **dict(durable),
-        **intent_creation.detail(db, durable, past_run=past_run),
+        **intent_creation.detail(db, durable, past_run=past_run, reader=reader),
         "display": operator_display_state.retired_display(str(durable["state"])),
         "node_cost": {"own": own[node_id], "rolled": rolled[node_id]},
         "execution_time": own[node_id]["execution"],

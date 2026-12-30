@@ -199,9 +199,7 @@ def test_the_public_reviewers_whole_reply_changes_in_nothing(db, monkeypatch):
     monkeypatch.setattr(service, "_now", lambda: "2026-12-24T00:00:00+00:00")
     found = json.dumps(plan_read(db, steps["Estimate"], reader="reviewer"), sort_keys=True)
 
-    real = operator_intent.read
     monkeypatch.setattr(intent_creation, "shown_past_run", lambda *_a, **_k: False)
-    monkeypatch.setattr(operator_intent, "read", lambda ids, *, db, past_run=True: real(ids, db=db, past_run=False))
     assert found == json.dumps(plan_read(db, steps["Estimate"], reader="reviewer"), sort_keys=True)
 
 
@@ -329,8 +327,8 @@ def test_the_batch_is_one_read_and_scans_no_plan(db):
 def test_a_status_reads_no_goal_and_one_nodes_read_reads_its_own(db, monkeypatch):
     _phase, steps = run(db, parent=piece(db), goal=None)
     asked_for: list[list[str]] = []
-    real = operator_intent.read
-    monkeypatch.setattr(operator_intent, "read", lambda ids, **kwargs: (asked_for.append(ids), real(ids, **kwargs))[1])
+    real = operator_intent._rows
+    monkeypatch.setattr(operator_intent, "_rows", lambda ids, **kwargs: (asked_for.append(ids), real(ids, **kwargs))[1])
 
     actor = PlanActor(AUTHOR, "user-1", "project-1")
     for found in (read_checkpoint_status(actor=actor, db=db), read_current_status(actor=actor, db=db)):

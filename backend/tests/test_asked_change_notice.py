@@ -15,7 +15,7 @@ from plans import mutations, service, wake_currency
 from tests.asked_helpers import DONE, GOAL, PUBLIC, RUN_GOAL, attach, piece, run, task
 from tests.child_parent_notice_helpers import db
 from tests.plan_writer_authorizer import raw_plan_seed
-from tests.review_settle_helpers import AUTHOR, act, harvest, submit, thread
+from tests.review_settle_helpers import AUTHOR, act, harvest, submit, thread, wakes
 
 __all__ = ["db"]
 
@@ -281,6 +281,55 @@ def test_the_plans_owner_is_sent_a_read_of_its_own_plan(db):
     edit(db, whole.id, actor=PERSON, acceptance_criteria=LONG)
 
     assert f"plan_read(node_id='{whole.id}')" in told(db, AUTHOR)[1]["intent_revision"]["cut"]
+
+
+def test_the_owner_judging_a_returned_task_is_told_that_tasks_own_edit(db):
+    whole = task(db, intent=GOAL)
+    service.transition_node(whole, "active", db=db)
+    attach(db, whole, "helper")
+    submit(db, "helper")
+    assert whole in harvest(db)
+
+    edit(db, whole, actor=PERSON, acceptance_criteria=NEW_DONE)
+
+    assert told(db, AUTHOR)[1]["intent_revision"]["acceptance_criteria"] == NEW_DONE
+    assert notices(db, "helper") == []
+
+
+# The size of a notice
+
+
+NOTICE_MAX = 16384
+
+
+@pytest.mark.parametrize("short_by", [900, 0, -200])
+def test_a_finished_notice_never_passes_its_limit(db, short_by):
+    whole, _phase, steps = shop(db)
+    attach(db, steps["Estimate"], "helper")
+    edit(db, whole.id, acceptance_criteria="x")
+    spare = NOTICE_MAX - len(notices(db, "helper")[-1]["content"].encode()) + 1
+
+    edit(db, whole.id, acceptance_criteria="x" * (spare - short_by))
+
+    sent = notices(db, "helper")[-1]["content"]
+    assert len(sent.encode()) <= NOTICE_MAX
+    assert ("cut" in json.loads(sent.split("\n", 1)[1])["intent_revision"]) is (short_by < 0)
+
+
+@pytest.mark.parametrize("notice", ["returned", "sent back"])
+def test_a_long_list_beside_other_facts_is_cut_before_the_notice_passes_its_limit(db, notice):
+    whole = piece(db, done="x" * (NOTICE_MAX - 700))
+    _phase, steps = run(db, parent=whole)
+    attach(db, steps["Estimate"], "helper")
+    submit(db, "helper")
+    harvest(db)
+    if notice == "sent back":
+        act(db, whole.plan_id, "reject", steps["Estimate"], feedback="Redo the sums. " * 60)
+
+    kind, reader = ("child_returned", AUTHOR) if notice == "returned" else ("revision_requested", "helper")
+    (sent,) = wakes(db, kind, reader)
+    assert len(sent.encode()) <= NOTICE_MAX
+    assert "cut" in json.loads(sent.split("\n", 1)[1])["asked"]
 
 
 # Two edits, unread

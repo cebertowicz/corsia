@@ -7,7 +7,7 @@ An edit of one node tells, once each and never the thread that made it:
 - every live worker on an open step whose piece of work or run goal is the node, through
   each worker's own plan, however many times the work was handed on;
 - the owner of the node's plan, when someone else edited it and the owner holds an open
-  step under it.
+  step under it, or is judging the node's own return.
 
 ``plans.asked`` decides what a step belongs to and whether its reader may be told. The
 notice carries the edited node and never another one, so the edit is never hidden behind
@@ -45,16 +45,15 @@ class _Reader:
 def notify(db, node_id: str, *, causing_executor: str | None) -> None:
     """Append one current-revision wake to every eligible recipient, once."""
     node = service._node_row(db, node_id)
-    for thread, reader in _readers(db, node, causing_executor).items():
+    for thread, reader in _readers(db, node, causing_executor, piece.Reads(db)).items():
         _send(db, node, thread, reader)
 
 
-def tell_worker(db, node, step, *, repeat: int) -> None:
-    """Send ``step``'s worker the notice of ``node``'s edit; ``repeat`` counts the earlier ones it never read."""
-    worker = str(step["spawned_thread_id"])
-    change = _change(db, node, step, worker=worker, reader=worker)
+def tell(db, node, step, reads: piece.Reads, *, thread: str, who: dict[str, str], repeat: int) -> None:
+    """Send whoever has ``step`` the notice of ``node``'s edit; ``repeat`` counts the earlier ones never read."""
+    change = _change(db, node, step, reads, **who)
     if change is not None:
-        _send(db, node, worker, _Reader(change, step), repeat=repeat)
+        _send(db, node, thread, _Reader(change, step), repeat=repeat)
 
 
 def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0) -> None:
@@ -75,7 +74,7 @@ def _send(db, node, thread: str, reader: _Reader, *, repeat: int = 0) -> None:
     )
 
 
-def _readers(db, node, editor: str | None) -> dict[str, _Reader]:
+def _readers(db, node, editor: str | None, reads: piece.Reads) -> dict[str, _Reader]:
     """Everyone this edit tells, by thread."""
     from plans import delegation
 
@@ -89,7 +88,7 @@ def _readers(db, node, editor: str | None) -> dict[str, _Reader]:
     ):
         attached = str(node["spawned_thread_id"])
         looked.add(attached)
-        readers[attached] = _Reader(_change(db, node, node, worker=attached, reader=attached), node)
+        readers[attached] = _Reader(_change(db, node, node, reads, worker=attached, reader=attached), node)
     inheriting = _open_inheriting_nodes(db, node["id"])
     under, handed = piece.or_today(str(node["id"]), lambda: _reached(db, [node, *inheriting])) or ([], [])
     for step in handed:
@@ -97,12 +96,12 @@ def _readers(db, node, editor: str | None) -> dict[str, _Reader]:
         if worker in looked:
             continue
         looked.add(worker)
-        change = _change(db, node, step, worker=worker, reader=worker)
+        change = _change(db, node, step, reads, worker=worker, reader=worker)
         if change is not None and change.names:
             readers[worker] = _Reader(change, step)
     owner = _executor(db, node)
     if owner is not None and owner not in looked:
-        held = _owners(db, node, under, owner)
+        held = _owners(db, node, under, owner, reads)
         if held is not None:
             readers[owner] = held
     for row in inheriting:
@@ -110,47 +109,48 @@ def _readers(db, node, editor: str | None) -> dict[str, _Reader]:
         if thread is None or thread == editor or thread in readers:
             continue
         # A worker the walk looked at and left out keeps the plain text here.
-        readers[thread] = _Reader(None if thread in looked else _change(db, node, row, holder=thread))
+        readers[thread] = _Reader(None if thread in looked else _change(db, node, row, reads, holder=thread))
     return readers
 
 
-def _change(db, node, step, **who: str) -> _Change | None:
+def _change(db, node, step, reads: piece.Reads, **who: str) -> _Change | None:
     """``node`` as the reader of ``step`` is told it, or None when it is left out or the lookup fails."""
     def compose() -> _Change | None:
-        asked = piece.resolve(db, str(step["id"]), **who)
+        asked = piece.resolve(db, str(step["id"]), reads=reads, **who)
         if asked is None:
             return None
         if asked.node_id == node["id"]:
             return _Change(asked, True)
-        own = piece.alone(db, node, reader=who.get("holder") or who["reader"])
+        own = piece.alone(db, node, reader=who.get("holder") or who["reader"], reads=reads)
         return _Change(own, asked.run_source == node["id"])
 
     return piece.or_today(str(step["id"]), compose)
 
 
-def _owners(db, node, under, owner: str) -> _Reader | None:
+def _owners(db, node, under, owner: str, reads: piece.Reads) -> _Reader | None:
     """What the plan's owner is told, when it holds an open step this node's goal is for.
 
     Work handed to a worker is the worker's until it returns, and a step for the person
-    is theirs. Returned work comes first: the plan reads it as waiting, so only naming it
-    keeps the notice current. Tasks beside each other belong to the same piece, so one
-    answers for all.
+    is theirs. Returned work comes first, the node itself included: the plan reads it as
+    waiting, so only naming it keeps the notice current. Tasks beside each other belong to
+    the same piece, so one answers for all.
     """
     def returned(step) -> bool:
         return step["spawned_thread_id"] is not None and step["state"] == "review_requested"
 
     held = [
         step for step in under
-        if step["plan_id"] == node["plan_id"] and step["id"] != node["id"] and step["kind"] == "task"
+        if step["plan_id"] == node["plan_id"] and step["kind"] == "task" and (step["id"] != node["id"] or returned(step))
         and step["assignee"] != "user" and (step["spawned_thread_id"] is None or returned(step))
     ]
     parents: set[str] = set()
     for step in sorted(held, key=returned, reverse=True):
-        if step["parent_id"] in parents:
+        itself = step["id"] == node["id"]
+        if step["parent_id"] in parents and not itself:
             continue
         parents.add(step["parent_id"])
-        change = _change(db, node, step, holder=owner)
-        if change is not None and change.names:
+        change = _change(db, node, step, reads, holder=owner)
+        if change is not None and (change.names or itself):
             return _Reader(change, step if returned(step) else None)
     return None
 
@@ -235,16 +235,19 @@ def _content(db, node, recipient: str, change: _Change | None) -> str:
             "intent": bounded(str(node["intent"] or ""), cap),
             "acceptance_criteria": bounded(str(node["acceptance_criteria"]), cap),
         }
+        shorter = None
     else:
         title = bounded_title(change.asked.title)
-        fact = {
-            **piece.block(change.asked, reader_thread=recipient, max_bytes=cap),
-            "if_revisions_differ": asked_text.IF_REVISIONS_DIFFER,
-        }
+        fact, cut = (
+            {**form, "if_revisions_differ": asked_text.IF_REVISIONS_DIFFER}
+            for form in piece.forms(change.asked, reader_thread=recipient)
+        )
+        shorter = {"intent_revision": cut}
     return plan_wake.with_next(
         db,
         own_plan.id,
         recipient,
         wakes.WAKE_INTENT_REVISED.format(title=title, requirements_revision=revision),
+        shorter=shorter,
         intent_revision=fact,
     )

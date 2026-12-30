@@ -25,7 +25,7 @@ def notify(
     waits, whole, for a later sweep.
     """
     from plans import asked, delegation_harvest, delegation_reply, plan_wake, review_evidence, service
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, bounded, title as bounded_title
+    from plans.close_next_bounds import bounded, title as bounded_title
     from prompts import plan_wakes as wakes
 
     node = plan_wake._node(db, node_id)
@@ -54,7 +54,7 @@ def notify(
 
     owner = str(plan["owner_id"])
     steps = for_thread(steps, recipient=owner, owner=worker_thread_id, db=db)
-    against = asked.beside(db, node_id, holder=owner, max_bytes=REVISION_BRIEF_MAX_BYTES)
+    against, shorter = asked.beside_forms(db, node_id, holder=owner)
     line = wakes.CHILD_RETURNED_AGAINST_ASKED if against else wakes.WAKE_CHILD_RETURNED
     return plan_wake.append(
         db,
@@ -74,6 +74,7 @@ def notify(
                 "omitted_count": max(0, len(leaves) - plan_wake.RETURNED_STEPS_MAX),
                 "total_count": len(leaves) or len(steps),
             },
+            shorter=shorter,
             **against,
         ),
         delegated_step_id=node_id,

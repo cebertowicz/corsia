@@ -227,20 +227,26 @@ def selected_fact(db, reconciled, executor: str) -> dict:
     return {}
 
 
-def with_next(db, plan_id: str, executor: str, line: str, **facts) -> str:
+def with_next(db, plan_id: str, executor: str, line: str, *, shorter: dict | None = None, **facts) -> str:
     """Return one wake's text: what happened, then the same facts a close returns.
 
     A task the wake puts in the executor's hands brings what was asked, unless the
     wake already says it about its own subject: one message never carries two.
+    ``shorter`` holds the facts that replace their longer selves when the finished text
+    would pass ``REVISION_BRIEF_MAX_BYTES``.
     """
     from plans import close_next, handoff_brief
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
     from plans.withheld_projection import wake_next
 
     block = close_next.executor_next(db, plan_id, executor)
     block = wake_next(block, recipient=executor, plan_id=plan_id, db=db, sent=True)
     told = "asked" in facts or "intent_revision" in facts
     facts.update(handoff_brief.goal(db, block, executor, told=told))
-    return f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
+    text = f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
+    if not shorter or len(text.encode()) <= REVISION_BRIEF_MAX_BYTES:
+        return text
+    return f"{line}\n{json.dumps({**facts, **shorter, 'next': block}, sort_keys=True)}"
 
 
 #: The result wake is bounded like every default read (brief: numeric budgets).

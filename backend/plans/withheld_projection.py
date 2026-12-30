@@ -87,10 +87,10 @@ def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> A
 
 def withheld_projects(recipient: str | None, *, db) -> frozenset[str]:
     """The Local only projects whose text is withheld from recipient."""
-    return _outside(recipient, frozenset(cloud_off_project_ids(db=db)), db=db)
+    return outside(recipient, frozenset(cloud_off_project_ids(db=db)), db=db)
 
 
-def _outside(recipient: str | None, local_only: frozenset[str], *, db) -> frozenset[str]:
+def outside(recipient: str | None, local_only: frozenset[str], *, db) -> frozenset[str]:
     """Those of these Local only projects that recipient is fenced from."""
     if not local_only:
         return local_only
@@ -113,7 +113,7 @@ def fences_thread(
         return False
     project_id = str(row["project_id"])
     if withheld is None:  # only this project matters, so the reader is looked up only if it is Local only
-        withheld = _outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
+        withheld = outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
     return project_id in withheld
 
 

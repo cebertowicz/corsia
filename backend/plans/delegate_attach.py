@@ -18,6 +18,7 @@ a question, so it never takes the caller's current task by default.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from plans import automated_mutation_keys, selection_validity, service
@@ -83,7 +84,8 @@ class Step:
     ``brief`` is a reviewer step's own brief, set on every hand-over of it and left out
     of a send to the worker already on it.
     ``task_line`` names a helper's task with what was asked (``plans.asked``); None
-    leaves the line that only names the task.
+    leaves the line that only names the task. ``requirements_revision`` is the task's own
+    when it was chosen: its line names the task and does not quote it.
     """
 
     plan_id: str
@@ -92,6 +94,7 @@ class Step:
     already_attached: bool = False
     brief: str | None = None
     task_line: str | None = None
+    requirements_revision: int | None = None
 
     def lead(self, message: str, task_line: str) -> str:
         """The worker's message with the system's ``task_line`` outside the author's text.
@@ -241,6 +244,7 @@ def _step(db, node, sender: str, worker: str | None, *, already_attached: bool =
         brief = _reviewer_brief(db, node, worker=worker, reader=sender)
     return Step(
         str(node["plan_id"]), str(node["id"]), str(node["title"]), already_attached, brief, task_line,
+        int(node["requirements_revision"]),
     )
 
 
@@ -295,15 +299,32 @@ def send_note(parent_thread_id: str, child_thread_id: str, *, db=None) -> str | 
 
 def hand_over(
     step: Step, child_thread_id: str, parent: dict, *, via: str = "delegate_task", db=None,
-    version: str | None = None,
+    version: str | None = None, text: str | None = None,
 ):
-    """Attach the worker to ``step`` as the caller, through the one attach path."""
+    """Attach the worker to ``step`` as the caller, through the one attach path.
+
+    ``text`` is the message the worker was sent, or is about to be, None when there is
+    none. It was written before this write, so an edit in between is told here.
+    """
     with service._connection(db) as connection:
-        return _hand_over(connection, step, child_thread_id, parent, via, version)
+        return _hand_over(connection, step, child_thread_id, parent, via, version, text)
+
+
+def _tell_if_outdated(db, step: Step, worker: str, sender: str, text: str) -> None:
+    """Send ``worker`` the change notice when the task, or what ``text`` says of it, was edited since."""
+    from plans import asked, plan_wake_missed
+
+    node = service._node_row(db, step.node_id)
+    now = asked.or_today(step.node_id, lambda: _step(db, node, sender, worker))
+    if now is None:
+        return
+    words = now.brief or now.task_line
+    if now.requirements_revision != step.requirements_revision or (words is not None and words not in text):
+        plan_wake_missed.handed_outdated(db, node, sender=sender)
 
 
 def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
-               version: str | None = None):
+               version: str | None, text: str | None):
     revision = db.execute(
         "SELECT revision FROM plan_nodes WHERE id=?", (step.node_id,),
     ).fetchone()["revision"]
@@ -331,6 +352,8 @@ def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
         provenance=f"tool.{via}",
         mutation_id=automated_mutation_keys.attach(via, child_thread_id, step.node_id, int(revision)),
         db=db,
+        also=None if text is None else partial(
+            _tell_if_outdated, db, step, child_thread_id, str(parent["id"]), text),
     )
 
 

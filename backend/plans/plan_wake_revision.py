@@ -9,9 +9,10 @@ def notify(
     """Tell the revision holder it was rejected and name its worker step.
 
     Criteria and feedback travel whole up to their ceiling because a worker
-    cannot read its parent's node alone (#2835), and what was asked travels
-    beside them under the same ceiling (``plans.asked``). The wake remains
-    current while the revision is the worker's open, unheld step (#1731).
+    cannot read its parent's node alone (#2835). What was asked travels beside
+    them whole only where the finished wake stays under that ceiling
+    (``plans.asked``). The wake remains current while the revision is the
+    worker's open, unheld step (#1731).
     """
     from plans import asked, handoff_brief, plan_wake, service
     from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, title as bounded_title
@@ -23,6 +24,7 @@ def notify(
         to_worker = node["spawned_thread_id"] == recipient
         field = handoff_brief.bounded_field(connection, node, own_plan.id)
         who = {"worker": recipient, "reader": recipient} if to_worker else {"holder": recipient}
+        against, shorter = asked.beside_forms(connection, node_id, in_hand=True, **who)
         return plan_wake.append(
             connection,
             recipient=recipient,
@@ -48,6 +50,7 @@ def notify(
                     ),
                     "feedback": field(feedback, cap, what="feedback"),
                 },
-                **asked.beside(connection, node_id, max_bytes=cap, in_hand=True, **who),
+                shorter=shorter,
+                **against,
             ),
         )

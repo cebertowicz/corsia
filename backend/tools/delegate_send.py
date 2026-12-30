@@ -166,7 +166,7 @@ async def deliver(
     exactly as a send would have been.
     """
     plan_task = await _prepare_plan_task(
-        step, thread_id, from_thread_id, current, requested, kwargs.get("version"),
+        step, thread_id, from_thread_id, current, requested, text, kwargs.get("version"),
     )
     if isinstance(plan_task, str):
         return plan_task
@@ -200,7 +200,7 @@ async def _answer_needs(from_thread_id: str, thread_id: str, node_id: str, kwarg
     return {"needs_cleared": cleared}
 
 
-async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested,
+async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested, text: str,
                              version: str | None = None):
     """Attach the named task before delivery, or describe an unattached send."""
     from plans import public
@@ -219,6 +219,7 @@ async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current,
                 current,
                 via="delegate_send",
                 version=version,
+                text=text,
             ))
         except Exception as exc:
             if not isinstance(exc, (public.PlanError, PermissionError)):
