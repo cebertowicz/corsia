@@ -1,0 +1,1 @@
+- In Measurement, **Mistakes you corrected** now groups the points by cause, by how they were resolved, or by agent, and charts your corrections for each accepted outcome by day or week. Press a row to see its points, and the file's name on a point to open the instruction its agent wrote.
