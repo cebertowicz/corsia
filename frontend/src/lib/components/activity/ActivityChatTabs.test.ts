@@ -699,27 +699,36 @@ describe('Activity on a phone, over the chat’s tabs', () => {
 	});
 });
 
-it('opens the new project’s Activity while the workspace review closes', async () => {
-	uiScope.set(null);
+it.each([
+	{ from: 'workspace', to: 'project', fromId: null, toId: 'project-2' },
+	{ from: 'project', to: 'project', fromId: 'project-1', toId: 'project-2' },
+	{ from: 'project', to: 'workspace', fromId: 'project-1', toId: null },
+])('opens $to Activity while a $from review closes', async ({ fromId, toId }) => {
+	uiScope.set(fromId ? { id: fromId, name: 'First project', color: '#000' } : null);
 	served = [review('art-first')];
 	asked = ['art-first', 'art-next'];
 	const originalTab = openInChat('art-mine');
-	const projectQueue = Promise.withResolvers<Response>();
+	const destinationQueue = Promise.withResolvers<Response>();
 	const base = vi.mocked(fetch).getMockImplementation()!;
 	vi.mocked(fetch).mockImplementation((input, init) => {
 		const url = new URL(String(input), 'http://localhost');
-		if (url.pathname === '/api/attention/queue' && url.searchParams.get('project_id') === 'project-2') return projectQueue.promise;
+		if (url.pathname === '/api/attention/queue' && url.searchParams.get('project_id') === toId) return destinationQueue.promise;
 		return base(input, init);
 	});
-	const view = mount(ActivityScopeHost, { target: host });
-	component = view;
+	component = mount(ActivityScopeHost, { target: host });
 	await vi.waitFor(() => expect(pane().querySelector('.cm-content')?.textContent ?? '').toContain('Text of art-first'));
 
-	uiScope.set({ id: 'project-2', name: 'Project 2', color: '#000' });
-	view.switchProject('project-2');
+	uiScope.set(toId ? { id: toId, name: 'Next project', color: '#000' } : null);
 	await settle();
-	const projectReview = { ...review('art-next'), source: activitySource('Project Conductor', 'thread-project-2') };
-	projectQueue.resolve(respond(200, activityQueueBody([projectReview], [])));
+	const destinationReview = {
+		...review('art-next'),
+		source: {
+			...activitySource('Destination conductor', 'thread-destination'),
+			project_id: toId,
+			project_label: toId ? 'Next project' : null,
+		},
+	};
+	destinationQueue.resolve(respond(200, activityQueueBody([destinationReview], [])));
 
 	await vi.waitFor(() => {
 		expect(rows().map((row) => row.querySelector('strong')?.textContent)).toEqual(['Review art-next']);
