@@ -45,7 +45,11 @@ CALLS = {
 WORDLESS = {f"/api/measurement/{name}" for name in (
     "series", "series/index", "models", "cost", "limits", "key-figures", "corrected-mistakes")}
 #: Measurement reads only the signed-in person gets.
-PERSON_ONLY = {"/api/measurement/corrected-mistakes/list": {**ALL, "list": "sorted"}}
+PERSON_ONLY = {
+    "/api/measurement/corrected-mistakes/list": {**ALL, "list": "sorted"},
+    "/api/measurement/corrected-mistakes/overview": {**ALL, "grain": "weeks"},
+    "/api/measurement/corrected-mistakes/trend": {**ALL, "grain": "weeks"},
+}
 
 
 def _sealed(answer) -> bool:
@@ -126,7 +130,7 @@ def test_every_open_measurement_read_is_guarded_or_wordless():
 @pytest.mark.parametrize("path", PERSON_ONLY)
 @pytest.mark.asyncio
 async def test_a_read_for_the_person_only_refuses_an_agent(measured, path):
-    query = {key: value for key, value in PERSON_ONLY[path].items() if key != "timezone"}
+    query = PERSON_ONLY[path]
     _person(path, query)
     answer = json.loads(await CorsiaApiTool().execute("GET", path, query=query, _thread_id="agent"))
     assert answer["status"] == 403 and "items" not in json.dumps(answer)
