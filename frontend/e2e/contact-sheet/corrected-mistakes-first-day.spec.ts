@@ -5,8 +5,9 @@ import { test, expect } from '../support/test';
 import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, withGroups, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openAndReturn, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 import { aroundStates, groupCount } from './corrected-overview';
-import { measureOverview, measureRecovery } from './corrected-overview-motion';
-import { overviewMotion } from './corrected-overview-motion';
+import { overviewEdges } from './corrected-overview-edges';
+import { measureOverview, overviewMotion } from './corrected-overview-motion';
+import { measureRecovery } from './corrected-overview-recovery';
 import { overviewWalk } from './corrected-overview-walk';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -256,7 +257,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await tooWide(page), 'wider than its box').toEqual([]);
 		};
 
-		await overviewWalk(step, size.width <= 768, shot, seeded);
+		await overviewWalk(step, size.width <= 768, shot);
+		await overviewEdges(step, size.width <= 768, shot, seeded);
 		await overviewMotion(step, seeded);
 		await step('1. A count opens and closes by click, tap and key, and does not move', 'ideal', async (page, seen) => {
 			const count = countButton(page, 'sorted');
