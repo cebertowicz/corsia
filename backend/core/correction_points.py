@@ -130,17 +130,26 @@ COUNTS_SQL = scope_cte() + _ASKED + _ASKED_RECORDS + _CORRECTIONS + _SORTINGS + 
 """
 ANY_RECORDED_SQL = scope_cte() + _ALL_RECORDS + _CORRECTIONS + "SELECT EXISTS(SELECT 1 FROM corrections)"
 
-_NEWEST_FIRST = "ORDER BY replace(c.made_at,'T',' ') DESC,c.subject_key"
-_PAGE = "LIMIT :limit OFFSET :offset"
-WAITING_SQL = scope_cte() + _ASKED + _ASKED_RECORDS + _CORRECTIONS + f"""
-    SELECT c.*,NULL AS point,NULL AS points,NULL AS attributes FROM corrections c
-    WHERE {_WAITS} {_NEWEST_FIRST} {_PAGE}
+# Every row of the three lists: one for each sorted or set-aside point, one for each waiting correction.
+LISTED = scope_cte() + _ASKED + _ASKED_RECORDS + _CORRECTIONS + _SORTINGS + f"""
+    , listed AS (
+      SELECT c.*,s.point,s.attributes,
+        CASE WHEN s.subject_key IS NULL THEN 'waiting' WHEN s.aside THEN 'set_aside' ELSE 'sorted' END AS bucket
+      FROM corrections c LEFT JOIN sortings s ON s.subject_key=c.subject_key
+      WHERE s.subject_key IS NOT NULL OR {_WAITS}
+    )
 """
-SORTED_SQL = scope_cte() + _ASKED + _ASKED_RECORDS + _CORRECTIONS + _SORTINGS + f"""
-    SELECT c.*,s.point,(SELECT COUNT(*) FROM sortings every WHERE every.subject_key=s.subject_key) AS points,s.attributes
-    FROM sortings s JOIN corrections c ON c.subject_key=s.subject_key
-    WHERE s.aside=:aside {_NEWEST_FIRST},s.point {_PAGE}
-"""
+FIRST_ASKED_SQL = "WITH" + _ASKED.replace(",", "", 1) + "SELECT MIN(noted_at) FROM asked"
+
+
+def list_sql(where: str) -> str:
+    """The listed rows that meet ``where``, newest correction first and its points in order."""
+    return LISTED + f"""
+    SELECT l.*,CASE WHEN l.point IS NOT NULL
+        THEN (SELECT COUNT(*) FROM sortings every WHERE every.subject_key=l.subject_key) END AS points
+    FROM listed l WHERE {where}
+    ORDER BY replace(l.made_at,'T',' ') DESC,l.subject_key,l.point LIMIT :limit OFFSET :offset
+    """
 
 
 def correction_counts(db: sqlite3.Connection, user_id: str, scope: MeasurementScope) -> dict[str, Any]:
@@ -162,20 +171,20 @@ def correction_list(
 
     ``private`` is the caller's own, when it judges more chats for the same reply, so none is judged twice.
     """
-    params = {**scope.params(user_id), "limit": limit + 1, "offset": offset}
-    if name == "waiting":
-        found = db.execute(WAITING_SQL, params).fetchall()
-    else:
-        found = db.execute(SORTED_SQL, {**params, "aside": name == "set_aside"}).fetchall()
-    rows = found[:limit]
-    agents = _agent_names(db, rows)
-    endings = _endings(db, rows)
-    tasks = _Tasks(db, rows)
-    private = private or LocalOnly(db)
+    params = {**scope.params(user_id), "bucket": name, "limit": limit + 1, "offset": offset}
+    found = db.execute(list_sql("l.bucket=:bucket"), params).fetchall()
     return {
-        "items": [_item(row, agents, endings, tasks, private) for row in rows],
+        "items": list_items(db, found[:limit], private or LocalOnly(db)),
         "next_offset": offset + limit if len(found) > limit else None,
     }
+
+
+def list_items(db: sqlite3.Connection, rows: list[sqlite3.Row], private: LocalOnly) -> list[dict[str, Any]]:
+    """Each row as the lists show it, with what a Local only row withholds left out."""
+    agents = agent_names(db, rows)
+    endings = point_endings(db, rows)
+    tasks = _Tasks(db, rows)
+    return [_item(row, agents, endings, tasks, private) for row in rows]
 
 
 def _item(
@@ -198,7 +207,7 @@ def _item(
         return item
     item["source"] |= {name: row[name] for name in _SOURCE_NAMES.get(row["kind"], ())}
     said = json.loads(row["attributes"]) if row["attributes"] else {}
-    ending = endings.get(_ending_key(row), {})
+    ending = endings.get(ending_key(row), {})
     outcome = ending.get("outcome")
     return {
         **item,
@@ -219,7 +228,7 @@ def _instruction_file(path: str | None, private: LocalOnly) -> dict[str, Any] | 
     return {"path": path, "name": PurePath(path).name, "private": False}
 
 
-def _agent_names(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str, tuple[str, bool]]:
+def agent_names(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str, tuple[str, bool]]:
     """Each listed chat's name, and whether it is a standing agent."""
     from infra.thread_title_constants import DEFAULT_THREAD_TITLE
 
@@ -230,13 +239,13 @@ def _agent_names(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str, t
     }
 
 
-def _ending_key(row: sqlite3.Row) -> str | None:
+def ending_key(row: sqlite3.Row) -> str | None:
     return None if row["point"] is None else point_key(OUTCOME_EVENT, row["subject_key"], row["point"])
 
 
-def _endings(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str | None, dict[str, Any]]:
+def point_endings(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str | None, dict[str, Any]]:
     """How each listed point ended, by its record's key; a withdrawn ending is not read."""
-    keys = json.dumps([key for key in map(_ending_key, rows) if key is not None])
+    keys = json.dumps([key for key in map(ending_key, rows) if key is not None])
     found = db.execute(
         "SELECT dedupe_key,attributes FROM outcome_events "
         "WHERE dedupe_key IN (SELECT value FROM json_each(?)) AND retracted_at IS NULL", (keys,),

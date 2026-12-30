@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, Query
+from fastapi import Depends, HTTPException, Query
 
-from api.measurement_scope import validate_scope
+from api.measurement_corrected_trend import correction_trend, period_list
+from api.measurement_scope import resolve_grain, validate_scope
+from core.correction_overview import Breakdown, correction_overview, group_list
 from core.correction_points import correction_counts, correction_list
 from core.correction_points_private import LocalOnly
 from core.measurement_scope import MeasurementScope
@@ -58,9 +61,9 @@ async def _scoped(read, project: str, agent: str, user: dict, *args: Any, **page
 
 
 def list_with_openings(
-    db: sqlite3.Connection, user_id: str, scope: MeasurementScope, name: str, *, limit: int, offset: int,
+    db: sqlite3.Connection, user_id: str, scope: MeasurementScope, read, *args: Any, limit: int, offset: int,
 ) -> dict[str, Any]:
-    """One page of one list, and where each task and instruction file it names opens.
+    """One page of the rows ``read`` finds, and where each task and instruction file it names opens.
 
     ``plan_target`` holds the chat whose plan shows the task, the row to go to (its step, when one is known) and,
     for work in a subagent's plan, the step that plan hangs under, with its title, because the chat's plan
@@ -70,7 +73,7 @@ def list_with_openings(
     refuses it with. A subagent's chat is shown beside its parent's, under the parent's project.
     """
     private = LocalOnly(db)
-    page = correction_list(db, user_id, scope, name, limit=limit, offset=offset, private=private)
+    page = read(db, user_id, scope, *args, limit=limit, offset=offset, private=private)
     tasks = [task for item in page["items"] for task in item.get("about") or ()]
     rows = [_plan_row(task) for task in tasks]
     found = fetch_all(db, _SHOWN_IN_SQL, {"nodes": json.dumps(sorted({row for row in rows if row is not None}))})
@@ -113,7 +116,7 @@ def _plan_row(task: dict[str, Any]) -> str | None:
 
 
 def register_corrected_mistakes_routes(router, *, require_user) -> None:
-    """Attach both reads to the shared Measurement router without growing its module."""
+    """Attach these reads to the shared Measurement router without growing its module."""
     @router.get("/corrected-mistakes")
     async def corrected_mistakes(
         project: str = Query(...), agent: str = Query(...), user: dict = Depends(require_user),
@@ -121,13 +124,47 @@ def register_corrected_mistakes_routes(router, *, require_user) -> None:
         """Return how many corrections wait to be sorted and how many points were sorted or set aside."""
         return await _scoped(correction_counts, project, agent, user)
 
-    # The rows carry text agents wrote, so a machine credential is refused.
+    # These carry agents' names and text they wrote, or are read by the screen alone: a machine credential is refused.
+    @router.get("/corrected-mistakes/overview")
+    async def corrected_mistakes_overview(
+        project: str = Query(...), agent: str = Query(...),
+        grain: str = Query(...), timezone: str = Query(...), user: dict = Depends(require_human_user),
+    ):
+        """Return the counts, and the sorted points by cause, by how they ended and by agent."""
+        return await _scoped(correction_overview, project, agent, user, resolve_grain(grain, timezone))
+
+    @router.get("/corrected-mistakes/trend")
+    async def corrected_mistakes_trend(
+        project: str = Query(...), agent: str = Query(...),
+        grain: str = Query(...), timezone: str = Query(...), user: dict = Depends(require_human_user),
+    ):
+        """Return corrections and accepted outcomes in each completed period since the first correction."""
+        return await _scoped(correction_trend, project, agent, user, resolve_grain(grain, timezone))
+
     @router.get("/corrected-mistakes/list")
     async def corrected_mistakes_list(
-        name: Literal["waiting", "sorted", "set_aside"] = Query(..., alias="list"),
+        name: Literal["waiting", "sorted", "set_aside"] | None = Query(None, alias="list"),
+        breakdown: Breakdown | None = Query(None), group: str | None = Query(None), known: str = Query(""),
+        period: date | None = Query(None), grain: Literal["days", "weeks"] | None = Query(None), timezone: str | None = Query(None),
         project: str = Query(...), agent: str = Query(...),
         limit: int = Query(PAGE_MAX, ge=1, le=PAGE_MAX), offset: int = Query(0, ge=0),
         user: dict = Depends(require_human_user),
     ):
-        """Return one page of one list, newest first; ``next_offset`` is null on the last page."""
-        return await _scoped(list_with_openings, project, agent, user, name, limit=limit, offset=offset)
+        """Return one page of one list, one group of the sorted list or one period, newest first.
+
+        ``next_offset`` is null on the last page.
+        """
+        read = _rows_asked(name, breakdown, group, known, period, grain, timezone)
+        return await _scoped(list_with_openings, project, agent, user, *read, limit=limit, offset=offset)
+
+
+def _rows_asked(name, breakdown, group, known, period, grain, timezone) -> tuple[Any, ...]:
+    """The read that finds the rows, and what it is given."""
+    if period is not None and grain and timezone and not (name or breakdown or group):
+        resolve_grain(grain, timezone)
+        return period_list, period, grain, timezone
+    if period is None and name == "sorted" and breakdown and group:
+        return group_list, breakdown, group, frozenset(known.split(","))
+    if period is None and name and not (breakdown or group):
+        return correction_list, name
+    raise HTTPException(422, "ask for a list, for a breakdown and group of the sorted list, or for a period with its grain and timezone")
