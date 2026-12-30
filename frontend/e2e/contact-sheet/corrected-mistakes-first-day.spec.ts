@@ -7,6 +7,7 @@ import { openState, states } from './corrected-mistakes';
 import { aroundStates, groupCount } from './corrected-overview';
 import { overviewEdges } from './corrected-overview-edges';
 import { measureOverview, overviewMotion } from './corrected-overview-motion';
+import { measureLate } from './corrected-overview-late';
 import { measureRecovery } from './corrected-overview-recovery';
 import { overviewWalk } from './corrected-overview-walk';
 
@@ -193,6 +194,22 @@ if (PARTS.includes('proof')) for (const size of [...SIZES, { width: 768, height:
 				await page.video()?.saveAs(path.join(OUT, `motion-recovery-${size.width}-${preference}.webm`));
 			}
 		}
+	});
+	if (size.width !== 768) test(`late proof ${size.width}`, async ({ browser, request }) => {
+		test.setTimeout(600_000);
+		const seeded = await seedScope(request);
+		fs.mkdirSync(OUT, { recursive: true });
+		const { page, done } = await newPage(browser, size, 'light');
+		page.setDefaultTimeout(20_000);
+		try {
+			await openState(page, seeded, 'ov-ideal', true);
+			await toSection(page);
+			await settle(page);
+			await measureLate(page, OUT);
+		} catch (error) {
+			await page.screenshot({ path: path.join(OUT, `late-failed-${size.width}.png`) }).catch(() => undefined);
+			throw error;
+		} finally { await done(); }
 	});
 }
 

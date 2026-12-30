@@ -1064,7 +1064,7 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 		await vi.waitFor(() => { flushSync(); expect(refreshing()).toBe(false); }, { timeout: 5_000 });
 	});
 	describe('with an open period that could not be refreshed', () => {
-		const trendReads = () => vi.mocked(fetch).mock.calls.filter(([address]) => String(address).includes('/trend')).map(([, init]) => init!.signal!);
+		const trendReads = () => vi.mocked(fetch).mock.calls.filter(([address]) => String(address).includes('/trend'));
 		beforeEach(async () => {
 			trendAnswer = DRAWN;
 			await shown({}, { sorted: [point()] });
@@ -1080,13 +1080,13 @@ describe('MeasurementCorrectedMistakes, the trend', () => {
 			await vi.waitFor(() => { flushSync(); expect(refreshLines()).toEqual(['Couldn’t refresh.']); });
 			silentTrend = true;
 		});
-		it('Retry stops the chart’s read already out before it starts its own', async () => {
+		it('Retry joins the chart’s read already out, and starts no second one', async () => {
 			const before = trendReads().length;
 			connectionState.set('connected');
 			await vi.waitFor(() => expect(trendReads()).toHaveLength(before + 1));
 			button('Retry')!.click();
-			await vi.waitFor(() => expect(trendReads()).toHaveLength(before + 2));
-			expect(trendReads().filter((signal) => !signal.aborted && trendReads().indexOf(signal) >= before)).toHaveLength(1);
+			await new Promise((done) => setTimeout(done, 100));
+			expect(trendReads()).toHaveLength(before + 1);
 		});
 		it('and a chart that then fails too, it is one read that tries again, not two', async () => {
 			silentTrend = false; failTrend = true;

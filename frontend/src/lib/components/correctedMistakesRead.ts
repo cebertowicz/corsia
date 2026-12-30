@@ -21,12 +21,34 @@ class ReadFailed extends Error {
 export const referenceOf = (problem: unknown) => problem instanceof ReadFailed || problem instanceof RequestRefused ? problem.reference : undefined;
 export const superseded = (problem: unknown) => problem instanceof Object && 'name' in problem && problem.name === 'AbortError';
 
-/** `path`: `/overview` for the counts and groups, `/trend` for the periods, `/list` for one list. */
-export async function read<T>(path: '/overview' | '/trend' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
-	const params = new URLSearchParams({ project: scope.project, agent: scope.agent ?? 'none', ...more });
-	const result = await apiFetch(`/api/measurement/corrected-mistakes${path}?${params}`, { signal });
+/**
+ * What is being read now, by its address. The server reads to the end whether or not anyone still waits, so whoever asks
+ * for the same joins it and never sends a second. A read the connection was lost under may never answer: it is not joined.
+ */
+const reading = new Map<string, Promise<unknown>>();
+connectionState.subscribe((state) => { if (state !== 'connected') reading.clear(); });
+
+async function answerOf(address: string): Promise<unknown> {
+	const result = await apiFetch(address);
 	if (!result.ok) throw new ReadFailed(`corrected mistakes request failed: ${result.status}`, await referenceFrom(result));
-	return await result.json() as T;
+	return result.json();
+}
+
+/** `path`: `/overview` for the counts and groups, `/trend` for the periods, `/list` for one list. `signal` ends the wait, not the read. */
+export function read<T>(path: '/overview' | '/trend' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
+	const address = `/api/measurement/corrected-mistakes${path}?${new URLSearchParams({ project: scope.project, agent: scope.agent ?? 'none', ...more })}`;
+	return new Promise<T>((done, fail) => {
+		signal.throwIfAborted();
+		let answer = reading.get(address);
+		if (!answer) {
+			answer = answerOf(address);
+			reading.set(address, answer);
+		}
+		const stop = () => fail(signal.reason);
+		signal.addEventListener('abort', stop, { once: true });
+		const over = () => { signal.removeEventListener('abort', stop); if (reading.get(address) === answer) reading.delete(address); };
+		answer.then((found) => { over(); done(found as T); }, (problem) => { over(); fail(problem); });
+	});
 }
 
 export async function readCounts(scope: MeasurementScope, signal: AbortSignal, grain: MeasurementGrain, timezone: string): Promise<Overview> {
@@ -177,13 +199,16 @@ export function holdPlace(page: HTMLElement, box: HTMLElement, apply: () => void
 }
 
 /**
- * Called at a press; what it returns is asked once the read is in, or has failed. It stops listening, and says whether the
- * person has moved on: they did anything at all on the page since, or it scrolled, or the focus is on something else.
- * A scroll that left `line` where it was is the browser's, holding the place.
+ * Called at a press. `gone` is asked once a read is in, or has failed: whether the person has moved on. They did anything
+ * at all on the page since, or it scrolled, or the focus is on something else. A scroll that left `line` where it was is
+ * the browser's, holding the place. `ours` makes a change of the section's own, which is no move of theirs. `stop` ends
+ * the listening, once every read the press began is in.
  */
+export type Watch = ReturnType<typeof movedOn>;
 export function movedOn(box: HTMLElement | null, line: Element | null | undefined) {
 	const top = () => line?.getBoundingClientRect().top ?? 0;
-	const was = { scroll: box?.scrollTop ?? 0, top: top(), focus: document.activeElement };
+	const at = () => ({ scroll: box?.scrollTop ?? 0, top: top(), focus: document.activeElement });
+	let was = at();
 	let acted = false;
 	// A key that repeats is one still held down: Enter on Retry, or one already counted.
 	const act = (event: Event) => { if (!(event instanceof KeyboardEvent && event.repeat)) acted = true; };
@@ -192,12 +217,21 @@ export function movedOn(box: HTMLElement | null, line: Element | null | undefine
 	// On the way down, so a control that keeps an input to itself still counts.
 	for (const input of INPUTS) window.addEventListener(input, act, { capture: true, passive: true });
 	document.addEventListener('selectionchange', select);
-	return () => {
-		for (const input of INPUTS) window.removeEventListener(input, act, { capture: true });
-		document.removeEventListener('selectionchange', select);
-		const focus = document.activeElement;
-		return acted || Math.abs((box?.scrollTop ?? 0) - was.scroll) >= 1 && Math.abs(top() - was.top) >= 1
-			|| focus !== was.focus && focus !== document.body;
+	const gone = () => {
+		const { scroll, top, focus } = at();
+		return acted || Math.abs(scroll - was.scroll) >= 1 && Math.abs(top - was.top) >= 1 || focus !== was.focus && focus !== document.body;
+	};
+	return {
+		gone,
+		ours: async (change: () => Promise<void>) => {
+			acted = gone();
+			await change();
+			was = at();
+		},
+		stop: () => {
+			for (const input of INPUTS) window.removeEventListener(input, act, { capture: true });
+			document.removeEventListener('selectionchange', select);
+		},
 	};
 }
 
@@ -242,7 +276,8 @@ export function pressOnce(root: HTMLElement) {
 /** By a list's name: one of the three counts, a group or a period. */
 export type Flags = Record<string, boolean>;
 export type Return = {
-	scope: MeasurementScope; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean>;
+	/** What the row's list was read for, which the page can have left since. `grain`: a period's. */
+	scope: MeasurementScope; grain?: MeasurementGrain; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean>;
 	breakdown?: 'cause' | 'ended' | 'agent'; periodsOpen?: boolean;
 };
 /** This section's own entry, apart from the one the Workflows table keeps. */

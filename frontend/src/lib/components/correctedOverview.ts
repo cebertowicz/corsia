@@ -67,6 +67,8 @@ export const recentText = (recent: number, grain: 'days' | 'weeks') => `${recent
 /** Names a group's list, on the page and in the saved place. No colon: a saved row's name is the list, then a colon. */
 export const groupKey = (breakdown: Breakdown, value: string) => `${breakdown}/${value}`;
 export const periodKey = (grain: 'days' | 'weeks', start: string) => `${grain === 'days' ? 'day' : 'week'}/${start}`;
+/** Whether a list is a day's or a week's, which the chart's read counts. */
+export const isPeriod = (id: string) => id.startsWith('day/') || id.startsWith('week/');
 
 /** The extra query fields of the list read for one of these names; empty for one of the three counts. */
 export function queryFor(key: string): Record<string, string> {

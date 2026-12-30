@@ -14,7 +14,7 @@ import { keepRows, keyFor, rowsKept, type Shown } from './correctedMistakesKept'
 import { backToLine, dropReturn, easeHeight, keepFocus, keepReturn, offer, readRows, referenceOf, retryIn, superseded, type Flags, type Return } from './correctedMistakesRead';
 import type { Failed } from './MeasurementReadFailed.svelte';
 import { rowMotion } from './correctedRowMotion';
-import { CAUSES, ENDINGS, LOCAL_CHATS, OTHER, queryFor } from './correctedOverview';
+import { CAUSES, ENDINGS, isPeriod, LOCAL_CHATS, OTHER, queryFor } from './correctedOverview';
 
 export const FIRST = 5;
 /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -23,7 +23,7 @@ export const OPENING = FIRST + 1;
 export type Problem = Failed & { all: boolean };
 export type ListsHost = {
 	/** The read a list's count was drawn from, which its rows are read for too: the chart's for a period, the counts' for the rest. */
-	from: (id: string) => Pick<Shown, 'scope' | 'key'> | null;
+	from: (id: string) => Pick<Shown, 'scope' | 'key' | 'grain'> | null;
 	root: () => HTMLElement | undefined;
 	scroller: () => HTMLElement | null;
 	/** Puts a change on the page without moving what the person is looking at. */
@@ -53,6 +53,8 @@ export class CorrectedLists {
 	cut = $state.raw<{ id: string; openers: Set<string> } | null>(null);
 	#motion = rowMotion(() => [...this.#host.root()?.querySelectorAll('li.point') ?? []]);
 	#reads = new Map<string, AbortController>();
+	/** The selection a return goes to, once a row has been opened. */
+	#returnsTo: string | null = null;
 	#host: ListsHost;
 
 	constructor(host: ListsHost, saved: Return | null, key: string) {
@@ -80,7 +82,7 @@ export class CorrectedLists {
 	}
 	/** The person left: what is open is kept for their return, where it was read for the selection they return to. */
 	leave() {
-		const key = keyFor(get(measurementScope));
+		const key = this.#returnsTo ?? keyFor(get(measurementScope));
 		keepRows(key, Object.fromEntries(Object.entries(this.rows).filter(([id]) => this.open[id] && this.#host.from(id)?.key === key)));
 		this.stop();
 	}
@@ -232,7 +234,7 @@ export class CorrectedLists {
 		const row = pressed.dataset.opener!;
 		const tell = (outcome: 'succeeded' | 'failed', why?: Failure) => emitProductEvent('measurement', 'corrected_point_opened', { list: kind, opened: opens?.kind ?? 'correction', outcome, why });
 		const stay = async (why: Failure, reference?: string) => {
-			dropReturn();
+			dropReturn(); this.#returnsTo = null;
 			this.opening = null; this.failure = { row, why, reference };
 			await tick();
 			pressed.focus({ preventScroll: true });
@@ -247,7 +249,9 @@ export class CorrectedLists {
 		if (why) return stay(why, found.reference);
 		const box = this.#host.scroller();
 		const top = (of: Element | undefined) => box ? (of?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top : 0;
-		keepReturn({ scope: get(measurementScope), opener: row, top: top(pressed), sectionTop: top(this.#host.root()), open: this.open, full: this.full, names: this.names, ...this.#host.place() });
+		const { scope, key, grain } = this.#host.from(id)!;
+		this.#returnsTo = key;
+		keepReturn({ scope, grain: isPeriod(id) ? grain : undefined, opener: row, top: top(pressed), sectionTop: top(this.#host.root()), open: this.open, full: this.full, names: this.names, ...this.#host.place() });
 		try {
 			await openFound(item, opens, found.document);
 			tell('succeeded');

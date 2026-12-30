@@ -2,6 +2,8 @@
 import { shortenMiddle } from '$lib/browserSaveOfferText';
 
 export type ListId = 'waiting' | 'sorted' | 'set_aside';
+/** The parts of a period's list, in the order they are shown. */
+export const BUCKETS: { id: ListId; label: string }[] = [{ id: 'sorted', label: 'Sorted' }, { id: 'waiting', label: 'Waiting for its agent' }, { id: 'set_aside', label: 'Set aside' }];
 
 export type Counts = {
 	/** The earliest retained correction in the selected scope. */

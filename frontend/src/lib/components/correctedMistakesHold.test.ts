@@ -47,50 +47,63 @@ describe('movedOn', () => {
 
 	it('is false for someone who stayed, whatever the browser scrolled to keep the line in place', () => {
 		const left = pressed();
-		expect(left()).toBe(false);
+		expect(left.gone()).toBe(false);
 		box.scrollTop = 340;
-		expect(left()).toBe(false);
+		expect(left.gone()).toBe(false);
 		retry.remove();
 		expect(document.activeElement).toBe(document.body);
 		box.scrollTop = 300;
-		expect(left()).toBe(false);
+		expect(left.gone()).toBe(false);
 	});
 	it('is true after a scroll', () => {
 		const left = pressed();
 		box.scrollTop = 420; top = 80;
-		expect(left()).toBe(true);
+		expect(left.gone()).toBe(true);
 	});
 	it('is true once the focus is on something else', () => {
 		const left = pressed();
 		box.appendChild(document.createElement('input')).focus();
-		expect(left()).toBe(true);
+		expect(left.gone()).toBe(true);
 	});
 	it.each(['pointerdown', 'touchstart', 'wheel', 'keydown'])('is true after a %s anywhere, even one a control keeps to itself', (type) => {
 		const left = pressed();
 		box.addEventListener(type, (event) => event.stopPropagation());
 		sends(type === 'keydown' ? new KeyboardEvent(type, { key: 'a', bubbles: true }) : new Event(type, { bubbles: true }));
-		expect(left()).toBe(true);
+		expect(left.gone()).toBe(true);
 	});
 	it('is false while the key that pressed is still held down', () => {
 		const left = pressed();
 		sends(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat: true }));
-		expect(left()).toBe(false);
+		expect(left.gone()).toBe(false);
 	});
 	it('is true once words are selected with no input, and false when a press clears a selection', () => {
 		let left = pressed();
 		getSelection()!.selectAllChildren(box);
 		document.dispatchEvent(new Event('selectionchange'));
-		expect(left()).toBe(true);
+		expect(left.gone()).toBe(true);
 		left = movedOn(box, retry);
 		getSelection()!.removeAllRanges();
 		document.dispatchEvent(new Event('selectionchange'));
-		expect(left()).toBe(false);
+		expect(left.gone()).toBe(false);
 	});
-	it('stops listening once asked', () => {
-		const left = pressed();
-		expect(left()).toBe(false);
+	it('goes on listening once asked, until it is stopped', () => {
+		const left = pressed(), stopped = movedOn(box, retry);
+		expect(left.gone()).toBe(false);
+		stopped.stop();
 		sends(new Event('pointerdown', { bubbles: true }));
-		expect(left()).toBe(false);
+		expect([left.gone(), stopped.gone()]).toEqual([true, false]);
+		left.stop();
+	});
+	it('does not take the section’s own change for the person, and forgets nothing they did before it', async () => {
+		const left = pressed();
+		const heading = box.appendChild(document.createElement('input'));
+		const draws = async () => { box.scrollTop += 60; top += 60; heading.focus(); };
+		await left.ours(draws);
+		expect(left.gone()).toBe(false);
+		sends(new Event('wheel', { bubbles: true }));
+		await left.ours(draws);
+		expect(left.gone()).toBe(true);
+		left.stop();
 	});
 });
 
