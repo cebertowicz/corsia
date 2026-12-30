@@ -94,7 +94,7 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
         def session_identity(self, _thread_id):
             return runtime.record.session
 
-    async def endpoint(_command):
+    async def endpoint(_command, _unmatched=None):
         return "ws://page"
 
     async def finished(*_args):

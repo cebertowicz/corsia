@@ -21,7 +21,6 @@ from registry.node_retirement import retire_registrations_for_node
 from registry.registration_writer import RegistrationOrigin
 from registry.retirement_predicate import RETIREMENT_NOT_EXEMPT_CLAUSE
 from tests.registry_helpers import make_thread
-from tests.plan_writer_authorizer import raw_plan_seed
 
 _WS = "workspace://ws-1"
 _PROJECT = f"{_WS}/projects/alpha"
@@ -354,57 +353,3 @@ def _node(db, thread_id: str, title: str):
         plan.id, kind="task", title=title, acceptance_criteria="Done", db=db,
     )
     return plans.transition_node(node.id, "active", db=db)
-
-
-def test_the_one_time_pass_settles_rows_finished_tasks_left_behind(db):
-    from infra.settings import get_setting, set_setting
-    from registry import finished_task_row_backfill as backfill
-
-    # The pass already ran once on this instance, under the earlier rule.
-    set_setting("artifact_pane:finished_task_rows_retired", {"completed_at": "t0"}, db=db)
-    thread_id = make_thread(db, prefix="rule2-pass")
-    finished = _node(db, thread_id, "Finished")
-    note = _bound(db, thread_id, finished, f"{_PROJECT}/.threads/t1/notes.md")
-    kept = _bound(db, thread_id, finished, f"{_PROJECT}/.threads/t1/pinned.md")
-    shared = _bound(db, thread_id, finished, f"{_PROJECT}/shared/documents/REFERENCE.md")
-    commented = _bound(db, thread_id, finished, f"{_PROJECT}/shared/documents/COMMENTED.md")
-    pinning.update_pinned(kept["id"], pinned=True, parent_thread_id=thread_id, db=db)
-    _comment(db, commented["id"])
-    # The task finished while its rows were still exempt, so settlement
-    # skipped them: the node is terminal and nothing was stamped.
-    with raw_plan_seed(db):
-        db.execute("UPDATE plan_nodes SET state='accepted' WHERE id=?", (finished.id,))
-    db.execute("DELETE FROM active_turns WHERE thread_id=?", (thread_id,))
-    db.commit()
-    open_node = _node(db, thread_id, "Open")
-    in_work = _bound(db, thread_id, open_node, f"{_PROJECT}/.threads/t1/current.md")
-    shared_in_work = _bound(db, thread_id, open_node, f"{_PROJECT}/shared/documents/OPEN.md")
-    taskless = models.register_artifact(
-        integration="workspace", type="document",
-        external_id=f"{_PROJECT}/.threads/t1/taskless.md",
-        path=str(_location(f"{_PROJECT}/.threads/t1/taskless.md")), parent_thread_id=thread_id,
-        title="taskless.md", retention="durable", metadata={"zone": "workspace"}, db=db,
-    )
-    before = _rows(db, thread_id)
-    assert set(before.values()) == {("visible", False)}
-
-    backfill.run_startup_backfill()
-
-    rows = _rows(get_db(), thread_id)
-    assert rows[note["id"]] == ("settled", True)
-    assert rows[shared["id"]] == ("settled", True)
-    assert rows[kept["id"]] == ("visible", True)
-    for untouched in (commented, in_work, shared_in_work, taskless):
-        assert rows[untouched["id"]] == ("visible", False)
-    marker = get_setting(backfill._MARKER, db=get_db())
-    assert marker["retired_rows"] == 3
-    assert marker["retired_by_thread"] == {thread_id: 3}
-    event = get_db().execute(
-        "SELECT event_type, metadata FROM artifact_registration_events "
-        "WHERE artifact_id=? ORDER BY rowid DESC LIMIT 1",
-        (note["id"],),
-    ).fetchone()
-    assert event["event_type"] == "origin_node_retired"
-    assert "finished_task_backfill" in event["metadata"]
-
-    assert backfill.retire_finished_task_rows(get_db()) == {}

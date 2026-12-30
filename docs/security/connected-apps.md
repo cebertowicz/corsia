@@ -10,7 +10,7 @@ A **connected app** (an MCP server) gives agents extra tools. You add it in **Se
 
 | Kind | How it runs | What it can reach |
 |---|---|---|
-| Local (a command CORSIA starts) | Inside a macOS sandbox profile that allows by default, in its own working and cache folder (`backend/tools/mcp_local_transport.py`, `backend/tools/safehouse_launch.py`) | Your home folder, **including** the places the agent shell can't read (Documents, `~/.ssh`, cloud credential folders). Refused: CORSIA's state folder (database, key store, the shared browser profile), CORSIA's private files and the sandbox's own files. Network: not limited |
+| Local (a command CORSIA starts) | Inside a macOS sandbox profile that allows by default, in its own working and cache folder (`backend/tools/mcp_local_transport.py`, `backend/tools/safehouse_launch.py`) | Your home folder, **including** the places the agent shell can't read (Documents, `~/.ssh`, cloud credential folders). Refused: CORSIA's state folder (database, key store, the shared browser profile), the folders CORSIA keeps backups and an earlier install's files in (`~/CORSIA backups`, `~/backups/corsia`, `source-state`, `adopted`, `earlier-app-folder` and `state.discarded` in `~/Library/Application Support/CORSIA`, and the state folder early versions used before that one), CORSIA's private files and the sandbox's own files. A folder that holds one of these, such as your own `~/backups`, can be read and filled, but the app can't move or delete that folder itself, or put a link in its place. CORSIA's built-in Google Workspace tool runs under the same refusals. Network: not limited |
 | Remote (a web address) | CORSIA connects to it; nothing runs on your computer | Only what agents send it in tool calls, plus its own service |
 
 Treat a local connected app like any program you install: it can do what you can, apart from the refusals above. Add only ones you trust. Its keys come from the key store and are passed in its environment when CORSIA starts it ([Secrets](secrets.md)).
@@ -57,7 +57,7 @@ Signing in to Microsoft grants `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWri
 
 ## Other mail hosts
 
-iCloud, Yahoo and similar hosts connect with an app password you create at the host. It is stored in the key store and grants whatever the host gives app passwords, usually full mail access.
+iCloud, Yahoo and similar hosts connect with an app password you create at the host. It is stored in the key store and grants whatever the host gives app passwords, usually full mail access. If the host's certificate comes from your own authority, a Mac has to be told to trust it: see [Certificate authorities](network.md#outbound).
 
 ## Messages
 
@@ -101,6 +101,7 @@ Agents can drive a headless Chrome. Each CORSIA account has one saved browser pr
 - The profile, which holds its cookies, is in the hard floor: no agent shell can read it directly, leased or not ([the indirect route](host-access.md#what-no-lease-opens)).
 - Pages it visits are not screened.
 - It identifies as an ordinary Chrome browser to sites.
+- In this browser, CORSIA doesn't fill in a [saved login](../reference/glossary.md) for, or a saved item (another secret you saved, such as an API key) on, a page at `localhost` on the ports CORSIA uses, or at the **Outside address** saved under **Let other devices connect** in **Settings → System** (`backend/infra/own_sites.py`).
 
 Sign out of anything agents shouldn't use, or don't sign in from the shared browser.
 

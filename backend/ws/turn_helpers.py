@@ -119,21 +119,6 @@ def make_deferred_send() -> tuple[
     return _send, send_cell
 
 
-def record_browser_turn_activity(
-    thread_id: str,
-    user_id: str,
-    model_id: str,
-) -> None:
-    """Record the active browser/model projection for one admitted turn."""
-    now = utc_now()
-    state._browser_thread_last_activity[f"web:{user_id}:{thread_id}"] = now
-    state._active_thread_models[thread_id] = {
-        "model_id": model_id,
-        "last_active": now,
-        "ws_connected": True,
-    }
-
-
 async def send_turn_error(
     ws: WebSocket,
     ws_send: Callable[[dict], Awaitable[None]] | None,

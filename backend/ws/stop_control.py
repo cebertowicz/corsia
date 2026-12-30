@@ -7,7 +7,7 @@ from typing import Literal
 
 from loguru import logger as default_logger
 
-from core.stop_causes import PlanLimitStop, clear_user_stop, frame_cause, mark_user_stop
+from core.stop_causes import PlanLimitStop, clear_stop, frame_cause, mark_stop
 from core.turn_core import TerminalSettlement, TurnIdentity
 from core.turn_core import active_turns_for_owner
 from infra.database import get_db, write_transaction
@@ -164,8 +164,7 @@ def _commit_stop_terminal(
         ambiguous_stale_writes(
             connection, turn_id, error="Stop ended the turn after provider dispatch",
         )
-        if cause is None:
-            mark_user_stop(turn_id)
+        mark_stop(turn_id, cause)
         settlement = persist_turn_settlement(turn_id, "cancelled", cause, db=connection)
         if settlement.result is not TurnTerminalResult.APPLIED:
             return _turn_status(user_id, sid, turn_id, db=connection), None
@@ -196,9 +195,8 @@ async def _stop_exact_turn(
     deadline = asyncio.get_running_loop().time() + bound
     broadcast = state.owner_broadcast(user["id"])
     # Before any runtime is asked: a runtime may commit the cancel first, and its terminal must
-    # know a user stopped this Turn. A plan limit is no user Stop.
-    if cause is None:
-        mark_user_stop(turn_id)
+    # know what stopped this Turn, and so must a start that has not bound a runtime yet.
+    mark_stop(turn_id, cause)
     runtime_stop = asyncio.create_task(stop_runtimes(
         sid, turn_event, llm_task, turn_id, broadcast, log=log, cause=cause,
     ))
@@ -211,7 +209,7 @@ async def _stop_exact_turn(
         _commit_stop_terminal, user["id"], sid, turn_id, cause=cause,
     )
     if applied is None:  # Ended first, or its runtime owner committed it; nothing more to write.
-        clear_user_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
+        clear_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
         return await _stop_receipt(user, sid, turn_id, status, runtime_stopped)
     identity, settlement, inputs = applied
     state.turn_buffers.clear(sid, identity)

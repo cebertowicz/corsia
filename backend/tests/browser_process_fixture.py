@@ -195,7 +195,7 @@ def synthetic_browser(monkeypatch):
     monkeypatch.setattr(identity, 'connected_peer_pid', fake.peer_pid)
     # The synthetic daemon has no page: lifecycle tests see a page without a password field
     # (the guard has its own tests) and the host's installed Chrome never reaches the argv.
-    async def synthetic_page(_run):
+    async def synthetic_page(_run, _unmatched=None):
         return 'ws://synthetic.test/devtools/page/1'
 
     async def synthetic_browser_address(_run, _refusal):  # asked only where agent-browser starts Chrome itself
