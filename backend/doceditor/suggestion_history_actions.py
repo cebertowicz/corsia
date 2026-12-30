@@ -87,15 +87,32 @@ def _current_state(event: dict, ids: list[str]) -> str:
         db.close()
 
 
-def _redo_moves(artifact_id: str, ids: list[str], source: str, text: str) -> accepted_places.Moves:
+def _refuse_out_of_order(event: dict) -> None:
+    """Refuse a step while a later accept in the document stands: the text can read the same, made of its words."""
+    at = max(fields['decided_at'] for fields in json.loads(event['decision_metadata']).values())
+    db = get_db()
+    try:
+        if db.execute("SELECT 1 FROM doc_comments WHERE artifact_id=? AND decision='accepted' AND decided_at>? LIMIT 1",
+                      (event['artifact_id'], at)).fetchone() is not None:
+            raise _refused()
+    finally:
+        db.close()
+
+
+def _redo_moves(artifact_id: str, ids: list[str], source: str, text: str,
+                receipt: accepted_places.Receipt) -> accepted_places.Moves:
     """Where accepting these again puts the document's comments; refused if that no longer gives exactly ``text``."""
     rows = comment_batch_actions._still_open_with_siblings(artifact_id, [{"id": comment_id} for comment_id in ids])
     accepted_places.bring_up_to_date(artifact_id, rows, source, accepting=False)
     changes, _skipped = comment_batch_actions._batch_changes(rows, source)
-    # The same text can come out with some of them left out, and those would be recorded as accepted without being applied.
-    if {row["id"] for *_place, row in changes} != set(ids) or comment_batch_actions._splice_all(source, changes) != text:
+    if comment_batch_actions._splice_all(source, changes) != text:
         raise _refused()
-    return comment_batch_actions.moves_of(artifact_id, source, text, changes)
+    moves = comment_batch_actions.moves_of(artifact_id, source, text, changes)
+    # The same text can come out of another edit: with one of them left out, or one moved to equal words.
+    if ({identifier: fields["at"] for identifier, fields in moves.receipt.items()}
+            != {identifier: fields.get("at") for identifier, fields in receipt.items()}):
+        raise _refused()
+    return moves
 
 
 def _record(event: dict, ids: list[str], direction: str, *, db=None, text: str | None = None, wrote: bool = True,
@@ -154,10 +171,12 @@ async def transition_suggestion_history(
             return {'text': current_text, 'revision': target_hash}
         if state == target_state or current_hash not in {source_hash, target_hash}:
             raise _refused()
+        await run_in_db(_refuse_out_of_order, event)
         result = moves = None
         if current_hash == source_hash:
             if direction == 'redo':
-                moves = await run_in_db(_redo_moves, artifact_id, ids, current_text, text)
+                moves = await run_in_db(_redo_moves, artifact_id, ids, current_text, text,
+                                        json.loads(event['decision_metadata']))
             else:
                 moves = await run_in_db(accepted_places.back_through, artifact_id, text, current_text,
                                         json.loads(event['decision_metadata']))

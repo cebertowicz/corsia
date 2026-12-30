@@ -90,14 +90,33 @@ async def test_undoing_back_through_the_accept_gives_the_words_back(taken, liste
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("made_by", ["an undo that stopped", "another accept"])
-async def test_an_undo_that_finds_the_text_already_there_gives_no_words_back(taken, made_by):
+async def test_an_undo_is_refused_while_later_accepts_stand(taken):
+    """Two later accepts cancel out, so the text reads as the first accept left it, made of the second one's words."""
+    path, owner, made = taken
+    await _accept(made["rebuild"], owner)
+    with pytest.raises(CommentActionError):  # The text it would put back is already there.
+        await _step(made["remove"], "undo", _ONE, _BOTH)
+    again, = await _suggest(path, owner, [("Status:", None, "", 0)])
+    _set_place(again, 8, "Open ", _BOTH)
+    await _accept(again, owner)
+    assert path.read_text(encoding="utf-8") == _ONE
+    with pytest.raises(CommentActionError):
+        await _step(made["remove"], "undo", _ONE, _BOTH)
+    assert path.read_text(encoding="utf-8") == _ONE
+    await _refused(path, owner, made["done"])
+    # Newest first, each undo is the reverse of its accept, and the last gives the words back.
+    await _step(again, "undo", _ONE, _BOTH)
+    await _step(made["rebuild"], "undo", _BOTH, _ONE)
+    await _step(made["remove"], "undo", _ONE, _BOTH)
+    await _accept(made["done"], owner)
+    assert path.read_text(encoding="utf-8") == "Status: Done Open\nTail one\n"
+
+
+@pytest.mark.asyncio
+async def test_an_undo_that_finds_the_text_already_there_gives_no_words_back(taken):
     """It can't tell whose words they are, so the undone suggestion and the one it took are both refused."""
     path, owner, made = taken
-    if made_by == "another accept":
-        await _accept(made["rebuild"], owner)
-    else:
-        path.write_text(_BOTH, encoding="utf-8")
+    path.write_text(_BOTH, encoding="utf-8")
     await _step(made["remove"], "undo", _ONE, _BOTH)
     assert path.read_text(encoding="utf-8") == _BOTH
     await _refused(path, owner, made["done"])
@@ -156,14 +175,16 @@ async def test_a_suggestion_moved_by_hand_stays_where_it_was_put(taken):
 
 
 @pytest.mark.asyncio
-async def test_an_undo_does_not_give_back_words_a_later_accept_took(taken):
-    """Moved by hand since the first accept took it, then taken by a second one that still stands."""
+async def test_an_undo_is_refused_even_if_the_later_accept_was_typed_away(taken):
+    """The text then says nothing of the later accept, but the suggestion it took is still its to give back."""
     path, owner, made = taken
     await _accept(made["rebuild"], owner)
     _move(made["done"], 23, "one")
     await _accept(made["other"], owner)
     path.write_text(_ONE, encoding="utf-8")
-    await _step(made["remove"], "undo", _ONE, _BOTH)
+    with pytest.raises(CommentActionError):
+        await _step(made["remove"], "undo", _ONE, _BOTH)
+    assert path.read_text(encoding="utf-8") == _ONE
     await _refused(path, owner, made["done"])
 
 
@@ -280,6 +301,47 @@ async def test_a_suggestion_on_words_an_accept_put_in_is_there_again_after_undo_
 
 
 @pytest.mark.asyncio
+async def test_undoing_accept_all_is_refused_while_later_accepts_stand(
+        integration_client, doc, _registrable_roots):  # noqa: F811
+    path, owner, _ = await _suggest_after(integration_client, doc, _THRICE, [])
+    after = "Status: Open\nTail one two\n"
+    first, second = await _on(path, owner, [(8, "Open ", ""), (13, "Open ", "")])
+    _accept_all(integration_client, first["artifact_id"])
+    rebuild, = await _on(path, owner, [(8, "Open", "Open Open Open")])
+    await _accept(rebuild, owner)
+    assert path.read_text(encoding="utf-8") == _THRICE
+    await _on(path, owner, [(8, "Open ", ""), (13, "Open ", "")])
+    _accept_all(integration_client, first["artifact_id"])
+    assert path.read_text(encoding="utf-8") == after
+    with pytest.raises(CommentActionError):
+        await _step(first, "undo", after, _THRICE, ids=[first["id"], second["id"]])
+    assert path.read_text(encoding="utf-8") == after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("together", [False, True])
+async def test_a_redo_is_refused_if_a_suggestion_was_moved_to_equal_words(
+        integration_client, doc, _registrable_roots, together):  # noqa: F811
+    """Doubling either "Open" gives the same text, but ``done`` was made on the one the first accept put in."""
+    path, owner, _ = await _suggest_after(integration_client, doc, _THRICE, [])
+    made = await _on(path, owner, [(8, "Open", "Open Open"), (28, "one", "1")][:1 + together])
+    if together:
+        _accept_all(integration_client, made[0]["artifact_id"])
+    else:
+        await _accept(made[0], owner)
+    after = path.read_text(encoding="utf-8")
+    done, = await _suggest(path, owner, [("two", None, "Done", after.index("two"))])
+    _set_place(done, 13, "Open", after)
+    ids = [comment["id"] for comment in made]
+    await _step(made[0], "undo", after, _THRICE, ids=ids)
+    _move(made[0], 13, "Open")
+    with pytest.raises(CommentActionError):
+        await _step(made[0], "redo", _THRICE, after, ids=ids)
+    assert path.read_text(encoding="utf-8") == _THRICE
+    await _refused(path, owner, done)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("found_by", [None, "listing", "open page"])
 async def test_words_an_undo_took_out_are_not_found_again_on_equal_words(
         integration_client, doc, _registrable_roots, found_by):  # noqa: F811
@@ -324,7 +386,7 @@ async def test_an_undone_suggestion_returns_to_its_own_place_not_on_equal_words(
 @pytest.mark.asyncio
 async def test_an_undo_that_finds_the_text_there_refuses_its_own_suggestion_even_if_its_place_was_lost(taken):
     path, owner, made = taken
-    await _accept(made["rebuild"], owner)
+    path.write_text(_BOTH, encoding="utf-8")
     db = get_db()
     try:
         with write_transaction(db, scope="test_lose_version") as connection:

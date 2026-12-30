@@ -14,7 +14,9 @@ Undoing an accept puts the others back by the same changes, turned round (``back
 A suggestion whose words an accept, an undo or a redo changed is taken: it keeps an empty place in the version it was
 made on (``comment_snapshots.taken_out``), and the accept's receipt names it. The same text can come back made of other
 words, so only the opposite step (``give_back``) or moving the suggestion by hand gives it words to change again.
-An undo that finds its text already in the file can't know whose words they are, and gives none back.
+An undo that finds its text already in the file can't know whose words they are, and gives none back. For the same
+reason ``suggestion_history_actions`` runs a step only as the exact reverse of its receipt's last one: newest accept
+first, and a redo on the same places.
 """
 
 from __future__ import annotations
@@ -234,7 +236,7 @@ def give_back(connection: sqlite3.Connection, artifact_id: str, text: str, recei
     An undo (``undone``) also puts the suggestions it takes back where they stood. Their own rows can't say where: while
     accepted, a listing may have moved one to the same words elsewhere. If the undo found ``text`` already in the file
     (not ``wrote``), it may be made of other words, so nothing gets its words back. One moved by hand since is no
-    longer that accept's to place, even if a later accept took it again.
+    longer that accept's to place.
     """
     own = {identifier: fields["own"] for identifier, fields in receipt.items() if undone and "own" in fields}
     took = {identifier: moves for fields in receipt.values() for identifier, moves in fields.get("took", {}).items()}
