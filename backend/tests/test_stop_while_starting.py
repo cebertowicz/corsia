@@ -72,7 +72,7 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 async def _person_stop(turn_id: str):
     from ws.stop_control import do_stop
 
-    return await do_stop({"id": "steve"}, "main-1", None, None, turn_id, owns_thread_fn=AsyncMock(return_value=True))
+    return await do_stop({"id": "steve"}, "main-1", turn_id, owns_thread_fn=AsyncMock(return_value=True))
 
 
 async def _limit_stop(turn_id: str):

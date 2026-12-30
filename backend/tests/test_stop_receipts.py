@@ -111,7 +111,7 @@ async def test_stop_returns_stopped_receipt_for_exact_native_turn(main_db, monke
     event.completion.set_result(True)
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", event, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
 
     assert receipt.payload() == {
@@ -160,7 +160,7 @@ async def test_runtime_stop_receipt_reflects_exact_durable_terminal_winner(
     monkeypatch.setattr(codex_runtime, "stop", stop_after_terminal)
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", None, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
 
     assert receipt.outcome == receipt_outcome
@@ -191,7 +191,7 @@ async def test_idle_runtime_handle_after_terminal_reports_already_terminal(
     monkeypatch.setattr(codex_runtime, "stop", AsyncMock(return_value=False))
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", None, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
 
     assert receipt.outcome == "already_terminal"
@@ -237,7 +237,7 @@ async def test_native_stopped_receipt_waits_for_exact_terminal_settlement(
     provider_task = asyncio.create_task(_provider_work())
     state._active_llm_tasks["main-1"] = provider_task
     stop_action = asyncio.create_task(ws_mod._do_stop(
-        {"id": "steve"}, "main-1", event, provider_task, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     ))
     try:
         await cancelled.wait()
@@ -303,7 +303,7 @@ async def test_native_stop_never_cancels_warm_registered_by_successor(
     await asyncio.sleep(0)
     try:
         receipt = await ws_mod._do_stop(
-            {"id": "steve"}, "main-1", event, provider_task, identity.turn_id,
+            {"id": "steve"}, "main-1", identity.turn_id,
         )
 
         assert receipt.outcome == "stopped"
@@ -360,7 +360,7 @@ async def test_explicit_stop_cancels_and_joins_exact_thread_warm(
 
     try:
         receipt = await ws_mod._do_stop(
-            {"id": "steve"}, "main-1", event, None, identity.turn_id,
+            {"id": "steve"}, "main-1", identity.turn_id,
         )
 
         assert receipt.outcome == "stopped"
@@ -388,7 +388,7 @@ async def test_stale_stop_receipt_is_observational_and_never_signals_successor(
     monkeypatch.setattr(codex_runtime, "is_live", lambda _sid: False)
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", successor, None, "turn-stale",
+        {"id": "steve"}, "main-1", "turn-stale",
     )
 
     assert receipt.payload() == {
@@ -601,7 +601,7 @@ async def test_runtime_stop_that_leaves_turn_active_still_ends_it(
     monkeypatch.setattr(codex_runtime, "stop", AsyncMock(return_value=False))
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", None, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
     await _settle_stop_work()
 

@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-
 PLAN_LIMIT_REASON = "plan_limit_overage_off"
 #: A harness Turn the vendor refused for a usage limit (the account is recorded limited).
 VENDOR_LIMIT_REFUSAL_REASON = "vendor_usage_limit_refusal"
@@ -31,16 +27,12 @@ class PlanLimitStop(Exception):
 
 # The running Turns a Stop has been asked to end, and its cause; each matters only until its Turn ends.
 _STOPS: dict[str, PlanLimitStop | None] = {}
-# The starts now looking whether a Stop came for their Turn.
-_LOOKING: dict[str, threading.Event] = {}
 
 
 def mark_stop(turn_id: str, cause: PlanLimitStop | None = None) -> None:
     """Record, before any runtime is asked, that a Stop is ending this Turn; a user's Stop (no cause) wins."""
     if cause is None or turn_id not in _STOPS:
         _STOPS[turn_id] = cause
-    if (stopped := _LOOKING.get(turn_id)) is not None:
-        stopped.set()
 
 
 def clear_stop(turn_id: str) -> None:
@@ -51,18 +43,6 @@ def clear_stop(turn_id: str) -> None:
 def being_stopped(turn_id: str) -> bool:
     """Whether a Stop is ending this Turn now."""
     return turn_id in _STOPS
-
-
-@contextmanager
-def looking_for_stop(turn_id: str) -> Iterator[Callable[[], bool]]:
-    """Whether a Stop was ending this Turn at any moment of the block, even one already saved and forgotten."""
-    stopped = _LOOKING[turn_id] = threading.Event()
-    if being_stopped(turn_id):
-        stopped.set()
-    try:
-        yield stopped.is_set
-    finally:
-        _LOOKING.pop(turn_id, None)
 
 
 def plan_limit_stop(turn_id: str) -> PlanLimitStop | None:

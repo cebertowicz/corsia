@@ -93,10 +93,9 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 
 
 async def _person_stop(turn_id: str):
-    from infra import state
     from ws.stop_control import do_stop
 
-    return await do_stop({"id": "user-1"}, CHAT, state._active_turns.get(CHAT), state._active_llm_tasks.get(CHAT),
+    return await do_stop({"id": "user-1"}, CHAT,
                          turn_id, owns_thread_fn=AsyncMock(return_value=True))
 
 
@@ -108,11 +107,13 @@ async def _limit_stop(turn_id: str):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop, ends", [(_person_stop, "cancelled"), (_limit_stop, "delivered")])
-@pytest.mark.parametrize("point", ["fenced", "bind"])
+@pytest.mark.parametrize("point", ["fenced", "bind", "checked"])
 async def test_the_message_ends_as_its_stop_says(native, monkeypatch, drained, point, stop, ends):  # noqa: F811
     """No limit is in force here, so a message returned to the queue runs at once."""
     from infra.send_types import StoppedBeforeWrite
+    from subagents import live_registry
 
+    monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)  # a held start can't be joined
     entered, release = _hold(monkeypatch, point)
     send = native.send("first")
     await asyncio.wait_for(entered.wait(), HANG_GUARD)
@@ -150,6 +151,56 @@ async def test_a_start_that_outlives_its_turn_leaves_the_next_turn_alone(
     await _person_stop(running)
     await asyncio.wait({second}, timeout=HANG_GUARD)
     assert native.open_turn() is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_pressed_before_the_bind_and_authorised_after_it_tells_the_start(
+    native, monkeypatch, drained,  # noqa: F811
+):
+    """The runtime binds, and passes its own look for a Stop, while the Stop still waits for its ownership check."""
+    import ws
+    from core import native_turn_runtime
+    from infra import state
+    from subagents import live_registry
+    from ws import stop_control
+
+    entered, release = _hold(monkeypatch, "bind")
+    asked, owned, preparing, go_on = (asyncio.Event() for _ in range(4))
+    told: list[bool] = []
+    provider, commit = native_turn_runtime.run_turn_with_steps, stop_control._commit_stop_terminal
+
+    async def owns(_user, _thread_id):
+        asked.set()
+        await owned.wait()
+        return True
+
+    async def held_provider(**kwargs):
+        preparing.set()
+        await go_on.wait()
+        await provider(**kwargs)
+
+    def seen_commit(*args, **kwargs):
+        told.append(state._active_turns[CHAT].is_set())
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)  # the held start can't be joined
+    monkeypatch.setattr(ws, "_owns_thread", owns)
+    monkeypatch.setattr(native_turn_runtime, "run_turn_with_steps", held_provider)
+    monkeypatch.setattr(stop_control, "_commit_stop_terminal", seen_commit)
+
+    send = native.send("first")
+    await asyncio.wait_for(entered.wait(), HANG_GUARD)
+    ws._handle_stop({"id": "user-1"}, CHAT, native.open_turn()["id"])
+    await asyncio.wait_for(asked.wait(), HANG_GUARD)
+    release.set()
+    await asyncio.wait_for(preparing.wait(), HANG_GUARD)
+    owned.set()
+    await _until(lambda: bool(told))
+    go_on.set()
+    await asyncio.wait({send}, timeout=HANG_GUARD)
+
+    assert told[0], "the Stop was saved before the running start was told"
+    await _until(lambda: native.state("first") == "cancelled")
 
 
 @pytest.mark.asyncio

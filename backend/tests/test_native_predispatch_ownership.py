@@ -162,8 +162,7 @@ async def test_native_warm_wait_has_one_turn_owner(
 
             monkeypatch.setattr(live_registry, 'STOP_LOCK_TIMEOUT_S', 1.0)
             receipt = await do_stop(
-                {'id': 'user-1'}, 'warm-thread', state._active_turns.get('warm-thread'),
-                state._active_llm_tasks.get('warm-thread'), turn,
+                {'id': 'user-1'}, 'warm-thread', turn,
                 owns_thread_fn=AsyncMock(return_value=True))
             assert receipt.outcome == 'stopped'
         elif interruption == 'runtime-boundary':
