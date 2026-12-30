@@ -16,7 +16,7 @@ from infra.thread_driver import TerminalResult, TerminalSettlement, finish_turn
 from infra.thread_input_types import TurnIdentity
 from infra.time import utc_now_iso
 
-from core.stop_causes import being_stopped
+from core.stop_causes import looking_for_stop
 from core.thread_identity import visible_root_or_none
 
 BOOT_EPOCH = str(uuid.uuid4())
@@ -100,17 +100,17 @@ async def bind_preadmitted_turn(
 ) -> None:
     """Bind a runtime to its admitted Turn, then prove the Turn is still open.
 
-    Binding first means a Stop that ends the Turn either commits before the
-    check, which unbinds and raises here, or after it, when its retirement
-    pass finds this bound owner. A start that outlived its stopped Turn must
-    not take the next one's place. Each runtime sees to that with no wait
-    before ``bind``: a check awaited there could be out of date by then.
+    A Stop that comes before this returns may find no owner to tell, so the
+    start looks for it, by its mark or by the Turn's saved end; a later Stop
+    finds this owner. A start that outlived its stopped Turn must not take the
+    next one's place: no runtime waits before ``bind``, or its check could be stale.
     """
     bind(identity)
     try:
-        if being_stopped(identity.turn_id):  # it found no owner to flag; its mark lasts until its end is saved
-            raise asyncio.CancelledError
-        await run_in_db(_require_open_turn, thread_id, identity)
+        with looking_for_stop(identity.turn_id) as stopped:
+            await run_in_db(_require_open_turn, thread_id, identity)
+            if stopped():
+                raise asyncio.CancelledError
     except BaseException:
         unbind(identity)
         raise
