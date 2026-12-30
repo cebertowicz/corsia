@@ -12,7 +12,7 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from core.correction_points import agent_names, correction_counts, ending_key, list_items, list_sql, point_endings
 from core.correction_points_private import LocalOnly
@@ -29,7 +29,9 @@ OTHER = "other"
 LOCAL_CHATS = "local_chats"
 _MISSED_TIERS = ("miss", "serious")
 # The parts a group can name, beside a stored value.
-_PARTS = {"cause": {"miss": MISSED, "detail": DETAIL, "local": LOCAL}, "ended": {"local": LOCAL}}
+_PARTS = {
+    ("cause", "miss"): MISSED, ("cause", "detail"): DETAIL, ("cause", "local"): LOCAL, ("ended", "local"): LOCAL,
+}
 _RECENT_DAYS = {"days": 7, "weeks": 28}
 
 
@@ -92,7 +94,7 @@ def correction_overview(
     lately = {} if recent is None else {f"{part}_recent": _count(recent, "part")[part] for part in (MISSED, DETAIL, LOCAL)}
     return {**counts, "groups": {
         **{part: parts[part] for part in (MISSED, DETAIL, LOCAL)}, **lately,
-        "cause": tallies("cause"), "ended": tallies("ended"), "agent": tallies("agent"),
+        **{breakdown: tallies(breakdown) for breakdown in get_args(Breakdown)},
     }}
 
 
@@ -116,7 +118,7 @@ def group_list(
 ) -> dict[str, Any]:
     """One page of the points counted under one group, as the sorted list shows them."""
     points, _agents = _sorted_points(db, user_id, scope, private)
-    part = _PARTS.get(breakdown, {}).get(group)
+    part = _PARTS.get((breakdown, group))
 
     def held(point: _Placed) -> bool:
         if part is not None:
