@@ -53,7 +53,7 @@ describe('values this screen does not know', () => {
 
 describe('how it ended and by agent', () => {
 	it('orders endings by points and puts Local only work last', () => {
-		expect(labels(endedSections(groups()))).toEqual(['Unresolved: 18', 'Written into an instruction: 10', 'Fixed: 10', 'In Local only work: 4']);
+		expect(labels(endedSections(groups()))).toEqual(['Not recorded: 18', 'Written into an instruction: 10', 'Fixed: 10', 'In Local only work: 4']);
 		expect(labels(endedSections(groups({ ended: [] })))).toEqual(['In Local only work: 4']);
 	});
 	it('orders agents by points and shows five before "Show all"', () => {

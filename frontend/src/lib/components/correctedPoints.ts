@@ -100,7 +100,7 @@ const ENDED: Record<Exclude<Ended, 'dropped'>, string> = {
 	watch: 'Watched for a repeat.',
 };
 function endedText(item: Point): string {
-	if (!item.outcome) return 'Unresolved.';
+	if (!item.outcome) return 'Not recorded.';
 	if (item.outcome === 'dropped') return item.outcome_reason ? `Dropped: ${item.outcome_reason}` : 'Dropped.';
 	// A later version's ending, which this screen has no words for.
 	return ENDED[item.outcome] ?? 'Another resolution.';

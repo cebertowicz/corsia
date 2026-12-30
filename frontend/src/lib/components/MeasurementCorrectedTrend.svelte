@@ -136,6 +136,8 @@
  .table-wrap{overflow-x:auto;min-width:0;max-width:46rem}
  table{width:100%;border-collapse:collapse}
  th,td{padding:0;text-align:start;vertical-align:top}
+ /* As the breakdown above: the figures sit on the first line of the period's label, which sets the row's height. */
+ tr[data-line] > *{vertical-align:baseline} tr[data-line] > .num{position:relative}
  thead th{color:var(--text-tertiary);font-size:var(--text-footnote);font-weight:var(--fw-semibold);padding-inline-end:var(--space-2)}
  tbody th,tbody td{color:var(--text-primary);font-size:var(--text-subhead);font-weight:var(--fw-regular)}
  .num{text-align:end;font-variant-numeric:tabular-nums}
@@ -143,9 +145,10 @@
  .cell{display:flex;align-items:center;min-height:var(--list-row-min-height);padding-block:var(--space-1)}
  .date{white-space:nowrap}
  .num .cell{justify-content:flex-end;gap:var(--space-2);padding-inline-start:var(--space-2)}
+ tr[data-line] .num .cell{min-height:0}
  .count{min-width:var(--space-5)}
- .num .count{text-align:end}
- .num :global(button.link)::after{height:var(--list-row-min-height)}
+ .num .count{position:static;text-align:end}
+ .num :global(button.link)::after{height:var(--list-row-min-height);top:0;left:auto;right:0;transform:none}
  .narrow,.few{display:none}
  @media (pointer:coarse){ .cell{min-height:var(--touch-target)} .num :global(button.link)::after{height:var(--touch-target)} }
  /* Three columns: accepted outcomes stands beside the rate. */

@@ -1,4 +1,4 @@
-import { expect, type Page, type Route } from '@playwright/test';
+import { expect, type Locator, type Page, type Route } from '@playwright/test';
 import { countsBody, listBody, section, type Seeded } from '../support/corrected-mistakes-fixture';
 import { overviewBody, overviewLists, trendBody } from '../support/corrected-overview-fixture';
 import { isOpen } from '../support/corrected-overview-presses';
@@ -72,42 +72,68 @@ function rowsMoved(looks: Look[], held: number, seen: string[], what: string) {
 	return { above, counts, control };
 }
 
+/** How far each figure in a table's rows sits from the first line of its row's label. */
+async function figuresOnFirstLine(page: Page, rows: Locator, what: string) {
+	const offsets = await rows.evaluateAll((all) => all.flatMap((row) => {
+		const middle = (cell: Element) => {
+			const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+			const range = document.createRange();
+			while (texts.nextNode()) {
+				range.selectNodeContents(texts.currentNode);
+				const line = [...range.getClientRects()].find((box) => box.width > 0);
+				if (line) return (line.top + line.bottom) / 2;
+			}
+			return null;
+		};
+		const label = middle(row.querySelector('th')!)!;
+		return [...row.querySelectorAll('td.num')].flatMap((cell, column) => {
+			const at = middle(cell);
+			return at === null ? [] : [{ row: row.getAttribute('data-line'), column, offset: at - label }];
+		});
+	}));
+	console.log(`${page.viewportSize()?.width} ${what} first-line offsets`, JSON.stringify(offsets));
+	expect(offsets.length).toBeGreaterThan(0);
+	for (const { row, column, offset } of offsets) expect(Math.abs(offset), `${what} ${row}, figure ${column + 1}`).toBeLessThanOrEqual(1);
+}
+
+/** Where a count answers a touch: the whole of its own row's first 44 px and nothing above it. */
+async function countTarget(page: Page, count: Locator) {
+	await count.scrollIntoViewIfNeeded();
+	const hit = await count.evaluate((el) => {
+		const cell = el.closest('td')!.getBoundingClientRect();
+		const x = Math.floor(cell.right) - 1;
+		const height = Number.parseFloat(getComputedStyle(el, '::after').height);
+		const pixels = Array.from({ length: height + 5 }, (_, index) => Math.floor(cell.top) - 2 + index);
+		const hits = pixels.filter((y) => el.contains(document.elementFromPoint(x, y)));
+		return { cellTop: cell.top, height, first: hits[0], last: hits.at(-1), pixels: hits.length };
+	});
+	console.log(`${page.viewportSize()?.width} count target`, await count.getAttribute('data-opener'), hit);
+	expect(hit.height).toBe(44);
+	// Hit testing can include both rasterized edges of a fractional CSS box.
+	expect(hit.pixels).toBeGreaterThanOrEqual(hit.height);
+	expect(hit.pixels).toBeLessThanOrEqual(hit.height + 1);
+	expect(hit.last! - hit.first! + 1).toBe(hit.pixels);
+	expect(Math.abs(hit.first! - hit.cellTop)).toBeLessThanOrEqual(1);
+}
+
 export async function measureOverview(page: Page) {
 	await expect(trend(page).locator('.figure strong')).toHaveCSS('font-size', '20px');
 	for (const by of ['Cause', 'Resolution', 'Agent'] as const) {
 		await chooseBreakdown(page, by);
-		const offsets = await overview(page).locator('tr.group').evaluateAll((rows) => rows.map((row) => {
-			const center = (box: DOMRect) => (box.top + box.bottom) / 2;
-			const line = document.createRange();
-			line.selectNodeContents(row.querySelector('th .cell > span')!);
-			const count = document.createRange();
-			count.selectNodeContents(row.querySelector('button.count')!);
-			return { row: row.getAttribute('data-line'), offset: center(count.getClientRects()[0]) - center(line.getClientRects()[0]) };
-		}));
-		console.log(`${page.viewportSize()?.width} ${by} first-line offsets`, JSON.stringify(offsets));
-		expect(offsets.length).toBeGreaterThan(0);
-		for (const { row, offset } of offsets) expect(Math.abs(offset), `${by} ${row}`).toBeLessThanOrEqual(1);
+		await figuresOnFirstLine(page, overview(page).locator('tr.group'), by);
 	}
 	await chooseBreakdown(page, 'Cause');
 	const count = groupCount(page, GROUP);
-	if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
-		await count.scrollIntoViewIfNeeded();
-		const hit = await count.evaluate((el) => {
-			const cell = el.closest('td')!.getBoundingClientRect();
-			const x = Math.floor(cell.right) - 1;
-			const height = Number.parseFloat(getComputedStyle(el, '::after').height);
-			const pixels = Array.from({ length: height + 5 }, (_, index) => Math.floor(cell.top) - 2 + index);
-			const hits = pixels.filter((y) => el.contains(document.elementFromPoint(x, y)));
-			return { cellTop: cell.top, height, first: hits[0], last: hits.at(-1), pixels: hits.length };
-		});
-		console.log(`${page.viewportSize()?.width} count target`, hit);
-		expect(hit.height).toBe(44);
-		// Hit testing can include both rasterized edges of a fractional CSS box.
-		expect(hit.pixels).toBeGreaterThanOrEqual(hit.height);
-		expect(hit.pixels).toBeLessThanOrEqual(hit.height + 1);
-		expect(hit.last! - hit.first! + 1).toBe(hit.pixels);
-		expect(Math.abs(hit.first! - hit.cellTop)).toBeLessThanOrEqual(1);
-	}
+	const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+	if (touch) await countTarget(page, count);
+	await showPeriods(page);
+	await expect(trend(page).locator('.table-wrap')).toBeVisible();
+	await page.waitForTimeout(600);
+	await figuresOnFirstLine(page, trend(page).locator('tr[data-line]'), 'Weeks');
+	// The first week also says it has few outcomes, so on a phone its label takes two lines.
+	if (touch) for (const row of [0, 1]) await countTarget(page, trend(page).locator('tr[data-line] button.count').nth(row));
+	await trend(page).locator('[data-periods]').click();
+	await expect(trend(page).locator('.table-wrap')).toHaveCount(0);
 	if (!await page.evaluate(() => matchMedia('(hover: hover)').matches)) return;
 	const background = () => count.evaluate((el) => getComputedStyle(el).backgroundColor);
 	const settledBackground = () => count.evaluate(async (el) => {

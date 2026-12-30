@@ -8,6 +8,11 @@ import { AGENT, at, BUYER, idealAside, idealSorted, idealWaiting, made, PLANNER,
 export type Lists = Record<ListId, Item[]>;
 const ideal = (): Lists => ({ waiting: idealWaiting(), sorted: idealSorted(), set_aside: idealAside() });
 const sorted = (change: (item: Item, index: number) => Item): Lists => ({ ...ideal(), sorted: idealSorted().map(change) });
+/** `nth`: the correction's place, not the point's, so all points of one correction change alike. */
+function byCorrection(change: (item: Item, nth: number) => Item): Lists {
+	const keys = [...new Set(idealSorted().map((item) => item.subject_key))];
+	return sorted((item) => change(item, keys.indexOf(item.subject_key)));
+}
 const local = (item: Item): Item => ({ subject_key: item.subject_key, point: item.point, points: item.points, made_at: item.made_at, agent_id: item.agent_id, agent_name: item.agent_name, private: true });
 const detail = (item: Item): Item => ({ ...item, private: false, missed: false });
 
@@ -58,8 +63,8 @@ export function overviewLists(state: string): Lists | null {
 		case 'ov-nocause-detail': return sorted(detail);
 		case 'ov-nocause-local': case 'ov-local': case 'ov-local-ended': case 'ov-local-agent': return sorted(local);
 		case 'ov-nocause-both': return sorted((item) => item.private ? item : detail(item));
-		case 'ov-agents': return sorted((item, index) => {
-			const which = index < AGENTS.length ? index : index % 4;
+		case 'ov-agents': return byCorrection((item, nth) => {
+			const which = nth < AGENTS.length ? nth : nth % 4;
 			return { ...item, agent_name: AGENTS[which], agent_id: `sample-agent-${which + 1}` };
 		});
 		case 'ov-one-agent': {
@@ -71,7 +76,7 @@ export function overviewLists(state: string): Lists | null {
 		case 'ov-set-aside-only': return { waiting: [], sorted: [], set_aside: idealAside() };
 		case 'ov-one': return { ...ideal(), sorted: idealSorted().filter((item) => item.subject_key === 'sources') };
 		case 'ov-empty': return { waiting: [], sorted: [], set_aside: [] };
-		case 'ov-local-chats': return sorted((item, index) => item.private ? { ...item, agent_id: `sample-chat-${index}`, agent_name: null } : item);
+		case 'ov-local-chats': return sorted((item) => item.private ? { ...item, agent_id: `sample-chat-${item.subject_key}`, agent_name: null } : item);
 		case 'ov-agent-late': {
 			const later = idealSorted().filter((item) => item.agent_name === AGENT && item.made_at > at('11-30'));
 			const first = made('first-research-miss', '11-30', AGENT, { missed: true, went_wrong: 'I used the wrong date range for the survey.', outcome: 'fixed' });
@@ -98,8 +103,8 @@ export function overviewLists(state: string): Lists | null {
 			const later = ({ sources: 'superseded', early: 'merged' } as Record<string, string>)[item.subject_key];
 			return later ? { ...item, outcome: later as Item['outcome'] } : item;
 		});
-		// Three of every four points are in Local only work, with causes among the rest.
-		case 'ov-mostly-local': return sorted((item, index) => index % 4 ? local(item) : item);
+		// Three of every four corrections are in Local only work, with causes among the rest.
+		case 'ov-mostly-local': return byCorrection((item, nth) => nth % 4 ? local(item) : item);
 		// Workflow and lesson endings whose file the server did not find.
 		case 'ov-ending-unmatched': return sorted((item) => item.outcome === 'workflow' || item.outcome === 'lesson' ? { ...item, ending_file: null } : item);
 		case 'ov-thousand': return { waiting: [], sorted: Array.from({ length: 1000 }, (_, index) => {

@@ -41,7 +41,7 @@ export const ENDINGS: [string, string][] = [
 	['lesson', 'Saved as a lesson'],
 	['watch', 'Watched for a repeat'],
 	['dropped', 'Dropped'],
-	['none', 'Unresolved'],
+	['none', 'Not recorded'],
 ];
 const PARTS = {
 	missed: 'Work that missed what you asked',

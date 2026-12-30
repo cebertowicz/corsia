@@ -84,7 +84,7 @@ export const FRAMES: Frame[] = [
 	{ state: 'ov-resolution-open', by: 'Resolution', open: ['ended/none'], then: async (page) => {
 		const row = section(page).locator('[data-list="ended/none"] li.point').first();
 		await expect(row).toContainText('Resolution');
-		await expect(row).toContainText('Unresolved.');
+		await expect(row).toContainText('Not recorded.');
 	} },
 	{ state: 'ov-local-chats', by: 'Agent', open: ['agent/local_chats'] },
 	{ state: 'ov-agent-late', then: async (page) => {

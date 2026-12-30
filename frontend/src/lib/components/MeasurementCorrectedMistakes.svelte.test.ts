@@ -613,7 +613,7 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 	});
 	it.each<[Partial<Point>, string]>([
 		[{ outcome: 'instruction' }, 'Written into an instruction.'], [{ outcome: 'workflow' }, 'Written into a workflow.'], [{ outcome: 'lesson' }, 'Saved as a lesson.'],
-		[{ outcome: 'watch' }, 'Watched for a repeat.'], [{ outcome: 'dropped', outcome_reason: 'it was right.' }, 'Dropped: it was right.'], [{ outcome: null }, 'Unresolved.'],
+		[{ outcome: 'watch' }, 'Watched for a repeat.'], [{ outcome: 'dropped', outcome_reason: 'it was right.' }, 'Dropped: it was right.'], [{ outcome: null }, 'Not recorded.'],
 	])('ended %o', async (extra, sentence) => {
 		expect(await said(extra)).toContain(`Resolution${sentence}`);
 	});
