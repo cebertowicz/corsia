@@ -153,6 +153,8 @@ async def _admit_prepared_turn(
 ) -> TurnBroadcast:
     """Persist input, expose the broadcaster, and acknowledge one Turn."""
     try:
+        if prepared.cancel_event.is_set():  # stopped during the bind's check: its sender is not told it started
+            raise asyncio.CancelledError
         if request.persist_input_once is not None:
             await request.persist_input_once()
         if request.after_persist_before_dispatch is not None:

@@ -72,7 +72,7 @@ def _hold(monkeypatch, point: str) -> tuple[asyncio.Event, asyncio.Event]:
 async def _person_stop(turn_id: str):
     from ws.stop_control import do_stop
 
-    return await do_stop({"id": "steve"}, "main-1", None, None, turn_id, owns_thread_fn=AsyncMock(return_value=True))
+    return await do_stop({"id": "steve"}, "main-1", turn_id, owns_thread_fn=AsyncMock(return_value=True))
 
 
 async def _limit_stop(turn_id: str):
@@ -260,8 +260,10 @@ async def test_a_start_that_looks_just_after_the_stop_saved_still_returns_the_me
 ):
     """The Turn's end is saved a moment before the Stop's mark is cleared; here the start looks in between."""
     from infra import thread_driver
+    from ws import stop_control
 
-    monkeypatch.setattr(thread_driver, "clear_stop", lambda _turn_id: None)
+    for owner in (thread_driver, stop_control):  # whichever of them saves the end clears the mark
+        monkeypatch.setattr(owner, "clear_stop", lambda _turn_id: None)
     answer = await starting(point, _limit_stop, before_stop=lambda: _account_used(100))
 
     assert not answer.startswith("Error"), answer

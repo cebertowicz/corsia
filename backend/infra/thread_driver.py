@@ -169,14 +169,15 @@ def _terminal_duplicate(
     return TerminalSettlement(result, str(row["thread_id"]))
 
 
-def _end_turn_process_state(turn_id: str, outcome: str) -> None:
+def _end_turn_process_state(turn_id: str, outcome: str, *, saved: bool) -> None:
     """The backstop for every harness: no edit preview, memory cap or Stop mark outlives its Turn."""
     from doceditor.live_preview import turn_ended
     from llm.memory_fit import end_turn as end_memory_fit
 
     turn_ended(turn_id, {"completed": "turn_ended", "cancelled": "stopped"}.get(outcome, "failed"))
     end_memory_fit(turn_id)
-    clear_stop(turn_id)
+    if saved:  # a start must find the mark until the end is saved; a Stop clears its own after its commit
+        clear_stop(turn_id)
 
 
 def finish_turn(
@@ -243,7 +244,7 @@ def finish_turn(
         )
         notice = admission_failure_hook(connection, thread_id, turn_id) if admission_failure_hook else ((), False)
         settle_turn_login(turn_id, outcome, limited=isinstance(limits.limit, Recorded), db=connection)
-    _end_turn_process_state(turn_id, outcome)
+    _end_turn_process_state(turn_id, outcome, saved=usage.owns_commit)
     wakes = tuple(dict.fromkeys(((parent,) if parent is not None else ()) + line_wakes))
     return TerminalSettlement(
         TerminalResult.APPLIED,

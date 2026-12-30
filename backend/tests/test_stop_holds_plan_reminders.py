@@ -100,7 +100,7 @@ async def _stop_harness(harness, working, monkeypatch):
     await harness_owner(
         harness, working.identity, call, {"owner": SID, "db": working.db}, monkeypatch, asyncio.Event(), step,
     )
-    receipt = await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+    receipt = await ws._do_stop(USER, SID, working.identity.turn_id)
     await asyncio.gather(call, return_exceptions=True)
     return receipt
 
@@ -129,7 +129,7 @@ async def _stop_native(working, monkeypatch):
     )))
     monkeypatch.setitem(state._active_turn_tasks, SID, turn)
     await waiting.wait()
-    receipt = await ws._do_stop(USER, SID, event, None, working.identity.turn_id)
+    receipt = await ws._do_stop(USER, SID, working.identity.turn_id)
     await asyncio.gather(turn, return_exceptions=True)
     return receipt
 
@@ -154,7 +154,7 @@ async def test_a_stopped_agent_is_not_restarted_by_its_plan(working, monkeypatch
     if runtime == "native":
         receipt = await _stop_native(working, monkeypatch)
     elif runtime == "none":
-        receipt = await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+        receipt = await ws._do_stop(USER, SID, working.identity.turn_id)
     else:
         receipt = await _stop_harness(runtime, working, monkeypatch)
     await _settle_stop_work()
@@ -170,7 +170,7 @@ async def test_a_stopped_agent_written_to_again_is_watched_from_that_turn(workin
     """Hours of silence after a Stop come due as nothing, not as a run of wakes."""
     import ws
 
-    await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+    await ws._do_stop(USER, SID, working.identity.turn_id)
     await _settle_stop_work()
     again = datetime.now(timezone.utc) + timedelta(hours=5)
     _written_to_again(working.db, again)
@@ -214,7 +214,7 @@ async def test_a_stop_of_a_turn_that_finishes_first_changes_nothing(working, mon
 
     monkeypatch.setattr(codex_runtime, "has_pending_or_live", lambda _sid: True)
     monkeypatch.setattr(codex_runtime, "stop", finishes_first)
-    receipt = await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+    receipt = await ws._do_stop(USER, SID, working.identity.turn_id)
     await _settle_stop_work()
 
     assert receipt.outcome == "already_terminal"
@@ -230,7 +230,7 @@ async def test_a_stop_of_a_turn_that_has_already_ended_leaves_no_mark(working):
 
     persist_turn_terminal(working.identity.turn_id, "completed", db=working.db)
     working.db.commit()
-    receipt = await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+    receipt = await ws._do_stop(USER, SID, working.identity.turn_id)
 
     assert receipt.outcome == "already_terminal"
     assert working.identity.turn_id not in stop_causes._STOPS
@@ -283,7 +283,7 @@ async def test_a_plan_limit_that_ends_a_stopped_turn_does_not_bring_the_agent_ba
 
     monkeypatch.setattr(stop_control, "_commit_stop_terminal", refused)
     with pytest.raises(RuntimeError, match="locked"):
-        await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+        await ws._do_stop(USER, SID, working.identity.turn_id)
     admit_input(
         SID, role="user", content="unsent", intent="apply_now", message_id="unsent",
         turn_id="turn-unsent", boot_epoch="test-boot", admitted_at="t", db=working.db,
@@ -324,7 +324,7 @@ async def test_a_stop_whose_save_fails_is_remembered_until_the_turn_ends(
 
     monkeypatch.setattr(stop_control, "_commit_stop_terminal", refused)
     with pytest.raises(RuntimeError, match="locked"):
-        await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+        await ws._do_stop(USER, SID, working.identity.turn_id)
     assert _turn(working.db) == ("running", None)
 
     persist_turn_terminal(working.identity.turn_id, ending, db=working.db)
@@ -372,7 +372,7 @@ async def test_a_wake_queued_before_the_stop_starts_no_turn(
 
     monkeypatch.setattr(codex_runtime, "has_pending_or_live", lambda _sid: True)
     monkeypatch.setattr(codex_runtime, "stop", stop)
-    await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
+    await ws._do_stop(USER, SID, working.identity.turn_id)
     await _settle_stop_work()
 
     assert working.db.execute(queued).fetchone()[0] == "cancelled"

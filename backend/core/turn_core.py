@@ -100,17 +100,17 @@ async def bind_preadmitted_turn(
 ) -> None:
     """Bind a runtime to its admitted Turn, then prove the Turn is still open.
 
-    Binding first means a Stop that ends the Turn either commits before the
-    check, which unbinds and raises here, or after it, when its retirement
-    pass finds this bound owner. A start that outlived its stopped Turn must
-    not take the next one's place. Each runtime sees to that with no wait
-    before ``bind``: a check awaited there could be out of date by then.
+    The bind is where a start and a Stop meet. A Stop that came first left its
+    mark, kept until its end is saved, so the start looks for one and then the
+    other. A Stop that comes later finds this owner and tells it. So nothing
+    waits between ``bind`` and the look, and no runtime waits before ``bind``:
+    a start that outlived its stopped Turn must not take the next one's place.
     """
     bind(identity)
     try:
-        await run_in_db(_require_open_turn, thread_id, identity)
-        if being_stopped(identity.turn_id):  # it came before the bind, so it found no owner to flag
+        if being_stopped(identity.turn_id):
             raise asyncio.CancelledError
+        await run_in_db(_require_open_turn, thread_id, identity)
     except BaseException:
         unbind(identity)
         raise
