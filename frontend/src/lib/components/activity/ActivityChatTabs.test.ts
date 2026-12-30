@@ -24,6 +24,7 @@ vi.mock('$lib/stores/liveDocuments', async (original) => ({
 }));
 
 import ActivityView from './ActivityView.svelte';
+import ActivityScopeHost from './ActivityScopeHost.test.svelte';
 import { startArtifactRevisionWatch } from '$lib/artifactRevisionWatch';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import {
@@ -695,5 +696,34 @@ describe('Activity on a phone, over the chat’s tabs', () => {
 		await leaving.finish();
 		expect(pane().querySelector('[data-doc-jump]')).toBeNull();
 		expect(get(activityPhoneItem)?.artifact?.title).toBe('art-second.md');
+	});
+});
+
+it('opens the new project’s Activity while the workspace review closes', async () => {
+	uiScope.set(null);
+	served = [review('art-first')];
+	asked = ['art-first', 'art-next'];
+	const originalTab = openInChat('art-mine');
+	const projectQueue = Promise.withResolvers<Response>();
+	const base = vi.mocked(fetch).getMockImplementation()!;
+	vi.mocked(fetch).mockImplementation((input, init) => {
+		const url = new URL(String(input), 'http://localhost');
+		if (url.pathname === '/api/attention/queue' && url.searchParams.get('project_id') === 'project-2') return projectQueue.promise;
+		return base(input, init);
+	});
+	const view = mount(ActivityScopeHost, { target: host });
+	component = view;
+	await vi.waitFor(() => expect(pane().querySelector('.cm-content')?.textContent ?? '').toContain('Text of art-first'));
+
+	uiScope.set({ id: 'project-2', name: 'Project 2', color: '#000' });
+	view.switchProject('project-2');
+	await settle();
+	const projectReview = { ...review('art-next'), source: activitySource('Project Conductor', 'thread-project-2') };
+	projectQueue.resolve(respond(200, activityQueueBody([projectReview], [])));
+
+	await vi.waitFor(() => {
+		expect(rows().map((row) => row.querySelector('strong')?.textContent)).toEqual(['Review art-next']);
+		expect(pane().querySelector('.cm-content')?.textContent ?? '').toContain('Text of art-next');
+		expect(inFront()?.instanceId).toBe(originalTab);
 	});
 });
