@@ -337,14 +337,16 @@
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
 	<section class="pane-col" tabindex="-1" data-notice-clear={$isMobile ? undefined : ''} bind:this={paneCol} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
-		<!-- A list of at most one, so a pane still closing keeps the item it was opened on: under an #if it would read the next item, or none. -->
-		{#each openItem ? [{ item: openItem, instance: paneInstance }] : [] as { item, instance } (instance)}
-			<ActivityItemPane bind:this={itemPane} {item} phone={$isMobile} shown={!$isMobile || phoneOpen} draft={decisionDrafts.get(item.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(instance)} onKeep={() => { if (instance === paneInstance) { kept = item; refusedKeep = true; } }} onOpenChat={openChat} {onOpenLightbox} />
-		{:else}
-			{#if !loading && store.status === 'ready'}
-				<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
-			{/if}
-		{/each}
+		<!-- A list of at most one, so a pane still closing keeps the item it was opened on: under an #if it would read the next item, or none. The #key puts the next pane after the closing one. -->
+		{#key paneInstance}
+			{#each openItem ? [{ item: openItem, instance: paneInstance }] : [] as { item, instance } (instance)}
+				<ActivityItemPane bind:this={itemPane} {item} phone={$isMobile} shown={!$isMobile || phoneOpen} draft={decisionDrafts.get(item.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(instance)} onKeep={() => { if (instance === paneInstance) { kept = item; refusedKeep = true; } }} onOpenChat={openChat} {onOpenLightbox} />
+			{:else}
+				{#if !loading && store.status === 'ready'}
+					<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
+				{/if}
+			{/each}
+		{/key}
 	</section>
 </div>
 
