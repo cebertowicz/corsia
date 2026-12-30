@@ -7,9 +7,75 @@ design, the later entry describes the current behavior.
 
 _Changes merged since the last release. Some or all of them may still be separate files in the repository's `changelog.d/` folder; they join this list when a release is made. To add one, see Pull requests in `CONTRIBUTING.md`._
 
-- A local model server run by CORSIA that can no longer read the prompts it saved on disk now restarts by itself, once, after the replies it is writing finish. If another program is using it at that moment, it restarts once it is idle. Before, it read every chat from the beginning again for each reply, so replies were slow to start until someone restarted it.
+## v0.5.7 — Messages kept when a starting chat reaches its plan limit, files kept when a pull request merges, and tool output you can open in the chat
 
-## v0.5.6 — Security fixes for Send now and Google Drive uploads, a nightly cleanup of finished helpers' files, and approvals that stay on their document
+Released 2026-12-30.
+
+### Highlights
+
+- A message sent to a chat that reaches its plan limit while it is still starting is no longer lost. It goes back in the queue and runs once the limit lifts.
+- A document you have open now stays open when an agent tries to move it into a shared folder that can't take it.
+- When a pull request merges, CORSIA no longer deletes the folder its agent worked in (its worktree) right away if that folder holds files that were never added to Git. Those files get the usual seven days.
+- When an agent runs several tools in a row, you can now open any of them in the chat to see its output.
+- You can now add a local model from the chat's model picker with a mouse or by touch.
+
+### Security
+
+- On a Mac, when a repository has a pinned branch or a protected main checkout, an agent's shell without a lease can't rename or remove its `.git` folder, the repository folder or the folders above it. Files and other folders beside them aren't affected.
+- A connected app that runs on your Mac, and the built-in Google Workspace tool, start in a sandbox that refuses `~/CORSIA backups`, `~/backups/corsia` and the folders that hold an earlier install's files, as it refuses CORSIA's own data folder.
+- In what an agent reads, a password or key is hidden also when it comes straight after a line break or tab written as `\n` or `\t`, as in JSON text.
+
+### Chat
+
+- A message sent to a chat that reaches its plan limit while it is still starting is no longer lost. It goes back in the queue and runs once the limit lifts. Before, it could be cancelled without ever being sent, or an agent that sent it could be told it had failed although it was still going to run. When you stop a chat yourself while it is starting and the message is cancelled, an agent that sent it is now told so instead of getting an internal error. A message caught by a restart of CORSIA before any of it was sent to Claude Code or Codex now runs when CORSIA is back; at some points of the start it was left unanswered.
+- When an agent runs several tools in a row, you can now open any of them in the chat to see its output. Before, only the first one's output loaded. The others showed what the tool was given and nothing else, with no error.
+
+### Models and providers
+
+- You can now add a local model from the chat's model picker with a mouse or by touch. Before, the Add model window closed at the first press inside it, and nothing was downloaded.
+- The count of chats using a local model, which agents read before they send work to one, now covers each chat with a reply running on it, whoever started the reply. Before, it kept counting a chat you had open after its reply ended, and left out helpers and scheduled work, so agents could pass over a free local model or crowd a busy one.
+- When a local model server run by CORSIA can no longer read the prompts it saved on disk while another program is using it, CORSIA now waits until the server is idle and then restarts it, once. In 0.5.6 the restart was dropped in that case, and replies stayed slow to start. New replies that use that server can take longer to start while CORSIA checks whether it is free to restart.
+
+### The shared browser
+
+- In the shared browser, after an agent has run a script, you may now be asked to sign in yourself more often, even to a site whose saved login you've approved; sign in from the task you get, and saved logins can be filled in again once the agent's browser has been closed.
+
+### Files
+
+- When a pull request merges, CORSIA no longer deletes its worktree right away if the worktree holds files that were never added to Git. Those files now get the usual seven days. Before, they were deleted with the worktree.
+- The files of a helper that was made a standing agent and later stopped being one are no longer cleaned up as a finished helper's. Before, after it finished or was stopped and was then archived, the nightly cleanup and the older 7-day cleanup of working folders counted it as a finished helper.
+- CORSIA puts together a chat's Files list faster when it holds many files. In a test with 10,000 files from other chats, that step took 0.3 seconds instead of 0.5.
+
+### Documents
+
+- A document you have open now stays open when an agent tries to move it into a shared folder that can't take it, for example because a file with that name is already there. Before, the move was refused but your document had already been closed: what you typed next didn't reach the file, and the page said it wasn't saved.
+
+### Comments and suggestions
+
+- Accepting several suggestions that each add text or a table row after the same words now keeps them in the order they were suggested, also after the document was edited outside CORSIA in between. Before, such an edit could put the next accepted text before the earlier one.
+
+### Agents and connected tools
+
+- On a Mac that stays on for more than three days, an agent's package installs no longer fail because macOS cleared out packages that agents had downloaded earlier. Before, `uv` stopped with "failed to open file", and a program run through `npx` could be missing, until the agent worked around it. Agents now start a new download folder each day, so the first install of a day downloads its packages again.
+- When you correct work in which an agent sent an email or a calendar invite from a Microsoft account, CORSIA now proposes treating the correction as Serious, as it already did for Gmail, Google Calendar and text messages.
+
+### Plans and priorities
+
+- When you resume a paused agent, the agent that has to check its finished work carries on too, instead of staying idle until someone sends it a message.
+
+### Projects
+
+- When one project's folder can't be used, for example because it was replaced by a link, starting CORSIA still gives the other projects' instruction and priorities files their owners and finishes their interrupted saves. Before, that one folder could hold up every project.
+
+### Setup and updates
+
+- Pressing Ctrl-C while `corsia stop` or `corsia restart` waits for agents' running turns is now much less likely to be ignored. On a source install without the background service, the same is true of pressing Ctrl-C while `corsia stop` waits for the server to exit. Before, in that case, `corsia stop` now and then carried on and, if the server took more than 15 seconds, forced it to quit. If a key press is ever ignored, press it again.
+
+### For developers
+
+- The evaluation route, `POST /api/eval/turn`, is served only by a backend started with `CORSIA_TEST_MODE=1`. `scripts/eval-local` starts one for you.
+
+## v0.5.6 — A nightly cleanup of finished helpers' files, approvals that stay on their document, and Send now that always sends the draft on screen
 
 Released 2026-12-29.
 
@@ -137,7 +203,7 @@ Released 2026-12-29.
 
 - In a narrow side panel with several files open, the open file's tab keeps a readable name, and the other tabs shrink, then scroll. Before, every tab shrank alike, so the open file's name could be cut to a letter or two. On a phone, the list of open files now shortens a long name in the middle, so its ending still shows.
 
-## v0.5.5 — A security fix for attached files, a list of the mistakes you corrected, and faster search by agents
+## v0.5.5 — A list of the mistakes you corrected, faster search by agents, and document saves that keep your text when they fail
 
 Released 2026-12-28.
 
@@ -267,7 +333,7 @@ Released 2026-12-28.
 - **Settings loads on a slow connection.** Settings now shows your settings even when CORSIA takes more than 30 seconds to answer, as it can on a slow connection. If they can't be read, Check for maintainer bulletins says so and offers Retry. Before, it kept saying that it was loading, however long you waited, and Focus mode and Share usage counts couldn't be changed.
 - On a phone with Reduce Motion on, a notice that stays at the top of the window now holds still, and its button works on the first tap. Before, it could keep jumping between two sizes, and a tap on its button could miss.
 
-## v0.5.4 — Two security fixes, fewer stuck chats and slow-disk freezes, and archived chats that keep their messages
+## v0.5.4 — Fewer stuck chats and slow-disk freezes, archived chats that keep their messages, and Won't do on tasks in Activity
 
 Released 2026-12-27.
 
