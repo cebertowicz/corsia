@@ -83,6 +83,25 @@ def test_a_first_request_that_reused_the_cache_raises_nothing(clock):
     assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(101, 1_040_000, 936_000))
 
 
+@pytest.mark.parametrize(("cached", "suspected"), [
+    (980_000, True),  # the first read its 40,000 tokens again, the two after it came from memory
+    (1_014_000, False),  # all three reused the cache, and read only what was new
+])
+def test_quick_followups_do_not_hide_a_first_request_that_read_everything_again(clock, cached, suspected):
+    """One sweep can find several answers since the last, and the totals don't say which one reused what."""
+    assert not omlx_cache_loss.reuse_looks_lost("seat", _reading(100, 1_000_000, 900_000))
+    assert omlx_cache_loss.reuse_looks_lost("seat", _reading(103, 1_126_000, cached)) is suspected
+
+
+def test_a_late_older_reading_does_not_start_a_second_check(clock):
+    """Turning a server on sweeps it at once, beside the regular sweep, so two readings can arrive swapped."""
+    read = omlx_cache_loss.reuse_looks_lost
+    assert not read("seat", _reading(100, 1_000_000, 900_000))
+    assert read("seat", _reading(101, 1_040_000, 900_000))
+    assert not read("seat", _reading(100, 1_000_000, 900_000))
+    assert not read("seat", _reading(101, 1_040_000, 900_000))
+
+
 def test_one_long_reply_is_not_an_idle_stretch(clock):
     read = omlx_cache_loss.reuse_looks_lost
     read("seat", _reading(100, 1_000_000, 900_000))

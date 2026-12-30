@@ -7,10 +7,9 @@ from the start, and only a new process gets the folder back. oMLX does not repor
 Two steps, so the costly read is rare:
 
 1. Suspicion, from the totals the health sweep already reads: over the last ``WINDOW_REQUESTS``
-   answered requests, less than half of the prompt tokens came from the cache. The first request
-   answered after ``IDLE_SECONDS`` without use, by a new oMLX process, or after CORSIA itself
-   started, is judged alone: a folder lost while nobody was calling would otherwise cost another
-   20 slow requests.
+   answered requests, less than half of the prompt tokens came from the cache. The first reading
+   with an answer after ``IDLE_SECONDS`` without use, or after CORSIA itself started, is judged
+   alone: a folder lost while nobody was calling would otherwise cost another 20 slow requests.
 2. Proof, from oMLX itself: the cache files it lists in memory for one model against the ones it
    finds when it walks the folder. A server that lists files and finds none has lost the folder.
    A cache that is merely cold, cleared or small agrees with itself, and one still being written
@@ -45,6 +44,9 @@ log = logging.getLogger("llm.providers.omlx.cache_loss")
 WINDOW_REQUESTS = 20
 # How long without use makes the next answer worth judging alone. A new chat's first prompt can look
 # like a loss, so this is also the least time between two settings reads that such prompts can cause.
+# Its basis is what that read costs others: it held up oMLX's other answers for 0.44 s at 40,000 cache
+# files, and an estimated 2 s at most for a full 1 TB cache (measured in #5725), so ten minutes keeps
+# it to about 0.3% of the time. It limits no work.
 IDLE_SECONDS = 600
 
 _TOTALS = ("total_requests", "total_prompt_tokens", "total_cached_tokens")
@@ -55,14 +57,14 @@ class _Window:
     start: tuple[int, ...]
     seen: tuple[int, ...]  # the totals at the last reading
     used_at: float  # when a reading last showed the server in use
-    needed: int = 1  # answered requests that make the next judgment
+    needed: int = WINDOW_REQUESTS  # answered requests that make the next judgment; 1 judges a reading alone
 
 
 _windows: dict[str, _Window] = {}
 
 
 def reuse_looks_lost(server_id: str, payload: dict) -> bool:
-    """Whether the window that ends with this status reading reused less than half its prompt tokens."""
+    """Whether the window that ends with this status reading reused too little of its prompt tokens."""
     from llm.providers.omlx_public_probe import status_in_use
 
     totals = tuple(value for name in _TOTALS if isinstance(value := payload.get(name), int))
@@ -70,7 +72,10 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
         return False
     now = time.monotonic()
     window = _windows.get(server_id)
-    if window is None or totals[0] < window.seen[0]:  # a new process counts from zero
+    if window is None:  # CORSIA just started, and can't tell how long the server has been idle
+        _windows[server_id] = _Window(totals, totals, now, needed=1)
+        return False
+    if totals[0] < window.seen[0]:  # a new process counts from zero; a late older reading looks the same
         _windows[server_id] = _Window(totals, totals, now)
         return False
     if totals[0] != window.seen[0] or status_in_use(payload):
@@ -81,8 +86,11 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     requests, prompt, cached = (new - old for new, old in zip(totals, window.start))
     if requests < window.needed:
         return False
+    # A reading judged alone can hold several answers. The first may have read its whole prompt again and
+    # the rest reused it from memory, so what was read is held against one average prompt, not them all.
+    prompts = requests if window.needed == 1 else 1
     window.start, window.needed = totals, WINDOW_REQUESTS
-    return prompt > 0 and cached * 2 < prompt
+    return (prompt - cached) * 2 * prompts > prompt
 
 
 # A restart erases which process was running, so a loss is logged with it, as the spawn record gives it.
