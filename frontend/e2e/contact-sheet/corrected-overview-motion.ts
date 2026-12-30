@@ -170,9 +170,12 @@ const place = (page: Page, where: Where) => page.evaluate((where) => {
 /** How far the next section, the chart's heading and the table moved in the window, at most. */
 const moved = (looks: Look[]) => looks[0].places.map((_, index) => Math.round(spread(looks.map((look) => look.places[index])) * 10) / 10);
 
-/** A chart whose first read fails: what moves when it fails, when a later try gets through, and on the press that draws it. */
-export async function measureRecovery(page: Page, reduced: boolean) {
-	const width = page.viewportSize()?.width, motion = reduced ? 'reduced' : 'normal';
+/**
+ * A chart whose first read fails: what moves when it fails, when a later try gets through, and on the press that draws it.
+ * Without `anchored` the browser's own scroll anchoring is off, as in a browser that has none, so only the page's code holds the place.
+ */
+export async function measureRecovery(page: Page, reduced: boolean, anchored: boolean) {
+	const width = page.viewportSize()?.width, motion = `${reduced ? 'reduced' : 'normal'} ${anchored ? 'anchored' : 'unanchored'}`;
 	const failed = trend(page).getByText('Couldn’t load the chart.').first();
 	const offered = trend(page).getByRole('button', { name: 'Show the chart' });
 	const drawn = trend(page).locator('svg[role="img"]:visible');
@@ -182,6 +185,7 @@ export async function measureRecovery(page: Page, reduced: boolean) {
 		await page.unroute(TREND);
 		await page.route(TREND, first);
 		await page.reload();
+		if (!anchored) await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
 		await expect(overview(page)).toBeVisible({ timeout: 30_000 });
 		await useGrain(page, 'Weeks');
 		await page.waitForTimeout(1_000);

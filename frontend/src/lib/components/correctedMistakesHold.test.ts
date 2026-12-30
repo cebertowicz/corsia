@@ -31,6 +31,15 @@ describe('holdPlace', () => {
 		stop();
 	});
 
+	it('holds through a chart that redraws at another size', async () => {
+		const chart = page.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+		const stop = holdPlace(page, box, apply, done);
+		chart.setAttribute('viewBox', '0 0 640 200');
+		await Promise.resolve();
+		expect(box.scrollTop).toBe(340);
+		stop();
+	});
+
 	it('ends at a scroll that comes with no wheel, touch, pointer or key, and leaves the page there', async () => {
 		holdPlace(page, box, apply, done);
 		box.scrollTop = 900;

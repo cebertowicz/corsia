@@ -136,7 +136,8 @@ export function holdPlace(page: HTMLElement, box: HTMLElement, apply: () => void
 	let at = box.scrollTop;
 	const hold = () => { apply(); at = box.scrollTop; };
 	const drawn = new MutationObserver(hold);
-	drawn.observe(page, { childList: true, subtree: true, characterData: true });
+	// A chart that learns its width redraws at another height by this attribute alone.
+	drawn.observe(page, { childList: true, subtree: true, characterData: true, attributeFilter: ['viewBox'] });
 	const sized = new ResizeObserver(hold);
 	sized.observe(page);
 	const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;

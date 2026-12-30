@@ -186,7 +186,7 @@ if (PARTS.includes('proof')) for (const size of [...SIZES, { width: 768, height:
 				await openState(page, seeded, 'ov-trend-failed', true);
 				await toSection(page);
 				await settle(page);
-				await measureRecovery(page, preference === 'reduce');
+				for (const anchored of [true, false]) await measureRecovery(page, preference === 'reduce', anchored);
 			} finally {
 				await done();
 				await page.video()?.saveAs(path.join(OUT, `motion-recovery-${size.width}-${preference}.webm`));

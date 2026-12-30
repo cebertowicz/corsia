@@ -122,6 +122,11 @@ export const FRAMES: Frame[] = [
 	// The same, by day: the space held for the trend is the unit's own.
 	{ state: 'ov-loading-days', days: true, around: true },
 	{ state: 'ov-trend-failed', then: CHART_FAILED },
+	// The same once it can be read: it is offered where the failure stood, and drawn on a press.
+	{ state: 'ov-trend-offered', then: async (page) => {
+		await expect(trend(page).getByRole('button', { name: 'Show the chart' })).toBeVisible({ timeout: 40_000 });
+		await expect(trend(page).locator('svg[role="img"]:visible')).toHaveCount(0);
+	} },
 	// A group whose read fails stays closed and says so under its count, so it is pressed and not waited on to open.
 	{ state: 'ov-group-failed', then: async (page) => { await groupCount(page, 'cause/not_followed').click(); await FAILED_GROUP(page); } },
 	// 20: the option is gone with an agent chosen, and kept when the install has one agent.
