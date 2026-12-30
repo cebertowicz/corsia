@@ -66,11 +66,11 @@ class LocalOnly:
         return self._files[path]
 
     def _resolved(self, written: str) -> str:
-        """``os.path.realpath``, looking each folder up once however many of its files are asked about."""
+        """``os.path.realpath``, looking each folder up once however many files and folders in it are asked about."""
         folder, name = os.path.split(written)
-        if name in ("", ".", ".."):
+        if not name or os.path.normpath(written) != written:
             return os.path.realpath(written)
         if folder not in self._resolved_folders:
-            self._resolved_folders[folder] = os.path.realpath(folder)
+            self._resolved_folders[folder] = self._resolved(folder)
         file = os.path.join(self._resolved_folders[folder], name)
         return os.path.realpath(file) if os.path.islink(file) else file
