@@ -38,7 +38,7 @@ Released 2026-12-30.
 
 ### The shared browser
 
-- In the shared browser, after an agent has run a script, you may now be asked to sign in yourself more often, even to a site whose saved login you've approved; sign in from the task you get, and saved logins can be filled in again once the agent's browser has been closed.
+- On Linux, after an agent has run a script in its browser, you may now be asked to sign in yourself more often, even to a site whose saved login you've approved; saved logins can be filled in again once the agent's browser has been closed.
 
 ### Files
 
@@ -75,7 +75,7 @@ Released 2026-12-30.
 
 - The evaluation route, `POST /api/eval/turn`, is served only by a backend started with `CORSIA_TEST_MODE=1`. `scripts/eval-local` starts one for you.
 
-## v0.5.6 — A nightly cleanup of finished helpers' files, approvals that stay on their document, and Send now that always sends the draft on screen
+## v0.5.6 — A nightly cleanup of finished helpers' files, approvals that stay on their document, and Send now that sends the email draft you pressed it on
 
 Released 2026-12-29.
 
@@ -203,7 +203,7 @@ Released 2026-12-29.
 
 - In a narrow side panel with several files open, the open file's tab keeps a readable name, and the other tabs shrink, then scroll. Before, every tab shrank alike, so the open file's name could be cut to a letter or two. On a phone, the list of open files now shortens a long name in the middle, so its ending still shows.
 
-## v0.5.5 — A list of the mistakes you corrected, faster search by agents, and document saves that keep your text when they fail
+## v0.5.5 — A list of the mistakes you corrected, faster search by agents, and documents that keep their last saved text when a save fails
 
 Released 2026-12-28.
 
