@@ -13,13 +13,12 @@
  import MeasurementCorrectedOverview from './MeasurementCorrectedOverview.svelte';
  import MeasurementCorrectedPoint from './MeasurementCorrectedPoint.svelte';
  import MeasurementCorrectedTrend from './MeasurementCorrectedTrend.svelte';
+ import MeasurementCorrectedTrendFailed from './MeasurementCorrectedTrendFailed.svelte';
  import MeasurementReadFailed, { type Failed } from './MeasurementReadFailed.svelte';
- import Button from './ui/Button.svelte';
- import ErrorReference from './ui/ErrorReference.svelte';
  import Spinner from './ui/Spinner.svelte';
  import { countLines, keyOf, num, type ListId, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepTrend, keyFor, trendKept, type Shown, type ShownTrend } from './correctedMistakesKept';
- import { focusSeen, glide, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, movedOn, offer, pressOnce, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
+ import { focusSeen, glideTo, holdLookedAt, holdPlace, inView, keepFocus, lookedAt, movedOn, offer, pressOnce, read, readCounts, referenceOf, retryIn, takeReturn, untilRead } from './correctedMistakesRead';
  import { CorrectedLists, FIRST, OPENING, type Problem } from './correctedLists.svelte';
  import { hasGroup, periodKey, type Breakdown, type Overview } from './correctedOverview';
  import type { Trend } from './correctedTrend';
@@ -287,14 +286,6 @@
   await tick();
   if (!stale) heading()?.focus({ preventScroll: true });
  }
- async function toWorkflows() {
-  const target = document.querySelector<HTMLElement>('#workflows-title');
-  const box = target?.closest<HTMLElement>('.measurement-scroller');
-  if (!target) return;
-  if (box) await glide(box, box.scrollTop + target.getBoundingClientRect().top - box.getBoundingClientRect().top);
-  target.tabIndex = -1;
-  target.focus({ preventScroll: true });
- }
  async function retryTrend() {
   const drawn = await loadTrend('press', trendReady);
   await tick();
@@ -328,16 +319,7 @@
   {#if problem && rest}{@render listProblem(id, problem, 'Couldn’t load the rest of this list.', `Show all ${num(total)}`)}{/if}
  </div>
 {/snippet}
-{#snippet trendProblem()}
- {#if trendFailed && (trendFailed.tries > 1 || trendFailed.ready)}<MeasurementReadFailed problem={trendFailed} what="Couldn’t load the chart." show="Show the chart" again={trendRetrying} onpress={() => void retryTrend()} />
- {:else}
-  <div class="trying">
-   <p role="alert">Couldn’t load the chart. Trying again.</p>
-   <!-- The room the message with Retry takes, so the change to it moves nothing. -->
-   <div class="room" aria-hidden="true" inert><p>Couldn’t load the chart. <Button variant="ghost" size="sm">Retry</Button></p><ErrorReference space /></div>
-  </div>
- {/if}
-{/snippet}
+{#snippet trendProblem()}{#if trendFailed}<MeasurementCorrectedTrendFailed problem={trendFailed} again={trendRetrying} onpress={() => void retryTrend()} />{/if}{/snippet}
 
 <section class="mistakes" aria-labelledby="corrected-title" data-testid="measurement-corrected-mistakes" bind:this={root} use:pressOnce>
  <div class="sh">
@@ -374,7 +356,7 @@
   <div transition:unfold><MeasurementCorrectedTrend shown={trend} grain={$measurementGrain} failed={trendFailed ? trendProblem : null} bind:open={periodsOpen} {lists} {under} {unfold} /></div>
  {/if}
  <!-- Last in the section, so nothing being read moves when it arrives. -->
- {#if workflows && shown && shown.counts.sorted_points > 0 && shown.counts.since}<p class="note by-workflow">For corrections by workflow, see Your corrections per run in <button class="link press-tint" type="button" onclick={() => void toWorkflows()}>Workflows</button>. It also counts work you sent back, so its figures differ from these.</p>{/if}
+ {#if workflows && shown && shown.counts.sorted_points > 0 && shown.counts.since}<p class="note by-workflow">For corrections by workflow, see Your corrections per run in <button class="link press-tint" type="button" onclick={() => void glideTo('#workflows-title')}>Workflows</button>. It also counts work you sent back, so its figures differ from these.</p>{/if}
 </section>
 
 <style>
@@ -402,7 +384,6 @@
  .mistakes :global(button.count){font-weight:var(--fw-semibold)}
  @media (hover:hover){ .mistakes :global(button.count:hover),.mistakes :global(tr.group:hover button.count){background:color-mix(in srgb, var(--press-bg) 50%, transparent)} }
  .mistakes :global(button.count:active),.mistakes :global(tr.group:active button.count){background:var(--press-bg)}
- .trying{display:grid} .trying > :global(*){grid-area:1 / 1} .room{visibility:hidden}
  .mistakes :global(:where(button.link)::after){content:'';position:absolute;top:50%;left:50%;width:max(100%, var(--touch-target));height:var(--touch-target);transform:translate(-50%,-50%)}
  .mistakes :global(:where(button.link):focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}
  .mistakes :global(button.all){display:inline-flex;align-items:center;gap:var(--space-2);min-height:var(--touch-target);font-size:var(--text-subhead)}

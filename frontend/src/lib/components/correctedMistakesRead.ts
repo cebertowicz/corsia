@@ -97,6 +97,16 @@ export async function glide(box: HTMLElement, top: number) {
 	}
 }
 
+/** Scrolls to a heading elsewhere on the page and gives it the focus. */
+export async function glideTo(selector: string) {
+	const target = document.querySelector<HTMLElement>(selector);
+	const box = target?.closest<HTMLElement>('.measurement-scroller');
+	if (!target) return;
+	if (box) await glide(box, box.scrollTop + target.getBoundingClientRect().top - box.getBoundingClientRect().top);
+	target.tabIndex = -1;
+	target.focus({ preventScroll: true });
+}
+
 /** The focus ring's width and its offset, which `.measurement-scroller` would cut off at its edge. */
 const RING = 4;
 /** Gives `node` the focus after a press, and scrolls only if its top is above the window, so where the focus went is seen. */
