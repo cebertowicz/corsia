@@ -16,6 +16,7 @@ import sqlite3
 from pathlib import PurePath
 from typing import Any
 
+from core.correction_ending_files import Ended, ended_in, ending_files
 from core.correction_learning import OUTCOME_EVENT, TRIAGE_EVENT
 from core.correction_notes import NOTE_KIND
 from core.correction_point_facts import FIRST_POINT, point_key
@@ -184,11 +185,15 @@ def list_items(db: sqlite3.Connection, rows: list[sqlite3.Row], private: LocalOn
     agents = agent_names(db, rows)
     endings = point_endings(db, rows)
     tasks = _Tasks(db, rows)
-    return [_item(row, agents, endings, tasks, private) for row in rows]
+    shown = (row for row in rows if not private.correction(row["agent_id"], row["path"]))
+    named = (ended_in(row["agent_id"], endings.get(ending_key(row), {})) for row in shown)
+    files = ending_files(db, (ended for ended in named if ended is not None))
+    return [_item(row, agents, endings, files, tasks, private) for row in rows]
 
 
 def _item(
-    row: sqlite3.Row, agents: dict[str, tuple[str, bool]], endings: dict[str | None, dict[str, Any]], tasks: _Tasks, private: LocalOnly,
+    row: sqlite3.Row, agents: dict[str, tuple[str, bool]], endings: dict[str | None, dict[str, Any]],
+    files: dict[Ended, str], tasks: _Tasks, private: LocalOnly,
 ) -> dict[str, Any]:
     hidden = private.correction(row["agent_id"], row["path"])
     agent_name, standing = agents[row["agent_id"]]
@@ -209,18 +214,20 @@ def _item(
     said = json.loads(row["attributes"]) if row["attributes"] else {}
     ending = endings.get(ending_key(row), {})
     outcome = ending.get("outcome")
+    ended = ended_in(row["agent_id"], ending)
     return {
         **item,
         "went_wrong": said.get("went_wrong"),
         # A record without a point is from before agents could name tasks; an empty list is "not known".
         "about": [tasks.named(entry, private) for entry in said.get("about") or ()] if "point" in said else None,
-        "instruction_file": _instruction_file(ending.get("instruction_file"), private),
+        "instruction_file": _file(ending.get("instruction_file"), private),
+        "ending_file": _file(None if ended is None else files.get(ended), private),
         "outcome": outcome,
         "outcome_reason": ending.get("reason") if outcome == "dropped" else None,
     }
 
 
-def _instruction_file(path: str | None, private: LocalOnly) -> dict[str, Any] | None:
+def _file(path: str | None, private: LocalOnly) -> dict[str, Any] | None:
     if path is None:
         return None
     if private.file(path):

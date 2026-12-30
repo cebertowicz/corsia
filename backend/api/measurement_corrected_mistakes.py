@@ -27,7 +27,8 @@ from registry.path_access import path_allowed
 
 # Sizes one reply, never what can be read: ``next_offset`` reaches every row. Each read finds every noted
 # correction first, so a page of 200 takes about as long as one of 6 (37 and 32 ms over 5,000 corrections)
-# and smaller pages would only add requests. Checking 200 different files outside the project adds about 0.1 s.
+# and smaller pages would only add requests. Checking 200 different files outside the project adds about 0.1 s,
+# and finding the files of 200 different lessons, at most, about 0.2 s.
 PAGE_MAX = 200
 
 # From each task's plan up to the plan of a chat that is no subagent. A subagent's plan hangs under the step the plan
@@ -63,14 +64,14 @@ async def _scoped(read, project: str, agent: str, user: dict, *args: Any, **page
 def list_with_openings(
     db: sqlite3.Connection, user_id: str, scope: MeasurementScope, read, *args: Any, limit: int, offset: int,
 ) -> dict[str, Any]:
-    """One page of the rows ``read`` finds, and where each task and instruction file it names opens.
+    """One page of the rows ``read`` finds, and where each task and file it names opens.
 
     ``plan_target`` holds the chat whose plan shows the task, the row to go to (its step, when one is known) and,
     for work in a subagent's plan, the step that plan hangs under, with its title, because the chat's plan
     shows that step and not the task. It is null for a deleted task, for a subagent's plan no step holds, and when
     the task's chat or the chat it would open is Local only: neither is named.
-    ``outside_project`` says the agent's chat may not show the instruction file, by the rule the document viewer
-    refuses it with. A subagent's chat is shown beside its parent's, under the parent's project.
+    ``outside_project`` says the agent's chat may not show the file, by the rule the document viewer refuses it
+    with. A subagent's chat is shown beside its parent's, under the parent's project.
     """
     private = LocalOnly(db)
     page = read(db, user_id, scope, *args, limit=limit, offset=offset, private=private)
@@ -85,8 +86,8 @@ def list_with_openings(
 
 
 def _mark_files_outside(db: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
-    written = [(item["agent_id"], item["instruction_file"]) for item in items
-               if item.get("instruction_file") and item["instruction_file"]["path"] is not None]
+    written = [(item["agent_id"], item[name]) for item in items for name in ("instruction_file", "ending_file")
+               if item.get(name) and item[name]["path"] is not None]
     projects = {row["id"]: row["project_id"] for row in fetch_all(
         db, "SELECT t.id,CASE WHEN p.id IS NULL THEN t.project_id ELSE p.project_id END AS project_id FROM threads t "
             "LEFT JOIN threads p ON p.id=t.spawned_by WHERE t.id IN (SELECT value FROM json_each(:ids))",

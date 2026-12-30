@@ -22,7 +22,8 @@ class LocalOnly:
         self._projects = cloud_off_project_ids(db=db)
         self._threads: dict[str, bool] = {}
         self._files: dict[str, bool] = {}
-        self._folders: tuple[list[Path], list[tuple[Path, str]]] | None = None
+        self._resolved_folders: dict[str, str] = {}
+        self._folders: tuple[list[str], list[tuple[Path, str]]] | None = None
 
     def correction(self, agent_id: str, document_path: str | None) -> bool:
         """Whether a correction is protected: by its agent's chat, or by the document it was made on."""
@@ -44,20 +45,32 @@ class LocalOnly:
         if path not in self._files:
             from infra.config import WORKSPACE
             from registry.shared_principals import project_holding, project_roots
-            from tools.host_path_resolution import contains
+            from tools.host_path_resolution import containment_key, key_contains
             from tools.macos_path_names import system_name
             from tools.project_fence import fence_for_project
 
             if self._folders is None:
                 # Resolved here, not per file: each read of a fenced folder's forms goes to disk.
                 self._folders = (
-                    [form for root in fence_for_project(WORKSPACE, self._db, None).roots for form in root.forms],
+                    [containment_key(form) for root in fence_for_project(WORKSPACE, self._db, None).roots for form in root.forms],
                     project_roots(workspace=WORKSPACE, db=self._db))
             fenced, stored = self._folders
-            holding = project_holding(WORKSPACE / path, stored)
+            written = os.path.join(WORKSPACE, path)
+            resolved = self._resolved(written)
+            holding = project_holding(resolved, stored)
             # As written and as it resolves. By realpath: before Python 3.13 the fence's own lookup raises
             # on a link that loops, and one such file would fail the whole list.
-            places = (Path(os.path.abspath(WORKSPACE / path)), system_name(Path(os.path.realpath(WORKSPACE / path))))
+            places = [containment_key(place) for place in (Path(os.path.abspath(written)), system_name(Path(resolved)))]
             self._files[path] = (holding is not None and holding[1] in self._projects) or any(
-                contains(form, place) for form in fenced for place in places)
+                key_contains(form, place) for form in fenced for place in places)
         return self._files[path]
+
+    def _resolved(self, written: str) -> str:
+        """``os.path.realpath``, looking each folder up once however many of its files are asked about."""
+        folder, name = os.path.split(written)
+        if name in ("", ".", ".."):
+            return os.path.realpath(written)
+        if folder not in self._resolved_folders:
+            self._resolved_folders[folder] = os.path.realpath(folder)
+        file = os.path.join(self._resolved_folders[folder], name)
+        return os.path.realpath(file) if os.path.islink(file) else file

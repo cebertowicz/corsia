@@ -158,6 +158,23 @@ def test_a_local_only_projects_files_and_repository_are_private_with_its_folder_
     assert private() == expected
 
 
+def test_a_link_from_another_project_into_a_local_only_projects_repository_is_followed(db, tmp_path):
+    """Only the project fence knows an attached repository, and it is asked about the path as it resolves."""
+    from core.correction_points_private import LocalOnly
+
+    home, repo = tmp_path / "projects" / "home", tmp_path / "outside" / "app"
+    for folder in (home, tmp_path / "projects" / "sealed", repo / "docs"):
+        folder.mkdir(parents=True)
+    db.execute("INSERT INTO project_repo_policies (project_id,repo_name,repo_path) VALUES ('sealed','app',?)", (str(repo),))
+    (home / "shelf").symlink_to(repo, target_is_directory=True)
+    (home / "plan.md").symlink_to(repo / "docs" / "plan.md")
+
+    private = LocalOnly(db)
+    assert {path: private.file(f"projects/home/{path}") for path in (
+        "shelf/docs/plan.md", "shelf/docs/other.md", "plan.md", "letter.md", "shelf/..")} == {
+        "shelf/docs/plan.md": True, "shelf/docs/other.md": True, "plan.md": True, "letter.md": False, "shelf/..": False}
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)

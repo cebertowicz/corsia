@@ -139,7 +139,7 @@ def test_a_sorted_point_carries_what_the_agent_recorded(db):
         "went_wrong": WRONG,
         "about": [{**named, "step_id": step, "step_title": "Draft"}, {**named, "step_id": None, "step_title": None}],
         "instruction_file": {"path": "projects/home/letters.md", "name": "letters.md", "private": False},
-        "outcome": "instruction", "outcome_reason": None,
+        "ending_file": None, "outcome": "instruction", "outcome_reason": None,
     }
     assert {key: second[key] for key in ("went_wrong", "about", "instruction_file", "outcome", "outcome_reason")} == {
         "went_wrong": None, "about": [], "instruction_file": None, "outcome": "dropped", "outcome_reason": "It was a one-off.",
@@ -287,6 +287,30 @@ def test_the_routes_serve_the_counts_and_one_list(db):
     page = client.get(f"{ROUTE}/list", params={**SCOPE, "list": "sorted", "limit": 6})
     assert page.json() == listed(db, "sorted", limit=6)
     assert client.get(ROUTE, params={**SCOPE, "project": "unknown"}).status_code == 404
+
+
+PERIOD = {"period": "2026-09-28", "grain": "weeks", "timezone": "UTC"}
+GROUP = {"list": "sorted", "breakdown": "cause", "group": "miss"}
+
+
+def test_the_list_route_serves_a_group_and_a_period(db):
+    subject = seed.message(db, "m1", "agent")
+    seed.sort(db, subject)
+    db.commit()
+    client = _client({"id": PERSON, "token_kind": "session"})
+    for asked in (GROUP, PERIOD):
+        page = client.get(f"{ROUTE}/list", params={**SCOPE, **asked})
+        assert (page.status_code, [item["subject_key"] for item in page.json()["items"]]) == (200, [subject])
+
+
+@pytest.mark.parametrize("asked", [
+    {}, {**GROUP, "list": "waiting"}, {**GROUP, "breakdown": "size"}, {"list": "sorted", "breakdown": "cause"}, {"list": "sorted", "group": "miss"},
+    {"breakdown": "cause", "group": "miss"}, {**PERIOD, "list": "sorted"}, {**PERIOD, **GROUP}, {"period": "2026-09-28"},
+    {"period": "2026-09-28", "grain": "weeks"}, {**PERIOD, "timezone": "Nowhere/Town"}, {**PERIOD, "period": "last week"},
+])
+def test_the_list_route_refuses_an_ask_it_would_have_to_guess_at(db, asked):
+    client = _client({"id": PERSON, "token_kind": "session"})
+    assert client.get(f"{ROUTE}/list", params={**SCOPE, **asked}).status_code == 422
 
 
 def test_the_list_is_only_for_the_signed_in_person(db):
