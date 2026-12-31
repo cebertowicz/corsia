@@ -1,0 +1,1 @@
+- Activity keeps working when a review closes while another document from the same chat is open. Before, switching projects with that review open, or approving the last review in the list, could stop Activity from updating until you left it and came back.
