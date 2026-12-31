@@ -13,7 +13,8 @@ For each case: what it is about, what would make it come out right under the rul
 made on, or is refused when those characters are gone; an insertion is right when
 it lands after its own quoted words and after older accepted insertions on the
 same quoted words that still stand), and what dev does today. Where today is
-wrong, the test is a strict expected failure.
+wrong, the test is a strict expected failure. The tests call the tools and routes; no
+page is rendered or clicked.
 """
 
 from __future__ import annotations
@@ -25,8 +26,10 @@ import sqlite3
 import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc  # noqa: F401 (fixture)
+from doceditor.comment_actions import INSERT_STALE_MESSAGE, STALE_MESSAGE
 from test_accept_one_after_another import (
-    _document, _expect, _page_listing, _route_accept, _tool_accept, _wrong_reason)
+    _batch_refusal, _document, _expect, _page_listing, _route_accept, _route_refusal, _tool_accept, _tool_refusal,
+    _wrong_5700)
 from test_doc_accept_all_open import _accept_all
 from tools.artifacts import ArtifactRegisterTool
 from tools.documents import DocCommentCreateTool, DocCommentUpdateTool
@@ -69,6 +72,10 @@ async def _positions(integration_client, artifact_id, updates):
         json={"updates": updates})
     if response.status_code != 200:
         pytest.fail(f"the positions request was refused: {response.status_code} {response.text[:200]}")
+    from doceditor import comments as store
+    stored = [{key: store.get_comment(update["id"])[key] for key in update} for update in updates]
+    if response.json()["updated"] != len(updates) or stored != updates:
+        pytest.fail(f"the positions request did not store the spans it was given: {response.text[:200]} {stored!r}")
 
 
 # --- 1. bytes restored from outside ---------------------------------------------
@@ -124,9 +131,7 @@ async def test_restored_bytes_then_accept(integration_client, doc, _registrable_
     if await _tool_accept(owner, created[3]["id"]) is None:
         pytest.fail("the target accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != RESTORED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == RESTORED_RIGHT
+    _expect(result, RESTORED_RIGHT, RESTORED_RIGHT)
 
 
 async def test_restored_bytes_then_accept_all(integration_client, doc, _registrable_roots):
@@ -134,9 +139,7 @@ async def test_restored_bytes_then_accept_all(integration_client, doc, _registra
     response = _accept_all(integration_client, created[3]["artifact_id"])
     assert response.status_code == 200, response.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != RESTORED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == RESTORED_RIGHT
+    _expect(result, RESTORED_RIGHT, RESTORED_RIGHT)
 
 
 # --- 2. the bytes come back through the history route's undo ---------------------
@@ -322,9 +325,7 @@ async def test_moved_by_hand_then_accepted(integration_client, doc, _registrable
     if await _tool_accept(owner, created[3]["id"]) is None:
         pytest.fail("the target accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != MOVED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == MOVED_RIGHT
+    _expect(result, MOVED_RIGHT, MOVED_RIGHT)
 
 
 async def test_moved_by_hand_then_accept_all(integration_client, doc, _registrable_roots):
@@ -332,9 +333,7 @@ async def test_moved_by_hand_then_accept_all(integration_client, doc, _registrab
     response = _accept_all(integration_client, created[3]["artifact_id"])
     assert response.status_code == 200, response.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != MOVED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == MOVED_RIGHT
+    _expect(result, MOVED_RIGHT, MOVED_RIGHT)
 
 
 # --- 5. the older insertion was deleted, equal text stands there ------------------
@@ -366,22 +365,23 @@ async def _left_setup(integration_client, doc):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listed", [False, True])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "the later insertion lands after equal text it wasn't made on instead of after its own quote"))
+@_wrong_5700(
+    "the later insertion lands after equal text it wasn't made on instead of after its own quote")
 async def test_deleted_insertion_then_accept(integration_client, doc, _registrable_roots, listed):
     moved, owner, created = await _left_setup(integration_client, doc)
     if listed:
         _page_listing(integration_client, created[2]["artifact_id"])
-    # Not judged here: the outcome below says whether it went in, and where.
-    _route_accept(integration_client, created[2]["id"])
+    accepted = _route_accept(integration_client, created[2]["id"])
+    if accepted.status_code != 200:
+        pytest.fail(f"the accept was refused: {accepted.status_code} {accepted.text[:200]}")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
     _expect(result, LEFT_RIGHT, LEFT_TODAY)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listed", [False, True])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "the batch lands the later insertion after equal text it wasn't made on instead of after its own quote"))
+@_wrong_5700(
+    "the batch lands the later insertion after equal text it wasn't made on instead of after its own quote")
 async def test_deleted_insertion_then_accept_all(integration_client, doc, _registrable_roots, listed):
     moved, owner, created = await _left_setup(integration_client, doc)
     if listed:
@@ -441,9 +441,7 @@ async def test_two_older_insertions_then_accept(integration_client, doc, _regist
     if await _tool_accept(owner, created[3]["id"]) is None:
         pytest.fail("the later accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != UNRELATED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == UNRELATED_RIGHT
+    _expect(result, UNRELATED_RIGHT, UNRELATED_RIGHT)
 
 
 async def test_two_older_insertions_then_accept_all(integration_client, doc, _registrable_roots):
@@ -451,9 +449,7 @@ async def test_two_older_insertions_then_accept_all(integration_client, doc, _re
     response = _accept_all(integration_client, created[3]["artifact_id"])
     assert response.status_code == 200, response.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != UNRELATED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == UNRELATED_RIGHT
+    _expect(result, UNRELATED_RIGHT, UNRELATED_RIGHT)
 
 
 # --- 6b. the words an insertion follows were deleted -------------------------------
@@ -461,8 +457,8 @@ async def test_two_older_insertions_then_accept_all(integration_client, doc, _re
 # deletion takes away. Right: refused, because its own quoted words are gone. Today it
 # lands after the first x, which it was never made on, and is recorded as accepted.
 
-GONE_RIGHT = ("H x amber green!", ("accepted", "accepted", "accepted", None))
-GONE_TODAY = ("H x blue amber green!", ("accepted", "accepted", "accepted", "accepted"))
+GONE_RIGHT = ("H x amber green!", ("accepted", "accepted", "accepted", None), INSERT_STALE_MESSAGE)
+GONE_TODAY = ("H x blue amber green!", ("accepted", "accepted", "accepted", "accepted"), None)
 
 
 async def _gone_setup(integration_client, doc):
@@ -471,30 +467,27 @@ async def _gone_setup(integration_client, doc):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listed", [False, True])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "an insertion whose quoted words were deleted lands after another copy of them"))
+@_wrong_5700(
+    "an insertion whose quoted words were deleted lands after another copy of them")
 async def test_insertion_whose_words_were_deleted_then_accept(integration_client, doc, _registrable_roots, listed):
     moved, owner, created = await _gone_setup(integration_client, doc)
     if listed:
         _page_listing(integration_client, created[3]["artifact_id"])
-    # Not judged here: the outcome below says whether it went in, and where.
-    _route_accept(integration_client, created[3]["id"])
-    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    refusal = _route_refusal(_route_accept(integration_client, created[3]["id"]))
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)), refusal)
     _expect(result, GONE_RIGHT, GONE_TODAY)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listed", [False, True])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "Accept all lands an insertion whose quoted words were deleted after another copy of them"))
+@_wrong_5700(
+    "Accept all lands an insertion whose quoted words were deleted after another copy of them")
 async def test_insertion_whose_words_were_deleted_then_accept_all(integration_client, doc, _registrable_roots, listed):
     moved, owner, created = await _gone_setup(integration_client, doc)
     if listed:
         _page_listing(integration_client, created[3]["artifact_id"])
-    response = _accept_all(integration_client, created[3]["artifact_id"])
-    if response.status_code != 200:
-        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
-    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    refusal = _batch_refusal(_accept_all(integration_client, created[3]["artifact_id"]), created[3]["id"])
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)), refusal)
     _expect(result, GONE_RIGHT, GONE_TODAY)
 
 
@@ -568,20 +561,26 @@ async def test_failed_decision_write_under_accept_all_does_not_reach_the_batch_w
     assert _decisions(first["id"]) == ("accepted",)
 
 
-# --- 8. the server stops after writing the file -----------------------------------
+# --- 8. an accept interrupted between its write and its record ----------------------
 # About: a deletion and a replacement of the same x, with another x beside it. The
-# deletion's accept writes the file and then the process dies before the decision
-# is recorded — injected as a crash the tool lets through. On the next accept the
+# deletion's accept writes the file and is then interrupted, so its decision is never
+# recorded: one injected exception, in the same process. No restart is covered, nor
+# anything a start-up does to repair the record. On the next accept the
 # target's own quote characters are gone and it lands on the other copy instead.
 # Today: "H Z countingtail!", recorded as accepted. Right: refused, because its
 # characters are gone. Accept all takes the deletion again and removes the other x too.
 
-STOPPED_RIGHT = ("H x countingtail!", (None, None))
-STOPPED_TODAY = ("H Z countingtail!", (None, "accepted"))
-STOPPED_ALL_TODAY = ("H  countingtail!", ("accepted", None))
+INTERRUPTED_RIGHT = ("H x countingtail!", (None, None), STALE_MESSAGE)
+INTERRUPTED_TODAY = ("H Z countingtail!", (None, "accepted"), None)
+INTERRUPTED_ALL_RIGHT = ("H x countingtail!", (None, None), (STALE_MESSAGE, STALE_MESSAGE))
+INTERRUPTED_ALL_TODAY = ("H  countingtail!", ("accepted", None), (None, "overlaps an earlier suggestion"))
 
 
-async def _stopped_setup(integration_client, doc, monkeypatch):
+class _Interrupted(RuntimeError):
+    """The one exception these tests inject between the write and its record."""
+
+
+async def _interrupted_setup(integration_client, doc, monkeypatch):
     from doceditor import comment_actions
 
     moved, owner, created = await _document(integration_client, doc, "H xx countingtail!", [])
@@ -594,49 +593,44 @@ async def _stopped_setup(integration_client, doc, monkeypatch):
     if first["from_off"] != 2 or target["from_off"] != 2:
         pytest.fail("the two suggestions were not both stored on the first x")
 
-    def crash(*args, **kwargs):
-        raise RuntimeError("the process died")
+    def interrupt(*args, **kwargs):
+        raise _Interrupted
 
     real_record = comment_actions.record_decision
-    monkeypatch.setattr(comment_actions, "record_decision", crash)
-    with pytest.raises(RuntimeError):
+    monkeypatch.setattr(comment_actions, "record_decision", interrupt)
+    with pytest.raises(_Interrupted):
         await DocCommentUpdateTool().execute(
             comment_id=first["id"], decision="accept", _thread_id=owner)
     monkeypatch.setattr(comment_actions, "record_decision", real_record)
     if moved.read_text(encoding="utf-8") != "H x countingtail!":
-        pytest.fail("the crashed accept left a different file")
+        pytest.fail("the interrupted accept left a different file")
     if _decisions(first["id"], target["id"]) != (None, None):
-        pytest.fail("the crashed accept recorded a decision")
+        pytest.fail("the interrupted accept recorded a decision")
     return moved, owner, (first, target)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "the target lands on the other copy although its own quote characters are gone"))
-async def test_stopped_server_then_the_target_lands_on_the_wrong_copy(
+@_wrong_5700(
+    "the target lands on the other copy although its own quote characters are gone")
+async def test_unrecorded_accept_then_the_target_lands_on_the_wrong_copy(
         integration_client, doc, _registrable_roots, monkeypatch):
-    moved, owner, created = await _stopped_setup(integration_client, doc, monkeypatch)
-    # Right is that the accept is refused, because the target's own quote
-    # characters are gone; a refusal therefore lands the result on right, not on
-    # a failure here.
-    await _tool_accept(owner, created[1]["id"])
-    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != STOPPED_RIGHT and result != STOPPED_TODAY:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == STOPPED_RIGHT
+    moved, owner, created = await _interrupted_setup(integration_client, doc, monkeypatch)
+    refusal = _tool_refusal(await DocCommentUpdateTool().execute(
+        comment_id=created[1]["id"], decision="accept", _thread_id=owner))
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)), refusal)
+    _expect(result, INTERRUPTED_RIGHT, INTERRUPTED_TODAY)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "Accept all deletes the other copy, because the deletion already in the file was not recorded"))
-async def test_stopped_server_then_accept_all_deletes_the_other_copy(
+@_wrong_5700(
+    "Accept all deletes the other copy, because the deletion already in the file was not recorded")
+async def test_unrecorded_accept_then_accept_all_deletes_the_other_copy(
         integration_client, doc, _registrable_roots, monkeypatch):
-    moved, owner, created = await _stopped_setup(integration_client, doc, monkeypatch)
+    moved, owner, created = await _interrupted_setup(integration_client, doc, monkeypatch)
     response = _accept_all(integration_client, created[1]["artifact_id"])
-    if response.status_code != 200:
-        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
-    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    _expect(result, STOPPED_RIGHT, STOPPED_ALL_TODAY)
+    refusals = tuple(_batch_refusal(response, comment["id"]) for comment in created)
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)), refusals)
+    _expect(result, INTERRUPTED_ALL_RIGHT, INTERRUPTED_ALL_TODAY)
 
 
 # --- 9. its words became whole again ----------------------------------------------
@@ -674,9 +668,7 @@ async def test_whole_again_then_accept(integration_client, doc, _registrable_roo
     accepted = _route_accept(integration_client, created[2]["id"])
     assert accepted.status_code == 200, accepted.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != WHOLE_AGAIN_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == WHOLE_AGAIN_RIGHT
+    _expect(result, WHOLE_AGAIN_RIGHT, WHOLE_AGAIN_RIGHT)
 
 
 async def test_whole_again_then_accept_all(integration_client, doc, _registrable_roots):
@@ -684,9 +676,7 @@ async def test_whole_again_then_accept_all(integration_client, doc, _registrable
     response = _accept_all(integration_client, created[2]["artifact_id"])
     assert response.status_code == 200, response.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != WHOLE_AGAIN_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == WHOLE_AGAIN_RIGHT
+    _expect(result, WHOLE_AGAIN_RIGHT, WHOLE_AGAIN_RIGHT)
 
 
 # --- 11. a stale suggestion against a valid-looking one ------------------------------
@@ -720,11 +710,9 @@ async def test_stale_suggestion_is_refused(integration_client, doc, _registrable
     moved, owner, created = await _stale_setup(integration_client, doc)
     refused = await DocCommentUpdateTool().execute(
         comment_id=created[1]["id"], decision="accept", _thread_id=owner)
-    assert refused.startswith("Error"), refused
+    assert _tool_refusal(refused) == STALE_MESSAGE, refused
     result = (moved.read_text(encoding="utf-8"), _decisions(created[0]["id"], created[1]["id"]))
-    if result != STALE_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == STALE_RIGHT
+    _expect(result, STALE_RIGHT, STALE_RIGHT)
 
 
 async def test_stale_suggestion_is_skipped_by_accept_all(integration_client, doc, _registrable_roots):
@@ -737,7 +725,7 @@ async def test_stale_suggestion_is_skipped_by_accept_all(integration_client, doc
     # target is skipped with the reason that its text is no longer in the document.
     assert body["accepted"] == [inside["id"]], body["accepted"]
     assert [item["id"] for item in body["skipped"]] == [target["id"]]
-    assert "no longer in the document" in body["skipped"][0]["reason"], body["skipped"]
+    assert body["skipped"][0]["reason"] == STALE_MESSAGE, body["skipped"]
     assert moved.read_text(encoding="utf-8") == "H bobCAT"
     assert _decisions(merge["id"], target["id"]) == ("accepted", None)
     assert _decisions(inside["id"]) == ("accepted",)
@@ -807,14 +795,12 @@ async def test_reopened_accepted_through_the_tool_lands_right(integration_client
     if await _tool_accept(owner, created[3]["id"]) is None:
         pytest.fail("the target accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != REOPENED_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == REOPENED_RIGHT
+    _expect(result, REOPENED_RIGHT, REOPENED_RIGHT)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "after one listing the re-opened suggestion lands on the wrong copy and is recorded as accepted"))
+@_wrong_5700(
+    "after one listing the re-opened suggestion lands on the wrong copy and is recorded as accepted")
 async def test_reopened_after_a_listing_lands_on_the_wrong_copy(integration_client, doc, _registrable_roots):
     moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc, listing="before")
     _page_listing(integration_client, artifact_id)
@@ -822,14 +808,12 @@ async def test_reopened_after_a_listing_lands_on_the_wrong_copy(integration_clie
     if accepted.status_code != 200:
         pytest.fail(f"the accept was refused: {accepted.status_code} {accepted.text[:200]}")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != REOPENED_RIGHT and result != REOPENED_TODAY:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == REOPENED_RIGHT
+    _expect(result, REOPENED_RIGHT, REOPENED_TODAY)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "after one listing Accept all lands the re-opened suggestion on the wrong copy and records it as accepted"))
+@_wrong_5700(
+    "after one listing Accept all lands the re-opened suggestion on the wrong copy and records it as accepted")
 async def test_reopened_after_a_listing_accept_all_lands_on_the_wrong_copy(
         integration_client, doc, _registrable_roots):
     moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc, listing="before")
@@ -838,14 +822,12 @@ async def test_reopened_after_a_listing_accept_all_lands_on_the_wrong_copy(
     if response.status_code != 200:
         pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != REOPENED_RIGHT and result != REOPENED_TODAY:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == REOPENED_RIGHT
+    _expect(result, REOPENED_RIGHT, REOPENED_TODAY)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
-    "a listing after every step lands the re-opened suggestion on the wrong copy and records it as accepted"))
+@_wrong_5700(
+    "a listing after every step lands the re-opened suggestion on the wrong copy and records it as accepted")
 async def test_reopened_with_a_listing_after_every_step_lands_on_the_wrong_copy(
         integration_client, doc, _registrable_roots):
     moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc, listing="every")
@@ -853,9 +835,7 @@ async def test_reopened_with_a_listing_after_every_step_lands_on_the_wrong_copy(
     if accepted.status_code != 200:
         pytest.fail(f"the accept was refused: {accepted.status_code} {accepted.text[:200]}")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != REOPENED_RIGHT and result != REOPENED_TODAY:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == REOPENED_RIGHT
+    _expect(result, REOPENED_RIGHT, REOPENED_TODAY)
 
 
 # --- 13. the older insertion is gone, equal text is there ----------------------------
@@ -905,9 +885,7 @@ async def test_lost_insertion_then_accept(integration_client, doc, _registrable_
     if await _tool_accept(owner, created[3]["id"]) is None:
         pytest.fail("the later accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != LOST_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == LOST_RIGHT
+    _expect(result, LOST_RIGHT, LOST_RIGHT)
 
 
 async def test_lost_insertion_then_accept_all(integration_client, doc, _registrable_roots):
@@ -915,9 +893,7 @@ async def test_lost_insertion_then_accept_all(integration_client, doc, _registra
     response = _accept_all(integration_client, created[3]["artifact_id"])
     assert response.status_code == 200, response.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != LOST_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == LOST_RIGHT
+    _expect(result, LOST_RIGHT, LOST_RIGHT)
 
 
 # --- 14. an older insertion unknown, order ------------------------------------------
@@ -927,14 +903,14 @@ async def test_lost_insertion_then_accept_all(integration_client, doc, _registra
 # is refused as no longer following anything in the document, or, when the page listed
 # the comments first, it goes in before the first one.
 
-ORDER_RIGHT = ("Heading x OLD NEW ?", ("accepted", "accepted", "accepted", "accepted"))
+ORDER_RIGHT = ("Heading x OLD NEW ?", ("accepted", "accepted", "accepted", "accepted"), None)
 ORDER_TODAY = [
-    pytest.param(False, ("Heading x OLD ?", ("accepted", None, "accepted", "accepted")), marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason=_wrong_reason(
-            "the second insertion is refused although the words it follows still stand"))),
-    pytest.param(True, ("Heading x NEW OLD ?", ("accepted", "accepted", "accepted", "accepted")), marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason=_wrong_reason(
-            "after a listing the second insertion lands before the first one"))),
+    pytest.param(
+        False, ("Heading x OLD ?", ("accepted", None, "accepted", "accepted"), INSERT_STALE_MESSAGE),
+        marks=_wrong_5700("the second insertion is refused although the words it follows still stand")),
+    pytest.param(
+        True, ("Heading x NEW OLD ?", ("accepted", "accepted", "accepted", "accepted"), None),
+        marks=_wrong_5700("after a listing the second insertion lands before the first one")),
 ]
 
 
@@ -978,9 +954,8 @@ async def test_second_insertion_after_both_sides_changed_then_accept(
     moved, owner, created = await _order_setup(integration_client, doc)
     if listed:
         _page_listing(integration_client, created[1]["artifact_id"])
-    # Not judged here: the outcome below says whether it went in, and where.
-    _route_accept(integration_client, created[1]["id"])
-    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    refusal = _route_refusal(_route_accept(integration_client, created[1]["id"]))
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)), refusal)
     _expect(result, ORDER_RIGHT, today)
 
 
@@ -991,18 +966,16 @@ async def test_second_insertion_after_both_sides_changed_then_accept_all(
     moved, owner, created = await _order_setup(integration_client, doc)
     if listed:
         _page_listing(integration_client, created[1]["artifact_id"])
-    response = _accept_all(integration_client, created[1]["artifact_id"])
-    if response.status_code != 200:
-        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
-    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    refusal = _batch_refusal(_accept_all(integration_client, created[1]["artifact_id"]), created[1]["id"])
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)), refusal)
     _expect(result, ORDER_RIGHT, today)
 
 
-# --- 15. the quote rewritten by a positions request ----------------------------------
+# --- 15. a span rewritten by a positions request ---------------------------------------
 # About: an insertion and a target insertion on the same quote; the older goes in;
-# then a positions request rewrites a stored span. Right and today both give the
-# same result, because each suggestion still changes exactly the characters its
-# stored span holds after the rewrite.
+# then a positions request rewrites a stored span so it no longer holds just the quote.
+# Right and today both give the ordinary order, older then newer. So these show that a
+# rewritten span does not upset the order, not that the span decides it.
 
 POSITIONS_TEXT = "H x !"
 
@@ -1029,34 +1002,28 @@ async def _positions_setup(integration_client, doc, rewrite):
 POSITIONS_RIGHT = ("H x OLD NEW !", ("accepted", "accepted"))
 
 
-async def test_rewritten_target_quote_then_accept(integration_client, doc, _registrable_roots):
+async def test_rewritten_target_span_keeps_the_order_on_accept(integration_client, doc, _registrable_roots):
     moved, owner, created = await _positions_setup(integration_client, doc, "target")
     if await _tool_accept(owner, created[1]["id"]) is None:
         pytest.fail("the target accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != POSITIONS_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == POSITIONS_RIGHT
+    _expect(result, POSITIONS_RIGHT, POSITIONS_RIGHT)
 
 
-async def test_rewritten_target_quote_then_accept_all(integration_client, doc, _registrable_roots):
+async def test_rewritten_target_span_keeps_the_order_on_accept_all(integration_client, doc, _registrable_roots):
     moved, owner, created = await _positions_setup(integration_client, doc, "target")
     response = _accept_all(integration_client, created[1]["artifact_id"])
     assert response.status_code == 200, response.text
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != POSITIONS_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == POSITIONS_RIGHT
+    _expect(result, POSITIONS_RIGHT, POSITIONS_RIGHT)
 
 
-async def test_rewritten_older_quote_then_accept(integration_client, doc, _registrable_roots):
+async def test_rewritten_older_span_keeps_the_order_on_accept(integration_client, doc, _registrable_roots):
     moved, owner, created = await _positions_setup(integration_client, doc, "older")
     if await _tool_accept(owner, created[1]["id"]) is None:
         pytest.fail("the target accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != POSITIONS_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == POSITIONS_RIGHT
+    _expect(result, POSITIONS_RIGHT, POSITIONS_RIGHT)
 
 
 # --- 16. the quote reaches past its letters -------------------------------------------
@@ -1090,9 +1057,7 @@ async def test_quote_past_its_letters_then_accept(integration_client, doc, _regi
     if await _tool_accept(owner, created[1]["id"]) is None:
         pytest.fail("the target accept was refused")
     result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
-    if result != PAST_RIGHT:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == PAST_RIGHT
+    _expect(result, PAST_RIGHT, PAST_RIGHT)
 
 
 async def test_quote_past_its_letters_then_accept_all(integration_client, doc, _registrable_roots):

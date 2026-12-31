@@ -23,7 +23,8 @@ import json
 import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc  # noqa: F401 (fixture)
-from test_accept_one_after_another import _page_listing
+from doceditor.comment_actions import STALE_MESSAGE
+from test_accept_one_after_another import _batch_refusal, _expect, _page_listing, _wrong_5700
 from tools.artifacts import ArtifactRegisterTool
 from tools.documents import DocCommentCreateTool, DocCommentUpdateTool
 
@@ -88,31 +89,20 @@ async def _setup(integration_client, doc, text):
 SMALL_TEXT = "Y" + "p" * 100 + "aX"
 # Right: with the open suggestion's letters still in the document, the batch takes
 # it. Today, with no listing, it is skipped as no longer in the document.
-SMALL_RIGHT = ("Z" + "p" * 100 + "zzXX", ["accepted", "accepted", "accepted"])
-SMALL_TODAY = ("Z" + "p" * 100 + "zzX", ["accepted", None, "accepted"])
+SMALL_RIGHT = ("Z" + "p" * 100 + "zzXX", ["accepted", "accepted", "accepted"], None)
+SMALL_TODAY = ("Z" + "p" * 100 + "zzX", ["accepted", None, "accepted"], STALE_MESSAGE)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["accept_all", "all_from_author"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "cebertowicz/corsia#5700: Accept all skips the still-present suggestion as no "
-    "longer in the document when no listing came before it"))
+@_wrong_5700("Accept all skips the still-present suggestion as no longer in the document "
+             "when no listing came before it")
 async def test_the_small_document_takes_both_without_a_listing(integration_client, doc, _registrable_roots, how):
     from doceditor import comments as store
     moved, owner, (first, second, third) = await _setup(integration_client, doc, SMALL_TEXT)
-    response = _take(integration_client, how, third)
-    if response.status_code != 200:
-        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
-    body = response.json()
-    skipped = body["skipped"]
-    if skipped:
-        if not skipped[0]["reason"].startswith("The text this suggestion replaces is no longer"):
-            pytest.fail(f"an unexplained skip: {skipped}")
-    text = moved.read_text(encoding="utf-8")
-    result = (text, _decisions(store, first, second, third))
-    if result != SMALL_RIGHT and result != SMALL_TODAY:
-        pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == SMALL_RIGHT
+    refusal = _batch_refusal(_take(integration_client, how, third), second["id"])
+    result = (moved.read_text(encoding="utf-8"), _decisions(store, first, second, third), refusal)
+    _expect(result, SMALL_RIGHT, SMALL_TODAY)
 
 
 @pytest.mark.asyncio
@@ -126,8 +116,7 @@ async def test_the_small_document_takes_both_with_a_listing(integration_client, 
     assert response.status_code == 200, response.text
     # The first suggestion went in before the batch; the batch takes the two open ones.
     assert set(response.json()["accepted"]) == {second["id"], third["id"]}
-    text = moved.read_text(encoding="utf-8")
-    assert (text, _decisions(store, first, second, third)) == SMALL_RIGHT
+    assert (moved.read_text(encoding="utf-8"), _decisions(store, first, second, third), None) == SMALL_RIGHT
 
 
 # --- the document at the limit ---------------------------------------------------
@@ -152,9 +141,9 @@ async def test_the_document_at_the_limit_takes_what_fits_without_a_listing(
     body = response.json()
     assert body["accepted"] == [third["id"]]
     assert [item["id"] for item in body["skipped"]] == [second["id"]]
-    assert body["skipped"][0]["reason"].startswith("The text this suggestion replaces is no longer")
-    text = moved.read_text(encoding="utf-8")
-    assert len(text) == MAX and text.startswith("Z") and text.endswith("zzX")
+    assert body["skipped"][0]["reason"] == STALE_MESSAGE
+    unchanged_but_y = moved.read_text(encoding="utf-8") == "Z" + "p" * (MAX - 4) + "zzX"
+    assert unchanged_but_y, "the batch changed more than the suggestion that fits"
     assert _decisions(store, first, second, third) == ["accepted", None, "accepted"]
 
 
@@ -169,6 +158,6 @@ async def test_the_document_at_the_limit_answers_413_with_a_listing(integration_
     response = _take(integration_client, "accept_all", third)
     assert response.status_code == 413, response.text
     assert response.json()["detail"] == "Document too large"
-    text = moved.read_text(encoding="utf-8")
-    assert len(text) == MAX and text.startswith("Y") and text.endswith("zzX")
+    unchanged = moved.read_text(encoding="utf-8") == "Y" + "p" * (MAX - 4) + "zzX"
+    assert unchanged, "the refused batch changed the document"
     assert _decisions(store, first, second, third) == ["accepted", None, None]

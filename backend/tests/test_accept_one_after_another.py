@@ -1,8 +1,9 @@
 """Accepting several suggestions on one document one after another, on the real paths.
 
-Each test drives dev's real code — the agent tools, the decision route with the page's
-comment listing, a live editing session, Accept all, and accept-all-from-one-author —
-and records what the document and the recorded decisions look like afterwards.
+Each test drives dev's real code — the agent tools, the decision route with the
+comment listing an open page asks for, a live editing session, Accept all, and
+accept-all-from-one-author — and records what the document and the recorded decisions
+look like afterwards. The tests call the routes; no page is rendered or clicked.
 Where today's result changes the wrong place or refuses a suggestion whose letters are
 still in the document, the test is a strict expected failure for that reason; a result
 that is neither today's nor right fails for real.
@@ -10,12 +11,16 @@ that is neither today's nor right fails for real.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
+import threading
+from pathlib import Path
 
 import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc  # noqa: F401 (fixture)
+from doceditor.comment_actions import STALE_MESSAGE
 from test_doc_accept_all_open import _accept_all
 from test_insert_after_integration import _suggest_after
 from tools.artifacts import ArtifactRegisterTool
@@ -83,28 +88,27 @@ INSERT_SPECS = [
     (" two", "Heading", "Heading one"),
     (" six", "Heading", "Heading one"),
 ]
-_WRONG_REFUSAL = ("cebertowicz/corsia#5700: the still-valid Open suggestion is refused "
-                  "although its letters are still in the document")
+_WRONG_REFUSAL = "the still-valid Open suggestion is refused although its letters are still in the document"
 INSERT_RIGHT = ("Heading one\nTop\n one\nHeading two six one\n", ALL_ACCEPTED)
 # Today, with a listing after each accept: ` six` lands before ` two` on the last line.
 INSERT_SIX_BEFORE_TWO = ("Heading one\nTop\n one\nHeading six two one\n", ALL_ACCEPTED)
-_WRONG_ORDER = ("cebertowicz/corsia#5700: the last insertion lands in the wrong place "
-                "although each accept ran on its own")
+# Today, with no listing: ` six` lands on the first line.
+INSERT_SIX_ON_FIRST_LINE = ("Heading one six\nTop\n one\nHeading two one\n", ALL_ACCEPTED)
+_WRONG_ORDER = "the last insertion lands in the wrong place although each accept ran on its own"
+
+
+class KnownWrongResult(Exception):
+    """The test ran to its end and met exactly the wrong result dev gives today."""
 
 
 def _wrong_5700(why):
     """Today's result is wrong: the test is a strict expected failure for that reason.
 
-    ``raises=AssertionError`` excuses only the final ``assert result == right``; a result
-    that is neither right nor today raises ``Failed`` from ``_expect`` and fails for real.
+    Only ``_expect`` raises ``KnownWrongResult``, so a broken setup, a failed assertion
+    or a result nobody named fails for real.
     """
     return pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason=f"cebertowicz/corsia#5700: {why}")
-
-
-def _wrong_reason(why):
-    """The reason string for a strict expected failure, for ``reason=`` directly."""
-    return f"cebertowicz/corsia#5700: {why}"
+        strict=True, raises=KnownWrongResult, reason=f"cebertowicz/corsia#5700: {why}")
 
 
 async def _document(integration_client, doc, text, specs):
@@ -153,17 +157,40 @@ def _outcome(moved, created):
 
 
 def _expect(result, right, today):
-    """A result that is neither what is right nor what dev does today fails for real."""
-    if result != right and result != today:
+    """Pass on what is right; name what dev does today as the known fault; fail on anything else."""
+    if result == right:
+        return
+    if result != today:
         pytest.fail(f"neither right nor today's result: {result!r}")
-    assert result == right
+    raise KnownWrongResult(f"{result!r} instead of {right!r}")
+
+
+# Why one accept was refused, in the words the answer gives, or None when it went in. A
+# test whose result holds a refusal compares these words too, so an accept that failed
+# for another reason is not taken for the named one.
+def _tool_refusal(answer):
+    return answer.removeprefix("Error: ") if answer.startswith("Error") else None
+
+
+def _route_refusal(response):
+    return None if response.status_code == 200 else response.json()["detail"]
+
+
+def _batch_refusal(response, comment_id):
+    if response.status_code != 200:
+        pytest.fail(f"the batch failed: {response.status_code} {response.text[:200]}")
+    body = response.json()
+    skipped = [item["reason"] for item in body["skipped"] if item["id"] == comment_id]
+    if (comment_id in body["accepted"]) == bool(skipped) or len(skipped) > 1:
+        pytest.fail(f"the batch does not say what became of {comment_id}: {body!r}")
+    return skipped[0] if skipped else None
 
 
 async def _tool_accept(owner, comment_id):
     """Accept through the agent's tool; a refusal comes back as None.
 
-    Callers that treat a refusal as a failure say so with ``pytest.fail``, never a
-    plain ``assert``: inside an expected failure only ``_expect`` may decide.
+    Callers that treat a refusal as a failure say so with ``pytest.fail``: it names a
+    refusal the outcome alone would hide.
     """
     result = await DocCommentUpdateTool().execute(comment_id=comment_id, decision="accept", _thread_id=owner)
     return None if result.startswith("Error") else result
@@ -207,11 +234,11 @@ async def test_an_agent_accepts_the_three_issue_suggestions_in_one_order(
     _expect(_outcome(moved, created), ISSUE_RIGHT, today)
 
 
-# A person with the page open lists the comments before the first accept and
-# after each one, then decides through the route. Right in every order today.
+# The calls an open page makes: it lists the comments before the first accept and after
+# each one, and decides through the route. Right in every order today.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("order", ALL_ORDERS)
-async def test_the_page_accepts_the_three_issue_suggestions_in_one_order(
+async def test_the_route_accepts_the_three_issue_suggestions_in_one_order(
         integration_client, doc, _registrable_roots, order):
     moved, owner, created = await _document(integration_client, doc, ISSUE_TEXT, ISSUE_SPECS)
     _stored_in_section(moved, created, "# Budget", "# Venue")
@@ -224,39 +251,89 @@ async def test_the_page_accepts_the_three_issue_suggestions_in_one_order(
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
 
 
-# The same route while a real live session is open on the document.
-# The live lane runs (proved by the ordinary writer being replaced with a failing one
-# and by the live receipt in the answer), and it is right in the issue's order today.
-@pytest.mark.asyncio
-async def test_a_live_session_accepts_the_three_issue_suggestions(integration_client, doc, _registrable_roots, monkeypatch):
-    from pathlib import Path
+# A live session saves the file inside the accept. Two things then run side by side: the
+# accept records its decision, and a background task registers the save, which also
+# refreshes the text stored around each comment. Today's result can depend on which comes
+# first, so the live tests fix it, each way.
+_BEFORE_DECISION = "each save registered before its decision is recorded"
+_AFTER_DECISION = "each save registered after its decision is recorded"
+_AFTER_LAST = "no save registered until the last accept is answered"
 
+
+async def _live_accepts(integration_client, monkeypatch, moved, created, order, registered, *, listed=False):
+    """Accept through the route, in ``order``, while a real live session is open on the document.
+
+    The live path is proved by the ordinary writer being replaced with a failing one and
+    by the live receipt in each answer.
+    """
+    from doceditor import comment_actions, document_save, live_publisher
     from infra import app_loop
 
-    from doceditor import document_save
-
-    moved, owner, created = await _document(integration_client, doc, ISSUE_TEXT, ISSUE_SPECS)
-    _stored_in_section(moved, created, "# Budget", "# Venue")
     loop = app_loop._LOOP
     manager = integration_client.live_documents
-    entry = await app_loop.await_on_owner(
-        manager.open(created[0]["artifact_id"], Path(str(moved))), owner=loop)
-    assert entry is not None, "the live session did not open"
+    may_register, saves = threading.Semaphore(0), threading.Semaphore(0)
+    register, record = live_publisher.publish_one, comment_actions.record_decision
+
+    def gated_register(*args, **kwargs):
+        may_register.acquire(timeout=60)
+        register(*args, **kwargs)
+        saves.release()
+
+    def register_one():
+        may_register.release()
+        if not saves.acquire(timeout=30):
+            pytest.fail("the save was never registered")
+
+    def record_after_register(*args, **kwargs):
+        register_one()
+        return record(*args, **kwargs)
 
     def refuse_plain_write(*args, **kwargs):
         pytest.fail("the ordinary file writer ran; the live path did not")
 
+    entry = await app_loop.await_on_owner(
+        manager.open(created[0]["artifact_id"], Path(str(moved))), owner=loop)
+    if entry is None:
+        pytest.fail("the live session did not open")
+    monkeypatch.setattr(live_publisher, "publish_one", gated_register)
     monkeypatch.setattr(document_save, "_write_document", refuse_plain_write)
+    if registered == _BEFORE_DECISION:
+        monkeypatch.setattr(comment_actions, "record_decision", record_after_register)
     try:
-        for comment in created:
-            response = _route_accept(integration_client, comment["id"])
-            assert response.status_code == 200, response.text
-            assert response.json()["server_saved"] is True, "the answer carries no live receipt"
+        for index in order:
+            response = _route_accept(integration_client, created[index]["id"])
+            if response.status_code != 200 or response.json()["server_saved"] is not True:
+                pytest.fail(f"accept {index} was not saved by the live session: {response.text[:200]}")
+            if registered == _AFTER_DECISION:
+                await asyncio.to_thread(register_one)
+            if listed:
+                _page_listing(integration_client, created[0]["artifact_id"])
+        owed = await asyncio.to_thread(entry.live.store.next_publication)
+        if saves.acquire(blocking=False) or (owed is None) == (registered == _AFTER_LAST):
+            pytest.fail(f"the saves were not registered as this test asks: {registered}")
     finally:
+        may_register.release(len(order))
         await app_loop.await_on_owner(
             manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
                           before_close=entry.live.commit_received), owner=loop)
-    _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
+
+
+# The same route while a live session is open, in the issue's order. Right today while
+# each save is registered before the next accept; when none has been, `Done` lands under
+# Plan as it does without a session.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registered", [
+    _BEFORE_DECISION,
+    _AFTER_DECISION,
+    pytest.param(_AFTER_LAST, marks=_wrong_5700(
+        "in a live session Open lands under Plan when no earlier save was registered yet")),
+])
+async def test_a_live_session_accepts_the_three_issue_suggestions(
+        integration_client, doc, _registrable_roots, monkeypatch, registered):
+    moved, owner, created = await _document(integration_client, doc, ISSUE_TEXT, ISSUE_SPECS)
+    _stored_in_section(moved, created, "# Budget", "# Venue")
+    await _live_accepts(integration_client, monkeypatch, moved, created, (0, 1, 2), registered)
+    _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_DONE_UNDER_PLAN)
 
 
 # The review bar's Accept all takes all three at once. Right today.
@@ -334,24 +411,22 @@ async def test_the_batch_takes_the_status_after_an_agent_took_both_neighbours(
 # An agent's tool: owner line, heading, then the still-valid `Open` suggestion.
 # Today the valid one is refused; the letters it replaces are still in the document.
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_WRONG_REFUSAL)
+@_wrong_5700(_WRONG_REFUSAL)
 async def test_an_agent_accepts_owner_heading_then_status(integration_client, doc, _registrable_roots):
     moved, owner, created = await _document(integration_client, doc, OWNER_TEXT, OWNER_SPECS)
     _stored_in_section(moved, created, "# Budget", "# Venue")
     for index in (0, 1):
         if await _tool_accept(owner, created[index]["id"]) is None:
             pytest.fail(f"the accept of suggestion {index} was refused")
-    # The third accept is not judged here: whether it goes in or is refused, the
-    # outcome below decides, so a repaired accept stops counting as expected.
-    await DocCommentUpdateTool().execute(
-        comment_id=created[2]["id"], decision="accept", _thread_id=owner)
-    _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_REFUSED)
+    refusal = _tool_refusal(await DocCommentUpdateTool().execute(
+        comment_id=created[2]["id"], decision="accept", _thread_id=owner))
+    _expect((*_outcome(moved, created), refusal), (*OWNER_RIGHT, None), (*OWNER_REFUSED, STALE_MESSAGE))
 
 
 # The same order through the route with a listing before and after
 # each accept. The control the issue names: with the listing it goes in. Right today.
 @pytest.mark.asyncio
-async def test_the_page_takes_owner_heading_status_with_a_listing_each_time(
+async def test_the_route_takes_owner_heading_status_with_a_listing_each_time(
         integration_client, doc, _registrable_roots):
     moved, owner, created = await _document(integration_client, doc, OWNER_TEXT, OWNER_SPECS)
     _stored_in_section(moved, created, "# Budget", "# Venue")
@@ -364,36 +439,15 @@ async def test_the_page_takes_owner_heading_status_with_a_listing_each_time(
     _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_RIGHT)
 
 
-# The same order through the route with a live session open. Right today.
+# The same order through the route with a live session open. Right today, whenever the
+# saves are registered.
 @pytest.mark.asyncio
-async def test_a_live_session_takes_owner_heading_status(integration_client, doc, _registrable_roots, monkeypatch):
-    from pathlib import Path
-
-    from infra import app_loop
-
-    from doceditor import document_save
-
+@pytest.mark.parametrize("registered", [_BEFORE_DECISION, _AFTER_DECISION, _AFTER_LAST])
+async def test_a_live_session_takes_owner_heading_status(
+        integration_client, doc, _registrable_roots, monkeypatch, registered):
     moved, owner, created = await _document(integration_client, doc, OWNER_TEXT, OWNER_SPECS)
     _stored_in_section(moved, created, "# Budget", "# Venue")
-    loop = app_loop._LOOP
-    manager = integration_client.live_documents
-    entry = await app_loop.await_on_owner(
-        manager.open(created[0]["artifact_id"], Path(str(moved))), owner=loop)
-    assert entry is not None, "the live session did not open"
-
-    def refuse_plain_write(*args, **kwargs):
-        pytest.fail("the ordinary file writer ran; the live path did not")
-
-    monkeypatch.setattr(document_save, "_write_document", refuse_plain_write)
-    try:
-        for comment in created:
-            response = _route_accept(integration_client, comment["id"])
-            assert response.status_code == 200, response.text
-            assert response.json()["server_saved"] is True, "the answer carries no live receipt"
-    finally:
-        await app_loop.await_on_owner(
-            manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
-                          before_close=entry.live.commit_received), owner=loop)
+    await _live_accepts(integration_client, monkeypatch, moved, created, (0, 1, 2), registered)
     _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_RIGHT)
 
 
@@ -403,8 +457,7 @@ async def test_a_live_session_takes_owner_heading_status(integration_client, doc
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listed", [
     pytest.param(True),
-    pytest.param(False, marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason=_WRONG_REFUSAL)),
+    pytest.param(False, marks=_wrong_5700(_WRONG_REFUSAL)),
 ])
 async def test_accept_all_after_an_agent_took_owner_and_heading(
         integration_client, doc, _registrable_roots, listed):
@@ -416,17 +469,15 @@ async def test_accept_all_after_an_agent_took_owner_and_heading(
             pytest.fail(f"the accept of suggestion {index} was refused")
     if listed:
         _page_listing(integration_client, artifact_id)
-    response = _accept_all(integration_client, artifact_id)
-    if response.status_code != 200:
-        pytest.fail(f"Accept all failed: {response.text[:200]}")
-    _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_REFUSED)
+    refusal = _batch_refusal(_accept_all(integration_client, artifact_id), created[2]["id"])
+    _expect((*_outcome(moved, created), refusal), (*OWNER_RIGHT, None), (*OWNER_REFUSED, STALE_MESSAGE))
 
 
 # One at a time: the issue's three insertions, accepted ` two`, ` one`, ` six`.
 # Right when taken at once in one batch (below); one at a time today, with
 # or without a listing, the last insertion lands in the wrong place.
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_WRONG_ORDER)
+@_wrong_5700(_WRONG_ORDER)
 async def test_an_agent_takes_three_insertions_out_of_order(integration_client, doc, _registrable_roots):
     moved, owner, created = await _suggest_after(integration_client, doc, INSERT_TEXT, INSERT_SPECS)
     text = moved.read_text(encoding="utf-8")
@@ -436,13 +487,12 @@ async def test_an_agent_takes_three_insertions_out_of_order(integration_client, 
     for index in (1, 0, 2):
         if await _tool_accept(owner, created[index]["id"]) is None:
             pytest.fail(f"the accept of insertion {index} was refused")
-    today = ("Heading one six\nTop\n one\nHeading two one\n", ALL_ACCEPTED)
-    _expect(_outcome(moved, created), INSERT_RIGHT, today)
+    _expect(_outcome(moved, created), INSERT_RIGHT, INSERT_SIX_ON_FIRST_LINE)
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_WRONG_ORDER)
-async def test_the_page_takes_three_insertions_out_of_order_with_a_listing(
+@_wrong_5700(_WRONG_ORDER)
+async def test_the_route_takes_three_insertions_out_of_order_with_a_listing(
         integration_client, doc, _registrable_roots):
     moved, owner, created = await _suggest_after(integration_client, doc, INSERT_TEXT, INSERT_SPECS)
     text = moved.read_text(encoding="utf-8")
@@ -455,7 +505,7 @@ async def test_the_page_takes_three_insertions_out_of_order_with_a_listing(
     for index in (1, 0, 2):
         response = _route_accept(integration_client, created[index]["id"])
         if response.status_code != 200:
-            pytest.fail(f"the page's accept of insertion {index} failed: {response.text[:200]}")
+            pytest.fail(f"the accept of insertion {index} failed: {response.text[:200]}")
         _page_listing(integration_client, artifact_id)
     _expect(_outcome(moved, created), INSERT_RIGHT, INSERT_SIX_BEFORE_TWO)
 
@@ -471,23 +521,22 @@ async def test_accept_all_takes_three_insertions_at_once(integration_client, doc
 
 # Both batches after an agent has taken ` two` and ` one`: the batch
 # takes ` six` in the wrong place whether or not a listing came between, and
-# accept-all-from-one-author does the same. The listed result is the one a person
-# with the page open meets.
+# accept-all-from-one-author does the same.
 INSERT_AFTER_TWO = [
     pytest.param("accept_all", False,
-                 ("Heading one six\nTop\n one\nHeading two one\n", ALL_ACCEPTED),
-                 marks=_wrong_5700("the batch lands six before two on the first line "
+                 INSERT_SIX_ON_FIRST_LINE,
+                 marks=_wrong_5700("the batch lands six on the first line "
                                    "when no listing came after the agent's accepts")),
     pytest.param("accept_all", True,
-                 ("Heading one\nTop\n one\nHeading six two one\n", ALL_ACCEPTED),
+                 INSERT_SIX_BEFORE_TWO,
                  marks=_wrong_5700("the batch lands six before two on the last line "
                                    "even with a listing after the agent's accepts")),
     pytest.param("from_author", False,
-                 ("Heading one six\nTop\n one\nHeading two one\n", ALL_ACCEPTED),
-                 marks=_wrong_5700("accept-all-from-one-author lands six before two "
-                                   "on the first line when no listing came after")),
+                 INSERT_SIX_ON_FIRST_LINE,
+                 marks=_wrong_5700("accept-all-from-one-author lands six on the "
+                                   "first line when no listing came after")),
     pytest.param("from_author", True,
-                 ("Heading one\nTop\n one\nHeading six two one\n", ALL_ACCEPTED),
+                 INSERT_SIX_BEFORE_TWO,
                  marks=_wrong_5700("accept-all-from-one-author lands six before two "
                                    "on the last line even with a listing after")),
 ]
@@ -518,48 +567,22 @@ async def test_the_batch_takes_the_last_insertion_after_an_agent_took_two(
     _expect(_outcome(moved, created), INSERT_RIGHT, today)
 
 
-# The insertions in the same order with a live session open, a listing after each
-# accept as an open page does. The result differs between runs: over twenty runs,
-# eighteen landed ` six` before ` two` and two landed it after. The expected failure
-# is therefore not strict, and the reason says so; a run with any other result
-# still fails for real.
+# The insertions in the same order with a live session open, a listing after each accept.
+# Right today only when each save is registered before its decision is recorded. Left to
+# themselves the two race, so the same accepts can give either result.
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=False, raises=AssertionError, reason=(
-    "cebertowicz/corsia#5700: the last insertion lands in the wrong place although "
-    "each accept ran on its own; differs between runs (18 of 20 wrong, 2 right)"))
+@pytest.mark.parametrize("registered, today", [
+    pytest.param(_BEFORE_DECISION, INSERT_RIGHT),
+    pytest.param(_AFTER_DECISION, INSERT_SIX_BEFORE_TWO, marks=_wrong_5700(
+        "in a live session six lands before two when each save is registered after its decision")),
+    pytest.param(_AFTER_LAST, INSERT_SIX_ON_FIRST_LINE, marks=_wrong_5700(
+        "in a live session six lands on the first line when no earlier save was registered yet")),
+])
 async def test_a_live_session_takes_three_insertions_out_of_order(
-        integration_client, doc, _registrable_roots, monkeypatch):
-    from pathlib import Path
-
-    from infra import app_loop
-
-    from doceditor import document_save
-
+        integration_client, doc, _registrable_roots, monkeypatch, registered, today):
     moved, owner, created = await _suggest_after(integration_client, doc, INSERT_TEXT, INSERT_SPECS)
     text = moved.read_text(encoding="utf-8")
     if created[1]["from_off"] != text.rindex("Heading") or created[0]["from_off"] != 0:
         pytest.fail("the insertions were not stored after the Headings they quote")
-    loop = app_loop._LOOP
-    manager = integration_client.live_documents
-    entry = await app_loop.await_on_owner(
-        manager.open(created[0]["artifact_id"], Path(str(moved))), owner=loop)
-    if entry is None:
-        pytest.fail("the live session did not open")
-
-    def refuse_plain_write(*args, **kwargs):
-        pytest.fail("the ordinary file writer ran; the live path did not")
-
-    monkeypatch.setattr(document_save, "_write_document", refuse_plain_write)
-    try:
-        for index in (1, 0, 2):
-            response = _route_accept(integration_client, created[index]["id"])
-            if response.status_code != 200:
-                pytest.fail(f"the accept of insertion {index} failed: {response.text[:200]}")
-            if response.json()["server_saved"] is not True:
-                pytest.fail("the answer carries no live receipt")
-            _page_listing(integration_client, created[0]["artifact_id"])
-    finally:
-        await app_loop.await_on_owner(
-            manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
-                          before_close=entry.live.commit_received), owner=loop)
-    _expect(_outcome(moved, created), INSERT_RIGHT, INSERT_SIX_BEFORE_TWO)
+    await _live_accepts(integration_client, monkeypatch, moved, created, (1, 0, 2), registered, listed=True)
+    _expect(_outcome(moved, created), INSERT_RIGHT, today)
