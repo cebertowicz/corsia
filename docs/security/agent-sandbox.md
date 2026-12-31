@@ -17,7 +17,7 @@ The file tools run inside the CORSIA server, so the OS sandbox doesn't apply to 
 
 ## What's allowed
 
-**Read and write:** the workspace (shared files, the agent's own project and working folder) and every registered repository, apart from what the [project fence](#projects) closes. A registered repository whose base checkout is protected keeps that main checkout read-only, with its verified worktrees under `.worktrees/` read and write; an unprotected repository is read and write throughout.
+**Read and write:** the workspace (shared files, the agent's own project and working folder) and every registered repository, apart from what the [project fence](#projects) closes. A registered repository whose base checkout is protected keeps that main checkout read-only, with its verified worktrees under `.worktrees/` read and write; an unprotected repository is read and write, apart from the Git files listed under [Repositories and worktrees](#repositories-and-worktrees).
 
 **Writable outside the workspace, from the shell (macOS):** temporary folders (`/tmp` and the system temp folder, which holds each chat's package caches), `~/.ssh/known_hosts`, and some developer-tool caches that Agent Safehouse allows, such as `~/.npm`, `~/.cargo` and `~/.rustup`. On Linux, each thread gets its own `/tmp` (below).
 
@@ -95,6 +95,8 @@ The same path inventory drives a bubblewrap sandbox (`backend/tools/linux_sandbo
 ## Repositories and worktrees
 
 When a registered repository's base checkout is protected, that main checkout is read-only to agents and work happens in linked worktrees under `.worktrees/`, which CORSIA verifies belong to that repository before granting write access. A small set of Git operations on the main checkout (such as a fast-forward of its branch) runs through a controlled path. A repository can pin a branch or protect its base; an agent that needs an exception asks for it in a lease, and a person decides.
+
+On macOS, when a repository has a pinned branch or a protected base, the sandboxed shell can't write `config`, `packed-refs`, `commondir`, `hooks` or `HEAD` in its `.git` folder. It also can't rename or remove the `.git` folder, the repository folder or any folder above it. Files and other folders beside them aren't affected (`backend/tools/repo_sandbox_profile.py`).
 
 ## Check it yourself
 

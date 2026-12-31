@@ -2,7 +2,6 @@ import { test, expect } from '../support/test';
 import { createThread, loginByUrl, sendChatMessage, sidebarThread } from '../support/corsia';
 import { seedMockResponses } from '../support/mock';
 import { startProbeServer } from '../support/probeServer';
-import { revealWorked } from '../support/documentOpen';
 import path from 'node:path';
 
 test('Activity opens the browser step', async ({ page, request }, info) => {
@@ -22,7 +21,7 @@ test('Activity opens the browser step', async ({ page, request }, info) => {
 			{ content: 'Waiting for your password.', finish_reason: 'stop', match_thread: thread },
 		]);
 		await sendChatMessage(page, 'Sign in to the fixture.');
-		await revealWorked(page);
+		// The first page a run opens also starts the browser, so the step itself is what to wait for.
 		await expect(page.getByRole('button', { name: /Do: Enter your password in the shared browser/ })).toBeVisible({ timeout: 45_000 });
 		if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await page.getByRole('button', { name: 'Activity', exact: true }).click();

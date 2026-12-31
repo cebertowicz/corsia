@@ -115,6 +115,7 @@ async def _admit_turn(
     def unbind(identity: TurnIdentity) -> None:
         if live.corsia_turn == identity:
             live.corsia_turn = None
+            live.checkpoint_wait_scope = CheckpointWaitScope()  # a Stop of this Turn is not the next one's
 
     if preadmitted_turn is not None:
         if preadmitted_turn.turn_id != turn_id:

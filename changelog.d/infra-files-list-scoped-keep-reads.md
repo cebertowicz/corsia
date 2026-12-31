@@ -1,1 +1,0 @@
-- CORSIA puts together a chat's Files list faster when it holds many files. In a test with 10,000 files from other chats, that step took 0.3 seconds instead of 0.5.

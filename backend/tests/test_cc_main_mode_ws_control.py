@@ -257,7 +257,7 @@ class TestStopHandler:
         state._active_turns["native"] = successor
 
         await ws_mod._do_stop(
-            {"id": "test-user"}, "native", stale, None, "turn-A",
+            {"id": "test-user"}, "native", "turn-A",
         )
 
         assert not successor.is_set()
@@ -329,8 +329,6 @@ class TestStopHandler:
         await ws_mod._do_stop(
             {"id": "test-user"},
             "native",
-            turn_event,
-            llm_task,
             identity.turn_id,
         )
 
@@ -397,8 +395,6 @@ class TestStopHandler:
         receipt = await ws_mod._do_stop(
             {"id": "test-user"},
             "native",
-            turn_event,
-            None,
             identity.turn_id,
         )
 
@@ -428,8 +424,6 @@ class TestStopHandler:
         receipt = await ws_mod._do_stop(
             {"id": "test-user"},
             "native",
-            turn_event,
-            None,
             "turn-native",
         )
 

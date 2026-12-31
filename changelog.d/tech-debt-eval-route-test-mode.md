@@ -1,1 +1,0 @@
-- The evaluation route, `POST /api/eval/turn`, is served only by a backend started with `CORSIA_TEST_MODE=1`. `scripts/eval-local` starts one for you.

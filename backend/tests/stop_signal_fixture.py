@@ -230,7 +230,7 @@ def main(case: str) -> None:
         async def owns(*_args):
             return True
 
-        receipt = await do_stop({"id": "user-1"}, THREAD, None, None, "open-turn", owns_thread_fn=owns)
+        receipt = await do_stop({"id": "user-1"}, THREAD, "open-turn", owns_thread_fn=owns)
         return {"outcome": receipt.outcome}
 
     async def never(request):
