@@ -518,7 +518,9 @@ async def test_failed_decision_write_leaves_the_suggestion_open(
     monkeypatch.setattr(comment_actions, "record_decision", boom)
     failed = await DocCommentUpdateTool().execute(
         comment_id=first["id"], decision="accept", _thread_id=owner)
-    assert failed.startswith("Error"), failed
+    assert failed == (
+        "Error: The edit was applied to the document, but the decision could not be recorded "
+        "(the disk is full). The suggestion now reads as stale; reject it to close it."), failed
     # The edit is in the file; the decision was not recorded.
     assert moved.read_text(encoding="utf-8") == "H x !"
     assert _decisions(first["id"]) == (None,)

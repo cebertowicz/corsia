@@ -167,7 +167,9 @@ def _expect(result, right, today):
 # Why one accept was refused, in the words the answer gives, or None when the answer says
 # it went in. A test whose result holds a refusal compares these words too, so an accept
 # that failed for another reason is not taken for the named one. An answer that says
-# neither fails the test.
+# neither fails the test. The route's answer also carries a status and a kind, and both
+# must be those of a suggestion whose text is gone, the only refusal these tests name. A
+# batch gives a skipped suggestion an id and a reason; the agent's tool gives words only.
 def _reason(words, answer):
     if not isinstance(words, str) or not words.strip():
         pytest.fail(f"an accept did not go in and the answer gives no reason: {answer!r}")
@@ -180,15 +182,20 @@ def _went_in(body):
 
 
 def _tool_refusal(answer):
-    if answer.startswith("Error"):
-        return _reason(answer.removeprefix("Error").removeprefix(": "), answer)
-    return _went_in(json.loads(answer))
+    if not answer.startswith("Error"):
+        return _went_in(json.loads(answer))
+    if not answer.startswith("Error: "):
+        pytest.fail(f"the accept failed, and not as a refusal: {answer[:200]}")
+    return _reason(answer.removeprefix("Error: "), answer)
 
 
 def _route_refusal(response):
-    if response.status_code != 200:
-        return _reason(response.json().get("detail"), response.text)
-    return _went_in(response.json())
+    if response.status_code == 200:
+        return _went_in(response.json())
+    body = response.json()
+    if (response.status_code, body.get("kind")) != (409, "stale"):
+        pytest.fail(f"the accept failed, and not as a stale suggestion: {response.status_code} {response.text[:200]}")
+    return _reason(body.get("detail"), body)
 
 
 def _batch_refusal(response, comment_id):
@@ -301,12 +308,19 @@ async def _live_accepts(integration_client, monkeypatch, moved, created, order, 
         await publisher.task
 
     async def register_the_rest_and_close():
-        publisher.notify()
-        await publisher.task
-        owed = await asyncio.to_thread(store.owed_count)
-        await manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
-                            before_close=entry.live.commit_received)
-        return owed
+        try:
+            publisher.notify()
+            await publisher.task
+            owed = await asyncio.to_thread(store.owed_count)
+        finally:
+            # A failed registration sets a timer to try again, and evicting alone keeps a
+            # background task that still has saves. Closing it first ends both here.
+            await publisher.close()
+            await manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
+                                before_close=entry.live.commit_received)
+        ended = (publisher.retry is None and publisher.task.done()
+                 and entry.artifact_id not in manager.documents and store.path not in manager.publishers)
+        return owed, ended
 
     def register_save():
         save = store.next_publication()
@@ -340,7 +354,9 @@ async def _live_accepts(integration_client, monkeypatch, moved, created, order, 
             if owed != (len(order) if registered == _AFTER_LAST else 0):
                 pytest.fail(f"{owed} saves are still to be registered, which is not {registered}")
     finally:
-        left = await app_loop.await_on_owner(register_the_rest_and_close(), owner=loop)
+        left, ended = await app_loop.await_on_owner(register_the_rest_and_close(), owner=loop)
+        if not ended:
+            pytest.fail("the live session left something of this document running or registered")
     if left:
         pytest.fail(f"{left} saves were never registered")
 
