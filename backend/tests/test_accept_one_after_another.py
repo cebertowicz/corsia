@@ -180,7 +180,7 @@ def _route_accept(integration_client, comment_id):
         f"/api/comments/{comment_id}/decision?token={_OWNER}", json={"decision": "accept"})
 
 
-# Journey 1: an agent accepts, the tool, one after another, no page open.
+# An agent accepts through its tool, one after another, with no page open.
 # The two orders that take `Open` last, after both neighbours' lines changed, land it
 # under Plan today; the other four are right.
 ALL_ORDERS = list(itertools.permutations(range(3)))
@@ -207,7 +207,7 @@ async def test_an_agent_accepts_the_three_issue_suggestions_in_one_order(
     _expect(_outcome(moved, created), ISSUE_RIGHT, today)
 
 
-# Journey 2: a person with the page open lists the comments before the first accept and
+# A person with the page open lists the comments before the first accept and
 # after each one, then decides through the route. Right in every order today.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("order", ALL_ORDERS)
@@ -224,7 +224,7 @@ async def test_the_page_accepts_the_three_issue_suggestions_in_one_order(
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
 
 
-# Journey 3: the same route while a real live session is open on the document.
+# The same route while a real live session is open on the document.
 # The live lane runs (proved by the ordinary writer being replaced with a failing one
 # and by the live receipt in the answer), and it is right in the issue's order today.
 @pytest.mark.asyncio
@@ -259,7 +259,7 @@ async def test_a_live_session_accepts_the_three_issue_suggestions(integration_cl
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
 
 
-# Journey 4a: the review bar's Accept all takes all three at once. Right today.
+# The review bar's Accept all takes all three at once. Right today.
 @pytest.mark.asyncio
 async def test_accept_all_takes_the_three_issue_suggestions_at_once(integration_client, doc, _registrable_roots):
     moved, owner, created = await _document(integration_client, doc, ISSUE_TEXT, ISSUE_SPECS)
@@ -269,8 +269,8 @@ async def test_accept_all_takes_the_three_issue_suggestions_at_once(integration_
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
 
 
-# Journey 4 shapes (b) and (c): an agent accepts the heading first with no page open,
-# then Accept all takes the rest — (b) after the page listed, (c) without listing.
+# An agent accepts the heading first with no page open, then Accept all takes the rest,
+# after the page listed the comments and without a listing.
 # Right in both today.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listed", [True, False])
@@ -287,7 +287,7 @@ async def test_accept_all_after_an_agent_took_the_heading(
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
 
 
-# Journey 5: accept all from one author in one call. Right today.
+# Accept all from one author in one call. Right today.
 @pytest.mark.asyncio
 async def test_accept_all_from_one_author_takes_the_three_issue_suggestions(
         integration_client, doc, _registrable_roots):
@@ -300,7 +300,7 @@ async def test_accept_all_from_one_author_takes_the_three_issue_suggestions(
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_RIGHT)
 
 
-# Journeys 4b, 4c and 5 after an agent has accepted BOTH neighbours: with no listing
+# Both batches after an agent has accepted BOTH neighbours: with no listing
 # before the batch, both ways of accepting all put `Done` under Plan and record it as
 # accepted; with a listing both are right.
 @pytest.mark.asyncio
@@ -331,7 +331,7 @@ async def test_the_batch_takes_the_status_after_an_agent_took_both_neighbours(
     _expect(_outcome(moved, created), ISSUE_RIGHT, ISSUE_DONE_UNDER_PLAN)
 
 
-# A2 on journey 1: owner line, heading, then the still-valid `Open` suggestion.
+# An agent's tool: owner line, heading, then the still-valid `Open` suggestion.
 # Today the valid one is refused; the letters it replaces are still in the document.
 @pytest.mark.asyncio
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=_WRONG_REFUSAL)
@@ -348,7 +348,7 @@ async def test_an_agent_accepts_owner_heading_then_status(integration_client, do
     _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_REFUSED)
 
 
-# A2 on journey 2: the same order through the route with a listing before and after
+# The same order through the route with a listing before and after
 # each accept. The control the issue names: with the listing it goes in. Right today.
 @pytest.mark.asyncio
 async def test_the_page_takes_owner_heading_status_with_a_listing_each_time(
@@ -364,7 +364,7 @@ async def test_the_page_takes_owner_heading_status_with_a_listing_each_time(
     _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_RIGHT)
 
 
-# A2 on journey 3: the route with a live session open. Right today.
+# The same order through the route with a live session open. Right today.
 @pytest.mark.asyncio
 async def test_a_live_session_takes_owner_heading_status(integration_client, doc, _registrable_roots, monkeypatch):
     from pathlib import Path
@@ -397,7 +397,7 @@ async def test_a_live_session_takes_owner_heading_status(integration_client, doc
     _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_RIGHT)
 
 
-# A2 on journey 4 shapes (b) and (c): an agent takes the owner line and the heading
+# Accept all afterwards: an agent takes the owner line and the heading
 # first, then Accept all takes the still-valid `Open` suggestion. With a listing in
 # between it goes in; without one today it is skipped as no longer in the document.
 @pytest.mark.asyncio
@@ -422,8 +422,8 @@ async def test_accept_all_after_an_agent_took_owner_and_heading(
     _expect(_outcome(moved, created), OWNER_RIGHT, OWNER_REFUSED)
 
 
-# A3 on journeys 1 and 2: the issue's three insertions, accepted ` two`, ` one`, ` six`.
-# Right when taken at once in one batch (journey 4a, below); one at a time today, with
+# One at a time: the issue's three insertions, accepted ` two`, ` one`, ` six`.
+# Right when taken at once in one batch (below); one at a time today, with
 # or without a listing, the last insertion lands in the wrong place.
 @pytest.mark.asyncio
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=_WRONG_ORDER)
@@ -460,12 +460,7 @@ async def test_the_page_takes_three_insertions_out_of_order_with_a_listing(
     _expect(_outcome(moved, created), INSERT_RIGHT, INSERT_SIX_BEFORE_TWO)
 
 
-# A3 on journey 3 lives below, next to the other insertion tests: with a live
-# session open the last insertion has landed ` six` before ` two` in every run so
-# far, so it is pinned as an expected failure and re-checked over many runs.
-
-
-# A3 on journey 4a: all three insertions at once in one batch. Right today.
+# All three insertions at once in one batch. Right today.
 @pytest.mark.asyncio
 async def test_accept_all_takes_three_insertions_at_once(integration_client, doc, _registrable_roots):
     moved, owner, created = await _suggest_after(integration_client, doc, INSERT_TEXT, INSERT_SPECS)
@@ -474,7 +469,7 @@ async def test_accept_all_takes_three_insertions_at_once(integration_client, doc
     _expect(_outcome(moved, created), INSERT_RIGHT, INSERT_RIGHT)
 
 
-# A3 on journeys 4b, 4c and 5 after an agent has taken ` two` and ` one`: the batch
+# Both batches after an agent has taken ` two` and ` one`: the batch
 # takes ` six` in the wrong place whether or not a listing came between, and
 # accept-all-from-one-author does the same. The listed result is the one a person
 # with the page open meets.
@@ -523,7 +518,7 @@ async def test_the_batch_takes_the_last_insertion_after_an_agent_took_two(
     _expect(_outcome(moved, created), INSERT_RIGHT, today)
 
 
-# A3 on journey 3: the same order with a live session open, a listing after each
+# The insertions in the same order with a live session open, a listing after each
 # accept as an open page does. The result differs between runs: over twenty runs,
 # eighteen landed ` six` before ` two` and two landed it after. The expected failure
 # is therefore not strict, and the reason says so; a run with any other result

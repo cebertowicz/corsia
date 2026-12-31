@@ -8,7 +8,7 @@ Accept all (and, on the small document, with accept-all-from-one-author).
 The finding is not about the size. On the small document, with no listing before
 Accept all, the still-present suggestion is skipped as no longer in the document —
 the same fault the one-suggestion path shows — while with a listing both go in.
-That wrong skip is a strict expected failure on both journeys, with the listed
+That wrong skip is a strict expected failure for both ways of accepting all, with the listed
 run as its control. At the limit, the unlisted batch takes the suggestion that
 fits and skips the other the same wrong way; with a listing the answer is 413
 "Document too large" and nothing is saved, Y included. Those results are recorded
@@ -52,8 +52,8 @@ def _decisions(store, *comments):
     return [store.get_comment(comment["id"])["decision"] for comment in comments]
 
 
-def _take(integration_client, journey, third):
-    if journey == "accept_all":
+def _take(integration_client, how, third):
+    if how == "accept_all":
         return integration_client.post(
             f"/api/artifacts/{third['artifact_id']}/suggestions/accept-all?token={_OWNER}")
     return integration_client.post(
@@ -93,14 +93,14 @@ SMALL_TODAY = ("Z" + "p" * 100 + "zzX", ["accepted", None, "accepted"])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("journey", ["accept_all", "all_from_author"])
+@pytest.mark.parametrize("how", ["accept_all", "all_from_author"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "cebertowicz/corsia#5700: Accept all skips the still-present suggestion as no "
     "longer in the document when no listing came before it"))
-async def test_the_small_document_takes_both_without_a_listing(integration_client, doc, _registrable_roots, journey):
+async def test_the_small_document_takes_both_without_a_listing(integration_client, doc, _registrable_roots, how):
     from doceditor import comments as store
     moved, owner, (first, second, third) = await _setup(integration_client, doc, SMALL_TEXT)
-    response = _take(integration_client, journey, third)
+    response = _take(integration_client, how, third)
     if response.status_code != 200:
         pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
     body = response.json()
@@ -116,13 +116,13 @@ async def test_the_small_document_takes_both_without_a_listing(integration_clien
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("journey", ["accept_all"])
-async def test_the_small_document_takes_both_with_a_listing(integration_client, doc, _registrable_roots, journey):
+@pytest.mark.parametrize("how", ["accept_all"])
+async def test_the_small_document_takes_both_with_a_listing(integration_client, doc, _registrable_roots, how):
     """The control: one listing before the batch, and both go in."""
     from doceditor import comments as store
     moved, owner, (first, second, third) = await _setup(integration_client, doc, SMALL_TEXT)
     _page_listing(integration_client, third["artifact_id"])
-    response = _take(integration_client, journey, third)
+    response = _take(integration_client, how, third)
     assert response.status_code == 200, response.text
     # The first suggestion went in before the batch; the batch takes the two open ones.
     assert set(response.json()["accepted"]) == {second["id"], third["id"]}
@@ -136,9 +136,9 @@ LIMIT_TEXT = "Y" + "p" * (MAX - 4) + "aX"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("journey", ["accept_all", "all_from_author"])
+@pytest.mark.parametrize("how", ["accept_all", "all_from_author"])
 async def test_the_document_at_the_limit_takes_what_fits_without_a_listing(
-        integration_client, doc, _registrable_roots, journey):
+        integration_client, doc, _registrable_roots, how):
     """Recorded as it is: the batch takes the suggestion that fits and skips the
     other the same wrong way the unlisted small document does. Nothing here is
     judged; the limit is not what skips it — the small document skips the same way.
@@ -147,7 +147,7 @@ async def test_the_document_at_the_limit_takes_what_fits_without_a_listing(
     moved, owner, (first, second, third) = await _setup(integration_client, doc, LIMIT_TEXT)
     if len(moved.read_bytes()) != MAX:
         pytest.fail("the first accept did not put the file exactly at the limit")
-    response = _take(integration_client, journey, third)
+    response = _take(integration_client, how, third)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["accepted"] == [third["id"]]
