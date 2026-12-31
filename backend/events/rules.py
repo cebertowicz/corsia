@@ -105,18 +105,29 @@ def _names_repository(rule: Rule) -> bool:
         test["field"] == fact and test["op"] in NAMING for test in rule.match)
 
 
-def reaches_unowned(rule: Rule, event: RuleEvent) -> bool:
+def reaches_unowned(rule: Rule, event: RuleEvent, started_in: str | None) -> bool:
     """Whether ``rule`` fires on an event routing gave no thread. One CORSIA produced for
     a requester (a worker's result) reaches that requester's own rules to themselves, any
-    action; another writer reaches it only through a rule of its own to itself that
-    delivers or runs its own script and names the repository. An event with no requester
+    action; another writer reaches it only through a rule of its own that runs its own
+    script and names the repository, in ``started_in``, the scope the request was made in
+    (the lookup reads the scope the requester is in now). An event with no requester
     reaches only :func:`reaches_unrouted`'s."""
     if event.requester is None:
         return reaches_unrouted(rule)
     if rule.action == DROP or thread_target(rule.to) != rule.created_by:
         return False
     return (rule.created_by == event.requester
-            or (rule.action in (DELIVER, RUN_SCRIPT) and _names_repository(rule)))
+            or (rule.action == RUN_SCRIPT and rule.scope == started_in
+                and _names_repository(rule)))
+
+
+def _unowned(db: sqlite3.Connection, event: RuleEvent, rules: list[Rule]) -> list[Rule]:
+    """The matching ``rules`` that fire on an event routing gave no thread. The scope its
+    request was made in is read only when another writer's rule matched."""
+    others = event.requester is not None and any(
+        rule.created_by != event.requester for rule in rules)
+    started_in = rule_reads.started_in(db, event) if others else None
+    return [rule for rule in rules if reaches_unowned(rule, event, started_in)]
 
 
 def reaches_unrouted(rule: Rule) -> bool:
@@ -282,7 +293,9 @@ def evaluate(
     scope = anchor or event.requester
     rules = [rule for rule in lookup(db, event.connector, event.event_type, scope,
                                      () if scope else event.unrouted_scopes)
-             if matches(rule, event.facts) and (anchor or reaches_unowned(rule, event))]
+             if matches(rule, event.facts)]
+    if not anchor:
+        rules = _unowned(db, event, rules)
     if not rules:
         return None
     owner = (state.get("owner") or {}).get("parent_thread_id")

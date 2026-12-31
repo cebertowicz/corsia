@@ -98,6 +98,18 @@ def unrouted_scopes(
     return manifest.unrouted_scope(facts)
 
 
+def started_in(db: sqlite3.Connection, event: Any) -> str | None:
+    """The scope the request a CORSIA-produced event answers was made in: that of the
+    rule its manifest's declared fact names, which its writer was in when the request was
+    queued. ``None`` when no fact is declared or the rule is gone. One primary-key read."""
+    manifest = _manifest(event.connector)
+    fact = manifest.request_rule_fact if manifest is not None else None
+    if not fact:
+        return None
+    row = db.execute("SELECT scope FROM event_rules WHERE id=?", (event.facts.get(fact),)).fetchone()
+    return row["scope"] if row else None
+
+
 def threads(db: sqlite3.Connection, ids: Iterable[str | None]) -> dict[str, Mapping[str, Any]]:
     """Each named thread's project, parent and availability, in one read."""
     wanted = sorted({thread for thread in ids if thread})

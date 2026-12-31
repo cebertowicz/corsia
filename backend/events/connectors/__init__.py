@@ -97,9 +97,10 @@ class ConnectorManifest:
     )
     # The fact naming the repository an event comes from and the repositories a
     # project tracks (``None`` when they can't be read). With both, a rule's test on
-    # that fact must name one the writer's project tracks. The fact is what a self-rule
-    # must name on an event routing gave no thread (``rules.reaches_unrouted``; for
-    # another writer than the event's requester, ``rules.reaches_unowned``).
+    # that fact compares without case and must name one the writer's project tracks.
+    # The fact is what a self-rule must name on an event routing gave no thread
+    # (``rules.reaches_unrouted``; for another writer than the event's requester,
+    # ``rules.reaches_unowned``).
     repository_fact: str | None = None
     project_repositories: Callable[[str], frozenset[str] | None] | None = None
     # Rule scopes whose writers' rules to themselves may fire on an event routing gave no thread.
@@ -108,6 +109,9 @@ class ConnectorManifest:
     # A CORSIA-produced (platform) event's fact naming the agent that asked for it: with no
     # artifact owner, the event still reaches that agent's own rules (``events.rules``).
     requester_fact: str | None = None
+    # That event's fact naming the rule the request came from. Its scope is the one the
+    # request was made in, which the requester may since have left (``rule_reads.started_in``).
+    request_rule_fact: str | None = None
     # How a rule's eq, not_eq and in tests compare a fact, when not exactly: ``"caseless"``
     # ignores case; ``"domain"`` ignores case and also matches subdomains on a dot boundary
     # (``acme.com`` matches ``em.acme.com``, never ``notacme.com``). Read by ``events.rule_match``.

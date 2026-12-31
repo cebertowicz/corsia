@@ -1,5 +1,6 @@
-"""A worker's result on an item nobody is registered to reaches a second agent's own
-rule only when that rule names the repository.
+"""A worker's result on an item nobody is registered to reaches a second agent only
+through a rule of its own that runs its script and names the repository, in the scope
+the worker was started in.
 
 Everything between the event and the result runs for real, as
 ``tests.test_rule_workers_settle`` does: the ``event_rules`` tool, intake and rule
@@ -22,6 +23,8 @@ REPO = "o/r"
 ITEM = f"{REPO}#7"
 SECOND = "rw-second"
 OTHER_AGENT = "rw-other-agent"
+LEAD = "rw-lead"
+NAMING = [{"field": "repo", "op": "eq", "value": REPO}]
 
 
 def _rows(rule_id: str) -> list[tuple]:
@@ -61,7 +64,7 @@ async def _rule(writer: str, *, event_type: str, action: str, match: list, **kwa
     return created["id"]
 
 
-def _agent_script(world, monkeypatch, thread: str, name: str) -> str:
+def _agent_script(world, monkeypatch, thread: str, name: str, project: str | None = None) -> str:
     """One of ``thread``'s script schedules, whose run only records its stdin."""
     from automation import script_runner, script_schedules
     from automation.script_sandbox import ScriptRun
@@ -80,7 +83,8 @@ def _agent_script(world, monkeypatch, thread: str, name: str) -> str:
     path = folder / name
     path.write_text(f"# {name}\n")
     return script_schedules.create_script(
-        thread, world["project"], script_path=path, script_sha256=script_schedules.file_sha256(path),
+        thread, project or world["project"], script_path=path,
+        script_sha256=script_schedules.file_sha256(path),
         cadence_seconds=None, series=[], timeout_seconds=30, now="2026-01-01T00:00:00+00:00",
         db=get_db(),
     ).id
@@ -103,29 +107,42 @@ async def _worker_returns_on_an_unowned_pr(world, *, kind: str = "result") -> No
     assert [name for name, _ in worker_events()] == [f"worker.{kind}"]
 
 
-# A -- a second agent in the project, whose own rule names the repository.
+# A -- a second agent in the project, whose own script rule names the repository.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["result", "no_result"])
-@pytest.mark.parametrize("action", ["deliver", "run_script"])
-async def test_a_second_agents_rule_naming_the_repository_fires(world, monkeypatch, kind, action):
+async def test_a_second_agents_script_rule_naming_the_repository_fires(world, monkeypatch, kind):
     second = _agent(world["project"], SECOND)
-    event_type = kind
-    naming = [{"field": "repo", "op": "eq", "value": REPO}]
-    if action == "run_script":
-        script = _agent_script(world, monkeypatch, second, "watch.sh")
-        rule = await _rule(second, event_type=event_type, action=action, match=naming, script_id=script)
-    else:
-        rule = await _rule(second, event_type=event_type, action=action, match=naming)
+    script = _agent_script(world, monkeypatch, second, "watch.sh")
+    rule = await _rule(second, event_type=kind, action="run_script", match=NAMING, script_id=script)
     await _worker_returns_on_an_unowned_pr(world, kind=kind)
-    (outcome, thread, _reason), = _rows(rule)
-    assert thread == second
-    if action == "run_script":
-        assert outcome == "queued"
-        await run_scripts()
-        assert [event["type"] for event in world["script_inputs"]] == [f"worker.{kind}"]
-        assert world["script_inputs"][0]["facts"]["repo"] == REPO
-    else:
-        assert outcome in ("woke", "digested")
+    assert _rows(rule) == [("queued", second, None)]
+    await run_scripts()
+    assert [event["type"] for event in world["script_inputs"]] == [f"worker.{kind}"]
+    assert world["script_inputs"][0]["facts"]["repo"] == REPO
+
+
+# A2 -- no deliver rule of another agent's fires, so the event wakes nobody new: its own
+# to itself, as a wake or a digest, or its project's lead's digest for a third agent.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["wake", "digest"])
+async def test_a_second_agents_deliver_rule_naming_the_repository_does_not_fire(world, mode):
+    second = _agent(world["project"], SECOND)
+    rule = await _rule(second, event_type="result", action="deliver", match=NAMING, mode=mode)
+    await _worker_returns_on_an_unowned_pr(world)
+    assert _rows(rule) == []
+
+
+@pytest.mark.asyncio
+async def test_a_leads_digest_for_another_agent_naming_the_repository_does_not_fire(world):
+    from infra.database import write_transaction
+
+    second, lead = _agent(world["project"], SECOND), _agent(world["project"], LEAD)
+    with write_transaction(None, scope="test_project_lead") as db:
+        db.execute("UPDATE projects SET conductor_thread_id=? WHERE id=?", (lead, world["project"]))
+    rule = await _rule(lead, event_type="result", action="deliver", match=NAMING,
+                       to=f"thread:{second}", mode="digest")
+    await _worker_returns_on_an_unowned_pr(world)
+    assert _rows(rule) == []
 
 
 # B -- the same second agent, whose rule to itself names no repository.
@@ -144,24 +161,48 @@ async def test_a_second_agents_rule_that_names_no_repository_does_not_fire(world
     assert _rows(rule) == []
 
 
-# C -- the same second agent, whose rule names another repository.
+# C -- the same second agent, whose script rule names another repository.
 @pytest.mark.asyncio
-async def test_a_second_agents_rule_naming_another_repository_does_not_fire(world):
+async def test_a_second_agents_rule_naming_another_repository_does_not_fire(world, monkeypatch):
     second = _agent(world["project"], SECOND)
-    rule = await _rule(second, event_type="result", action="deliver",
+    script = _agent_script(world, monkeypatch, second, "watch.sh")
+    rule = await _rule(second, event_type="result", action="run_script", script_id=script,
                        match=[{"field": "repo", "op": "eq", "value": "elsewhere/r"}])
     await _worker_returns_on_an_unowned_pr(world)
     assert _rows(rule) == []
 
 
-# D -- a rule naming the repository, written by an agent in a project of its own.
+# D -- a script rule naming the repository, written by an agent in a project of its own.
 @pytest.mark.asyncio
-async def test_a_rule_naming_the_repository_from_another_project_does_not_fire(world):
-    _project, other = _other_project()
-    rule = await _rule(other, event_type="result", action="deliver",
-                       match=[{"field": "repo", "op": "eq", "value": REPO}])
+async def test_a_rule_naming_the_repository_from_another_project_does_not_fire(world, monkeypatch):
+    project, other = _other_project()
+    script = _agent_script(world, monkeypatch, other, "watch.sh", project)
+    rule = await _rule(other, event_type="result", action="run_script", match=NAMING, script_id=script)
     await _worker_returns_on_an_unowned_pr(world)
     assert _rows(rule) == []
+
+
+# D2 -- the requester moves into that project while its worker is out: the lookup now
+# reads the project it moved to, and the result still belongs to the one it left.
+@pytest.mark.asyncio
+async def test_a_result_does_not_follow_its_requester_into_another_project(world, monkeypatch):
+    from api.thread_mutations import _write_project_patch
+    from infra.database import write_transaction
+
+    project, other = _other_project()
+    script = _agent_script(world, monkeypatch, other, "watch.sh", project)
+    watching = [await _rule(other, event_type=kind, action="run_script", match=NAMING, script_id=script)
+                for kind in ("result", "no_result")]
+    start = await make_rule()
+    await request()
+    with write_transaction(None, scope="test_requester_moves") as db:
+        db.execute("UPDATE event_route_decisions SET artifact_integration='github', "
+                   "artifact_type='pull-request', artifact_external_id=? WHERE rule_id=?",
+                   (ITEM, start))
+        _write_project_patch(db, OWNER, project, world["project"], "2026-01-01T00:00:00+00:00")
+    await settle_all()
+    assert len(worker_events()) == 1  # whichever it settled as, the other agent has a rule on it
+    assert [_rows(rule) for rule in watching] == [[], []]
 
 
 # E -- the requester's own rule to itself still fires, and names nothing.
@@ -185,12 +226,16 @@ async def test_another_agents_start_worker_rule_naming_the_repository_does_not_f
     assert _rows(rule) == []
 
 
-# G -- the repository a rule names compares without regard to case.
+# G -- a worker rule's test on the repository still compares exactly: the requester's own
+# rule in another case does not fire, and its not_eq in another case does.
 @pytest.mark.asyncio
-async def test_the_repository_a_rule_names_compares_without_regard_to_case(world):
-    second = _agent(world["project"], SECOND)
-    rule = await _rule(second, event_type="result", action="deliver",
-                       match=[{"field": "repo", "op": "eq", "value": REPO.upper()}])
+async def test_a_worker_rules_repository_test_still_compares_exactly(world):
+    other_case = REPO.upper()
+    same = await _rule(OWNER, event_type="result", action="deliver",
+                       match=[{"field": "repo", "op": "eq", "value": other_case}])
+    differs = await _rule(OWNER, event_type="result", action="deliver",
+                          match=[{"field": "repo", "op": "not_eq", "value": other_case}])
     await _worker_returns_on_an_unowned_pr(world)
-    (outcome, thread, _reason), = _rows(rule)
-    assert thread == second and outcome in ("woke", "digested")
+    assert _rows(same) == []
+    (outcome, thread, _reason), = _rows(differs)
+    assert thread == OWNER and outcome in ("woke", "digested")
