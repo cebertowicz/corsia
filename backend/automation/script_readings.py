@@ -1,17 +1,10 @@
-"""What a finished script run means: its readings, its signals, and where each goes.
+"""Route readings and signals from scripts running in their owner's shell sandbox.
 
-A script prints one JSON object per line, ``{"series": "<key>", "value": <number>}``,
-for series it registered. The runner reads that stdout as data, never as
-instructions, and owns every write. The script runs in the owner's own shell
-sandbox envelope, the one its ``bash`` gets, and receives nothing beyond it.
-
-Routing is deliberately small:
-
-- a reading inside its bounds becomes a passive note for its owner, collapsed
-  per series, at most once an hour per schedule;
-- a breach, a failed run, a timeout, a run with no reading for a series, or a
-  script that changed on disk wakes the owner, once per series per local day;
-  later ones the same day go to the passive digest instead.
+The runner owns every write and treats stdout as data. Each registered reading is
+one JSON line, ``{"series": "<key>", "value": <number>}``. In-bounds readings go
+into passive notes per series, at most hourly per schedule. Breaches, failures,
+timeouts, missing data and file changes wake the owner once per series or run key
+per local day. Repeats go to the passive digest.
 """
 
 from __future__ import annotations
@@ -255,12 +248,10 @@ def wake_owner(
     db: sqlite3.Connection, owner: str, event: str, summary: str, payload: dict[str, Any],
     *, message_id: str, chip: str, park_key: str, require_storage: bool = False,
 ) -> bool:
-    """Wake a script's owner, or park the wake when the owner is gone. True if sent.
+    """Send the agent the summary and show the person the chip. Return True if sent.
 
-    The one place a script's failure reaches its owner: ``summary`` is the agent's line and
-    ``chip`` the person's. The caller picks the message id, so it decides what repeats.
-    A repair that requires storage must roll back if a live owner's input fails or
-    an unavailable owner's notice cannot be parked.
+    The caller chooses the message ID. Park notices for unavailable owners.
+    With require_storage, raise on either storage failure so the repair rolls back.
     """
     from events import dead_letter
     from events.delivery import enqueue_event_wake
