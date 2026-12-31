@@ -149,6 +149,30 @@ async def test_undo_and_redo_restore_bytes_and_decision(integration_client, doc,
     assert _row(created[1]["id"])["decision"] == "accepted"
 
 
+async def test_undo_and_redo_after_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _document(integration_client, doc, HISTORY_TEXT, HISTORY_SPECS)
+    await _tool_accept(owner, created[0]["id"])
+    assert moved.read_text(encoding="utf-8") == "H hi world!"
+    batch = _accept_all(integration_client, created[0]["artifact_id"])
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["accepted"] == [created[1]["id"]]
+    assert moved.read_text(encoding="utf-8") == "H hi there!"
+    event = batch.json()["decision_event_id"]
+    url = f"/api/artifacts/{created[0]['artifact_id']}/suggestions/history?token={_OWNER}"
+    undone = integration_client.post(url, json={
+        "event_id": event, "ids": [created[1]["id"]], "direction": "undo",
+        "expected_sha256": digest("H hi there!"), "text": "H hi world!"})
+    assert undone.status_code == 200, undone.text
+    assert moved.read_text(encoding="utf-8") == "H hi world!"
+    assert _row(created[1]["id"])["decision"] is None
+    redone = integration_client.post(url, json={
+        "event_id": event, "ids": [created[1]["id"]], "direction": "redo",
+        "expected_sha256": digest("H hi world!"), "text": "H hi there!"})
+    assert redone.status_code == 200, redone.text
+    assert moved.read_text(encoding="utf-8") == "H hi there!"
+    assert _row(created[1]["id"])["decision"] == "accepted"
+
+
 # --- 3. rejected, moved by hand, re-opened, accepted --------------------------
 # About: a suggestion is rejected, another is accepted, the rejected one is moved
 # by hand through the patch route and re-opened (which clears its decision), then
@@ -180,6 +204,24 @@ async def test_rejected_moved_reopened_then_accepted(integration_client, doc, _r
     again = _route_accept(integration_client, created[0]["id"])
     assert again.status_code == 200, again.text
     # Today: the moved suggestion deletes the characters at its new place.
+    assert moved.read_text(encoding="utf-8") == "H x  !", moved.read_text(encoding="utf-8")
+
+
+async def test_rejected_moved_reopened_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _document(integration_client, doc, MOVED_TEXT, MOVED_SPECS)
+    rejected = _route_reject(integration_client, created[0]["id"])
+    assert rejected.status_code == 200, rejected.text
+    await _tool_accept(owner, created[1]["id"])
+    assert moved.read_text(encoding="utf-8") == "H x Z !"
+    reopened = integration_client.patch(
+        f"/api/comments/{created[0]['id']}?token={_OWNER}",
+        json={"from_off": 4, "to_off": 5, "anchor_text": "Z",
+              "delivery_policy": "document-held", "resolved": False})
+    assert reopened.status_code == 200, reopened.text
+    assert _row(created[0]["id"])["decision"] is None
+    result = _accept_all(integration_client, created[0]["artifact_id"])
+    assert result.status_code == 200, result.text
+    assert result.json()["accepted"] == [created[0]["id"]]
     assert moved.read_text(encoding="utf-8") == "H x  !", moved.read_text(encoding="utf-8")
 
 
@@ -299,6 +341,34 @@ async def test_failed_decision_write_leaves_the_suggestion_open(
     again = await DocCommentUpdateTool().execute(
         comment_id=created[0]["id"], decision="accept", _thread_id=owner)
     assert not again.startswith("Error"), again
+    assert _row(created[0]["id"])["decision"] == "accepted"
+
+
+async def test_failed_decision_write_under_accept_all_does_not_reach_the_batch_writer(
+        integration_client, doc, _registrable_roots, monkeypatch):
+    """The injected failure names the one-suggestion decision writer.
+
+    Accept all records its decisions through its own batch writer, so the failure
+    never reaches it: the batch accepts, the bytes are in, and the decision is
+    recorded. A failure inside the batch writer itself is not injected here; the
+    one named function is ``doceditor.comment_actions.record_decision``.
+    """
+    import sqlite3
+
+    from doceditor import comment_actions
+
+    moved, owner, created = await _document(
+        integration_client, doc, "H x x !",
+        [{"quote": "x ", "near": "H", "replacement": ""}])
+
+    def boom(*args, **kwargs):
+        raise sqlite3.DatabaseError("the disk is full")
+
+    monkeypatch.setattr(comment_actions, "record_decision", boom)
+    batch = _accept_all(integration_client, created[0]["artifact_id"])
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["accepted"] == [created[0]["id"]]
+    assert moved.read_text(encoding="utf-8") == "H x !"
     assert _row(created[0]["id"])["decision"] == "accepted"
 
 
