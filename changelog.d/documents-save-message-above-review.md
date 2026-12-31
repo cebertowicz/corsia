@@ -1,1 +1,1 @@
-- When a document can't be saved, the message about it no longer covers the line you are typing. If the document is waiting for your review, the message sits above the review bar, so you can still press Send back or Approve. Before, on a phone, it covered the bar and part of Approve. On a very small phone with the keyboard open and a long document name, there can still be no room for both.
+- On a phone, the message that a document couldn't be saved no longer covers the review question or its Send back and Approve buttons.
