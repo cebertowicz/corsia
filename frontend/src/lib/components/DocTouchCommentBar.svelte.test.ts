@@ -81,23 +81,3 @@ it('follows the column to where it settles when it moves without resizing, and w
 	left = 30; props.offered = true; flushSync();
 	expect(bar.style.left, 'the offer arriving').toBe('30px');
 });
-it('stands on the message at the text\'s foot where it is, over a keyboard too, and drops back when it goes', () => {
-	host = document.body.appendChild(document.createElement('div'));
-	const viewport = Object.assign(new EventTarget(), { offsetTop: 0, height: 851 });
-	vi.stubGlobal('innerHeight', 851);
-	vi.stubGlobal('visualViewport', viewport);
-	vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-	vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 80, 369, 750));
-	const notice = document.createElement('div');
-	let top = 754;
-	vi.spyOn(notice, 'getBoundingClientRect').mockImplementation(() => new DOMRect(24, top, 345, 57));
-	const props = $state<{ column: HTMLElement; offered: boolean; notice: HTMLElement | null; children: ReturnType<typeof button> }>({ column: host, offered: true, notice, children: button(vi.fn()) });
-	component = mount(DocTouchCommentBar, { target: host, props }); flushSync();
-	const bar = host.querySelector<HTMLElement>('.touch-comment-bar')!;
-	expect(bar.style.bottom).toBe('97px');
-	// The keyboard takes 401px of the page and the message rides above it: the button stands on the message, not on the keyboard.
-	viewport.height = 450; top = 361; viewport.dispatchEvent(new Event('resize')); flushSync();
-	expect(bar.style.bottom).toBe('490px');
-	props.notice = null; flushSync();
-	expect(bar.style.bottom).toBe('401px');
-});

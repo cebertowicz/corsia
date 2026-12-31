@@ -13,7 +13,6 @@
 	import { menuPop } from '$lib/popoverMotion';
 	import { coarsePointer, keepInBand, selectionButtonPlace } from '$lib/selectionButtonPlace';
 	import { visibleRegion } from '$lib/cm/visible-region';
-	import { watchSaveError } from '$lib/cm/save-error-watch';
 	import type { SelectionOffer } from '$lib/cm/widget-selection-types';
 	import type { CardMode } from '$lib/docCommentSurfaceState.svelte';
 	import DocLoadState from './DocLoadState.svelte';
@@ -106,7 +105,7 @@
 		pendingSel: PendingSelection | null;
 		/** The comment list is over the text (the sheet, whose closing scrim stays modal until its outro ends, or the list popover). */
 		listOverText?: boolean;
-		/** What stands at the canvas's foot over the text (the docked ask card): the save error and the touch Comment button are held above it. */
+		/** What stands at the canvas's foot over the text (the docked ask card): the touch Comment button is held above it. */
 		bottomClear?: number;
 		/** How a card opened from the text shows now (DocCommentSurface): over the text, as a popover or the sheet, only a click opens one. */
 		cardMode?: CardMode;
@@ -203,24 +202,11 @@
 	const refusedStale = $derived(!!tabInstanceId && !!$docSaveDrafts[tabInstanceId]?.stale);
 	// A live document's bar says only that the save failed; its status above the text says why, and is read there.
 	const saysGone = $derived(!!tabInstanceId && $docSaveDrafts[tabInstanceId]?.failure?.generic === false);
-	const EDGE = 8, SAVE_ERROR_GAP = 12;
-	let saveErrorBox: HTMLDivElement | null | undefined = $state();
-	// An email draft's text scrolls with the page and its save error ends that text, away from the canvas's foot.
-	const saveErrorBottom = $derived(SAVE_ERROR_GAP + (email ? 0 : bottomClear));
+	const EDGE = 8;
+	// The failure box stands on the docked ask card, never over its question or answers; the touch Comment button then stands on the box.
+	let errorHeight = $state(0);
+	const footClear = $derived(bottomClear > 0 && (saveError || refusedStale) ? bottomClear + EDGE + errorHeight : bottomClear);
 	let column: HTMLDivElement | undefined = $state();
-	let saveClearance: ReturnType<typeof watchSaveError> | undefined;
-	$effect(() => {
-		const root = column;
-		if (!root || email) return;
-		const watch = watchSaveError(root, () => editor?.editorView(), () => bottomClear);
-		saveClearance = watch;
-		untrack(() => watch.setNotice(saveErrorBox ?? null));
-		return () => { watch.destroy(); if (saveClearance === watch) saveClearance = undefined; };
-	});
-	// Preserve the last user-driven caret visibility before a message or live status changes the editor's height.
-	$effect.pre(() => { const willShow = !!saveError || refusedStale; untrack(() => saveClearance?.prepare(willShow)); });
-	$effect(() => { const message = saveErrorBox; untrack(() => saveClearance?.setNotice(message ?? null)); });
-	$effect(() => { bottomClear; untrack(() => saveClearance?.remeasure()); });
 	let buttonWidth = $state(0);
 	const buttonLeft = $derived.by(() => {
 		if (!pendingSel) return 0;
@@ -236,7 +222,7 @@
 		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path, imageBase.threadId) : undefined} />
 		<!-- A refusal stays on screen while a choice's write runs (the draft is 'saving' then, with no error), so Details is not closed and rebuilt. -->
 		{#if saveError || refusedStale}
-			<div class="save-error" role="alert" style:bottom="var(--save-error-bottom, {saveErrorBottom}px)" bind:this={saveErrorBox} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
+			<div class="save-error" role="alert" style:bottom={bottomClear > 0 ? `${bottomClear}px` : undefined} bind:offsetHeight={errorHeight} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
 		{/if}
 	</div>
 {/snippet}
@@ -266,7 +252,7 @@
 {/snippet}
 
 {#if touchReading}
-	<DocTouchCommentBar {column} above={bottomClear} notice={email ? null : saveErrorBox} offered={!!pendingSel && !listOverText}>
+	<DocTouchCommentBar {column} above={footClear} offered={!!pendingSel && !listOverText}>
 		<button class="sel-comment" onpointerdown={(event) => event.preventDefault()} onmousedown={(event) => event.preventDefault()} onclick={() => { if (!listOverText) onStartComment(); }}>{@render commentFace()}</button>
 	</DocTouchCommentBar>
 {:else if pendingSel && !listOverText}
@@ -277,12 +263,7 @@
 {/if}
 
 <style>
-	/* Keep any extra end room after the message leaves, so the last line does not jump back down. */
-	.doc-main:not(.email-mode) :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(40vh, var(--save-error-end-room, 0px)); }
 	/* The editor's own end room (40vh, which lets the last line scroll above a keyboard) stays; the Comment button's room only raises it when it would be smaller. A scroll into view leaves exactly what the button covers clear: a margin card's field lying just above the bar must not count as hidden, or the browser re-centres the document on it. */
 	.touch-reading :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(40vh, calc(var(--document-comment-room, 60px) + var(--space-4))); }
-	.doc-main.touch-reading:not(.email-mode) :global(.cm-content:not(.cm-md-cell-editor .cm-content)) { padding-bottom: max(40vh, calc(var(--document-comment-room, 60px) + var(--space-4)), var(--save-error-end-room, 0px)); }
 	.touch-reading :global(.cm-scroller:not(.cm-md-cell-editor .cm-scroller)) { scroll-padding-bottom: var(--document-comment-room, 60px); }
-	/* A cell's editor reads the same room when it asks the outer document to scroll. */
-	.doc-main:not(.email-mode):has(.save-error) :global(.cm-scroller) { scroll-padding-bottom: var(--save-error-room, 0px); }
 </style>

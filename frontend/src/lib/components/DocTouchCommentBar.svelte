@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	// The Comment button is the document's own (the one the editor floats beside a selection); this only holds it at the bottom of the visible screen.
-	let { column, offered, above = 0, notice, children }: { column: HTMLElement | undefined; offered: boolean; above?: number; /** A message standing over the text at its foot (the save error): the button is held above it. */ notice?: HTMLElement | null; children: Snippet } = $props();
+	let { column, offered, above = 0, children }: { column: HTMLElement | undefined; offered: boolean; above?: number; children: Snippet } = $props();
 	let bar = $state<HTMLDivElement>();
 	let bottom = $state(0);
 	let left = $state(0);
@@ -10,7 +10,7 @@
 		const root = column, element = bar;
 		// Measured again each time the offer comes or goes: the column can move (a page or panel sliding in) without resizing, and the bar must not keep an earlier place.
 		void offered;
-		const reach = above, message = notice;
+		const reach = above;
 		if (!root || !element) return;
 		const viewport = window.visualViewport;
 		const update = () => {
@@ -27,9 +27,7 @@
 			const face = element.firstElementChild?.getBoundingClientRect();
 			const jumpRect = jump?.getBoundingClientRect();
 			const jumpClear = jumpRect && face && jumpRect.width > 0 && face.width > 0 && jumpRect.left < face.right && face.left < jumpRect.right ? window.innerHeight - jumpRect.top : 0;
-			// Measured where it stands: the text's box ends short of the canvas's foot, and shorter still over a keyboard.
-			const messageClear = message ? window.innerHeight - message.getBoundingClientRect().top : 0;
-			bottom = Math.max(lift, clear, jumpClear, messageClear);
+			bottom = Math.max(lift, clear, jumpClear);
 			// The room is what the button covers of the document's column, never more: a button on a column that ends above the page's foot covers less than its own height.
 			// The holder's top is worked out from the lift just set, not read back: the lift reaches the page at the next flush, so a measured top is the one before the move.
 			const height = element.getBoundingClientRect().height;
@@ -39,7 +37,6 @@
 		const observer = new ResizeObserver(update);
 		observer.observe(element);
 		observer.observe(root);
-		if (message) observer.observe(message);
 		// The canvas marks and unmarks its jump control by an attribute, which no resize or scroll follows.
 		const canvasMarks = root.closest('.doc');
 		const marks = canvasMarks ? new MutationObserver(update) : null;
