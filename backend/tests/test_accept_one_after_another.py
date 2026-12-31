@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
-import threading
 from pathlib import Path
 
 import pytest
@@ -165,15 +164,31 @@ def _expect(result, right, today):
     raise KnownWrongResult(f"{result!r} instead of {right!r}")
 
 
-# Why one accept was refused, in the words the answer gives, or None when it went in. A
-# test whose result holds a refusal compares these words too, so an accept that failed
-# for another reason is not taken for the named one.
+# Why one accept was refused, in the words the answer gives, or None when the answer says
+# it went in. A test whose result holds a refusal compares these words too, so an accept
+# that failed for another reason is not taken for the named one. An answer that says
+# neither fails the test.
+def _reason(words, answer):
+    if not isinstance(words, str) or not words.strip():
+        pytest.fail(f"an accept did not go in and the answer gives no reason: {answer!r}")
+    return words
+
+
+def _went_in(body):
+    if body["comment"]["decision"] != "accepted":
+        pytest.fail(f"the answer does not say the suggestion was accepted: {body!r}")
+
+
 def _tool_refusal(answer):
-    return answer.removeprefix("Error: ") if answer.startswith("Error") else None
+    if answer.startswith("Error"):
+        return _reason(answer.removeprefix("Error").removeprefix(": "), answer)
+    return _went_in(json.loads(answer))
 
 
 def _route_refusal(response):
-    return None if response.status_code == 200 else response.json()["detail"]
+    if response.status_code != 200:
+        return _reason(response.json().get("detail"), response.text)
+    return _went_in(response.json())
 
 
 def _batch_refusal(response, comment_id):
@@ -183,7 +198,7 @@ def _batch_refusal(response, comment_id):
     skipped = [item["reason"] for item in body["skipped"] if item["id"] == comment_id]
     if (comment_id in body["accepted"]) == bool(skipped) or len(skipped) > 1:
         pytest.fail(f"the batch does not say what became of {comment_id}: {body!r}")
-    return skipped[0] if skipped else None
+    return _reason(skipped[0], body) if skipped else None
 
 
 async def _tool_accept(owner, comment_id):
@@ -192,8 +207,8 @@ async def _tool_accept(owner, comment_id):
     Callers that treat a refusal as a failure say so with ``pytest.fail``: it names a
     refusal the outcome alone would hide.
     """
-    result = await DocCommentUpdateTool().execute(comment_id=comment_id, decision="accept", _thread_id=owner)
-    return None if result.startswith("Error") else result
+    answer = await DocCommentUpdateTool().execute(comment_id=comment_id, decision="accept", _thread_id=owner)
+    return answer if _tool_refusal(answer) is None else None
 
 
 def _page_listing(integration_client, artifact_id):
@@ -254,7 +269,8 @@ async def test_the_route_accepts_the_three_issue_suggestions_in_one_order(
 # A live session saves the file inside the accept. Two things then run side by side: the
 # accept records its decision, and a background task registers the save, which also
 # refreshes the text stored around each comment. Today's result can depend on which comes
-# first, so the live tests fix it, each way.
+# first, so the live tests hold that background task and register each save themselves, at
+# a fixed point.
 _BEFORE_DECISION = "each save registered before its decision is recorded"
 _AFTER_DECISION = "each save registered after its decision is recorded"
 _AFTER_LAST = "no save registered until the last accept is answered"
@@ -263,59 +279,70 @@ _AFTER_LAST = "no save registered until the last accept is answered"
 async def _live_accepts(integration_client, monkeypatch, moved, created, order, registered, *, listed=False):
     """Accept through the route, in ``order``, while a real live session is open on the document.
 
-    The live path is proved by the ordinary writer being replaced with a failing one and
-    by the live receipt in each answer.
+    Only this document's own background task is held; each save is registered by the real
+    ``publish_one``. The live path is proved by the ordinary writer being replaced with a
+    failing one and by the live receipt in each answer.
     """
     from doceditor import comment_actions, document_save, live_publisher
     from infra import app_loop
 
     loop = app_loop._LOOP
     manager = integration_client.live_documents
-    may_register, saves = threading.Semaphore(0), threading.Semaphore(0)
-    register, record = live_publisher.publish_one, comment_actions.record_decision
+    entry = await app_loop.await_on_owner(
+        manager.open(created[0]["artifact_id"], Path(str(moved))), owner=loop)
+    if entry is None:
+        pytest.fail("the live session did not open")
+    publisher, store, record = entry.publisher, entry.publisher.store, comment_actions.record_decision
 
-    def gated_register(*args, **kwargs):
-        may_register.acquire(timeout=60)
-        register(*args, **kwargs)
-        saves.release()
+    async def held():
+        """Stands in for the background task: the save stays owed until the test registers it."""
 
-    def register_one():
-        may_register.release()
-        if not saves.acquire(timeout=30):
-            pytest.fail("the save was never registered")
+    async def opening_task_done():
+        await publisher.task
+
+    async def register_the_rest_and_close():
+        publisher.notify()
+        await publisher.task
+        owed = await asyncio.to_thread(store.owed_count)
+        await manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
+                            before_close=entry.live.commit_received)
+        return owed
+
+    def register_save():
+        save = store.next_publication()
+        if save is None:
+            pytest.fail("the accept left no save to register")
+        live_publisher.publish_one(store, save)
 
     def record_after_register(*args, **kwargs):
-        register_one()
+        register_save()
         return record(*args, **kwargs)
 
     def refuse_plain_write(*args, **kwargs):
         pytest.fail("the ordinary file writer ran; the live path did not")
 
-    entry = await app_loop.await_on_owner(
-        manager.open(created[0]["artifact_id"], Path(str(moved))), owner=loop)
-    if entry is None:
-        pytest.fail("the live session did not open")
-    monkeypatch.setattr(live_publisher, "publish_one", gated_register)
-    monkeypatch.setattr(document_save, "_write_document", refuse_plain_write)
-    if registered == _BEFORE_DECISION:
-        monkeypatch.setattr(comment_actions, "record_decision", record_after_register)
     try:
-        for index in order:
-            response = _route_accept(integration_client, created[index]["id"])
-            if response.status_code != 200 or response.json()["server_saved"] is not True:
-                pytest.fail(f"accept {index} was not saved by the live session: {response.text[:200]}")
-            if registered == _AFTER_DECISION:
-                await asyncio.to_thread(register_one)
-            if listed:
-                _page_listing(integration_client, created[0]["artifact_id"])
-        owed = await asyncio.to_thread(entry.live.store.next_publication)
-        if saves.acquire(blocking=False) or (owed is None) == (registered == _AFTER_LAST):
-            pytest.fail(f"the saves were not registered as this test asks: {registered}")
+        with monkeypatch.context() as during:
+            await app_loop.await_on_owner(opening_task_done(), owner=loop)
+            during.setattr(publisher, "_drain", held)
+            during.setattr(document_save, "_write_document", refuse_plain_write)
+            if registered == _BEFORE_DECISION:
+                during.setattr(comment_actions, "record_decision", record_after_register)
+            for index in order:
+                response = _route_accept(integration_client, created[index]["id"])
+                if response.status_code != 200 or response.json()["server_saved"] is not True:
+                    pytest.fail(f"accept {index} was not saved by the live session: {response.text[:200]}")
+                if registered == _AFTER_DECISION:
+                    await asyncio.to_thread(register_save)
+                if listed:
+                    _page_listing(integration_client, created[0]["artifact_id"])
+            owed = await asyncio.to_thread(store.owed_count)
+            if owed != (len(order) if registered == _AFTER_LAST else 0):
+                pytest.fail(f"{owed} saves are still to be registered, which is not {registered}")
     finally:
-        may_register.release(len(order))
-        await app_loop.await_on_owner(
-            manager.evict(entry.artifact_id, entry, can_evict=lambda: True,
-                          before_close=entry.live.commit_received), owner=loop)
+        left = await app_loop.await_on_owner(register_the_rest_and_close(), owner=loop)
+    if left:
+        pytest.fail(f"{left} saves were never registered")
 
 
 # The same route while a live session is open, in the issue's order. Right today while
