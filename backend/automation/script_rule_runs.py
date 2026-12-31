@@ -5,7 +5,8 @@ owner is paused, whose rule was turned off, whose script schedule or owner is
 gone, or whose script was registered in another scope than its rule's is skipped
 with the reason, since it never started, and so is every other run waiting for that
 rule and owner, a bounded number to a write transaction. None of these wakes anyone;
-``explain`` and ``list`` show them, and the scope one is also logged. A rule run takes its script's own
+``list`` counts skips and ``explain`` gives the reason. Scope skips are also
+logged after commit. A rule run takes its script's own
 in-flight claim, the one a scheduled run takes, so at most one run of a script
 is in flight; a run whose script is busy stays queued for a later sweep, and the
 slot it could not take goes to the next queued run of another script. The
@@ -35,6 +36,7 @@ from automation.schedules import Schedule, get
 from events import rule_runs
 from infra.database import write_transaction
 from infra.queries import get_thread, thread_is_available
+from infra.write_effects import after_commit
 
 #: The key a rule run holds in the runner's in-flight map, beside the schedule ids.
 KEY_PREFIX = "rule:"
@@ -109,20 +111,20 @@ def live_decisions(keys: set[str]) -> set[int]:
 def _refusal(connection, row) -> tuple[Schedule | None, str | None]:
     """The run's schedule, or why it can't start now. A run refused for its script's scope
     comes back with both, for the log line."""
-    if not row["enabled"]:
-        return None, rule_runs.TURNED_OFF
     try:
         schedule = get(row["script_id"], db=connection)
     except KeyError:
-        return None, "its script schedule no longer exists"
+        return None, "its script schedule no longer exists" if row["enabled"] else rule_runs.TURNED_OFF
+    # execution_input uses the registration's scope. Keep that reason for queued runs
+    # even after startup has disabled the rule.
+    if rule_scope(schedule.scope_id) != row["scope"]:
+        return schedule, rule_runs.OTHER_SCOPE
+    if not row["enabled"]:
+        return None, rule_runs.TURNED_OFF
     if schedule.state != "active":
         return None, f"its script schedule is {schedule.state}"
     if not thread_is_available(get_thread(row["thread_id"], db=connection)):
         return None, rule_runs.OWNER_GONE
-    # The run would take its sandbox policies, GitHub channel and staging from the script's
-    # scope (``execution_input``), so it starts only for a rule of that same scope.
-    if rule_scope(schedule.scope_id) != row["scope"]:
-        return schedule, rule_runs.OTHER_SCOPE
     return schedule, None
 
 
@@ -230,10 +232,11 @@ def _claim_rows(
                 connection, row["rule_id"], refused, limit=room - settled, writer=row["thread_id"])
             settled += skipped
             if skipped and refused == rule_runs.OTHER_SCOPE and schedule is not None:
-                logger.warning(
-                    "rule {} did not run script {}: the script was registered in {} and the rule is in {}; "
-                    "{} waiting run{} skipped", row["rule_id"], schedule.id, rule_scope(schedule.scope_id),
-                    row["scope"], skipped, "" if skipped == 1 else "s")
+                message = (
+                    f"rule {row['rule_id']} did not run script {schedule.id}: the script was registered in "
+                    f"{rule_scope(schedule.scope_id)} and the rule is in {row['scope']}; "
+                    f"{skipped} waiting run{'s' if skipped != 1 else ''} skipped")
+                after_commit(connection, lambda text=message: logger.warning(text))
             continue
         if not store.claim_for_rule(schedule.id, now, db=connection):
             continue  # an earlier row of this read took the script: this one waits its turn

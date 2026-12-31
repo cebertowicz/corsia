@@ -253,12 +253,14 @@ def _note(db: sqlite3.Connection, schedule: Schedule, key: str, summary: str) ->
 
 def wake_owner(
     db: sqlite3.Connection, owner: str, event: str, summary: str, payload: dict[str, Any],
-    *, message_id: str, chip: str, park_key: str,
+    *, message_id: str, chip: str, park_key: str, require_storage: bool = False,
 ) -> bool:
     """Wake a script's owner, or park the wake when the owner is gone. True if sent.
 
     The one place a script's failure reaches its owner: ``summary`` is the agent's line and
     ``chip`` the person's. The caller picks the message id, so it decides what repeats.
+    A repair that requires storage must roll back if a live owner's input fails or
+    an unavailable owner's notice cannot be parked.
     """
     from events import dead_letter
     from events.delivery import enqueue_event_wake
@@ -266,10 +268,16 @@ def wake_owner(
     try:
         enqueue_event_wake(owner, event, summary, payload, message_id=message_id, chip=chip, db=db)
     except ValueError:
-        dead_letter.park(
+        from infra.queries import get_thread, thread_is_available
+
+        if require_storage and thread_is_available(get_thread(owner, db=db)):
+            raise
+        parked = dead_letter.park(
             event, {**payload, "summary": summary, "owner": owner},
             "owner_inactive", park_key, db=db, code_named=True,
         )
+        if require_storage and not parked:
+            raise RuntimeError("Could not store the script owner's notice")
         return False
     return True
 

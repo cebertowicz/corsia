@@ -43,8 +43,14 @@ INTERRUPTED = "the run stopped before it settled; it is not replayed"
 TURNED_OFF = "the rule was turned off before its run started"
 #: A script keeps the scope it was registered in. The rule tool refuses this pair when a rule
 #: is written; the claim checks a stored rule again when its run would start.
-OTHER_SCOPE = ("its script schedule was registered in another scope; call the automation_schedule tool to "
-               "register the script again, then write the rule with the new id")
+SCOPE_RECOVERY = (
+    "Only act in the rule's original scope. Elsewhere, leave it off and do not recreate it here. "
+    "In its scope, inspect it with event_rules list. If still needed, register the script again "
+    "with automation_schedule, then create the rule with event_rules using the new script id. "
+    "Never resend or rerun a missed event, and do any work its item still needs by hand only "
+    "in the rule's original scope."
+)
+OTHER_SCOPE = "its script schedule was registered in another scope; " + SCOPE_RECOVERY
 _REASON_LIMIT = 500
 
 

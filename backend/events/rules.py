@@ -208,10 +208,18 @@ def _settle_unreachable(
 
 
 def turn_off(db: sqlite3.Connection, rule_id: str, scope: str, now: str) -> None:
-    """Disable one rule and prune its scope's stale disabled rules: ``disable``'s
-    write, and evaluation's for a rule whose writer left its project."""
-    db.execute("UPDATE event_rules SET enabled=0, updated_at=? WHERE id=?", (now, rule_id))
-    prune_disabled(db, scope, now)
+    """Disable one rule during authoring or evaluation."""
+    turn_off_many(db, [(rule_id, scope)], now)
+
+
+def turn_off_many(db: sqlite3.Connection, pairs: Iterable[tuple[str, str]], now: str) -> None:
+    """Disable (rule ID, scope) pairs and prune each scope once in the caller's transaction."""
+    scopes: set[str] = set()
+    for rule_id, scope in pairs:
+        db.execute("UPDATE event_rules SET enabled=0, updated_at=? WHERE id=?", (now, rule_id))
+        scopes.add(scope)
+    for scope in scopes:
+        prune_disabled(db, scope, now)
 
 
 def prune_disabled(db: sqlite3.Connection, scope: str, now: str) -> None:

@@ -1,9 +1,7 @@
 """A ``run_script`` rule runs only a script registered in the rule's own scope.
 
-The rule tool, the project move, the queue, the claim and settlement are the real ones; only
-the sandboxed process is faked (``runs``). A script keeps the scope it was registered in, so a
-script registered in one project and a rule written in another are a pair the rule tool refuses
-and the claim skips.
+The runner tests use the rule tool, project move, queue, claim and settlement. The fixtures
+stand in for script execution and owner starts. The shipped screen test stops at the claim.
 """
 from __future__ import annotations
 
@@ -14,7 +12,7 @@ from datetime import datetime, timezone
 import pytest
 from loguru import logger
 
-from automation import script_rule_runs, script_schedules
+from automation import script_rule_repair, script_rule_runs, script_schedules
 from automation.public import WORKSPACE_SCOPE
 from events import rule_runs
 from events.connectors.github_screen import install
@@ -88,17 +86,26 @@ def test_a_rule_is_refused_a_script_registered_in_another_project_and_told_the_w
     assert _ran(projects) == []
 
 
-def test_the_script_registered_again_through_the_tool_runs_from_the_rule(projects):
-    """The way on the refusal names: ``automation_schedule`` registers in the owner's scope now."""
-    _move("project-b")
+def test_registering_the_same_file_in_the_new_project_allows_a_new_rule(projects):
     folder = WORKSPACE / ".threads" / OWNER
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "again.sh"
     path.write_text("# again\n")
-    made = json.loads(asyncio.run(AutomationScheduleTool().execute(
-        _thread_id=OWNER, kind="script", script_path=str(path))))["schedule"]
-    assert made["scope_id"] == "project-b"
+
+    def register():
+        return json.loads(asyncio.run(AutomationScheduleTool().execute(
+            _thread_id=OWNER, kind="script", script_path=str(path))))["schedule"]
+
+    original = register()
+    assert original["scope_id"] == "project-a"
+    _move("project-b")
+    assert _create(original["id"]).startswith("Refused:")
+    made = register()
+    assert made["scope_id"] == "project-b" and made["id"] != original["id"]
     rule = json.loads(_create(made["id"]))
+    assert rule["script_id"] == made["id"]
+    script_rule_repair.repair_script_rules()
+    assert _rule_scopes() == ["project:project-b"]
     _emit()
     _sweep()
     assert _ran(projects) == ["again.sh"] and _outcomes(rule["id"]) == [("ran", None)]
@@ -116,11 +123,19 @@ def test_a_stored_rule_whose_script_is_in_another_project_is_skipped_with_the_re
     sink = logger.add(lambda message: logged.append(
         (message.record["name"], message.record["level"].name, message.record["message"])))
     try:
+        # Releasing the claim's savepoint is not enough to report a skip.
+        with pytest.raises(RuntimeError, match="abort outer write"):
+            with write_transaction(None, scope="test_abort_claim") as db:
+                assert script_rule_runs.claim(_START.isoformat(), 1, set(), db) == []
+                raise RuntimeError("abort outer write")
+        assert _outcomes(rule["id"]) == [("queued", None)] * 2
+        assert not any("did not run script" in line[2] for line in logged)
         _sweep()
     finally:
         logger.remove(sink)
     assert _ran(projects) == []
-    assert rule_runs.OTHER_SCOPE.startswith("its script schedule was registered in another scope; ")
+    assert rule_runs.OTHER_SCOPE == (
+        "its script schedule was registered in another scope; " + rule_runs.SCOPE_RECOVERY)
     assert _outcomes(rule["id"]) == [("skipped", rule_runs.OTHER_SCOPE)] * 2
     assert _explained(event_id) == [
         ("skipped", f"rule {rule['id']} did not run {OWNER}'s script: {rule_runs.OTHER_SCOPE}")]
@@ -130,8 +145,8 @@ def test_a_stored_rule_whose_script_is_in_another_project_is_skipped_with_the_re
         "the rule is in project:project-b; 2 waiting runs skipped")]
 
 
-def test_a_rule_and_script_of_one_project_still_run_after_their_owner_moves(projects):
-    """Unchanged by the scope check: both were written in project-a, and the run reads that project."""
+def test_queued_same_project_pair_runs_on_the_first_sweep_after_a_move(projects):
+    """The sweep follows the move immediately, with no intervening rule evaluation."""
     rule = _rule(_script(projects, "stays.sh"))
     _emit()
     _move("project-b")
@@ -147,6 +162,7 @@ def test_a_workspace_rule_runs_its_workspace_script_and_refuses_a_project_s(proj
         f"Refused: Your script schedule {from_project} was registered in project:project-a, and this rule "
         "is in workspace; ")
     rule = json.loads(_create(_register(projects, "workspace.sh", WORKSPACE_SCOPE)))
+    script_rule_repair.repair_script_rules()
     assert _rule_scopes() == ["workspace"]
     _emit()
     _sweep()
@@ -160,7 +176,7 @@ def test_a_project_rule_refuses_a_workspace_script(projects):
         "in project:project-a; ")
 
 
-def test_a_shipped_rule_set_s_rule_still_starts_its_script_under_each_conductor(isolated_db, tmp_path, monkeypatch):
+def test_runner_claims_the_shipped_screen_rule_under_each_conductor(isolated_db, tmp_path, monkeypatch):
     """The shipped screen stores its rules and its script for one project, whoever conducts it."""
     mk_thread("screen-owner", project_id="screen-project")
     mk_thread("screen-new-owner", project_id="screen-project")
@@ -173,6 +189,8 @@ def test_a_shipped_rule_set_s_rule_still_starts_its_script_under_each_conductor(
     now = datetime.now(timezone.utc).isoformat()
 
     def claimed(owner: str) -> list[tuple[str, str]]:
+        db.commit()
+        script_rule_repair.repair_script_rules()
         db.execute("INSERT INTO event_route_decisions (at,event_id,connector,event_type,watch_event,rule_id,"
                    "thread_id,outcome,via,run_input) VALUES ('t','e','github','pr.opened','pr.opened',?,?,"
                    "'queued','rule','{}')", (key + "_opened", owner))

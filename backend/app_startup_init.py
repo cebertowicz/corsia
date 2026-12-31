@@ -139,10 +139,12 @@ def _convert_stored_errors(logger) -> None:
 
 
 def _tell_owners_of_disconnected_rules(logger) -> None:
-    """Tell agents of event rules disconnected before #3125 was fixed; on error, retry at the next start."""
+    """Repair scope mismatches before looking for rules left behind by re-registration."""
     from automation.disconnected_rule_notice import tell_owners_of_disconnected_rules
+    from automation.script_rule_repair import repair_script_rules
 
     try:
+        repair_script_rules()
         tell_owners_of_disconnected_rules()
     except Exception:
         logger.exception("disconnected event rule notice failed; it runs again at the next start")
