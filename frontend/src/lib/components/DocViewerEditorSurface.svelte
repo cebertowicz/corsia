@@ -203,9 +203,14 @@
 	// A live document's bar says only that the save failed; its status above the text says why, and is read there.
 	const saysGone = $derived(!!tabInstanceId && $docSaveDrafts[tabInstanceId]?.failure?.generic === false);
 	const EDGE = 8;
-	// The failure box stands on the docked ask card, never over its question or answers; the touch Comment button then stands on the box.
+	// The failure box stands on the docked ask card, off its question and answers, and the touch Comment button stands on the box.
+	// Only while a whole line of text fits in view above the box; with less room both keep their usual places.
+	// The tallest line is a title's, 34px, and the editor scrolls a typed line to 5px from either edge.
+	const WHOLE_LINE = 44;
+	let textHeight = $state(0);
 	let errorHeight = $state(0);
-	const footClear = $derived(bottomClear > 0 && (saveError || refusedStale) ? bottomClear + EDGE + errorHeight : bottomClear);
+	const onCard = $derived(bottomClear > 0 && textHeight - bottomClear - errorHeight >= WHOLE_LINE);
+	const footClear = $derived(onCard && (saveError || refusedStale) ? bottomClear + EDGE + errorHeight : bottomClear);
 	let column: HTMLDivElement | undefined = $state();
 	let buttonWidth = $state(0);
 	const buttonLeft = $derived.by(() => {
@@ -218,11 +223,11 @@
 </script>
 
 {#snippet editorBlock()}
-	<div class="ed-wrap" use:showsSaveBar={tabInstanceId ?? ''}>
+	<div class="ed-wrap" bind:clientHeight={textHeight} use:showsSaveBar={tabInstanceId ?? ''}>
 		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path, imageBase.threadId) : undefined} />
 		<!-- A refusal stays on screen while a choice's write runs (the draft is 'saving' then, with no error), so Details is not closed and rebuilt. -->
 		{#if saveError || refusedStale}
-			<div class="save-error" role="alert" style:bottom={bottomClear > 0 ? `${bottomClear}px` : undefined} bind:offsetHeight={errorHeight} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
+			<div class="save-error" role="alert" style:bottom={onCard ? `${bottomClear}px` : undefined} bind:offsetHeight={errorHeight} use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
 		{/if}
 	</div>
 {/snippet}

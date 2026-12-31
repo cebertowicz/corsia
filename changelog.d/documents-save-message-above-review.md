@@ -1,1 +1,1 @@
-- On a phone, the message that a document couldn't be saved no longer covers the review question or its Send back and Approve buttons.
+- On a phone, the message that a document couldn't be saved now stands above the review instead of over its question and its Send back and Approve buttons. Where a short screen has no room for it there, such as with the keyboard open under a long question or a note, it stays where it was.
