@@ -16,7 +16,8 @@ import uuid
 import pytest
 
 from tests.rule_worker_helpers import (  # noqa: F401 - ``world`` is this file's fixture
-    OWNER, atool, fenced, make_rule, request, run_scripts, settle_all, worker_events, world,
+    OWNER, atool, fenced, make_rule, request, run_scripts, settle_all, starts, worker_events,
+    world,
 )
 
 REPO = "o/r"
@@ -182,26 +183,38 @@ async def test_a_rule_naming_the_repository_from_another_project_does_not_fire(w
     assert _rows(rule) == []
 
 
-# D2 -- the requester moves into that project while its worker is out: the lookup now
-# reads the project it moved to, and the result still belongs to the one it left.
+# D2 -- the requester moves into that project before its start has settled: the lookup now
+# reads the project it moved to, and the result still belongs to the one it left. Moved
+# while its worker is out, the worker returns; moved while the start is still queued, the
+# start is refused from the project it moved to and settles with no result.
 @pytest.mark.asyncio
-async def test_a_result_does_not_follow_its_requester_into_another_project(world, monkeypatch):
+@pytest.mark.parametrize("worker_out, kind", [(True, "result"), (False, "no_result")])
+async def test_a_result_does_not_follow_its_requester_into_another_project(
+        world, monkeypatch, worker_out, kind):
     from api.thread_mutations import _write_project_patch
+    from automation import worker_runner
     from infra.database import write_transaction
 
     project, other = _other_project()
     script = _agent_script(world, monkeypatch, other, "watch.sh", project)
-    watching = [await _rule(other, event_type=kind, action="run_script", match=NAMING, script_id=script)
-                for kind in ("result", "no_result")]
+    watching = [await _rule(other, event_type=each, action="run_script", match=NAMING, script_id=script)
+                for each in ("result", "no_result")]
+    world["reply"].write_text(fenced({"findings": []}))
     start = await make_rule()
     await request()
-    with write_transaction(None, scope="test_requester_moves") as db:
+    with write_transaction(None, scope="test_unowned_item") as db:
         db.execute("UPDATE event_route_decisions SET artifact_integration='github', "
                    "artifact_type='pull-request', artifact_external_id=? WHERE rule_id=?",
                    (ITEM, start))
+    if worker_out:
+        # A start claimed in a pass is not settled in that pass, so its worker is out here.
+        assert await worker_runner.drive() == 1
+    (_outcome, _reason, _identity, worker), = starts(start)
+    assert (worker is not None) is worker_out
+    with write_transaction(None, scope="test_requester_moves") as db:
         _write_project_patch(db, OWNER, project, world["project"], "2026-01-01T00:00:00+00:00")
     await settle_all()
-    assert len(worker_events()) == 1  # whichever it settled as, the other agent has a rule on it
+    assert [name for name, _ in worker_events()] == [f"worker.{kind}"]
     assert [_rows(rule) for rule in watching] == [[], []]
 
 
