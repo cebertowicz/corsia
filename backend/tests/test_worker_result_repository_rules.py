@@ -15,7 +15,7 @@ import uuid
 import pytest
 
 from tests.rule_worker_helpers import (  # noqa: F401 - ``world`` is this file's fixture
-    OWNER, atool, fenced, make_rule, request, run_scripts, settle_all, world,
+    OWNER, atool, fenced, make_rule, request, run_scripts, settle_all, worker_events, world,
 )
 
 REPO = "o/r"
@@ -99,6 +99,10 @@ async def _worker_returns_on_an_unowned_pr(world, *, kind: str = "result") -> No
                    "artifact_type='pull-request', artifact_external_id=? WHERE rule_id=?",
                    (ITEM, rule))
     await settle_all()
+    # The event was admitted, so a rule with no row was passed over, not left untried.
+    assert [name for name, _ in worker_events()] == [f"worker.{kind}"]
+
+
 # A -- a second agent in the project, whose own rule names the repository.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["result", "no_result"])
