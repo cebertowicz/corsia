@@ -1,27 +1,32 @@
-"""Cases kept from the acceptance model, played on the real paths.
+"""Cases kept from an earlier acceptance exercise, played on the real paths.
 
-Each case is a scenario that survived the model's cut and can be built with real
-calls: a document, suggestions through the real comment tool, decisions through
-the real routes (accept, accept all, decide, reopen and move, the suggestion
-history undo and redo), files written from outside through an ordinary file
-call, and one case that injects a failure into the one named function
-``doceditor.comment_actions.record_decision``. For each case: what it is about,
-what would make it come out right under the rule (a suggestion is right when it
-changes exactly the characters it quotes, landing after its own quote characters
-and after any older accepted insertion on the same quote that still stands), and
-what dev does today. The model's own predictions are summarized in each case's
-comment; every difference between the prediction and the real run is in the
-parent thread's report.
+Each case is a scenario that can be built with real calls: a document, suggestions
+through the real comment tool (or, where the agent's tool refuses and the page has
+no such check, through the page's own create), decisions through the real routes
+(accept, accept all, decide, reopen, move, the suggestion-history undo and redo,
+the positions request), files written from outside through an ordinary file call,
+and failures injected at the one named function ``doceditor.comment_actions.
+record_decision``.
+
+For each case: what it is about, what would make it come out right under the rule
+(a replacement or deletion is right when it changes exactly the characters it was
+made on, or is refused when those characters are gone; an insertion is right when
+it lands after its own quoted words and after older accepted insertions on the
+same quoted words that still stand), and what dev does today. Where today is
+wrong, the test is a strict expected failure.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 
 import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc  # noqa: F401 (fixture)
+from test_accept_one_after_another import (
+    _document, _expect, _page_listing, _route_accept, _tool_accept, _wrong_reason)
 from test_doc_accept_all_open import _accept_all
 from tools.artifacts import ArtifactRegisterTool
 from tools.documents import DocCommentCreateTool, DocCommentUpdateTool
@@ -31,35 +36,9 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def _document(integration_client, doc, text, specs):
-    """Write ``text`` in a new thread's folder, register it, and create each suggestion spec.
-
-    Each spec's keys go to the real comment tool: ``quote``, ``near``,
-    ``replacement`` and ``insert_after``. Returns (file, owner thread, comments).
-    """
-    owner = _mk_thread(integration_client, _OWNER, title="Owner")
-    moved = doc.parent / ".threads" / owner / doc.name
-    moved.parent.mkdir(parents=True)
-    doc.rename(moved)
-    moved.write_text(text, encoding="utf-8")
-    await ArtifactRegisterTool().execute(path=str(moved), _thread_id=owner)
-    created = []
-    for spec in specs:
-        result = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner, **spec)
-        assert not result.startswith("Error"), result
-        created.append(json.loads(result)["comment"])
-    return moved, owner, created
-
-
-async def _tool_accept(owner, comment_id):
-    result = await DocCommentUpdateTool().execute(comment_id=comment_id, decision="accept", _thread_id=owner)
-    assert not result.startswith("Error"), result
-    return result
-
-
-def _route_accept(integration_client, comment_id):
-    return integration_client.post(
-        f"/api/comments/{comment_id}/decision?token={_OWNER}", json={"decision": "accept"})
+def _decisions(*ids):
+    from doceditor import comments as store
+    return tuple(store.get_comment(i)["decision"] for i in ids)
 
 
 def _route_reject(integration_client, comment_id):
@@ -67,265 +46,433 @@ def _route_reject(integration_client, comment_id):
         f"/api/comments/{comment_id}/decision?token={_OWNER}", json={"decision": "reject"})
 
 
-def _row(comment_id):
-    from doceditor import comments as store
-    return store.get_comment(comment_id)
+async def _person_replace(integration_client, moved, artifact_id, quote, replacement):
+    """The page's own create: a replacement at exact offsets.
+
+    The agent's tool refuses a suggestion that overlaps an open one; the page's
+    create has no such check, so an overlapping suggestion is made this way.
+    """
+    text = moved.read_text(encoding="utf-8")
+    at = text.index(quote)
+    response = integration_client.post(
+        f"/api/artifacts/{artifact_id}/comments?token={_OWNER}",
+        json={"body": "Review pass.", "replacement": replacement, "anchor_text": quote,
+              "from_off": at, "to_off": at + len(quote), "delivery_policy": "document-held"})
+    if response.status_code not in (200, 201):
+        pytest.fail(f"the page's create was refused: {response.status_code} {response.text[:200]}")
+    return response.json()["comment"]
 
 
-# --- 1. bytes restored from outside -------------------------------------------
-# About: suggestions are accepted, then the bytes come back from outside through an
-# ordinary file call, then the target is accepted. Model prediction: right under
-# the rule and today both give "H x Z !".
+async def _positions(integration_client, artifact_id, updates):
+    response = integration_client.post(
+        f"/api/artifacts/{artifact_id}/comments/positions?token={_OWNER}",
+        json={"updates": updates})
+    if response.status_code != 200:
+        pytest.fail(f"the positions request was refused: {response.status_code} {response.text[:200]}")
+
+
+# --- 1. bytes restored from outside ---------------------------------------------
+# About: suggestions are accepted, then the bytes around the target come back from
+# outside through ordinary file calls, then the target is accepted. Right and today
+# both give "H x Z !": the target replaces exactly its quote characters, which still
+# stand where the quote put them.
 
 RESTORED_TEXT = "H x x !"
-RESTORED_SPECS = [
-    {"quote": "x ", "near": "H", "replacement": ""},                     # delete the first x
-    {"quote": "x", "near": "!", "replacement": "Z"},                     # the target: the second x
-    {"quote": "!", "replacement": "?!"},                                  # edit the ending
-]
 
 
 async def _restored_setup(integration_client, doc):
-    moved, owner, created = await _document(integration_client, doc, RESTORED_TEXT, RESTORED_SPECS)
-    await _tool_accept(owner, created[2]["id"])
-    await _tool_accept(owner, created[0]["id"])
-    # The target's quote character went away with the deleted first x's neighbour
-    # line and comes back through an ordinary file call: the bytes stand as they
-    # were when the target was made.
-    moved.write_text("H x x ?!", encoding="utf-8")
-    return moved, owner, created
+    moved, owner, created = await _document(integration_client, doc, RESTORED_TEXT, [])
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x ", near="H", replacement="")
+    if first.startswith("Error"):
+        pytest.fail(f"setup create failed: {first}")
+    first = json.loads(first)["comment"]
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", near="!", replacement="Z")
+    if target.startswith("Error"):
+        pytest.fail(f"setup create failed: {target}")
+    target = json.loads(target)["comment"]
+    if await _tool_accept(owner, first["id"]) is None:
+        pytest.fail("the first accept was refused")
+    inserted = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="x", near="H", replacement=" x",
+                                                    insert_after=True)
+    if inserted.startswith("Error"):
+        pytest.fail(f"setup create failed: {inserted}")
+    inserted = json.loads(inserted)["comment"]
+    if await _tool_accept(owner, inserted["id"]) is None:
+        pytest.fail("the insertion accept was refused")
+    question = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="!", replacement="?", insert_after=True)
+    if question.startswith("Error"):
+        pytest.fail(f"setup create failed: {question}")
+    question = json.loads(question)["comment"]
+    if await _tool_accept(owner, question["id"]) is None:
+        pytest.fail("the question accept was refused")
+    # The bytes come back from outside, one ordinary file call at a time.
+    for start, end, addition in ((3, 5, ""), (2, 2, "x "), (7, 8, "")):
+        current = moved.read_text(encoding="utf-8")
+        moved.write_text(current[:start] + addition + current[end:], encoding="utf-8")
+    return moved, owner, (first, inserted, question, target)
+
+
+RESTORED_RIGHT = ("H x Z !", ("accepted", "accepted", "accepted", "accepted"))
 
 
 async def test_restored_bytes_then_accept(integration_client, doc, _registrable_roots):
     moved, owner, created = await _restored_setup(integration_client, doc)
-    await _tool_accept(owner, created[1]["id"])
-    # Right under the rule: the target replaces exactly its quote characters, which
-    # still stand where the quote put them. Today: the same.
-    assert moved.read_text(encoding="utf-8") == "H x Z ?!"
-    assert _row(created[1]["id"])["decision"] == "accepted"
+    if await _tool_accept(owner, created[3]["id"]) is None:
+        pytest.fail("the target accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != RESTORED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == RESTORED_RIGHT
 
 
 async def test_restored_bytes_then_accept_all(integration_client, doc, _registrable_roots):
     moved, owner, created = await _restored_setup(integration_client, doc)
-    result = _accept_all(integration_client, created[0]["artifact_id"])
-    assert result.status_code == 200, result.text
-    assert result.json()["accepted"] == [created[1]["id"]]
-    assert moved.read_text(encoding="utf-8") == "H x Z ?!"
+    response = _accept_all(integration_client, created[3]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != RESTORED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == RESTORED_RIGHT
 
 
-# --- 2. bytes restored through undo and redo ----------------------------------
-# About: undo and redo of an accepted suggestion through the suggestion-history
-# route: the undo returns the bytes and clears the decision, the redo returns
-# both. The model's kept case ("bytes restored via undo") feeds the next accept
-# the same way; the route is exercised here on its own.
+# --- 2. the bytes come back through the history route's undo ---------------------
+# About: two accepts, then the last one undone and the first undone through the
+# suggestion-history route, then the target accepted. Right and today both give
+# "H x Z !".
+
+async def test_undo_through_history_then_accept_the_target(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _document(integration_client, doc, "H x x !", [])
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x ", near="H", replacement="")
+    first = json.loads(first)["comment"]
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", near="!", replacement="Z")
+    target = json.loads(target)["comment"]
+    first_accept = await DocCommentUpdateTool().execute(
+        comment_id=first["id"], decision="accept", _thread_id=owner)
+    if first_accept.startswith("Error"):
+        pytest.fail(f"the first accept was refused: {first_accept}")
+    first_event = json.loads(first_accept)["comment"]["decision_event_id"]
+    inserted = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="x", near="H", replacement=" x",
+                                                    insert_after=True)
+    inserted = json.loads(inserted)["comment"]
+    inserted_accept = await DocCommentUpdateTool().execute(
+        comment_id=inserted["id"], decision="accept", _thread_id=owner)
+    if inserted_accept.startswith("Error"):
+        pytest.fail(f"the insertion accept was refused: {inserted_accept}")
+    assert moved.read_text(encoding="utf-8") == "H x x !"
+    url = f"/api/artifacts/{first['artifact_id']}/suggestions/history?token={_OWNER}"
+    insert_event = json.loads(inserted_accept)["comment"]["decision_event_id"]
+    undone = integration_client.post(url, json={
+        "event_id": insert_event, "ids": [inserted["id"]], "direction": "undo",
+        "expected_sha256": digest("H x x !"), "text": "H x !"})
+    if undone.status_code != 200:
+        pytest.fail(f"the undo was refused: {undone.status_code} {undone.text[:200]}")
+    assert moved.read_text(encoding="utf-8") == "H x !"
+    # Undo the first accept too, so both decisions are open again.
+    undone_first = integration_client.post(url, json={
+        "event_id": first_event, "ids": [first["id"]], "direction": "undo",
+        "expected_sha256": digest("H x !"), "text": "H x x !"})
+    if undone_first.status_code != 200:
+        pytest.fail(f"the first undo was refused: {undone_first.status_code} {undone_first.text[:200]}")
+    assert moved.read_text(encoding="utf-8") == "H x x !"
+    if await _tool_accept(owner, target["id"]) is None:
+        pytest.fail("the target accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H x Z !"
+    assert _decisions(target["id"]) == ("accepted",)
+
+
+# --- 3. undo and redo of one decision, one at a time and through Accept all ------
+# About: the suggestion-history route restores the bytes and the recorded decision
+# in both directions. Right and today both restore.
 
 HISTORY_TEXT = "H hello world!"
-HISTORY_SPECS = [
-    {"quote": "hello", "replacement": "hi"},
-    {"quote": "world", "replacement": "there"},
-]
+
+
+async def _history_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, HISTORY_TEXT, [])
+    specs = [{"quote": "hello", "replacement": "hi"}, {"quote": "world", "replacement": "there"}]
+    made = []
+    for spec in specs:
+        result = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner, **spec)
+        if result.startswith("Error"):
+            pytest.fail(f"setup create failed: {result}")
+        made.append(json.loads(result)["comment"])
+    return moved, owner, made
 
 
 async def test_undo_and_redo_restore_bytes_and_decision(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _document(integration_client, doc, HISTORY_TEXT, HISTORY_SPECS)
-    await _tool_accept(owner, created[0]["id"])
+    moved, owner, made = await _history_setup(integration_client, doc)
+    if await _tool_accept(owner, made[0]["id"]) is None:
+        pytest.fail("the first accept was refused")
     assert moved.read_text(encoding="utf-8") == "H hi world!"
-    second = _route_accept(integration_client, created[1]["id"])
+    second = _route_accept(integration_client, made[1]["id"])
     assert second.status_code == 200, second.text
     assert moved.read_text(encoding="utf-8") == "H hi there!"
     event = second.json()["comment"]["decision_event_id"]
-    url = f"/api/artifacts/{created[0]['artifact_id']}/suggestions/history?token={_OWNER}"
+    url = f"/api/artifacts/{made[0]['artifact_id']}/suggestions/history?token={_OWNER}"
     undone = integration_client.post(url, json={
-        "event_id": event, "ids": [created[1]["id"]], "direction": "undo",
+        "event_id": event, "ids": [made[1]["id"]], "direction": "undo",
         "expected_sha256": digest("H hi there!"), "text": "H hi world!"})
     assert undone.status_code == 200, undone.text
     assert moved.read_text(encoding="utf-8") == "H hi world!"
-    assert _row(created[1]["id"])["decision"] is None
+    assert _decisions(made[1]["id"]) == (None,)
     redone = integration_client.post(url, json={
-        "event_id": event, "ids": [created[1]["id"]], "direction": "redo",
+        "event_id": event, "ids": [made[1]["id"]], "direction": "redo",
         "expected_sha256": digest("H hi world!"), "text": "H hi there!"})
     assert redone.status_code == 200, redone.text
     assert moved.read_text(encoding="utf-8") == "H hi there!"
-    assert _row(created[1]["id"])["decision"] == "accepted"
+    assert _decisions(made[1]["id"]) == ("accepted",)
 
 
 async def test_undo_and_redo_after_accept_all(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _document(integration_client, doc, HISTORY_TEXT, HISTORY_SPECS)
-    await _tool_accept(owner, created[0]["id"])
+    moved, owner, made = await _history_setup(integration_client, doc)
+    if await _tool_accept(owner, made[0]["id"]) is None:
+        pytest.fail("the first accept was refused")
     assert moved.read_text(encoding="utf-8") == "H hi world!"
-    batch = _accept_all(integration_client, created[0]["artifact_id"])
+    batch = _accept_all(integration_client, made[0]["artifact_id"])
     assert batch.status_code == 200, batch.text
-    assert batch.json()["accepted"] == [created[1]["id"]]
+    assert batch.json()["accepted"] == [made[1]["id"]]
     assert moved.read_text(encoding="utf-8") == "H hi there!"
     event = batch.json()["decision_event_id"]
-    url = f"/api/artifacts/{created[0]['artifact_id']}/suggestions/history?token={_OWNER}"
+    url = f"/api/artifacts/{made[0]['artifact_id']}/suggestions/history?token={_OWNER}"
     undone = integration_client.post(url, json={
-        "event_id": event, "ids": [created[1]["id"]], "direction": "undo",
+        "event_id": event, "ids": [made[1]["id"]], "direction": "undo",
         "expected_sha256": digest("H hi there!"), "text": "H hi world!"})
     assert undone.status_code == 200, undone.text
     assert moved.read_text(encoding="utf-8") == "H hi world!"
-    assert _row(created[1]["id"])["decision"] is None
+    assert _decisions(made[1]["id"]) == (None,)
     redone = integration_client.post(url, json={
-        "event_id": event, "ids": [created[1]["id"]], "direction": "redo",
+        "event_id": event, "ids": [made[1]["id"]], "direction": "redo",
         "expected_sha256": digest("H hi world!"), "text": "H hi there!"})
     assert redone.status_code == 200, redone.text
     assert moved.read_text(encoding="utf-8") == "H hi there!"
-    assert _row(created[1]["id"])["decision"] == "accepted"
+    assert _decisions(made[1]["id"]) == ("accepted",)
 
 
-# --- 3. rejected, moved by hand, re-opened, accepted --------------------------
-# About: a suggestion is rejected, another is accepted, the rejected one is moved
-# by hand through the patch route and re-opened (which clears its decision), then
-# accepted from its new place. Model prediction ("manually moved, rejected,
-# reopened"): right under the rule and today both land the edit.
+# --- 4. moved by hand, rejected, re-opened, accepted ------------------------------
+# About: a suggestion is moved to a new place by hand through the page's patch,
+# rejected, other suggestions go in around it, it is re-opened, and then accepted
+# at its new place. Right and today both give "H Z !  x !".
 
-MOVED_TEXT = "H x x !"
-MOVED_SPECS = [
-    {"quote": "x ", "near": "H", "replacement": ""},
-    {"quote": "x", "near": "!", "replacement": "Z"},
-]
+MOVED_TEXT = "H x x !?"
 
 
-async def test_rejected_moved_reopened_then_accepted(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _document(integration_client, doc, MOVED_TEXT, MOVED_SPECS)
-    rejected = _route_reject(integration_client, created[0]["id"])
-    assert rejected.status_code == 200, rejected.text
-    assert _row(created[0]["id"])["decision"] == "rejected"
-    await _tool_accept(owner, created[1]["id"])
-    assert moved.read_text(encoding="utf-8") == "H x Z !"
-    # Moved by hand to the Z's place and re-opened in the same call; the re-open
-    # clears the rejected decision so the suggestion can be decided again.
-    reopened = integration_client.patch(
-        f"/api/comments/{created[0]['id']}?token={_OWNER}",
-        json={"from_off": 4, "to_off": 5, "anchor_text": "Z",
-              "delivery_policy": "document-held", "resolved": False})
-    assert reopened.status_code == 200, reopened.text
-    assert _row(created[0]["id"])["decision"] is None
-    again = _route_accept(integration_client, created[0]["id"])
-    assert again.status_code == 200, again.text
-    # Today: the moved suggestion deletes the characters at its new place.
-    assert moved.read_text(encoding="utf-8") == "H x  !", moved.read_text(encoding="utf-8")
+async def _moved_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, MOVED_TEXT, [])
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", near="H", replacement="Z")
+    if target.startswith("Error"):
+        pytest.fail(f"setup create failed: {target}")
+    target = json.loads(target)["comment"]
+    question = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="?", replacement="")
+    if question.startswith("Error"):
+        pytest.fail(f"setup create failed: {question}")
+    question = json.loads(question)["comment"]
+    if await _tool_accept(owner, question["id"]) is None:
+        pytest.fail("the question accept was refused")
+    # Move the target by hand to the second x, through the page's patch.
+    patch = integration_client.patch(f"/api/comments/{target['id']}?token={_OWNER}",
+                                     json={"from_off": 4, "to_off": 5, "anchor_text": "x",
+                                           "delivery_policy": "document-held"})
+    if patch.status_code != 200:
+        pytest.fail(f"the move was refused: {patch.status_code} {patch.text[:200]}")
+    reject = _route_reject(integration_client, target["id"])
+    if reject.status_code != 200:
+        pytest.fail(f"the reject was refused: {reject.status_code} {reject.text[:200]}")
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x ", near="H", replacement="")
+    first = json.loads(first)["comment"]
+    if await _tool_accept(owner, first["id"]) is None:
+        pytest.fail("the first accept was refused")
+    spaced = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", near="H", replacement=" ! ",
+                                                  insert_after=True)
+    if spaced.startswith("Error"):
+        pytest.fail(f"setup create failed: {spaced}")
+    spaced = json.loads(spaced)["comment"]
+    inserted = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="x", near="H", replacement=" x",
+                                                    insert_after=True)
+    if inserted.startswith("Error"):
+        pytest.fail(f"setup create failed: {inserted}")
+    inserted = json.loads(inserted)["comment"]
+    if await _tool_accept(owner, inserted["id"]) is None:
+        pytest.fail("the insertion accept was refused")
+    reopen = integration_client.patch(f"/api/comments/{target['id']}?token={_OWNER}",
+                                      json={"resolved": False, "delivery_policy": "document-held"})
+    if reopen.status_code != 200:
+        pytest.fail(f"the re-open was refused: {reopen.status_code} {reopen.text[:200]}")
+    if await _tool_accept(owner, spaced["id"]) is None:
+        pytest.fail("the spaced accept was refused")
+    return moved, owner, (first, inserted, spaced, target)
 
 
-async def test_rejected_moved_reopened_then_accept_all(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _document(integration_client, doc, MOVED_TEXT, MOVED_SPECS)
-    rejected = _route_reject(integration_client, created[0]["id"])
-    assert rejected.status_code == 200, rejected.text
-    await _tool_accept(owner, created[1]["id"])
-    assert moved.read_text(encoding="utf-8") == "H x Z !"
-    reopened = integration_client.patch(
-        f"/api/comments/{created[0]['id']}?token={_OWNER}",
-        json={"from_off": 4, "to_off": 5, "anchor_text": "Z",
-              "delivery_policy": "document-held", "resolved": False})
-    assert reopened.status_code == 200, reopened.text
-    assert _row(created[0]["id"])["decision"] is None
-    result = _accept_all(integration_client, created[0]["artifact_id"])
-    assert result.status_code == 200, result.text
-    assert result.json()["accepted"] == [created[0]["id"]]
-    assert moved.read_text(encoding="utf-8") == "H x  !", moved.read_text(encoding="utf-8")
+MOVED_RIGHT = ("H Z !  x !", ("accepted", "accepted", "accepted", "accepted"))
 
 
-# --- 4. an older insertion deleted, the same words standing -------------------
-# About: an insertion is accepted, its inserted words are deleted from the file,
-# and another insertion on the same quote characters comes after them. Model
-# prediction: dev lands it after the standing words, which is wrong under the
-# rule — the older insertion no longer stands, so it belongs right after its own
-# quote.
-
-INSERTION_LEFT_TEXT = "x amber!"
-INSERTION_LEFT_SPECS = [
-    {"quote": "x", "replacement": " amber", "insert_after": True},
-    {"quote": "x", "replacement": " blue", "insert_after": True},
-]
+async def test_moved_by_hand_then_accepted(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _moved_setup(integration_client, doc)
+    if await _tool_accept(owner, created[3]["id"]) is None:
+        pytest.fail("the target accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != MOVED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == MOVED_RIGHT
 
 
-async def _insertion_left_setup(integration_client, doc):
-    moved, owner, created = await _document(integration_client, doc, INSERTION_LEFT_TEXT, INSERTION_LEFT_SPECS)
-    await _tool_accept(owner, created[0]["id"])
-    assert moved.read_text(encoding="utf-8") == "x amber amber!"
-    moved.write_text(INSERTION_LEFT_TEXT, encoding="utf-8")
-    return moved, owner, created
+async def test_moved_by_hand_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _moved_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[3]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != MOVED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == MOVED_RIGHT
 
 
-async def test_deleted_insertion_then_accept_lands_after_standing_words(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _insertion_left_setup(integration_client, doc)
-    await _tool_accept(owner, created[1]["id"])
-    assert moved.read_text(encoding="utf-8") == "x amber blue!"
+# --- 5. the older insertion was deleted, equal text stands there ------------------
+# About: an older insertion on the same quote goes in, then its inserted text is
+# deleted from outside while the original words stand; a later insertion on the
+# same quote then lands after the standing words instead of after its own quote
+# characters. Today: "x amber blue!", recorded as accepted. Right: "x blue amber!".
+
+LEFT_TEXT = "x amber!"
+LEFT_RIGHT = ("x blue amber!", ("accepted", "accepted"))
+LEFT_TODAY = ("x amber blue!", ("accepted", "accepted"))
 
 
-async def test_deleted_insertion_then_accept_all_takes_it(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _insertion_left_setup(integration_client, doc)
-    result = _accept_all(integration_client, created[0]["artifact_id"])
-    assert result.status_code == 200, result.text
-    assert result.json()["accepted"] == [created[1]["id"]]
-    assert moved.read_text(encoding="utf-8") == "x amber blue!"
+async def _left_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, LEFT_TEXT, [])
+    older = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" amber", insert_after=True)
+    if older.startswith("Error"):
+        pytest.fail(f"setup create failed: {older}")
+    older = json.loads(older)["comment"]
+    later = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" blue", insert_after=True)
+    if later.startswith("Error"):
+        pytest.fail(f"setup create failed: {later}")
+    later = json.loads(later)["comment"]
+    if await _tool_accept(owner, older["id"]) is None:
+        pytest.fail("the older accept was refused")
+    # The older insertion's text is deleted from outside; the original words stand.
+    moved.write_text("x amber!", encoding="utf-8")
+    return moved, owner, (older, later)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="cebertowicz/corsia#5700: the later insertion lands after the older "
-           "insertion's still-standing words even though that insertion was "
-           "deleted; the rule puts it after its own quote characters",
-)
-async def test_deleted_insertion_right_result(integration_client, doc, _registrable_roots):
-    moved, owner, created = await _insertion_left_setup(integration_client, doc)
-    await _tool_accept(owner, created[1]["id"])
-    # Right under the rule: the older insertion was deleted, so this one belongs
-    # right after its own quote characters, before the standing words.
-    assert moved.read_text(encoding="utf-8") == "x blue amber!"
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "the later insertion lands after the standing words instead of after its own quote"))
+async def test_deleted_insertion_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _left_setup(integration_client, doc)
+    if await _tool_accept(owner, created[1]["id"]) is None:
+        pytest.fail("the later accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != LEFT_RIGHT and result != LEFT_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == LEFT_RIGHT
 
 
-# --- 5. two older insertions on one quote -------------------------------------
-# About: two insertions land after the same quote characters; a third insertion
-# on the same quote comes after them. Model prediction ("old insertion is now
-# next to another copy"): right under the rule and today both land it after the
-# two older insertions.
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "the batch lands the later insertion after the standing words instead of after its own quote"))
+async def test_deleted_insertion_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _left_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[1]["artifact_id"])
+    if response.status_code != 200:
+        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != LEFT_RIGHT and result != LEFT_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == LEFT_RIGHT
+
+
+# --- 6. two older insertions, then an unrelated deletion, then the later one ------
+# About: two insertions on the second x, an unrelated deletion of the middle, then
+# an insertion on the same quote. Right and today both give "H x blue amber green!":
+# the later insertion lands after the older accepted insertions on the same quote,
+# which still stand.
 
 UNRELATED_TEXT = "H x + x!"
-UNRELATED_SPECS = [
-    {"quote": "x", "near": "!", "replacement": " amber", "insert_after": True},
-    {"quote": "x", "near": "!", "replacement": " green", "insert_after": True},
-    {"quote": "x", "near": "!", "replacement": " blue", "insert_after": True},
-]
+UNRELATED_RIGHT = ("H x blue amber green!", ("accepted", "accepted", "accepted", "accepted"))
 
 
 async def _unrelated_setup(integration_client, doc):
-    moved, owner, created = await _document(integration_client, doc, UNRELATED_TEXT, UNRELATED_SPECS)
-    await _tool_accept(owner, created[0]["id"])
-    await _tool_accept(owner, created[1]["id"])
-    return moved, owner, created
+    moved, owner, created = await _document(integration_client, doc, UNRELATED_TEXT, [])
+    amber = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                quote="x", near="!", replacement=" amber",
+                                                insert_after=True)
+    green = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                quote="x", near="!", replacement=" green",
+                                                insert_after=True)
+    if amber.startswith("Error") or green.startswith("Error"):
+        pytest.fail(f"setup create failed: {amber}{green}")
+    amber, green = json.loads(amber)["comment"], json.loads(green)["comment"]
+    if await _tool_accept(owner, amber["id"]) is None:
+        pytest.fail("the amber accept was refused")
+    if await _tool_accept(owner, green["id"]) is None:
+        pytest.fail("the green accept was refused")
+    later = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                quote="x", near="!", replacement=" blue",
+                                                insert_after=True)
+    if later.startswith("Error"):
+        pytest.fail(f"setup create failed: {later}")
+    later = json.loads(later)["comment"]
+    # The unrelated deletion overlaps the open later suggestion, so it goes in
+    # through the page's own create.
+    middle = await _person_replace(integration_client, moved, later["artifact_id"], " + x", "")
+    if await _tool_accept(owner, middle["id"]) is None:
+        pytest.fail("the middle accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H x amber green!"
+    return moved, owner, (amber, green, middle, later)
 
 
-async def test_two_older_insertions_then_accept_lands_after_both(integration_client, doc, _registrable_roots):
+async def test_two_older_insertions_then_accept(integration_client, doc, _registrable_roots):
     moved, owner, created = await _unrelated_setup(integration_client, doc)
-    await _tool_accept(owner, created[2]["id"])
-    assert moved.read_text(encoding="utf-8") == "H x + x amber green blue!"
+    if await _tool_accept(owner, created[3]["id"]) is None:
+        pytest.fail("the later accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != UNRELATED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == UNRELATED_RIGHT
 
 
-async def test_two_older_insertions_then_accept_all_takes_it(integration_client, doc, _registrable_roots):
+async def test_two_older_insertions_then_accept_all(integration_client, doc, _registrable_roots):
     moved, owner, created = await _unrelated_setup(integration_client, doc)
-    result = _accept_all(integration_client, created[0]["artifact_id"])
-    assert result.status_code == 200, result.text
-    assert result.json()["accepted"] == [created[2]["id"]]
-    assert moved.read_text(encoding="utf-8") == "H x + x amber green blue!"
+    response = _accept_all(integration_client, created[3]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != UNRELATED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == UNRELATED_RIGHT
 
 
-# --- 6. a decision that could not be recorded ---------------------------------
-# About: the accept applies the edit but the decision write fails, injected into
-# the one named function ``doceditor.comment_actions.record_decision``. The bytes
-# are in and the suggestion is still open; accepting again records it. Model
-# prediction ("decision record failed, server kept going"): the next accept lands
-# the same under the rule and today.
+# --- 7. a decision that could not be recorded ------------------------------------
+# About: the accept applies the edit but the decision write fails, injected at the
+# one named function ``doceditor.comment_actions.record_decision``. The bytes are
+# in and the suggestion stays open; the next recipe step — an insertion overlapping
+# the open suggestion — is refused by the agent's tool, and the page's create has
+# no insertion, so the recipe cannot go on from here; the retry records the first
+# decision.
 
 async def test_failed_decision_write_leaves_the_suggestion_open(
         integration_client, doc, _registrable_roots, monkeypatch):
-    import sqlite3
-
     from doceditor import comment_actions
 
-    moved, owner, created = await _document(
-        integration_client, doc, "H x x !",
-        [{"quote": "x ", "near": "H", "replacement": ""}])
+    moved, owner, created = await _document(integration_client, doc, "H x x !", [])
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x ", near="H", replacement="")
+    first = json.loads(first)["comment"]
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", near="!", replacement="Z")
+    target = json.loads(target)["comment"]
 
     def boom(*args, **kwargs):
         raise sqlite3.DatabaseError("the disk is full")
@@ -333,15 +480,22 @@ async def test_failed_decision_write_leaves_the_suggestion_open(
     real_record = comment_actions.record_decision
     monkeypatch.setattr(comment_actions, "record_decision", boom)
     failed = await DocCommentUpdateTool().execute(
-        comment_id=created[0]["id"], decision="accept", _thread_id=owner)
+        comment_id=first["id"], decision="accept", _thread_id=owner)
+    assert failed.startswith("Error"), failed
     # The edit is in the file; the decision was not recorded.
-    assert moved.read_text(encoding="utf-8") == "H x !", moved.read_text(encoding="utf-8")
-    assert _row(created[0]["id"])["decision"] is None
+    assert moved.read_text(encoding="utf-8") == "H x !"
+    assert _decisions(first["id"]) == (None,)
+    # The recipe's next step needs an insertion overlapping the open suggestion;
+    # the agent's tool refuses it, and the page's create makes no insertions.
+    overlapping = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                       quote="x", near="H", replacement=" x",
+                                                       insert_after=True)
+    assert "overlaps an open suggestion" in overlapping, overlapping
     monkeypatch.setattr(comment_actions, "record_decision", real_record)
     again = await DocCommentUpdateTool().execute(
-        comment_id=created[0]["id"], decision="accept", _thread_id=owner)
+        comment_id=first["id"], decision="accept", _thread_id=owner)
     assert not again.startswith("Error"), again
-    assert _row(created[0]["id"])["decision"] == "accepted"
+    assert _decisions(first["id"]) == ("accepted",)
 
 
 async def test_failed_decision_write_under_accept_all_does_not_reach_the_batch_writer(
@@ -350,67 +504,578 @@ async def test_failed_decision_write_under_accept_all_does_not_reach_the_batch_w
 
     Accept all records its decisions through its own batch writer, so the failure
     never reaches it: the batch accepts, the bytes are in, and the decision is
-    recorded. A failure inside the batch writer itself is not injected here; the
-    one named function is ``doceditor.comment_actions.record_decision``.
+    recorded.
     """
-    import sqlite3
-
     from doceditor import comment_actions
 
-    moved, owner, created = await _document(
-        integration_client, doc, "H x x !",
-        [{"quote": "x ", "near": "H", "replacement": ""}])
+    moved, owner, created = await _document(integration_client, doc, "H x x !", [])
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x ", near="H", replacement="")
+    first = json.loads(first)["comment"]
 
     def boom(*args, **kwargs):
         raise sqlite3.DatabaseError("the disk is full")
 
     monkeypatch.setattr(comment_actions, "record_decision", boom)
-    batch = _accept_all(integration_client, created[0]["artifact_id"])
+    batch = _accept_all(integration_client, first["artifact_id"])
     assert batch.status_code == 200, batch.text
-    assert batch.json()["accepted"] == [created[0]["id"]]
+    assert batch.json()["accepted"] == [first["id"]]
     assert moved.read_text(encoding="utf-8") == "H x !"
-    assert _row(created[0]["id"])["decision"] == "accepted"
+    assert _decisions(first["id"]) == ("accepted",)
 
 
-# --- 7. the same words inside the edited part ---------------------------------
-# About: an insertion puts copies of the edited words' letters into the document;
-# a replacement then quotes those words. Model prediction ("identical words
-# inside the edited part"): dev replaces the first copy, and the model calls that
-# wrong under its own rule; under this project's rule it changes exactly the
-# characters the suggestion quotes, so it is right.
+# --- 8. the server stops after writing the file -----------------------------------
+# About: the accept writes the file and then the process dies before the decision
+# is recorded — injected as a crash the tool lets through. On the next accept the
+# target's own quote characters are gone and it lands on the other copy instead.
+# Today: "H Z countingtail!", recorded as accepted. Right: refused, because its
+# characters are gone.
 
-EQUAL_TEXT = "H ab !"
-EQUAL_SPECS = [
-    {"quote": "a", "replacement": "b a", "insert_after": True},
-]
+STOPPED_RIGHT = ("H x countingtail!", (None, None))
+STOPPED_TODAY = ("H Z countingtail!", (None, "accepted"))
 
+
+async def _stopped_setup(integration_client, doc, monkeypatch):
+    from doceditor import comment_actions
+
+    moved, owner, created = await _document(integration_client, doc, "H xx countingtail!", [])
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", near="H", replacement="")
+    first = json.loads(first)["comment"]
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", near="!", replacement="Z")
+    target = json.loads(target)["comment"]
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("the process died")
+
+    real_record = comment_actions.record_decision
+    monkeypatch.setattr(comment_actions, "record_decision", crash)
+    with pytest.raises(RuntimeError):
+        await DocCommentUpdateTool().execute(
+            comment_id=first["id"], decision="accept", _thread_id=owner)
+    monkeypatch.setattr(comment_actions, "record_decision", real_record)
+    if moved.read_text(encoding="utf-8") != "H x countingtail!":
+        pytest.fail("the crashed accept left a different file")
+    if _decisions(first["id"], target["id"]) != (None, None):
+        pytest.fail("the crashed accept recorded a decision")
+    return moved, owner, (first, target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "the target lands on the other copy although its own quote characters are gone"))
+async def test_stopped_server_then_the_target_lands_on_the_wrong_copy(
+        integration_client, doc, _registrable_roots, monkeypatch):
+    moved, owner, created = await _stopped_setup(integration_client, doc, monkeypatch)
+    # Right is that the accept is refused, because the target's own quote
+    # characters are gone; a refusal therefore lands the result on right, not on
+    # a failure here.
+    await _tool_accept(owner, created[1]["id"])
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != STOPPED_RIGHT and result != STOPPED_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == STOPPED_RIGHT
+
+
+# --- 9. its words became whole again ----------------------------------------------
+# About: an insertion goes in, its text is deleted again, and the replacement made
+# before the insertion is accepted on the words that came back. Right and today
+# both give "H Z !". The overlapping replacement is made through the page's create.
+
+async def _whole_again_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, "H ab !", [])
+    inserted = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="a", replacement="X", insert_after=True)
+    if inserted.startswith("Error"):
+        pytest.fail(f"setup create failed: {inserted}")
+    inserted = json.loads(inserted)["comment"]
+    target = await _person_replace(integration_client, moved, inserted["artifact_id"], "ab", "Z")
+    if await _tool_accept(owner, inserted["id"]) is None:
+        pytest.fail("the insertion accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H aXb !"
+    deletion = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="X", replacement="")
+    if deletion.startswith("Error"):
+        pytest.fail(f"setup create failed: {deletion}")
+    deletion = json.loads(deletion)["comment"]
+    if await _tool_accept(owner, deletion["id"]) is None:
+        pytest.fail("the deletion accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H ab !"
+    return moved, owner, (inserted, deletion, target)
+
+
+WHOLE_AGAIN_RIGHT = ("H Z !", ("accepted", "accepted", "accepted"))
+
+
+async def test_whole_again_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _whole_again_setup(integration_client, doc)
+    accepted = _route_accept(integration_client, created[2]["id"])
+    assert accepted.status_code == 200, accepted.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != WHOLE_AGAIN_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == WHOLE_AGAIN_RIGHT
+
+
+async def test_whole_again_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _whole_again_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[2]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != WHOLE_AGAIN_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == WHOLE_AGAIN_RIGHT
+
+
+# --- 10. identical words inside the edited part ------------------------------------
+# About: the replacement is made first; the insertion then puts a second copy of
+# the edited words beside it; the replacement is accepted on the first copy. Right
+# under the rule and today both give "H Z ab !": the replacement changes exactly
+# the characters it quotes. The overlapping replacement is made through the page's
+# create.
 
 async def _equal_setup(integration_client, doc):
-    moved, owner, created = await _document(integration_client, doc, EQUAL_TEXT, EQUAL_SPECS)
-    await _tool_accept(owner, created[0]["id"])
+    moved, owner, created = await _document(integration_client, doc, "H ab !", [])
+    inserted = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="a", replacement="b a", insert_after=True)
+    if inserted.startswith("Error"):
+        pytest.fail(f"setup create failed: {inserted}")
+    inserted = json.loads(inserted)["comment"]
+    target = await _person_replace(integration_client, moved, inserted["artifact_id"], "ab", "Z")
+    if await _tool_accept(owner, inserted["id"]) is None:
+        pytest.fail("the insertion accept was refused")
     assert moved.read_text(encoding="utf-8") == "H ab ab !"
-    # The replacement is made after the insertion is in, at the exact place the
-    # model made it: the first copy of the quoted words. The comment tool refuses
-    # an overlap with an open suggestion, and this one would overlap; the route
-    # the page uses takes the offsets directly.
-    result = integration_client.post(
-        f"/api/artifacts/{created[0]['artifact_id']}/comments?token={_OWNER}",
-        json={"body": "Review pass.", "replacement": "Z", "delivery_policy": "document-held",
-              "anchor_text": "ab", "from_off": 2, "to_off": 4})
-    assert result.status_code in (200, 201), result.text
-    return moved, owner, created, result.json()["comment"]
+    return moved, owner, (inserted, target)
 
 
-async def test_equal_words_replacement_changes_the_quoted_characters(integration_client, doc, _registrable_roots):
-    moved, owner, created, replace = await _equal_setup(integration_client, doc)
-    accepted = _route_accept(integration_client, replace["id"])
+EQUAL_RIGHT = ("H Z ab !", ("accepted", "accepted"))
+
+
+async def test_equal_words_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _equal_setup(integration_client, doc)
+    accepted = _route_accept(integration_client, created[1]["id"])
     assert accepted.status_code == 200, accepted.text
-    assert moved.read_text(encoding="utf-8") == "H Z ab !"
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != EQUAL_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == EQUAL_RIGHT
 
 
-async def test_equal_words_accept_all_takes_the_replacement(integration_client, doc, _registrable_roots):
-    moved, owner, created, replace = await _equal_setup(integration_client, doc)
-    result = _accept_all(integration_client, created[0]["artifact_id"])
-    assert result.status_code == 200, result.text
-    assert result.json()["accepted"] == [replace["id"]]
-    assert moved.read_text(encoding="utf-8") == "H Z ab !"
+async def test_equal_words_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _equal_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[1]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != EQUAL_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == EQUAL_RIGHT
+
+
+# --- 11. a stale suggestion against a valid-looking one ------------------------------
+# About: a suggestion is made on the words "cat"; a longer replacement then merges
+# them into "bobcat"; another suggestion is made on the "cat" now inside "bobcat".
+# The first suggestion's own characters are gone, so it is refused — right and
+# today both refuse. The overlapping replacement is made through the page's create.
+
+async def _stale_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, "H bob cat.", [])
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="cat", replacement="dog")
+    if target.startswith("Error"):
+        pytest.fail(f"setup create failed: {target}")
+    target = json.loads(target)["comment"]
+    merge = await _person_replace(integration_client, moved, target["artifact_id"], "bob cat.", "bobcat")
+    if await _tool_accept(owner, merge["id"]) is None:
+        pytest.fail("the merge accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H bobcat"
+    # The agent's tool refuses the suggestion on the "cat" inside "bobcat" (it
+    # overlaps the accepted merge's characters), so it is made through the page's
+    # create, which has no such check.
+    inside = await _person_replace(integration_client, moved, target["artifact_id"], "cat", "CAT")
+    return moved, owner, (merge, target, inside)
+
+
+STALE_RIGHT = ("H bobcat", ("accepted", None))
+
+
+async def test_stale_suggestion_is_refused(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _stale_setup(integration_client, doc)
+    refused = await DocCommentUpdateTool().execute(
+        comment_id=created[1]["id"], decision="accept", _thread_id=owner)
+    assert refused.startswith("Error"), refused
+    result = (moved.read_text(encoding="utf-8"), _decisions(created[0]["id"], created[1]["id"]))
+    if result != STALE_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == STALE_RIGHT
+
+
+async def test_stale_suggestion_is_skipped_by_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _stale_setup(integration_client, doc)
+    merge, target, inside = created
+    response = _accept_all(integration_client, target["artifact_id"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # The suggestion on the "cat" inside "bobcat" is valid and goes in; the stale
+    # target is skipped with the reason that its text is no longer in the document.
+    assert body["accepted"] == [inside["id"]], body["accepted"]
+    assert [item["id"] for item in body["skipped"]] == [target["id"]]
+    assert "no longer in the document" in body["skipped"][0]["reason"], body["skipped"]
+    assert moved.read_text(encoding="utf-8") == "H bobCAT"
+    assert _decisions(merge["id"], target["id"]) == ("accepted", None)
+    assert _decisions(inside["id"]) == ("accepted",)
+
+
+# --- 12. rejected, re-opened on a copy ----------------------------------------------
+# About: the target is rejected, the first x is deleted, two insertions go in around
+# the rest, the target is re-opened, and then accepted. Through the agent's tool it
+# lands right, "H Z !  x !". After one listing before its accept — a listing a page
+# that is open sends — it lands on the wrong copy and is recorded as accepted, one
+# at a time and by Accept all; so does a listing after every step.
+
+REOPENED_TEXT = "H x x !"
+REOPENED_RIGHT = ("H Z !  x !", ("accepted", "accepted", "accepted", "accepted"))
+REOPENED_TODAY = ("H x !  Z !", ("accepted", "accepted", "accepted", "accepted"))
+
+
+async def _reopened_setup(integration_client, doc, listing="none"):
+    moved, owner, created = await _document(integration_client, doc, REOPENED_TEXT, [])
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", near="!", replacement="Z")
+    if target.startswith("Error"):
+        pytest.fail(f"setup create failed: {target}")
+    target = json.loads(target)["comment"]
+    artifact_id = target["artifact_id"]
+    reject = _route_reject(integration_client, target["id"])
+    if reject.status_code != 200:
+        pytest.fail(f"the reject was refused: {reject.text[:200]}")
+    first = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x ", near="H", replacement="")
+    first = json.loads(first)["comment"]
+    if await _tool_accept(owner, first["id"]) is None:
+        pytest.fail("the first accept was refused")
+    if listing == "every":
+        _page_listing(integration_client, artifact_id)
+    spaced = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", replacement=" ! ", insert_after=True)
+    if spaced.startswith("Error"):
+        pytest.fail(f"setup create failed: {spaced}")
+    spaced = json.loads(spaced)["comment"]
+    if listing == "every":
+        _page_listing(integration_client, artifact_id)
+    inserted = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote="x", replacement=" x", insert_after=True)
+    if inserted.startswith("Error"):
+        pytest.fail(f"setup create failed: {inserted}")
+    inserted = json.loads(inserted)["comment"]
+    if await _tool_accept(owner, inserted["id"]) is None:
+        pytest.fail("the insertion accept was refused")
+    if listing == "every":
+        _page_listing(integration_client, artifact_id)
+    reopen = integration_client.patch(f"/api/comments/{target['id']}?token={_OWNER}",
+                                      json={"resolved": False, "delivery_policy": "document-held"})
+    if reopen.status_code != 200:
+        pytest.fail(f"the re-open was refused: {reopen.text[:200]}")
+    if listing == "every":
+        _page_listing(integration_client, artifact_id)
+    if await _tool_accept(owner, spaced["id"]) is None:
+        pytest.fail("the spaced accept was refused")
+    if listing == "every":
+        _page_listing(integration_client, artifact_id)
+    return moved, owner, (first, inserted, spaced, target), artifact_id
+
+
+async def test_reopened_accepted_through_the_tool_lands_right(integration_client, doc, _registrable_roots):
+    moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc)
+    if await _tool_accept(owner, created[3]["id"]) is None:
+        pytest.fail("the target accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != REOPENED_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == REOPENED_RIGHT
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "after one listing the re-opened suggestion lands on the wrong copy and is recorded as accepted"))
+async def test_reopened_after_a_listing_lands_on_the_wrong_copy(integration_client, doc, _registrable_roots):
+    moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc, listing="before")
+    _page_listing(integration_client, artifact_id)
+    accepted = _route_accept(integration_client, created[3]["id"])
+    if accepted.status_code != 200:
+        pytest.fail(f"the accept was refused: {accepted.status_code} {accepted.text[:200]}")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != REOPENED_RIGHT and result != REOPENED_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == REOPENED_RIGHT
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "after one listing Accept all lands the re-opened suggestion on the wrong copy and records it as accepted"))
+async def test_reopened_after_a_listing_accept_all_lands_on_the_wrong_copy(
+        integration_client, doc, _registrable_roots):
+    moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc, listing="before")
+    _page_listing(integration_client, artifact_id)
+    response = _accept_all(integration_client, artifact_id)
+    if response.status_code != 200:
+        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != REOPENED_RIGHT and result != REOPENED_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == REOPENED_RIGHT
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "a listing after every step lands the re-opened suggestion on the wrong copy and records it as accepted"))
+async def test_reopened_with_a_listing_after_every_step_lands_on_the_wrong_copy(
+        integration_client, doc, _registrable_roots):
+    moved, owner, created, artifact_id = await _reopened_setup(integration_client, doc, listing="every")
+    accepted = _route_accept(integration_client, created[3]["id"])
+    if accepted.status_code != 200:
+        pytest.fail(f"the accept was refused: {accepted.status_code} {accepted.text[:200]}")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != REOPENED_RIGHT and result != REOPENED_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == REOPENED_RIGHT
+
+
+# --- 13. the older insertion is gone, equal text is there ----------------------------
+# About: an insertion goes in, its text is deleted from outside, another suggestion
+# deletes the same words again's place... in short: the older insertion's text is
+# removed, the original stands, and a fresh insertion on the same quote is made and
+# accepted. Right and today both give "H x blue green!".
+
+LOST_TEXT = "H x green!"
+LOST_RIGHT = ("H x blue green!", ("accepted", "accepted", "accepted", "accepted"))
+
+
+async def _lost_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, LOST_TEXT, [])
+    amber = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" amber", insert_after=True)
+    green = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" green", insert_after=True)
+    if amber.startswith("Error") or green.startswith("Error"):
+        pytest.fail(f"setup create failed: {amber}{green}")
+    amber, green = json.loads(amber)["comment"], json.loads(green)["comment"]
+    if await _tool_accept(owner, green["id"]) is None:
+        pytest.fail("the green accept was refused")
+    # The green insertion's text is deleted from outside; the original stands.
+    moved.write_text("H x green!", encoding="utf-8")
+    if await _tool_accept(owner, amber["id"]) is None:
+        pytest.fail("the amber accept was refused")
+    deletion = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                    quote=" amber", replacement="")
+    if deletion.startswith("Error"):
+        pytest.fail(f"setup create failed: {deletion}")
+    deletion = json.loads(deletion)["comment"]
+    if await _tool_accept(owner, deletion["id"]) is None:
+        pytest.fail("the deletion accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H x green!"
+    later = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" blue", insert_after=True)
+    if later.startswith("Error"):
+        pytest.fail(f"setup create failed: {later}")
+    later = json.loads(later)["comment"]
+    return moved, owner, (amber, green, deletion, later)
+
+
+async def test_lost_insertion_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _lost_setup(integration_client, doc)
+    if await _tool_accept(owner, created[3]["id"]) is None:
+        pytest.fail("the later accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != LOST_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == LOST_RIGHT
+
+
+async def test_lost_insertion_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _lost_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[3]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != LOST_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == LOST_RIGHT
+
+
+# --- 14. an older insertion unknown, order ------------------------------------------
+# About: an insertion goes in, the document changes around it, and the target's
+# insertion is made after that; then two more edits change the letters around the
+# target's quote. The target's own quote characters still stand, so right says the
+# insertion goes in after them; today it is refused as no longer following.
+
+ORDER_RIGHT = ("Heading x NEW OLD ?", ("accepted", "accepted", "accepted", "accepted"))
+ORDER_TODAY = ("Heading x OLD ?", ("accepted", None, "accepted", "accepted"))
+
+
+async def _order_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, "H x !", [])
+    older = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" OLD", insert_after=True)
+    if older.startswith("Error"):
+        pytest.fail(f"setup create failed: {older}")
+    older = json.loads(older)["comment"]
+    if await _tool_accept(owner, older["id"]) is None:
+        pytest.fail("the older accept was refused")
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", near="OLD", replacement=" NEW",
+                                                 insert_after=True)
+    if target.startswith("Error"):
+        pytest.fail(f"setup create failed: {target}")
+    target = json.loads(target)["comment"]
+    heading = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                   quote="H ", replacement="Heading ")
+    if heading.startswith("Error"):
+        pytest.fail(f"setup create failed: {heading}")
+    heading = json.loads(heading)["comment"]
+    if await _tool_accept(owner, heading["id"]) is None:
+        pytest.fail("the heading accept was refused")
+    # The ending is made after the heading went in, as the recipe makes it.
+    ending = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote=" !", replacement=" ?")
+    if ending.startswith("Error"):
+        pytest.fail(f"setup create failed: {ending}")
+    ending = json.loads(ending)["comment"]
+    if await _tool_accept(owner, ending["id"]) is None:
+        pytest.fail("the ending accept was refused")
+    if moved.read_text(encoding="utf-8") != "Heading x OLD ?":
+        pytest.fail("the setup did not reach the expected text")
+    return moved, owner, (older, target, heading, ending)
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "the target insertion is refused although its own quote characters still stand"))
+async def test_order_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _order_setup(integration_client, doc)
+    if await _tool_accept(owner, created[1]["id"]) is None:
+        pass  # today it is refused; the outcome below decides
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != ORDER_RIGHT and result != ORDER_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == ORDER_RIGHT
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_wrong_reason(
+    "Accept all skips the target insertion although its own quote characters still stand"))
+async def test_order_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _order_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[1]["artifact_id"])
+    if response.status_code != 200:
+        pytest.fail(f"the batch was refused: {response.status_code} {response.text[:200]}")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != ORDER_RIGHT and result != ORDER_TODAY:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == ORDER_RIGHT
+
+
+# --- 15. the quote rewritten by a positions request ----------------------------------
+# About: an insertion and a target insertion on the same quote; the older goes in;
+# then a positions request rewrites a stored span. Right and today both give the
+# same result, because each suggestion still changes exactly the characters its
+# stored span holds after the rewrite.
+
+POSITIONS_TEXT = "H x !"
+
+
+async def _positions_setup(integration_client, doc, rewrite):
+    moved, owner, created = await _document(integration_client, doc, POSITIONS_TEXT, [])
+    older = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                 quote="x", replacement=" OLD", insert_after=True)
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", replacement=" NEW", insert_after=True)
+    if older.startswith("Error") or target.startswith("Error"):
+        pytest.fail(f"setup create failed: {older}{target}")
+    older, target = json.loads(older)["comment"], json.loads(target)["comment"]
+    if await _tool_accept(owner, older["id"]) is None:
+        pytest.fail("the older accept was refused")
+    assert moved.read_text(encoding="utf-8") == "H x OLD !"
+    await _positions(integration_client, target["artifact_id"],
+                     [{"id": (target if rewrite == "target" else older)["id"],
+                       "from_off": 2 if rewrite == "target" else 0,
+                       "to_off": 7 if rewrite == "target" else 3}])
+    return moved, owner, (older, target)
+
+
+POSITIONS_RIGHT = ("H x OLD NEW !", ("accepted", "accepted"))
+
+
+async def test_rewritten_target_quote_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _positions_setup(integration_client, doc, "target")
+    if await _tool_accept(owner, created[1]["id"]) is None:
+        pytest.fail("the target accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != POSITIONS_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == POSITIONS_RIGHT
+
+
+async def test_rewritten_target_quote_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _positions_setup(integration_client, doc, "target")
+    response = _accept_all(integration_client, created[1]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != POSITIONS_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == POSITIONS_RIGHT
+
+
+async def test_rewritten_older_quote_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _positions_setup(integration_client, doc, "older")
+    if await _tool_accept(owner, created[1]["id"]) is None:
+        pytest.fail("the target accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != POSITIONS_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == POSITIONS_RIGHT
+
+
+# --- 16. the quote reaches past its letters -------------------------------------------
+# About: a target insertion on the quote "x"; a replacement of the same letters made
+# through the page's create; it goes in, so the target's quote now reaches into the
+# replacement's letters; a positions request rewrites the target's span to cover the
+# merged letters; the target is accepted. Right and today both give "A x NEWy !".
+
+PAST_TEXT = "A x !"
+PAST_RIGHT = ("A x NEWy !", ("accepted", "accepted"))
+
+
+async def _past_setup(integration_client, doc):
+    moved, owner, created = await _document(integration_client, doc, PAST_TEXT, [])
+    target = await DocCommentCreateTool().execute(doc_path=str(moved), _thread_id=owner,
+                                                  quote="x", replacement=" NEW", insert_after=True)
+    if target.startswith("Error"):
+        pytest.fail(f"setup create failed: {target}")
+    target = json.loads(target)["comment"]
+    replacement = await _person_replace(integration_client, moved, target["artifact_id"], "x", "xy")
+    if await _tool_accept(owner, replacement["id"]) is None:
+        pytest.fail("the replacement accept was refused")
+    assert moved.read_text(encoding="utf-8") == "A xy !"
+    await _positions(integration_client, target["artifact_id"],
+                     [{"id": target["id"], "from_off": 0, "to_off": 3}])
+    return moved, owner, (replacement, target)
+
+
+async def test_quote_past_its_letters_then_accept(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _past_setup(integration_client, doc)
+    if await _tool_accept(owner, created[1]["id"]) is None:
+        pytest.fail("the target accept was refused")
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != PAST_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == PAST_RIGHT
+
+
+async def test_quote_past_its_letters_then_accept_all(integration_client, doc, _registrable_roots):
+    moved, owner, created = await _past_setup(integration_client, doc)
+    response = _accept_all(integration_client, created[1]["artifact_id"])
+    assert response.status_code == 200, response.text
+    result = (moved.read_text(encoding="utf-8"), _decisions(*(c["id"] for c in created)))
+    if result != PAST_RIGHT:
+        pytest.fail(f"neither right nor today's result: {result!r}")
+    assert result == PAST_RIGHT
