@@ -96,9 +96,10 @@ class ConnectorManifest:
         lambda event_type, facts, raw: ()
     )
     # The fact naming the repository an event comes from and the repositories a
-    # project tracks (``None`` when they can't be read). Declared together: a rule's
-    # test on that fact must name one the writer's project tracks, and a self-rule
-    # on an event routing gave no thread must name it (``rules.reaches_unrouted``).
+    # project tracks (``None`` when they can't be read). With both, a rule's test on
+    # that fact must name one the writer's project tracks. The fact is what a self-rule
+    # must name on an event routing gave no thread (``rules.reaches_unrouted``; for
+    # another writer than the event's requester, ``rules.reaches_unowned``).
     repository_fact: str | None = None
     project_repositories: Callable[[str], frozenset[str] | None] | None = None
     # Rule scopes whose writers' rules to themselves may fire on an event routing gave no thread.
