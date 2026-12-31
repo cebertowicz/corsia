@@ -57,6 +57,10 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     requester_fact=REQUESTER_FACT,
+    # A writer other than the requester reaches one of these events only through a rule
+    # of its own to itself that names the repository. The project's repositories are not
+    # read here, so nothing checks a named repository against them.
+    repository_fact="repo",
     label="Agent started by a trigger",
     event_labels={RESULT: "the agent finishes with a result", NO_RESULT: "the agent stops without a result"},
 ))

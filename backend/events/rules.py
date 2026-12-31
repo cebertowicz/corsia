@@ -98,14 +98,25 @@ def lookup(
     return [from_row(row) for row in rows]
 
 
+def _names_repository(rule: Rule) -> bool:
+    """Whether ``rule``'s tests name the repository its event comes from."""
+    fact = repository_fact(rule.connector)
+    return fact is not None and any(
+        test["field"] == fact and test["op"] in NAMING for test in rule.match)
+
+
 def reaches_unowned(rule: Rule, event: RuleEvent) -> bool:
-    """Whether ``rule`` fires on an event routing gave no thread: one CORSIA produced for a
-    requester (a worker's result) reaches only that requester's rules to itself; any other
+    """Whether ``rule`` fires on an event routing gave no thread. One CORSIA produced for
+    a requester (a worker's result) reaches that requester's own rules to themselves, any
+    action; another writer reaches it only through a rule of its own to itself that
+    delivers or runs its own script and names the repository. An event with no requester
     reaches only :func:`reaches_unrouted`'s."""
     if event.requester is None:
         return reaches_unrouted(rule)
-    return (rule.created_by == event.requester and rule.action != DROP
-            and thread_target(rule.to) == rule.created_by)
+    if rule.action == DROP or thread_target(rule.to) != rule.created_by:
+        return False
+    return (rule.created_by == event.requester
+            or (rule.action in (DELIVER, RUN_SCRIPT) and _names_repository(rule)))
 
 
 def reaches_unrouted(rule: Rule) -> bool:
@@ -116,9 +127,7 @@ def reaches_unrouted(rule: Rule) -> bool:
     caller's target filter still applies (mail: the account's reach)."""
     if rule.action == DROP or thread_target(rule.to) != rule.created_by:
         return False
-    fact = repository_fact(rule.connector)
-    return fact is None or any(
-        test["field"] == fact and test["op"] in NAMING for test in rule.match)
+    return repository_fact(rule.connector) is None or _names_repository(rule)
 
 
 def lookup_failed(db: sqlite3.Connection, event: RuleEvent) -> list[Outcome]:
