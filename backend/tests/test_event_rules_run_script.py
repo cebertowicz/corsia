@@ -550,6 +550,7 @@ def test_a_workspace_scoped_script_binds_nothing(world, spawned, monkeypatch):
     def to_workspace():
         _write("UPDATE threads SET project_id=NULL WHERE id=?", OWNER)
         _write("UPDATE automation_schedules SET scope_id='__workspace__'")
+        _write("UPDATE event_rules SET scope='workspace'")  # a rule runs only a script of its own scope
 
     _emitter_run(world, monkeypatch, "o/r", before_sweep=to_workspace,
                  registered={"project-a": {"o/r"}, "__workspace__": {"o/r"}, None: {"o/r"}})
@@ -663,7 +664,7 @@ def test_a_sweep_reads_only_its_free_capacity_of_the_queue(runs, monkeypatch):
         return started
 
     assert asyncio.run(once()) == script_runner.SCRIPT_RUN_CAP == 2
-    assert reads == [(2, ["enabled", "id", "rule_id", "script_id", "thread_id"])]  # no run's input
+    assert reads == [(2, ["enabled", "id", "rule_id", "scope", "script_id", "thread_id"])]  # no run's input
     assert sorted(_outcomes(rule["id"])[0][0] for rule in rules) == ["queued"] * 4 + ["ran"] * 2
 
 

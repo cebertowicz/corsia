@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from infra.conductor import WORKSPACE_SCOPE as CONDUCTOR_WORKSPACE_SCOPE, get_scope_coordinator
 from infra.database import TransactionOwnershipError
+from infra.delegation_scope import scope_label
 from infra.write_effects import after_commit_merged
 
 # Automation's own token for "no project": what ``automation_schedules.scope_id`` stores.
@@ -24,6 +25,17 @@ def coordinator_scope(scope: str | None) -> str:
     This is the one place the two vocabularies meet.
     """
     return CONDUCTOR_WORKSPACE_SCOPE if not scope or scope == WORKSPACE_SCOPE else str(scope)
+
+
+def rule_scope(scope: str | None) -> str:
+    """The event rule scope a schedule's ``scope_id`` stands for.
+
+    A rule stores ``project:<id>`` or ``workspace`` (``infra.delegation_scope.scope_label``); a
+    schedule stores the bare project id or ``WORKSPACE_SCOPE``. A rule and the script it runs
+    are compared through this, when the rule is written and when its run would start, never
+    by their two stored values.
+    """
+    return scope_label(None if not scope or scope == WORKSPACE_SCOPE else str(scope))
 
 
 class StepScriptUnavailable(Exception):

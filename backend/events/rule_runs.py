@@ -7,8 +7,8 @@ however many of its rule's runs already wait; the script runner claims it (``run
 (``ran`` or ``failed``, the failure's text as the reason). ``explain`` and
 ``list`` read that same row. A run the backend lost before it settled ends
 ``failed``, is never replayed, and its claim wakes the rule's owner with it. A run that can't start (a paused writer, a
-rule turned off, a script or owner gone) is ``skipped`` with the reason when it
-would start, together with every other waiting run of its rule and writer
+rule turned off, a script or owner gone, a script registered in another scope than
+the rule's) is ``skipped`` with the reason when it would start, together with every other waiting run of its rule and writer
 (``SETTLE_LIMIT`` rows to a write transaction), and nothing replays on resume.
 
 The loop guard: an event a rule-started run sends, as a printed line or through
@@ -41,6 +41,10 @@ QUEUE_FULL = "queue full"
 QUEUE_CAP = 50
 INTERRUPTED = "the run stopped before it settled; it is not replayed"
 TURNED_OFF = "the rule was turned off before its run started"
+#: A script keeps the scope it was registered in. The rule tool refuses this pair when a rule
+#: is written; the claim checks a stored rule again when its run would start.
+OTHER_SCOPE = ("its script schedule was registered in another scope; call the automation_schedule tool to "
+               "register the script again, then write the rule with the new id")
 _REASON_LIMIT = 500
 
 
@@ -89,8 +93,8 @@ def queue(
 
 def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
     """Up to ``limit`` queued runs, oldest first: the oldest one of each rule and writer
-    whose script has no run in flight, with the rule's script and whether it is still on.
-    No run's input is read here.
+    whose script has no run in flight, with the rule's script and scope and whether it is
+    still on. No run's input is read here.
 
     The work does not grow with the number of waiting rows. It seeks
     ``idx_event_route_decisions_rule`` a few times for each ``run_script`` rule and each
@@ -110,7 +114,7 @@ def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
         "SELECT w.rule_id, (SELECT MIN(q.thread_id) FROM event_route_decisions q "
         "WHERE q.rule_id=w.rule_id AND q.thread_id>w.thread_id) "
         "FROM writers w WHERE w.thread_id IS NOT NULL) "
-        "SELECT d.id, d.rule_id, d.thread_id, r.script_id, r.enabled "
+        "SELECT d.id, d.rule_id, d.thread_id, r.script_id, r.enabled, r.scope "
         "FROM writers w CROSS JOIN event_rules r ON r.id=w.rule_id "
         "LEFT JOIN automation_schedules s ON s.id=r.script_id "
         "JOIN event_route_decisions d ON d.id=("

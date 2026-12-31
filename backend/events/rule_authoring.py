@@ -227,7 +227,7 @@ def create(
         raise RuleRefused("script_id goes only with action run_script.")
     elif action == rules.RUN_SCRIPT:
         # Refuses to, mode and note; the run is its writer's own, so it stores to: self.
-        script_id = check_script(db, writer, script_id, {"to": to, "mode": mode, "note": note})
+        script_id = check_script(db, writer, script_id, {"to": to, "mode": mode, "note": note}, scope=own_scope)
     elif action == rules.DROP:
         if mode is not None or note is not None:
             raise RuleRefused("A drop takes no mode or note.")
