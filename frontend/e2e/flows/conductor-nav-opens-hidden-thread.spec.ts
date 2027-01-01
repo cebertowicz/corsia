@@ -40,7 +40,7 @@ test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the h
 		expect(condCreated.ok()).toBeTruthy();
 		const condId = ((await condCreated.json()).thread_id ?? '') as string;
 		expect(condId).not.toBe('');
-		if (seeded) await injectMessage(request, condId, { content: marker });
+		if (seeded) await injectMessage(request, condId, { content: marker }, TEST_TOKEN);
 
 		expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${proj.id}`, { data: { thread_id: condId } })).ok()).toBeTruthy();
 

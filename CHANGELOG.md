@@ -1,23 +1,35 @@
 # Changelog
 
 Shipped behavior, releases newest first. When a later entry changes an earlier
-design, the later entry describes the current behavior; under Unreleased, edit
-the earlier line instead of adding another. A repair of something that is not
-yet in a release adds no line of its own: it is folded into the line for the
-thing it repaired, or left out.
+design, the later entry describes the current behavior.
 
 ## Unreleased
 
-_Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
+_Changes merged since the last release. Some or all of them may still be separate files in the repository's `changelog.d/` folder; they join this list when a release is made. To add one, see Pull requests in `CONTRIBUTING.md`._
 
-## v0.5.7 — A security fix for repository folders on a Mac, messages kept when a starting chat reaches its plan limit, and files kept when a pull request merges
+## v0.5.8 — Stop that works while a chat is starting, and Activity that keeps updating after a review closes
+
+Released 2027-01-01.
+
+### Highlights
+
+- Stopping a chat just as it starts now keeps its message from being sent.
+- Activity keeps updating when a review closes while another document from the same chat is open.
+
+### Chat
+
+- Stopping a chat just as it starts now keeps its message from being sent to Claude Code, Codex or the model. Before, pressing Stop could be missed, and the message could still go out after the chat was stopped. (Checked by tests; an installed app and a real provider were not tried.)
+
+### Activity
+
+- Activity keeps working when a review closes while another document from the same chat is open. Before, switching projects with that review open, or approving the last review in the list, could stop Activity from updating until you left it and came back (thanks @dealcoach).
+
+## v0.5.7 — Messages kept when a starting chat reaches its plan limit, files kept when a pull request merges, and tool output you can open in the chat
 
 Released 2026-12-30.
 
 ### Highlights
 
-- Security: on a Mac, an agent's shell without a lease can no longer rename or remove a pinned or protected repository's `.git` folder, the repository folder or the folders above it.
-- Security: a connected app that runs on your Mac, and the built-in Google Workspace tool, are now refused `~/CORSIA backups`, `~/backups/corsia` and the folders that hold an earlier install's files.
 - A message sent to a chat that reaches its plan limit while it is still starting is no longer lost. It goes back in the queue and runs once the limit lifts.
 - A document you have open now stays open when an agent tries to move it into a shared folder that can't take it.
 - When a pull request merges, CORSIA no longer deletes the folder its agent worked in (its worktree) right away if that folder holds files that were never added to Git. Those files get the usual seven days.
@@ -43,7 +55,7 @@ Released 2026-12-30.
 
 ### The shared browser
 
-- In the shared browser, after an agent has run a script, you may now be asked to sign in yourself more often, even to a site whose saved login you've approved; sign in from the task you get, and saved logins can be filled in again once the agent's browser has been closed.
+- On Linux, after an agent has run a script in its browser, you may now be asked to sign in yourself more often, even to a site whose saved login you've approved; saved logins can be filled in again once the agent's browser has been closed.
 
 ### Files
 
@@ -80,7 +92,7 @@ Released 2026-12-30.
 
 - The evaluation route, `POST /api/eval/turn`, is served only by a backend started with `CORSIA_TEST_MODE=1`. `scripts/eval-local` starts one for you.
 
-## v0.5.6 — Security fixes for Send now and Google Drive uploads, a nightly cleanup of finished helpers' files, and approvals that stay on their document
+## v0.5.6 — A nightly cleanup of finished helpers' files, approvals that stay on their document, and Send now that sends the email draft you pressed it on
 
 Released 2026-12-29.
 
@@ -208,7 +220,7 @@ Released 2026-12-29.
 
 - In a narrow side panel with several files open, the open file's tab keeps a readable name, and the other tabs shrink, then scroll. Before, every tab shrank alike, so the open file's name could be cut to a letter or two. On a phone, the list of open files now shortens a long name in the middle, so its ending still shows.
 
-## v0.5.5 — A security fix for attached files, a list of the mistakes you corrected, and faster search by agents
+## v0.5.5 — A list of the mistakes you corrected, faster search by agents, and documents that keep their last saved text when a save fails
 
 Released 2026-12-28.
 
@@ -338,7 +350,7 @@ Released 2026-12-28.
 - **Settings loads on a slow connection.** Settings now shows your settings even when CORSIA takes more than 30 seconds to answer, as it can on a slow connection. If they can't be read, Check for maintainer bulletins says so and offers Retry. Before, it kept saying that it was loading, however long you waited, and Focus mode and Share usage counts couldn't be changed.
 - On a phone with Reduce Motion on, a notice that stays at the top of the window now holds still, and its button works on the first tap. Before, it could keep jumping between two sizes, and a tap on its button could miss.
 
-## v0.5.4 — Two security fixes, fewer stuck chats and slow-disk freezes, and archived chats that keep their messages
+## v0.5.4 — Fewer stuck chats and slow-disk freezes, archived chats that keep their messages, and Won't do on tasks in Activity
 
 Released 2026-12-27.
 
