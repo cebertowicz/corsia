@@ -74,8 +74,11 @@ def covered_registrations(db) -> list:
 
 
 def _under(path: str, finished: frozenset[str]) -> bool:
-    """Whether a stored path sits in one of the finished helpers' own folders."""
-    return any(f'/.threads/{agent}/' in path for agent in finished)
+    """Whether a stored path names one of the finished helpers' own folders.
+
+    One lookup per agent folder the path names, so the cost doesn't grow with the number of helpers.
+    """
+    return any(rest.partition('/')[0] in finished for rest in path.split('/.threads/')[1:])
 
 
 def refresh(db, rows: Sequence, now: datetime | None = None, *, everything: bool = False) -> DatesFill:
@@ -120,9 +123,9 @@ def _placements(db, paths: list[str], resolved: dict[str, Path], everything: boo
     cannot be read: the night decides nothing then, and nothing is written.
     """
     areas = WorkAreas(db)
-    if not areas.valid:
-        return None
     locations = areas.entries_for(paths, resolved=resolved)
+    if not areas.valid:  # Asked after the placements too: reading what the person owns can fail in there.
+        return None
     if everything:
         return areas, locations, frozenset()
     wait = first_wait(db)

@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import shutil
+import sqlite3
 
 import pytest
 
@@ -262,6 +263,30 @@ def test_a_gone_folder_is_not_unread(helpers, workspace):
     _night(db, _midday())
 
     assert _events(db)[0]["unread"] == 0
+
+
+def test_a_failed_ownership_read_keeps_the_stored_dates(helpers, workspace, monkeypatch):
+    from core import file_cleanup_dates as dates
+    from registry import keep_areas
+
+    db = helpers
+    settled(db)
+    drafts = make_folder(workspace / ".threads" / HELPER / "scratch" / "drafts")
+    top = drafts / "top.txt"
+    register(db, top, HELPER)
+    _night(db, _midday())
+    before = _shown(db, top)
+    assert before[1] is not None
+
+    def unreadable(_db):
+        raise sqlite3.OperationalError("ownership read failed")
+
+    monkeypatch.setattr(keep_areas, "person_owned_paths", unreadable)
+    fill = dates.refresh(db, dates.covered_registrations(db))
+
+    # Which files the person owns is not known, so no file may be taken for one outside every work area.
+    assert fill.result == "failed"
+    assert _shown(db, top) == before
 
 
 def test_a_read_that_fails_after_the_walk_counts_the_folder_once(helpers, workspace, monkeypatch):
