@@ -204,6 +204,20 @@ describe('the keyboard beside a link', () => {
 		expect(open).toHaveBeenCalledWith('https://a.example/b');
 	});
 
+	it('leaves the caret where it is when a delete key has no command or finds nothing to take', () => {
+		for (const [marked, name, init] of [
+			[`See ${LINK}| now`, 'Backspace', { ctrlKey: true, altKey: true }],
+			[`See [|shop](https://a.example/b) now`, 'Backspace', { ctrlKey: true, altKey: true }],
+			[`See [shop|](https://a.example/b) now`, 'Delete', { ctrlKey: true, altKey: true }],
+			['[|shop](https://a.example/b)', 'Backspace', {}],
+			['# [shop|](https://a.example/b)', 'Delete', {}],
+		] as const) {
+			const view = mount(marked);
+			key(view, name, init);
+			expect(drawn(view), `${name} in ${marked}`).toBe(marked);
+		}
+	});
+
 	it('leaves Backspace as it is elsewhere, at the start of the document and over a selection too', () => {
 		const view = mount(`See ${LINK} |now`);
 		key(view, 'Backspace');

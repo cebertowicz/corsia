@@ -1,10 +1,10 @@
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorSelection, EditorState, Prec, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { renderableImage } from './markdown-image';
 import { showAutolinkMarks } from './markdown-link';
-import { cellWrite } from './widget-cell-state';
+import { CELL_SYNC, cellWrite } from './widget-cell-state';
 
 /**
  * A link's address and marks are hidden, so every place in them is one spot on screen. This keeps the caret, a pressed
@@ -78,10 +78,11 @@ function stepped(state: EditorState, next: SelectionRange): SelectionRange {
 
 /**
  * The caret is moved as it arrives, not the text as it is typed: a phone keyboard composes a word in place, and moving the
- * text under it writes the word twice. An edit's own caret is left alone, so an address being typed by hand is not interrupted.
+ * text under it writes the word twice. An edit's own caret is left alone, so an address being typed by hand is not interrupted;
+ * in a table cell that caret arrives again by itself, when the cell and the document are brought in step.
  */
 const caretOutsideAddress = EditorState.transactionFilter.of((tr) => {
-	if (!tr.selection || tr.docChanged || tr.selection.ranges.length > 1) return tr;
+	if (!tr.selection || tr.docChanged || tr.selection.ranges.length > 1 || tr.isUserEvent(CELL_SYNC)) return tr;
 	const next = tr.selection.main, byPress = tr.isUserEvent('select.pointer');
 	if (!next.empty && !tr.isUserEvent('select')) return tr;
 	const selection = (byPress ? pressed : stepped)(tr.startState, next);
@@ -136,15 +137,22 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 	return { changes: set, selection: { anchor: head }, effects: tr.effects, scrollIntoView: tr.scrollIntoView, ...(event ? { userEvent: event } : {}) };
 });
 
-/** A delete key beside a link's hidden parts acts on the text drawn on its own side of them: after the link, Backspace takes from the name. */
-const deleteKeyBesideAddress = EditorView.domEventObservers({
+/**
+ * A delete key beside a link's hidden parts acts on the text drawn on its own side of them: after the link, Backspace takes from
+ * the name. Whichever command the key is bound to, by letter, word or line, is run from there, and if it takes nothing the caret
+ * goes back to where the reader had it.
+ */
+const deleteKeyBesideAddress = Prec.highest(EditorView.domEventHandlers({
 	keydown(event, view) {
-		const { empty, head } = view.state.selection.main;
-		if (!empty || view.state.readOnly) return;
+		const { doc, selection, readOnly } = view.state, { empty, head } = selection.main;
+		if (!empty || readOnly) return false;
 		const to = event.key === 'Backspace' ? drawnFrom(view.state, head, -1) : event.key === 'Delete' ? drawnFrom(view.state, head, 1) : head;
-		// The key goes on to whichever command it is bound to, by letter, word or line, which now starts from drawn text.
-		if (to !== head) view.dispatch({ selection: { anchor: to }, filter: false });
+		if (to === head) return false;
+		view.dispatch({ selection: { anchor: to }, filter: false });
+		const handled = runScopeHandlers(view, event, 'editor');
+		if (view.state.doc.eq(doc) && view.state.selection.main.head === to) view.dispatch({ selection, filter: false });
+		return handled;
 	},
-});
+}));
 
 export const caretBesideAddress: Extension = [caretOutsideAddress, addressKeptWhole, deleteKeyBesideAddress];

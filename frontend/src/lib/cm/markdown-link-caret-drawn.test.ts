@@ -28,6 +28,7 @@ afterEach(() => {
 /** The addresses are short because every stretch of each text is tried, and one place inside an address is like the next. */
 const TEXTS = {
 	'a link': 'See [shop](b.md) now',
+	'a link with nothing around it': '[shop](b.md)',
 	'a link with a title': 'See [shop](b.md "Our") now',
 	'two links side by side': '[one](b.md)[two](d.md)',
 	'an address in brackets': 'See <https://a.b> now',
@@ -57,10 +58,33 @@ const shown = (view: EditorView) => { forceParsing(view, view.state.doc.length, 
 const pictures = (view: EditorView) => view.contentDOM.querySelectorAll('.cm-md-image').length;
 /** Markdown that reaches the screen only when a link or picture has been broken. */
 const BROKEN = /[[\]()!]/;
+const PICTURE = '![tree](img/tree.png)';
+/** Drawn, but part of the address to a reader's edit: the quotes around a title with the space before them, and `<` and `>`. */
+const isMark = (text: string, at: number) => /[<>"]/.test(text[at]) || text.startsWith(' "', at);
+/** What one Backspace or Delete can take, in order: each drawn letter that is not a mark, and each drawn picture whole. */
+function takeable(text: string, view: EditorView): Array<{ at: number; source: string }> {
+	const letters = onScreen(view).filter(({ at, letter }) => text[at] === letter && !isMark(text, at)).map(({ at, letter }) => ({ at, source: letter }));
+	return pictures(view) ? [...letters, { at: text.indexOf(PICTURE), source: PICTURE }].sort((a, b) => a.at - b.at) : letters;
+}
+/** Presses a delete key, then types back what it should have taken: the text is as it was, or the key took something else or left the caret elsewhere. */
+function expectUndoneByRetyping(view: EditorView, name: string, label: string) {
+	const text = view.state.doc.toString(), rests = view.state.selection.main.head, units = takeable(text, view);
+	const unit = name === 'Backspace' ? units.filter(({ at }) => at < rests).at(-1) : units.find(({ at }) => at >= rests);
+	view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+	if (!unit) {
+		expect(view.state.doc.toString(), label).toBe(text);
+		expect(view.state.selection.main.head, `${label}, the caret`).toBe(rests);
+		return;
+	}
+	expect(view.state.doc.length, label).toBe(text.length - unit.source.length);
+	expect(shown(view).replace(/[<>]/g, ''), label).not.toMatch(BROKEN);
+	view.dispatch({ ...view.state.replaceSelection(unit.source), userEvent: 'input.type' });
+	expect(view.state.doc.toString(), label).toBe(text);
+}
 /** The places the caret can be: a drawn picture is one unit to the editor, which never puts a caret or an end of a selection in it. */
 function places(text: string) {
-	const picture = '![tree](img/tree.png)', from = text.indexOf(picture);
-	return [...Array(text.length + 1).keys()].filter((at) => from < 0 || at <= from || at >= from + picture.length);
+	const from = text.indexOf(PICTURE);
+	return [...Array(text.length + 1).keys()].filter((at) => from < 0 || at <= from || at >= from + PICTURE.length);
 }
 
 describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
@@ -80,32 +104,31 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 	it.each([['deleted', ''], ['typed over', 'X']])('takes only what was selected on screen when any stretch is %s, and breaks nothing', (done, insert) => {
 		const titled = text.includes('"'), bare = text.includes('<'), letters = onScreen(mount(text));
 		for (const from of places(text)) for (const to of places(text).filter((at) => at > from)) {
-			const view = mount(text), left = read(letters.filter(({ at }) => at < from || at >= to)), label = `${done} ${from} to ${to}`;
+			// The quotes around a title stay with the address: they go only when the whole link does.
+			const whole = titled && from <= text.indexOf('[') && to >= text.indexOf('")');
+			const stays = ({ at }: { at: number }) => (titled && isMark(text, at) ? !whole : at < from || at >= to);
+			const view = mount(text), left = read(letters.filter(stays)), label = `${done} ${from} to ${to}`;
 			expect(() => view.dispatch({ changes: { from, to, insert }, userEvent: insert ? 'input.type' : 'delete.selection' }), label).not.toThrow();
 			const after = shown(view);
 			expect(after, label).not.toMatch(BROKEN);
-			// The quotes around a title are drawn and stay with the address, so a stretch that ends at one leaves it.
+			if (insert) expect(after, label).toContain(insert);
 			// An `<address>` cut so short that it is no address any more is plain text, brackets and all.
-			if (!titled) expect(after.replace(bare ? /[X<>]/g : 'X', ''), label).toBe(left);
+			expect(after.replace(bare ? /[X<>]/g : 'X', ''), label).toBe(left);
 			view.destroy();
 		}
 	});
 
-	it('takes one letter, or one picture, when Backspace or Delete is pressed anywhere the caret rests', () => {
-		for (const name of ['Backspace', 'Delete']) for (const at of places(text)) {
-			const view = mount(text), before = shown(view), drawn = pictures(view), label = `${name} after a press at ${at}`;
-			view.dispatch({ selection: EditorSelection.cursor(at), userEvent: 'select.pointer' });
-			const rests = view.state.selection.main.head, letters = onScreen(view);
-			const takes = letters.some((letter) => (name === 'Backspace' ? letter.at < rests : letter.at >= rests));
-			view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
-			const after = shown(view).replace(/[<>]/g, '');
-			expect(after, label).not.toMatch(BROKEN);
-			expect(before.length - after.length + drawn - pictures(view), label).toBe(takes ? 1 : 0);
+	// A press never rests at the end of a name, and an arrow key does, so the caret is put in each place both ways.
+	it.each(['Backspace', 'Delete'])('takes the letter or picture beside the caret on %s, or nothing at all, wherever the caret rests', (name) => {
+		for (const userEvent of ['select.pointer', 'select']) for (const at of places(text)) {
+			const view = mount(text);
+			view.dispatch({ selection: EditorSelection.cursor(at), userEvent });
+			expectUndoneByRetyping(view, name, `${name} after ${userEvent} at ${at}`);
 		}
 	});
 });
 
-describe('the press that opens a table cell', () => {
+describe('in a table cell', () => {
 	/** Opens the cell holding `text` with a press the browser places at `at` in it. */
 	function openAt(text: string, at: number) {
 		const rig = build(`| Row | Notes |\n| --- | --- |\n| One | ${text} |\n`, [IMAGES]);
@@ -116,7 +139,7 @@ describe('the press that opens a table cell', () => {
 		return rig;
 	}
 
-	it('leaves the caret after the link from the end of its name and from every place in its address, as a press in a line does', () => {
+	it('leaves the caret after the link when the press that opens the cell is at the end of its name or in its address', () => {
 		const text = TEXTS['a link'], end = text.indexOf(' now');
 		for (let at = text.indexOf(']'); at <= end; at++) {
 			const rig = openAt(text, at), editor = cellEditor(rig)!;
@@ -125,7 +148,22 @@ describe('the press that opens a table cell', () => {
 		}
 	});
 
-	it.each(Object.entries(TEXTS))('shows what is typed beside %s, wherever in the cell it lands', (_name, text) => {
+	it.each(Object.entries(TEXTS))('takes the letter or picture beside the caret, or nothing at all, on a delete key beside %s', (_name, text) => {
+		for (const name of ['Backspace', 'Delete']) for (const at of places(text)) {
+			const editor = cellEditor(openAt(text, 0))!;
+			editor.dispatch({ selection: EditorSelection.cursor(at), userEvent: 'select' });
+			expectUndoneByRetyping(editor, name, `${name} at ${at}`);
+		}
+	});
+
+	it('leaves the caret in an address being typed by hand', () => {
+		const rig = openAt('[shop]()', 0), editor = cellEditor(rig)!;
+		editor.dispatch({ selection: { anchor: '[shop]('.length }, filter: false });
+		for (const letter of 'b.md') editor.dispatch({ ...editor.state.replaceSelection(letter), userEvent: 'input.type' });
+		expect(cellText(rig)).toBe('[shop](b.md)');
+	});
+
+	it.each(Object.entries(TEXTS))('shows what is typed beside %s, wherever the press that opens the cell lands', (_name, text) => {
 		for (const at of places(text)) {
 			const rig = openAt(text, at), editor = cellEditor(rig)!, before = shown(editor);
 			editor.dispatch({ ...editor.state.replaceSelection('X'), userEvent: 'input.type' });
