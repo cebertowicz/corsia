@@ -2,61 +2,77 @@ import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { renderableImage } from './markdown-image';
 import { showAutolinkMarks } from './markdown-link';
 import { cellWrite } from './widget-cell-state';
 
 /**
- * A link's address is hidden, so every place in it is one spot on screen. This keeps the caret, a pressed selection and a
- * delete from stopping part-way through it, where typed words vanish and a delete breaks the link unseen.
+ * A link's address and marks are hidden, so every place in them is one spot on screen. This keeps the caret, a pressed
+ * selection and a delete from stopping part-way through them, where typed words vanish and a delete breaks the link unseen.
  */
 
-/** A stretch of a link's markdown that is not drawn. `bare` is a `<address>`, whose drawn text is the address itself. */
-type Hidden = { from: number; to: number; link: SyntaxNode; bare: boolean };
+/**
+ * A stretch of a link's markdown where typed text would be lost or break the link: what `markdown-live.ts` hides, and the space
+ * and quote it draws between an address and its title. `opens` is the one before the name; `bare` is an `<address>`'s.
+ */
+type Held = { from: number; to: number; link: SyntaxNode; opens: boolean; bare: boolean };
 
-/** What a link or picture hides after its name: to the end of its markdown, in two parts around a title, which is drawn. */
-function hiddenParts(state: EditorState, link: SyntaxNode): Hidden[] {
-	const marks = link.getChildren('LinkMark'), part = (from: number, to: number, bare = false): Hidden => ({ from, to, link, bare });
-	if (link.name === 'Autolink') return marks.length < 2 || state.facet(showAutolinkMarks) ? [] : [part(marks[1].from, link.to, true)];
-	if (link.name !== 'Link' && link.name !== 'Image') return [];
-	const open = marks.findIndex((mark) => state.sliceDoc(mark.from, mark.to) === '(');
-	if (open < 1) return [];
-	const name = marks[open - 1].from, title = link.getChild('LinkTitle');
-	return title ? [part(name, title.from + 1), part(title.to - 1, link.to)] : [part(name, link.to)];
+/** The held stretches of a link, or of a picture or `<address>` drawn as one: before its name, and after it, in two parts around a title. */
+function heldParts(state: EditorState, link: SyntaxNode): Held[] {
+	const bare = link.name === 'Autolink';
+	if (bare ? state.facet(showAutolinkMarks) : link.name !== 'Link' && link.name !== 'Image') return [];
+	// A drawn picture's markdown is one unit to the caret and to a delete already (`markdown-image.ts`).
+	if (link.name === 'Image' && renderableImage(state, link)) return [];
+	const marks = link.getChildren('LinkMark'), close = bare ? 1 : marks.findIndex((mark) => state.sliceDoc(mark.from, mark.to) === '(') - 1;
+	if (close < 1 || !marks[close]) return [];
+	const part = (from: number, to: number, opens = false): Held => ({ from, to, link, opens, bare });
+	const before = part(link.from, marks[0].to, true), name = marks[close].from, title = link.getChild('LinkTitle');
+	return title ? [before, part(name, title.from + 1), part(title.to - 1, link.to)] : [before, part(name, link.to)];
 }
 
-/** The hidden stretch beside or around `at` that `test` picks. */
-function hiddenAt(state: EditorState, at: number, test: (part: Hidden) => boolean): Hidden | undefined {
+/** The held stretch beside or around `at` that `test` picks. */
+function heldAt(state: EditorState, at: number, test: (part: Held) => boolean): Held | undefined {
 	for (const side of [-1, 1] as const) {
 		for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(at, side); node; node = node.parent) {
-			const part = hiddenParts(state, node).find(test);
+			const part = heldParts(state, node).find(test);
 			if (part) return part;
 		}
 	}
 	return undefined;
 }
 
-const startingAt = (state: EditorState, at: number) => hiddenAt(state, at, (part) => part.from === at);
-const endingAt = (state: EditorState, at: number) => hiddenAt(state, at, (part) => part.to === at);
-const around = (state: EditorState, at: number) => hiddenAt(state, at, (part) => part.from < at && at < part.to);
+const around = (state: EditorState, at: number) => heldAt(state, at, (part) => part.from < at && at < part.to);
+/** The stretch after a name or title that starts, or ends, at `at`. */
+const closingFrom = (state: EditorState, at: number) => heldAt(state, at, (part) => !part.opens && part.from === at);
+const closingTo = (state: EditorState, at: number) => heldAt(state, at, (part) => !part.opens && part.to === at);
+
+/** The nearest place before or after `at` with no held stretch between it and the text drawn on that side. */
+function drawnFrom(state: EditorState, at: number, dir: -1 | 1): number {
+	for (let part; (part = heldAt(state, at, (p) => (dir < 0 ? p.to : p.from) === at)); ) at = dir < 0 ? part.from : part.to;
+	return at;
+}
 
 /** Where a press leaves the selection: after the link for a caret, and for a drag, on the drawn side of each address it touches. */
 function pressed(state: EditorState, range: SelectionRange): SelectionRange {
-	const { from, to, anchor, head, goalColumn } = range;
-	const start = around(state, from) ?? startingAt(state, from), first = start?.to ?? from;
-	if (range.empty) return start ? EditorSelection.cursor(first, 0, undefined, goalColumn) : range;
-	const end = around(state, to) ?? endingAt(state, to) ?? startingAt(state, to);
+	const { anchor, head, goalColumn } = range;
+	const outside = (at: number) => { const part = around(state, at); return part?.opens ? part.from : at; };
+	const from = outside(range.from), to = outside(range.to);
+	const start = around(state, from) ?? closingFrom(state, from), first = start?.to ?? from;
+	if (range.empty) return EditorSelection.cursor(first, 0, undefined, goalColumn);
+	const end = around(state, to) ?? closingTo(state, to) ?? closingFrom(state, to);
 	const last = !end ? to : from <= end.link.from ? end.to : Math.min(to, end.from);
 	if (first >= last) return EditorSelection.cursor(first, 0, undefined, goalColumn);
 	return anchor < head ? EditorSelection.range(first, last, goalColumn) : EditorSelection.range(last, first, goalColumn);
 }
 
-/** Where a key, or a caret the editor sets, comes to rest: past a hidden stretch, on the side it was heading for. */
+/** Where a key, or a caret the editor sets, comes to rest: past a held stretch, on the side it was heading for. */
 function stepped(state: EditorState, next: SelectionRange): SelectionRange {
 	// Beside `<address>` there is no name to add to: words typed before its hidden `>` would go into the address.
-	const bare = next.empty ? startingAt(state, next.head) : undefined;
-	const hidden = around(state, next.head) ?? (bare?.bare ? bare : undefined), was = state.selection.main.head;
-	if (!hidden) return next;
-	const back = was > next.head && was <= hidden.to, head = !back ? hidden.to : hidden.bare ? hidden.from - 1 : hidden.from;
+	const bare = next.empty ? closingFrom(state, next.head) : undefined;
+	const held = around(state, next.head) ?? (bare?.bare ? bare : undefined), was = state.selection.main.head;
+	if (!held) return next;
+	// End on a caret already after the link lands in the address again: the editor marks a caret that came forwards with a negative side.
+	const back = was > next.head && was <= held.to && next.assoc >= 0, head = !back ? held.to : held.bare ? held.from - 1 : held.from;
 	return next.empty ? EditorSelection.cursor(head, 0, undefined, next.goalColumn) : EditorSelection.range(next.anchor, head, next.goalColumn);
 }
 
@@ -72,24 +88,25 @@ const caretOutsideAddress = EditorState.transactionFilter.of((tr) => {
 	return selection.eq(next) ? tr : [tr, { selection: EditorSelection.create([selection]) }];
 });
 
-/** The parts of a range a reader's delete takes: all of a link whose drawn text it covers, and nothing of an address otherwise. */
-function withoutAddresses(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
-	const kept: Hidden[] = [];
-	let end = to;
+/** The parts of a range a reader's delete takes: all of a link whose drawn text it covers, and nothing of its address or marks otherwise. */
+function withoutHeld(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
+	const kept: Held[] = [];
+	let start = from, end = to;
 	syntaxTree(state).iterate({
 		from, to,
 		enter: ({ node }) => {
-			const parts = hiddenParts(state, node);
+			const parts = heldParts(state, node);
 			if (!parts.length) return;
-			if (from <= node.from && to >= parts[parts.length - 1].from) end = Math.max(end, node.to);
+			// An `<address>` is its own name, so with all of it gone there is no name left to type a new one into.
+			if (from <= (parts[0].bare ? parts[0].to : node.from) && to >= parts[parts.length - 1].from) { start = Math.min(start, node.from); end = Math.max(end, node.to); }
 			else kept.push(...parts);
 		},
 	});
 	const taken: Array<{ from: number; to: number }> = [];
-	let at = from;
+	let at = start;
 	for (const part of kept.sort((a, b) => a.from - b.from)) {
-		if (part.from > at) taken.push({ from: at, to: Math.min(part.from, end) });
-		at = Math.max(at, part.to);
+		if (Math.min(part.from, end) > at) taken.push({ from: at, to: Math.min(part.from, end) });
+		at = Math.max(at, Math.min(part.to, end));
 	}
 	if (at < end) taken.push({ from: at, to: end });
 	return taken;
@@ -105,10 +122,10 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 	const changes: Array<{ from: number; to: number; insert?: typeof tr.newDoc }> = [];
 	let changed = false;
 	tr.changes.iterChanges((from, to, _newFrom, _newTo, insert) => {
-		const taken = from < to ? withoutAddresses(state, from, to) : [{ from, to }];
+		const taken = from < to ? withoutHeld(state, from, to) : [{ from, to }];
 		if (taken.length === 1 && taken[0].from === from && taken[0].to === to) { changes.push({ from, to, insert }); return; }
 		changed = true;
-		const at = taken[0]?.from ?? around(state, from)?.to ?? startingAt(state, from)?.to ?? from;
+		const at = taken[0]?.from ?? around(state, from)?.to ?? heldAt(state, from, (part) => part.from === from)?.to ?? from;
 		if (insert.length) changes.push({ from: at, to: at, insert });
 		changes.push(...taken);
 	});
@@ -119,14 +136,14 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 	return { changes: set, selection: { anchor: head }, effects: tr.effects, scrollIntoView: tr.scrollIntoView, ...(event ? { userEvent: event } : {}) };
 });
 
-/** A delete key beside an address acts on the text drawn on its own side of it: Backspace on the link's name, Delete on what follows the link. */
+/** A delete key beside a link's hidden parts acts on the text drawn on its own side of them: after the link, Backspace takes from the name. */
 const deleteKeyBesideAddress = EditorView.domEventObservers({
 	keydown(event, view) {
 		const { empty, head } = view.state.selection.main;
 		if (!empty || view.state.readOnly) return;
-		const to = event.key === 'Backspace' ? endingAt(view.state, head)?.from : event.key === 'Delete' ? startingAt(view.state, head)?.to : undefined;
+		const to = event.key === 'Backspace' ? drawnFrom(view.state, head, -1) : event.key === 'Delete' ? drawnFrom(view.state, head, 1) : head;
 		// The key goes on to whichever command it is bound to, by letter, word or line, which now starts from drawn text.
-		if (to !== undefined) view.dispatch({ selection: { anchor: to }, filter: false });
+		if (to !== head) view.dispatch({ selection: { anchor: to }, filter: false });
 	},
 });
 

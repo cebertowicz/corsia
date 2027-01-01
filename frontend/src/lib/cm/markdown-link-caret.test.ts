@@ -124,6 +124,14 @@ describe('the keyboard beside a link', () => {
 		expect(drawn(view)).toBe('See [shop|](https://a.example/b) now');
 	});
 
+	it('stays after the link when End is pressed there, wherever in the address the editor places the end of the line', () => {
+		for (const text of [LINK, `${LINK}[two](https://c.example/d)`, '[shop](https://a.example/b "Our shop")']) for (let at = text.lastIndexOf(text.endsWith('")') ? '")' : '](') + 1; at <= text.length; at++) {
+			const view = mount(`${text}|`);
+			view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(at, -1)]), userEvent: 'select' });
+			expect(drawn(view), `placed at ${at}`).toBe(`${text}|`);
+		}
+	});
+
 	it('comes to rest after the link from another line', () => {
 		const view = mount(`${LINK}\nbelow the li|nk`);
 		arrowTo(view, LINK.indexOf('a.ex'));
