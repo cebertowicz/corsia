@@ -1,0 +1,1 @@
+- In a chat's file list, a file inside a folder that a finished helper agent left now shows the day it leaves, like a file on its own does. The date appears after the next nightly cleanup. Before, files inside folders showed no date.
