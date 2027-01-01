@@ -14,6 +14,7 @@ import sqlite3
 import pytest
 
 from core import file_cleanup as cleanup
+from core import file_cleanup_dates as dates
 from core.file_cleanup_state import activate
 from core.thread_lifecycle import reactivate_retired_worker
 from jobs import file_cleanup_run as run
@@ -136,7 +137,7 @@ def test_a_registration_during_the_walk_does_not_lose_the_fill(helpers, workspac
         return facts
 
     monkeypatch.setattr(dates, "entry_facts", walking)
-    fill = dates.refresh(db, dates.covered_registrations(db))
+    fill = dates.refresh(db)
     assert fill.result == "ok"
     assert cached_states(db, [top])[top] is not None
 
@@ -161,7 +162,7 @@ def test_a_takeover_during_the_walk_loses_the_date(helpers, workspace, monkeypat
         return facts
 
     monkeypatch.setattr(dates, "entry_facts", walking)
-    fill = dates.refresh(db, dates.covered_registrations(db))
+    fill = dates.refresh(db)
     assert walked_once and fill.result == "ok"
     assert cached_states(db, [top]).get(top) is None
 
@@ -191,7 +192,7 @@ def test_a_repository_registered_during_the_walk_loses_the_date(helpers, workspa
         return facts
 
     monkeypatch.setattr(dates, "entry_facts", walking)
-    fill = dates.refresh(db, dates.covered_registrations(db))
+    fill = dates.refresh(db)
     assert walked_once and fill.result == "ok"
     assert cached_states(db, [top]).get(top) is None
 
@@ -282,7 +283,7 @@ def test_a_failed_ownership_read_keeps_the_stored_dates(helpers, workspace, monk
         raise sqlite3.OperationalError("ownership read failed")
 
     monkeypatch.setattr(keep_areas, "person_owned_paths", unreadable)
-    fill = dates.refresh(db, dates.covered_registrations(db))
+    fill = dates.refresh(db)
 
     # Which files the person owns is not known, so no file may be taken for one outside every work area.
     assert fill.result == "failed"
@@ -300,8 +301,83 @@ def test_a_read_that_fails_after_the_walk_counts_the_folder_once(helpers, worksp
     def raiser(*args, **kwargs):
         raise OSError("read failed")
 
-    monkeypatch.setattr(dates, "_in_repository", raiser)
+    monkeypatch.setattr(dates, "repository_held", raiser)
     _night(db, _midday())
 
     assert _events(db)[0]["unread"] == 1
     assert _shown(db, drafts / "top.txt") == (None, None)
+
+
+def test_project_inside_entry_is_not_cached(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    project = entry / 'sub' / 'inside'
+    project.mkdir()
+    (workspace / 'projects').symlink_to(entry / 'sub', target_is_directory=True)
+    helpers.execute("INSERT INTO projects(id,name,path,status,created_at,updated_at) VALUES ('p','inside',?,'active','t','t')",
+                    (str(workspace / 'projects' / 'inside'),))
+    helpers.commit()
+    top = entry / 'top.txt'
+    register(helpers, top, HELPER)
+    assert dates.refresh(helpers).result == 'ok'
+    assert cached_states(helpers, [top]).get(top) is None
+
+
+def test_restarted_helper_hides_cached_date_but_keeps_loose_estimate(helpers, workspace, monkeypatch):
+    from registry import keep_pane
+
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    top = entry / 'top.txt'
+    other = make_file(entry / 'other.txt')
+    loose = make_file(workspace / '.threads' / HELPER / 'scratch' / 'loose.txt')
+    register(helpers, top, HELPER)
+    assert dates.refresh(helpers).result == 'ok'
+    assert _shown(helpers, top)[1] is not None
+    assert reactivate_retired_worker(helpers, HELPER)
+    helpers.commit()
+    assert _shown(helpers, top) == (False, None)
+    assert _shown(helpers, loose)[1] is not None
+    monkeypatch.setattr(keep_pane, 'folder_may_hide_marker', lambda _entry: False)
+    now = datetime.now(timezone.utc)
+    mixed = keep_pane.pane_keep_fields(helpers, {str(top): top, str(other): other}, now)
+    assert mixed[str(top)] == (False, None)
+    assert mixed[str(other)][1] is not None
+
+
+@pytest.mark.parametrize('replace', [False, True], ids=['removed', 'replaced'])
+def test_entry_gone_after_walk_is_not_cached(helpers, workspace, monkeypatch, replace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    top = entry / 'top.txt'
+    register(helpers, top, HELPER)
+    walk = dates.entry_facts
+
+    def remove_after_walk(path):
+        facts = walk(path)
+        shutil.rmtree(entry)
+        if replace:
+            make_folder(entry)
+        return facts
+
+    monkeypatch.setattr(dates, 'entry_facts', remove_after_walk)
+    assert dates.refresh(helpers).result == 'ok'
+    assert cached_states(helpers, [top]).get(top) is None
+
+
+def test_registration_query_only_reads_covered_folders(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    top = entry / 'top.txt'
+    register(helpers, top, HELPER)
+    outside = make_file(workspace / 'outside.txt')
+    register(helpers, outside, STARTER)
+    statements = []
+    helpers.set_trace_callback(statements.append)
+    paths = [row[0] for row in dates._registrations(helpers, {entry.parent})]
+    helpers.set_trace_callback(None)
+    assert str(top) in paths
+    assert str(outside) not in paths
+    query = next(sql for sql in statements if 'r.surfacing=' in sql and 'artifact_registrations' in sql)
+    plan = ' '.join(row[3] for row in helpers.execute('EXPLAIN QUERY PLAN ' + query))
+    assert 'SEARCH i USING INDEX idx_artifact_identities_keep_path (path>? AND path<?)' in plan

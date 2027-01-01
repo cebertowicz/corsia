@@ -52,14 +52,10 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
         return report
     areas = WorkAreas(db)
     wait = first_wait(db)
-    with background_disk_io():
-        listed = list_entries(areas, report, wait) if areas.valid else []
-    entries = [entry for entry in listed if not entry.is_link]
-    standing = Standing(db, areas, entries, spelled_index(entries))
+    entries, standing = judged_entries(db, areas, wait, report)
     if not areas.valid:
         report.stopped = INVENTORY
         return report
-    entries = [entry for entry in entries if standing.allows(entry)]
     report.entries = len(entries)
     with background_disk_io():
         due = _due(areas, entries, standing, now, wait, report)
@@ -72,6 +68,15 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
             logger.warning("file cleanup could not reach an entry: {}", failure_category(error))
             report.unread.append(entry.path)
     return report
+
+
+def judged_entries(db, areas: WorkAreas, wait: FirstWait, report: CleanupReport) -> tuple[list[Entry], Standing]:
+    """List and judge entries using the same inventory and standing as the night."""
+    with background_disk_io():
+        listed = list_entries(areas, report, wait) if areas.valid else []
+    entries = [entry for entry in listed if not entry.is_link]
+    standing = Standing(db, areas, entries, spelled_index(entries))
+    return ([entry for entry in entries if standing.allows(entry)] if areas.valid else [], standing)
 
 
 def forget_uncovered(db, report: CleanupReport) -> None:
@@ -94,6 +99,11 @@ def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, wait: Fir
         return standing.only_a_script_holds(entry, now, wait)
     except OSError:
         return False
+
+
+def repository_held(entry, facts) -> bool:
+    """FK11: a repository's own remover checks for unsaved work."""
+    return facts.repository or entry.in_repository
 
 
 def _due(areas: WorkAreas, entries: list[Entry], standing: Standing, now: datetime, wait: FirstWait,
@@ -120,7 +130,7 @@ def _due(areas: WorkAreas, entries: list[Entry], standing: Standing, now: dateti
             logger.warning("file cleanup could not read an entry: {}", failure_category(error))
             report.unread.append(entry.path)
             continue
-        if facts.repository or entry.in_repository:  # FK11: its own remover checks for unsaved work.
+        if repository_held(entry, facts):
             report.repository_held += leaves <= now
         elif leaves <= now:
             due[entry] = Due(facts, leaves)

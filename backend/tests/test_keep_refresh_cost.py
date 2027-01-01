@@ -8,7 +8,7 @@ from infra.database import get_db
 from registry import models
 from registry import keep_facts
 from registry.keep_state import leave_date
-from tests.registry_helpers import make_thread, refresh_for_thread
+from tests.registry_helpers import make_thread, refresh_all_work_areas
 
 
 def test_refresh_cost_is_constant_for_unchanged_entries_and_one_touch(isolated_db, monkeypatch):
@@ -35,7 +35,7 @@ def test_refresh_cost_is_constant_for_unchanged_entries_and_one_touch(isolated_d
         statements = []
         db.set_trace_callback(statements.append)
         try:
-            refresh_for_thread(thread)
+            refresh_all_work_areas()
         finally:
             db.set_trace_callback(None)
         return statements

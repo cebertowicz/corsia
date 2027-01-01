@@ -21,7 +21,7 @@ import pytest
 from core import file_cleanup as cleanup
 from core.file_cleanup_state import activate
 from infra.database import get_db
-from tests.registry_helpers import refresh_for_thread
+from tests.registry_helpers import refresh_all_work_areas
 from registry.keep_pane import pane_keep_fields
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     AGENT, DAY, SECOND, STARTED, agent, make_file, make_folder, newest, register, workspace,
@@ -153,7 +153,7 @@ def test_the_files_list_shows_the_date_the_cleanup_uses(isolated_db, workspace, 
                (AGENT,))
     register(db, page)
 
-    assert refresh_for_thread(AGENT)
+    assert refresh_all_work_areas()
     kept, leaves = pane_keep_fields(db, {str(page): page}, datetime.now(timezone.utc))[str(page)]
 
     assert kept is False

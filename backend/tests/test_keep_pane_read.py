@@ -6,7 +6,7 @@ import pytest
 
 from infra.database import get_db
 from registry import models
-from tests.registry_helpers import make_thread, refresh_for_thread
+from tests.registry_helpers import make_thread, refresh_all_work_areas
 
 
 def _setup(monkeypatch):
@@ -103,7 +103,7 @@ def test_estimate_matches_walk_when_the_entry_holds_its_newest_change(integratio
     finally:
         db.close()
     estimated = _open(integration_client, thread)
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     walked = _open(integration_client, thread)
     for path in entries:
         assert _node(estimated, path)['leave_date'] == _node(walked, path)['leave_date']
@@ -122,7 +122,7 @@ def test_unmarked_folder_reads_unknown_until_the_walk(integration_client, monkey
         db.close()
     estimated = _node(_open(integration_client, thread), entry)
     assert estimated['kept'] is None and estimated['leave_date'] is None
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     walked = _node(_open(integration_client, thread), entry)
     assert walked['kept'] is False and walked['leave_date'] is not None
 
@@ -139,7 +139,7 @@ def test_folder_kept_by_a_nested_marker_never_reads_unkept_with_a_date(integrati
         db.close()
     estimated = _node(_open(integration_client, thread), entry)
     assert estimated['kept'] is None and estimated['leave_date'] is None
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     assert _node(_open(integration_client, thread), entry)['kept'] is True
 
 
@@ -161,7 +161,7 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
         from core import file_cleanup_dates
         from registry.keep_walk import EntryFacts
         monkeypatch.setattr(file_cleanup_dates, 'entry_facts', lambda entry: EntryFacts(old, None))
-        assert refresh_for_thread(thread)
+        assert refresh_all_work_areas()
     else:
         monkeypatch.setattr(keep_pane, 'entry_estimate', lambda entry: (old, None))
     node = _node(_open(integration_client, thread), entries[0])
@@ -174,7 +174,7 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
 
 def test_row_change_after_the_walk_moves_the_date_later(integration_client, monkeypatch):
     thread, _, entries, _, _ = _setup(monkeypatch)
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     before = _node(_open(integration_client, thread), entries[0])['leave_date']
     later = datetime.now(timezone.utc).timestamp() + 30 * 86400
     os.utime(entries[0], (later, later))
@@ -197,7 +197,7 @@ def test_unresolved_registration_is_healed_by_the_walk(integration_client, monke
                                  path=str(child), parent_thread_id=thread, retention='ephemeral', db=db)
     finally:
         db.close()
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     alias = tmp_path / 'unresolved-workspace'
     alias.symlink_to(config.WORKSPACE, target_is_directory=True)
     unresolved = alias / child.relative_to(config.WORKSPACE)
@@ -210,7 +210,7 @@ def test_unresolved_registration_is_healed_by_the_walk(integration_client, monke
         assert not cached_states(db, [child.resolve()])[child.resolve()]['kept']
     finally:
         db.close()
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     db = get_db()
     try:
         state = cached_states(db, [child.resolve()])[child.resolve()]
@@ -224,7 +224,7 @@ def test_pin_and_surfacing_do_not_invalidate_walked_facts(integration_client, mo
     from registry.pinning import update_pinned
 
     thread, _, entries, artifacts, _ = _setup(monkeypatch)
-    assert refresh_for_thread(thread)
+    assert refresh_all_work_areas()
     db = get_db()
     try:
         update_pinned(artifacts[0]['id'], pinned=True, parent_thread_id=thread, db=db)

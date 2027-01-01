@@ -138,26 +138,18 @@ def noop_bcast(thread_id: str, message: dict) -> None:
     pass
 
 
-def refresh_for_thread(thread_id: str) -> bool:
-    """Walk one thread's visible registrations and store the facts; return whether the fill committed.
-
-    The nightly fill (``core.file_cleanup_dates``) selects by what the cleanup
-    covers; no production code selects by thread, so these tests keep that
-    selection here and exercise the same filler. ``everything=True`` stands in
-    for the coverage, because the threads these tests fill are not finished
-    helpers the cleanup covers.
-    """
+def refresh_all_work_areas() -> bool:
+    """Start coverage for all work areas and fill visible registrations."""
     from core.file_cleanup_dates import refresh
+    from core.file_cleanup_state import load_state, save_state
     from infra.database import get_db
-    from registry.view import _pane_visible_where
 
     db = get_db()
-    where, params = _pane_visible_where()
-    rows = db.execute(f'''SELECT i.id, i.integration, i.type, i.external_id, i.path,
-                                 r.parent_thread_id FROM artifact_identities i
-                          JOIN artifact_registrations r ON r.artifact_id=i.id
-                          WHERE {where}''', (thread_id, *params)).fetchall()
-    return refresh(db, rows, everything=True).result == 'ok'
+    state = load_state(db)
+    state['activated_at'] = datetime.now(timezone.utc).isoformat()
+    save_state(db, state)
+    db.commit()
+    return refresh(db).result == 'ok'
 
 
 def cc_child(db, parent: str, *, title: str = "subagent"):

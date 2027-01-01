@@ -13,7 +13,7 @@ from loguru import logger
 
 from core.file_cleanup import forget_uncovered, run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
-from core.file_cleanup_dates import DatesFill, covered_registrations, refresh
+from core.file_cleanup_dates import DatesFill, refresh
 from core.file_cleanup_listed import WARNING_OUTCOME, told_only, warning_outcome
 from core.file_cleanup_names import counted_only, sorting_rules, still_sorted
 from core.file_cleanup_notes import leaving_notes, remember_failure, write_night_notes
@@ -144,7 +144,7 @@ def _fill_dates(db, now: datetime) -> None:
     """
     started = monotonic()
     try:
-        fill = refresh(db, covered_registrations(db), now=now)
+        fill = refresh(db, now=now)
     except Exception as error:
         logger.warning("file cleanup dates: {}", failure_category(error))
         fill = DatesFill("failed", 0, 0)

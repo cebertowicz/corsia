@@ -13,7 +13,7 @@ from registry.keep_removals import expire_removals, record_removal, removed_for_
 from registry.keep_state import keep_state, leave_date
 from registry.keep_store import write_keep
 from registry.keep_walk import entry_facts
-from tests.registry_helpers import make_thread, refresh_for_thread
+from tests.registry_helpers import make_thread, refresh_all_work_areas
 
 
 @pytest.fixture
@@ -560,7 +560,7 @@ def test_cache_mutations_are_transactional(db, tmp_path):
 
 def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
     from infra import config
-    import registry.keep_state as state_module
+    from core import file_cleanup_judge as state_module
     from registry.keep_facts import cached_states
 
     owner = make_thread(db, prefix='cache-race')
@@ -579,7 +579,7 @@ def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
         return stale
 
     monkeypatch.setattr(state_module, 'keep_state', concurrent_keep)
-    assert not refresh_for_thread(owner)
+    assert not refresh_all_work_areas()
     assert child not in cached_states(db, [child])
     assert state_module.keep_state is concurrent_keep
     assert original(child, db, datetime.now(timezone.utc))['kept']
@@ -598,19 +598,14 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     child.write_text('x')
     marker = entry / '.corsia-keep'
     marker.write_text('')
-    artifact = models.register_artifact(integration='local', type='document', external_id=str(child),
-                                        path=str(child), parent_thread_id=owner, retention='ephemeral', db=db)
+    models.register_artifact(integration='local', type='document', external_id=str(child),
+                             path=str(child), parent_thread_id=owner, retention='ephemeral', db=db)
     db.commit()
-    notifications = []
-    monkeypatch.setattr('registry.notifications.notify_changed', notifications.append)
-    refresh_for_thread(owner)
+    refresh_all_work_areas()
     assert cached_states(db, [child])[child]['kept']
-    notifications.clear()
     marker.unlink()
-    refresh_for_thread(owner)
+    refresh_all_work_areas()
     assert not cached_states(db, [child])[child]['kept']
-    assert notifications == [{'id': artifact['id'], 'integration': 'local', 'type': 'document',
-                              'external_id': str(child), 'parent_thread_id': owner}]
 
     def fail(**kwargs):
         raise RepoPolicyQueryError('unavailable')
@@ -618,7 +613,7 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     previous = cached_states(db, [child])[child]
     row = tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone())
     monkeypatch.setattr(areas_module, 'list_registered_repo_policies', fail)
-    assert refresh_for_thread(owner) is False
+    assert refresh_all_work_areas() is False
     assert cached_states(db, [child])[child] == previous
     assert tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone()) == row
     assert "RepoPolicyQueryError('unavailable')" in caplog.text

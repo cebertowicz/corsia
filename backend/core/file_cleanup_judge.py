@@ -254,8 +254,13 @@ class Standing:
             return False
         return self._leaves(entry, others, entry_facts(entry.path), now, wait) <= now
 
+    def state(self, entry: Entry, facts: EntryFacts, now: datetime,
+              marks: list[tuple[datetime | None, str]] | None = None) -> dict:
+        """Return the Keep answer for an entry this standing allows."""
+        return keep_state(str(entry.path), self._db, now, areas=self._areas, location=entry.location,
+                          marks={entry.path: self._marks[entry.path] if marks is None else marks},
+                          facts={entry.path: facts})
+
     def _leaves(self, entry: Entry, marks: list[tuple[datetime | None, str]], facts: EntryFacts,
                 now: datetime, wait: FirstWait) -> datetime:
-        state = keep_state(str(entry.path), self._db, now, areas=self._areas, location=entry.location,
-                           marks={entry.path: marks}, facts={entry.path: facts})
-        return leave_date(state, self._db, now, wait=wait)[0]
+        return leave_date(self.state(entry, facts, now, marks), self._db, now, wait=wait)[0]

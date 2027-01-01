@@ -6,7 +6,7 @@ from pathlib import Path
 
 from registry.keep_areas import WorkAreas, is_purge_only
 from registry.keep_facts import cached_states
-from registry.keep_state import collect_marks, first_wait, keep_state, leave_date
+from registry.keep_state import agent_of, collect_marks, first_wait, keep_state, leave_date
 from registry.keep_walk import _entry_time, entry_estimate, folder_may_hide_marker
 
 log = logging.getLogger(__name__)
@@ -34,8 +34,8 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     What goes only once its agent is purged has no leave date.
     """
     states = cached_states(db, list(resolved_paths.values()))
+    stored = set(states)
     unknown = set()
-    estimated = set()
     missing = [path for path, resolved in resolved_paths.items() if resolved not in states]
     if missing:
         areas = WorkAreas(db, policies=policies, policy_invalid=policy_invalid)
@@ -63,8 +63,6 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                 state = per_entry[entry]
                 if state is None:
                     unknown.add(path)
-                else:
-                    estimated.add(entry)
             states[resolved_paths[path]] = state
     wait = first_wait(db, [state['entry'] for state in states.values() if state is not None])
     row_times = _row_times(resolved_paths)
@@ -81,10 +79,16 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                 row_change = datetime.fromtimestamp(newest_rows[entry], timezone.utc)
                 state = {**state, 'last_change': max(state['last_change'], row_change)}
             leave, show = leave_date(state, db, now, wait=wait)
-            if is_purge_only(entry) or (entry in estimated and leave < now):
-                show = False
-            entries[entry] = (state['kept'], leave.isoformat() if show else None)
-    result = {path: entries[state['entry']] for path, resolved in resolved_paths.items()
-              if (state := states.get(resolved)) is not None}
+            entries[entry] = (state['kept'], leave, show and not is_purge_only(entry))
+    result = {}
+    for path, resolved in resolved_paths.items():
+        state = states.get(resolved)
+        if state is None:
+            continue
+        entry = state['entry']
+        kept, leave, show = entries[entry]
+        if (resolved in stored and not wait.covers(agent_of(entry))) or (resolved not in stored and leave < now):
+            show = False
+        result[path] = (kept, leave.isoformat() if show else None)
     result.update({path: (None, None) for path in unknown})
     return result

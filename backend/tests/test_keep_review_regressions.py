@@ -8,7 +8,7 @@ from tests.test_keep_pane_read import _open, _setup
 
 def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch, caplog, request):
     from infra import config
-    from tests.registry_helpers import refresh_for_thread
+    from tests.registry_helpers import refresh_all_work_areas
 
     thread, _, entries, _, _ = _setup(monkeypatch)
     project = config.WORKSPACE / 'projects' / 'bad-project'
@@ -32,7 +32,7 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
         finally:
             db.close()
     request.addfinalizer(cleanup)
-    assert refresh_for_thread(thread) is False
+    assert refresh_all_work_areas() is False
     _open(integration_client, thread)
     db = get_db()
     try:
@@ -46,17 +46,17 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
 
 def test_failed_walk_does_not_cache_entry(integration_client, monkeypatch, caplog):
     from registry import keep_facts
-    from tests.registry_helpers import refresh_for_thread
+    from tests.registry_helpers import refresh_all_work_areas
     thread, _, entries, _, _ = _setup(monkeypatch)
-    original = refresh_for_thread
-    from registry import keep_state
-    actual = keep_state.keep_state
+    original = refresh_all_work_areas
+    from core import file_cleanup_dates
+    actual = file_cleanup_dates.entry_facts
     def walk(path, *args, **kwargs):
         if str(path) == str(entries[0]):
             raise OSError('walk failed')
         return actual(path, *args, **kwargs)
-    monkeypatch.setattr(keep_state, 'keep_state', walk)
-    assert original(thread)
+    monkeypatch.setattr(file_cleanup_dates, 'entry_facts', walk)
+    assert original()
     db = get_db()
     try:
         assert keep_facts.cached_states(db, [e.resolve() for e in entries]).keys() == {entries[1].resolve()}
