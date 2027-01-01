@@ -154,11 +154,14 @@ async def test_two_commands_of_a_refused_chat_choose_its_profile_once(synthetic_
         await fake.owner.run('other', ['snapshot'])
     _exit(fake, old)
     exited, looks, both_looking, go_on = reap._exited, [], threading.Event(), threading.Event()
+    one_at_a_time = threading.Lock()
 
     def look(binding):
         gone = exited(binding)
-        looks.append(gone)
-        if len(looks) == 1:
+        with one_at_a_time:  # Both looks run in threads; exactly one of them is the first.
+            looks.append(gone)
+            first = len(looks) == 1
+        if first:
             assert both_looking.wait(EXIT_TIMEOUT)
         else:
             both_looking.set()
