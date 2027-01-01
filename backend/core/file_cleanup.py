@@ -71,7 +71,10 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
 
 
 def judged_entries(db, areas: WorkAreas, wait: FirstWait, report: CleanupReport) -> tuple[list[Entry], Standing]:
-    """List and judge entries using the same inventory and standing as the night."""
+    """The entries the cleanup may remove once their time is up, and the standing that says so.
+
+    None when ``areas`` is not valid, which the caller must check: reading the standing can find that out.
+    """
     with background_disk_io():
         listed = list_entries(areas, report, wait) if areas.valid else []
     entries = [entry for entry in listed if not entry.is_link]

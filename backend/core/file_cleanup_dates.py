@@ -1,4 +1,13 @@
-"""Cache the nightly cleanup's walked Keep answers for the Files list."""
+"""Cache the nightly cleanup's walked Keep answers for the Files list.
+
+The Files list never walks a folder, so what a folder's row shows comes from
+``file_keep_entry_facts``, and this module is the only one that adds rows there.
+An entry the cleanup would leave alone gets no stored answer: no answer is
+better than a date that won't be kept.
+
+Approved file keep and cleanup design, project owner's decision 2026-12-01
+(FK5: the Files list shows each temporary file's leave date, grouped rows included).
+"""
 
 from __future__ import annotations
 
@@ -64,7 +73,10 @@ def refresh(db, now: datetime | None = None) -> DatesFill:
             except OSError as error:
                 log.warning('Keep walk failed for %s: %r', entry.path, error)
                 failed.add(entry.path)
+    # The counter is read before anything the answers rest on, so a Keep or a registration that lands
+    # after this line stops the write, and one that landed during the walk is read below.
     generation = db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
+    # Judged again because the walk takes time: what is gone, replaced or no longer covered gets no answer.
     areas = WorkAreas(db)
     wait = first_wait(db)
     current, standing = judged_entries(db, areas, wait, CleanupReport())
