@@ -34,7 +34,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     What goes only once its agent is purged has no leave date.
     """
     states = cached_states(db, list(resolved_paths.values()))
-    stored = set(states)
+    stored = {state['entry'] for state in states.values() if state is not None}
     unknown = set()
     missing = [path for path, resolved in resolved_paths.items() if resolved not in states]
     if missing:
@@ -71,24 +71,21 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
         if state is not None and resolved in row_times:
             entry = state['entry']
             newest_rows[entry] = max(newest_rows.get(entry, row_times[resolved]), row_times[resolved])
-    entries = {}
-    for state in states.values():
-        if state is not None and state['entry'] not in entries:
-            entry = state['entry']
-            if entry in newest_rows:
-                row_change = datetime.fromtimestamp(newest_rows[entry], timezone.utc)
-                state = {**state, 'last_change': max(state['last_change'], row_change)}
-            leave, show = leave_date(state, db, now, wait=wait)
-            entries[entry] = (state['kept'], leave, show and not is_purge_only(entry))
-    result = {}
-    for path, resolved in resolved_paths.items():
-        state = states.get(resolved)
-        if state is None:
-            continue
+    entries: dict[Path, tuple] = {}
+    # One answer per entry. A kept one goes first: an estimate reads a Keep the stored answer may predate.
+    for state in sorted(filter(None, states.values()), key=lambda state: not state['kept']):
         entry = state['entry']
-        kept, leave, show = entries[entry]
-        if (resolved in stored and not wait.covers(agent_of(entry))) or (resolved not in stored and leave < now):
-            show = False
-        result[path] = (kept, leave.isoformat() if show else None)
+        if entry in entries:
+            continue
+        if entry in newest_rows:
+            row_change = datetime.fromtimestamp(newest_rows[entry], timezone.utc)
+            state = {**state, 'last_change': max(state['last_change'], row_change)}
+        leave, show = leave_date(state, db, now, wait=wait)
+        # A stored answer holds only while the cleanup covers the agent; an estimate only until its date.
+        holds = wait.covers(agent_of(entry)) if entry in stored else leave >= now
+        show = show and holds and not is_purge_only(entry)
+        entries[entry] = (state['kept'], leave.isoformat() if show else None)
+    result = {path: entries[state['entry']] for path, resolved in resolved_paths.items()
+              if (state := states.get(resolved)) is not None}
     result.update({path: (None, None) for path in unknown})
     return result

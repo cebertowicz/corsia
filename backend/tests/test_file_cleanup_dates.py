@@ -342,7 +342,7 @@ def test_restarted_helper_hides_cached_date_but_keeps_loose_estimate(helpers, wo
     now = datetime.now(timezone.utc)
     mixed = keep_pane.pane_keep_fields(helpers, {str(top): top, str(other): other}, now)
     assert mixed[str(top)] == (False, None)
-    assert mixed[str(other)][1] is not None
+    assert mixed[str(other)] == (False, None)  # one folder, one answer
 
 
 @pytest.mark.parametrize('replace', [False, True], ids=['removed', 'replaced'])
@@ -363,6 +363,99 @@ def test_entry_gone_after_walk_is_not_cached(helpers, workspace, monkeypatch, re
     monkeypatch.setattr(dates, 'entry_facts', remove_after_walk)
     assert dates.refresh(helpers).result == 'ok'
     assert cached_states(helpers, [top]).get(top) is None
+
+
+def test_a_marker_in_other_capitals_reads_kept(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    (entry / 'sub' / '.CORSIA-KEEP').write_text('')
+    top = entry / 'top.txt'
+    register(helpers, top, HELPER)
+    assert dates.refresh(helpers).result == 'ok'
+    assert _shown(helpers, top) == (True, None)
+
+
+def test_a_keep_newer_than_the_stored_answer_wins_for_every_row(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    top, other = entry / 'top.txt', make_file(entry / 'other.txt')
+    register(helpers, top, HELPER)
+    assert dates.refresh(helpers).result == 'ok'
+    (entry / '.corsia-keep').write_text('')
+    now = datetime.now(timezone.utc)
+    for rows in ([top, other], [other, top]):  # only ``top`` has a stored answer
+        shown = pane_keep_fields(helpers, {str(row): row for row in rows}, now)
+        assert shown == {str(top): (True, None), str(other): (True, None)}
+
+
+@pytest.mark.parametrize('added', [True, False], ids=['added', 'removed'])
+def test_registrations_are_read_again_after_the_walk(helpers, workspace, monkeypatch, added):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    top, sibling = entry / 'top.txt', entry / 'sub' / 'result.txt'
+    register(helpers, top, HELPER)
+    walk = dates.entry_facts
+
+    def change_after_walk(path):
+        facts = walk(path)
+        if added:
+            register(helpers, sibling, HELPER)
+        else:
+            helpers.execute('DELETE FROM artifact_registrations WHERE parent_thread_id=?', (HELPER,))
+            helpers.commit()
+        return facts
+
+    monkeypatch.setattr(dates, 'entry_facts', change_after_walk)
+    assert dates.refresh(helpers) == dates.DatesFill('ok', int(added), 0)
+    if added:
+        assert _shown(helpers, sibling) == _shown(helpers, top)
+        assert _shown(helpers, top)[1] is not None
+    else:
+        assert cached_states(helpers, [top]) == {}
+
+
+def test_a_fill_that_loses_the_race_still_drops_a_date_it_knows_is_wrong(helpers, workspace, monkeypatch):
+    settled(helpers)
+    scratch = workspace / '.threads' / HELPER / 'scratch'
+    held, leaving = make_folder(scratch / 'held') / 'top.txt', make_folder(scratch / 'leaving') / 'top.txt'
+    register(helpers, held, HELPER)
+    register(helpers, leaving, HELPER)
+    assert dates.refresh(helpers).stored == 2
+    before = _shown(helpers, leaving)
+    (held.parent / 'sub' / '.git').mkdir()
+    write = dates.write_transaction
+
+    def after_another_registration(db, *, scope):
+        register(db, make_file(workspace / '.threads' / STARTER / 'working' / 'late.md'), STARTER)
+        return write(db, scope=scope)
+
+    monkeypatch.setattr(dates, 'write_transaction', after_another_registration)
+    assert dates.refresh(helpers).result == 'changed_meanwhile'
+    assert _shown(helpers, held) == (None, None)
+    assert _shown(helpers, leaving) == before and before[1] is not None
+
+
+@pytest.mark.parametrize('listing', [1, 2])
+def test_a_work_folder_that_cannot_be_listed_is_counted(helpers, workspace, monkeypatch, listing):
+    from core import file_cleanup_judge as judge
+
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    top = entry / 'top.txt'
+    register(helpers, top, HELPER)
+    real, opened = judge.open_folder, []
+
+    def refuse(folder):
+        if folder.path == entry.parent:
+            opened.append(folder)
+            if len(opened) == listing:
+                raise PermissionError('refused')
+        return real(folder)
+
+    monkeypatch.setattr(judge, 'open_folder', refuse)
+    assert dates.refresh(helpers) == dates.DatesFill('ok', 0, 1)
+    assert len(opened) == 2
+    assert _shown(helpers, top) == (None, None)
 
 
 def test_registration_query_only_reads_covered_folders(helpers, workspace):

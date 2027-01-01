@@ -47,42 +47,43 @@ def _registrations(db, folders):
         (json.dumps([str(folder) for folder in folders]), *params)).fetchall()
 
 
+def _locations(db, areas: WorkAreas, entries) -> dict[str, tuple[Path, Path]]:
+    """Each visible registration under these entries' folders, with its root and entry."""
+    paths = [row[0] for row in _registrations(db, {entry.folder.path for entry in entries})]
+    return areas.entries_for(paths, resolved={path: Path(path) for path in paths})
+
+
 def refresh(db, now: datetime | None = None) -> DatesFill:
     """Walk visible entries and cache answers only while cleanup's judgment still holds."""
     now = now or datetime.now(timezone.utc)
+    unread: set[Path] = set()  # entries, and whole work areas, that could not be read
     areas = WorkAreas(db)
-    wait = first_wait(db)
-    entries, _ = judged_entries(db, areas, wait, CleanupReport())
+    entries, _ = _judged(db, areas, unread)
+    visible = {entry for _, entry in _locations(db, areas, entries).values()}
     if not areas.valid:
-        return DatesFill('failed', 0, 0)
-    folders = {entry.folder.path for entry in entries}
-    paths = [row[0] for row in _registrations(db, folders)]
-    locations = areas.entries_for(paths, resolved={path: Path(path) for path in paths})
-    if not areas.valid:
-        return DatesFill('failed', 0, 0)
-    by_path = {entry.path: entry for entry in entries}
-    selected = {by_path[location[1]] for location in locations.values() if location[1] in by_path}
+        return DatesFill('failed', 0, len(unread))
     walked = {}
-    failed = set()
     with background_disk_io():
-        for entry in selected:
+        for entry in entries:
+            if entry.path not in visible:
+                continue
             try:
                 walked[entry] = entry_facts(entry.path)
             except FileNotFoundError:
                 continue
             except OSError as error:
                 log.warning('Keep walk failed for %s: %r', entry.path, error)
-                failed.add(entry.path)
+                unread.add(entry.path)
     # The counter is read before anything the answers rest on, so a Keep or a registration that lands
     # after this line stops the write, and one that landed during the walk is read below.
     generation = db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
     # Judged again because the walk takes time: what is gone, replaced or no longer covered gets no answer.
     areas = WorkAreas(db)
-    wait = first_wait(db)
-    current, standing = judged_entries(db, areas, wait, CleanupReport())
+    judged, standing = _judged(db, areas, unread)
+    locations = _locations(db, areas, judged)
     if not areas.valid:
-        return DatesFill('failed', 0, len(failed))
-    current = set(current)
+        return DatesFill('failed', 0, len(unread))
+    current = set(judged)
     states = {}
     for entry, facts in walked.items():
         if entry not in current:
@@ -95,19 +96,30 @@ def refresh(db, now: datetime | None = None) -> DatesFill:
             continue
         except OSError as error:
             log.warning('Keep read failed for %s: %r', entry.path, error)
-            failed.add(entry.path)
+            unread.add(entry.path)
     values = {Path(path): (location[1], location[0], states[location[1]])
               for path, location in locations.items() if location[1] in states}
     with write_transaction(db, scope='refresh_keep_entry_facts') as connection:
+        entries = {str(entry) for entry, _, _ in values.values()}
+        # Dropped even when the counter moved: no answer is always safe, and an old date known to be wrong is not.
+        connection.execute('''DELETE FROM file_keep_entry_facts
+                              WHERE path NOT IN (SELECT value FROM json_each(?))''', (json.dumps(list(entries)),))
         if connection.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0] != generation:
-            return DatesFill('changed_meanwhile', 0, len(failed))
-        stored = _write(connection, values, now.isoformat())
-    return DatesFill('ok', stored, len(failed))
+            return DatesFill('changed_meanwhile', 0, len(unread))
+        _write(connection, entries, values, now.isoformat())
+    return DatesFill('ok', len(entries), len(unread))
 
 
-def _write(connection, values, stamp: str) -> int:
-    """Store the answers and drop every stored one this fill no longer supports."""
-    entries = {str(entry) for entry, _, _ in values.values()}
+def _judged(db, areas: WorkAreas, unread: set[Path]):
+    """The night's own judgment of what it covers now, adding to ``unread`` what it could not list."""
+    report = CleanupReport()
+    judged = judged_entries(db, areas, first_wait(db), report)
+    unread.update(report.unread)
+    return judged
+
+
+def _write(connection, entries: set[str], values, stamp: str) -> None:
+    """Store the answers that differ from what is stored."""
     stored = {row[0]: tuple(row[1:]) for row in connection.execute('''
         SELECT path,root,in_work_area,kept,kept_at,source,newest FROM file_keep_entry_facts
         WHERE path IN (SELECT value FROM json_each(?))''', (json.dumps(list(entries)),))}
@@ -128,6 +140,3 @@ def _write(connection, values, stamp: str) -> int:
         if mappings.get(str(canonical)) != entry_key:
             connection.execute('''INSERT INTO file_keep_paths(path,entry_path) VALUES (?,?)
                 ON CONFLICT(path) DO UPDATE SET entry_path=excluded.entry_path''', (str(canonical), entry_key))
-    connection.execute('''DELETE FROM file_keep_entry_facts
-                          WHERE path NOT IN (SELECT value FROM json_each(?))''', (json.dumps(list(entries)),))
-    return len(entries)
