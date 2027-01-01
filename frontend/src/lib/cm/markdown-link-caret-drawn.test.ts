@@ -25,14 +25,15 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+/** The addresses are short because every stretch of each text is tried, and one place inside an address is like the next. */
 const TEXTS = {
-	'a link': 'See [shop](https://a.example/b) now',
-	'a link with a title': 'See [shop](https://a.example/b "Our shop") now',
-	'two links side by side': '[one](https://a.example/b)[two](https://c.example/d)',
-	'an address in brackets': 'See <https://a.example/b> now',
-	'a picture shown as a link': 'See ![tree](https://a.example/t.png) now',
+	'a link': 'See [shop](b.md) now',
+	'a link with a title': 'See [shop](b.md "Our") now',
+	'two links side by side': '[one](b.md)[two](d.md)',
+	'an address in brackets': 'See <https://a.b> now',
+	'a picture shown as a link': 'See ![tree](https://a.b) now',
 	'a drawn picture': 'See ![tree](img/tree.png) now',
-	'a drawn picture inside a link': 'See [![tree](img/tree.png)](https://a.example/b) now',
+	'a drawn picture inside a link': 'See [![tree](img/tree.png)](b.md) now',
 };
 
 function mount(doc: string) {
@@ -76,10 +77,10 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 		}
 	});
 
-	it('takes only what was selected on screen when any stretch is deleted or typed over, and breaks nothing', () => {
-		const titled = text.includes('"'), bare = text.includes('<');
-		for (const from of places(text)) for (const to of places(text).filter((at) => at > from)) for (const insert of ['', 'X']) {
-			const view = mount(text), left = read(onScreen(view).filter(({ at }) => at < from || at >= to)), label = `${insert ? 'typed over' : 'deleted'} ${from} to ${to}`;
+	it.each([['deleted', ''], ['typed over', 'X']])('takes only what was selected on screen when any stretch is %s, and breaks nothing', (done, insert) => {
+		const titled = text.includes('"'), bare = text.includes('<'), letters = onScreen(mount(text));
+		for (const from of places(text)) for (const to of places(text).filter((at) => at > from)) {
+			const view = mount(text), left = read(letters.filter(({ at }) => at < from || at >= to)), label = `${done} ${from} to ${to}`;
 			expect(() => view.dispatch({ changes: { from, to, insert }, userEvent: insert ? 'input.type' : 'delete.selection' }), label).not.toThrow();
 			const after = shown(view);
 			expect(after, label).not.toMatch(BROKEN);
