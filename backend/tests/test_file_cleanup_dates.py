@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import shutil
 
 import pytest
 
@@ -139,6 +140,61 @@ def test_a_registration_during_the_walk_does_not_lose_the_fill(helpers, workspac
     assert cached_states(db, [top])[top] is not None
 
 
+def test_a_takeover_during_the_walk_loses_the_date(helpers, workspace, monkeypatch):
+    from core import file_cleanup_dates as dates
+    from registry.shared_principals import UI_PRINCIPAL
+
+    db = helpers
+    settled(db)
+    drafts = make_folder(workspace / ".threads" / HELPER / "scratch" / "drafts")
+    top = drafts / "top.txt"
+    register(db, top, HELPER)
+    real = dates.entry_facts
+    walked_once = []
+
+    def walking(entry):
+        facts = real(entry)
+        if not walked_once:
+            walked_once.append(True)
+            register(db, drafts / "sub" / "result.txt", UI_PRINCIPAL)  # the person takes the folder over
+        return facts
+
+    monkeypatch.setattr(dates, "entry_facts", walking)
+    fill = dates.refresh(db, dates.covered_registrations(db))
+    assert walked_once and fill.result == "ok"
+    assert cached_states(db, [top]).get(top) is None
+
+
+def test_a_repository_registered_during_the_walk_loses_the_date(helpers, workspace, monkeypatch):
+    from core import file_cleanup_dates as dates
+    from infra.project_repo_policy import register_repo_policy
+
+    db = helpers
+    settled(db)
+    drafts = make_folder(workspace / ".threads" / HELPER / "scratch" / "drafts")
+    top = drafts / "top.txt"
+    register(db, top, HELPER)
+    db.execute("INSERT INTO projects(id,name,path,status,created_at,updated_at) "
+               "VALUES ('p1','proj','','active','t','t')")
+    db.commit()
+    real = dates.entry_facts
+    walked_once = []
+
+    def walking(entry):
+        facts = real(entry)
+        if not walked_once:
+            walked_once.append(True)
+            register_repo_policy("p1", "drafts", drafts, pinned_branch=None,
+                                 protect_base_checkout=False, db=db)
+            db.commit()
+        return facts
+
+    monkeypatch.setattr(dates, "entry_facts", walking)
+    fill = dates.refresh(db, dates.covered_registrations(db))
+    assert walked_once and fill.result == "ok"
+    assert cached_states(db, [top]).get(top) is None
+
+
 def test_a_fill_that_raises_leaves_the_night_ok_and_unretried(helpers, workspace, monkeypatch):
     db = helpers
     settled(db)
@@ -156,3 +212,71 @@ def test_a_fill_that_raises_leaves_the_night_ok_and_unretried(helpers, workspace
     assert status == "ok" and result["notes_written"] is True
     assert [event["result"] for event in _events(db)] == ["failed"]
     assert not run.needs_worker(db, at + timedelta(hours=1))
+
+
+def test_a_link_into_a_lasting_agents_folder_gets_no_date(helpers, workspace):
+    db = helpers
+    settled(db)
+    thread(db, "at-work")
+    lasting = make_folder(workspace / ".threads" / "at-work" / "working" / "draft")
+    link = workspace / ".threads" / HELPER / "scratch" / "link"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(lasting)
+    register(db, link / "top.txt", HELPER)
+    register(db, lasting / "sub" / "result.txt", "at-work")
+    _night(db, _midday())
+
+    assert _shown(db, lasting / "top.txt") == (None, None)
+
+
+def test_a_threads_name_inside_a_lasting_agents_folder_gets_no_date(helpers, workspace):
+    db = helpers
+    settled(db)
+    thread(db, "at-work")
+    page = make_file(workspace / ".threads" / "at-work" / "working" / "copy" / ".threads" / HELPER / "page.md")
+    register(db, page, "at-work")
+    _night(db, _midday())
+
+    assert _shown(db, page) == (None, None)
+
+
+def test_a_folder_the_person_took_over_stores_no_answer(helpers, workspace):
+    from registry.shared_principals import UI_PRINCIPAL
+
+    db = helpers
+    settled(db)
+    drafts = make_folder(workspace / ".threads" / HELPER / "scratch" / "drafts")
+    register(db, drafts / "top.txt", HELPER)
+    register(db, drafts / "sub" / "result.txt", UI_PRINCIPAL)
+    _night(db, _midday())
+
+    assert _events(db)[0]["stored"] == 0
+
+
+def test_a_gone_folder_is_not_unread(helpers, workspace):
+    db = helpers
+    settled(db)
+    drafts = make_folder(workspace / ".threads" / HELPER / "scratch" / "drafts")
+    register(db, drafts / "top.txt", HELPER)
+    shutil.rmtree(drafts)
+    _night(db, _midday())
+
+    assert _events(db)[0]["unread"] == 0
+
+
+def test_a_read_that_fails_after_the_walk_counts_the_folder_once(helpers, workspace, monkeypatch):
+    from core import file_cleanup_dates as dates
+
+    db = helpers
+    settled(db)
+    drafts = make_folder(workspace / ".threads" / HELPER / "scratch" / "drafts")
+    register(db, drafts / "top.txt", HELPER)
+
+    def raiser(*args, **kwargs):
+        raise OSError("read failed")
+
+    monkeypatch.setattr(dates, "_in_repository", raiser)
+    _night(db, _midday())
+
+    assert _events(db)[0]["unread"] == 1
+    assert _shown(db, drafts / "top.txt") == (None, None)
