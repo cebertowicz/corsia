@@ -2,8 +2,9 @@
 
 The Files list never walks a folder, so what a folder's row shows comes from
 ``file_keep_entry_facts``, and this module is the only one that adds rows there.
-An entry the cleanup would leave alone gets no stored answer: no answer is
-better than a date that won't be kept.
+Only folders are stored: the list reads a loose file's own time itself. A folder
+the cleanup would leave alone gets no stored answer: no answer is better than a
+date that won't be kept.
 
 Approved file keep and cleanup design, project owner's decision 2026-12-01
 (FK5: the Files list shows each temporary file's leave date, grouped rows included).
@@ -54,7 +55,7 @@ def _locations(db, areas: WorkAreas, entries) -> dict[str, tuple[Path, Path]]:
 
 
 def refresh(db, now: datetime | None = None) -> DatesFill:
-    """Walk visible entries and cache answers only while cleanup's judgment still holds."""
+    """Walk visible folders and cache answers only while cleanup's judgment still holds."""
     now = now or datetime.now(timezone.utc)
     unread: set[Path] = set()  # entries, and whole work areas, that could not be read
     areas = WorkAreas(db)
@@ -68,7 +69,8 @@ def refresh(db, now: datetime | None = None) -> DatesFill:
             if entry.path not in visible:
                 continue
             try:
-                walked[entry] = entry_facts(entry.path)
+                if entry.path.is_dir():
+                    walked[entry] = entry_facts(entry.path)
             except FileNotFoundError:
                 continue
             except OSError as error:

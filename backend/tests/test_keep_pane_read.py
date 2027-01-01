@@ -56,6 +56,15 @@ def _folder_entry(thread, nested_offset_days):
     return entry, nested
 
 
+def _register(thread, path):
+    db = get_db()
+    try:
+        return models.register_artifact(integration='local', type='document', external_id=str(path), path=str(path),
+                                        parent_thread_id=thread, db=db)
+    finally:
+        db.close()
+
+
 def _node(pane, path):
     return next(node for node in pane['nodes'] if node.get('path') == str(path))
 
@@ -148,6 +157,10 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
     from registry import keep_pane
 
     thread, _, entries, _, _ = _setup(monkeypatch)
+    row = entries[0]
+    if walked:
+        row, _ = _folder_entry(thread, 0)
+        _register(thread, row)
     old = (datetime.now(timezone.utc) - timedelta(days=60)).timestamp()
     db = get_db()
     try:
@@ -164,7 +177,7 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
         assert refresh_all_work_areas()
     else:
         monkeypatch.setattr(keep_pane, 'entry_estimate', lambda entry: (old, None))
-    node = _node(_open(integration_client, thread), entries[0])
+    node = _node(_open(integration_client, thread), row)
     assert node['kept'] is False
     if walked:
         assert datetime.fromisoformat(node['leave_date']) < datetime.now(timezone.utc)
@@ -173,12 +186,14 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
 
 
 def test_row_change_after_the_walk_moves_the_date_later(integration_client, monkeypatch):
-    thread, _, entries, _, _ = _setup(monkeypatch)
+    thread, _, _, _, _ = _setup(monkeypatch)
+    _, nested = _folder_entry(thread, 0)
+    _register(thread, nested)
     assert refresh_all_work_areas()
-    before = _node(_open(integration_client, thread), entries[0])['leave_date']
+    before = _node(_open(integration_client, thread), nested)['leave_date']
     later = datetime.now(timezone.utc).timestamp() + 30 * 86400
-    os.utime(entries[0], (later, later))
-    after = _node(_open(integration_client, thread), entries[0])['leave_date']
+    os.utime(nested, (later, later))
+    after = _node(_open(integration_client, thread), nested)['leave_date']
     assert datetime.fromisoformat(after) > datetime.fromisoformat(before)
 
 
@@ -187,7 +202,7 @@ def test_unresolved_registration_is_healed_by_the_walk(integration_client, monke
     from registry.keep_facts import cached_states
 
     thread, _, _, _, _ = _setup(monkeypatch)
-    entry = config.WORKSPACE / '.threads' / thread / 'scratch'
+    entry = config.WORKSPACE / '.threads' / thread / 'scratch' / 'folder'
     entry.mkdir(parents=True)
     child = entry / 'result.md'
     child.write_text('x')
@@ -223,13 +238,15 @@ def test_pin_and_surfacing_do_not_invalidate_walked_facts(integration_client, mo
     from registry.keep_facts import cached_states
     from registry.pinning import update_pinned
 
-    thread, _, entries, artifacts, _ = _setup(monkeypatch)
+    thread, _, _, _, _ = _setup(monkeypatch)
+    entry, _ = _folder_entry(thread, 0)
+    artifact = _register(thread, entry)
     assert refresh_all_work_areas()
     db = get_db()
     try:
-        update_pinned(artifacts[0]['id'], pinned=True, parent_thread_id=thread, db=db)
-        db.execute("UPDATE artifact_registrations SET surfacing='quiet' WHERE artifact_id=?", (artifacts[0]['id'],))
+        update_pinned(artifact['id'], pinned=True, parent_thread_id=thread, db=db)
+        db.execute("UPDATE artifact_registrations SET surfacing='quiet' WHERE artifact_id=?", (artifact['id'],))
         db.commit()
-        assert entries[0].resolve() in cached_states(db, [entries[0].resolve()])
+        assert entry.resolve() in cached_states(db, [entry.resolve()])
     finally:
         db.close()

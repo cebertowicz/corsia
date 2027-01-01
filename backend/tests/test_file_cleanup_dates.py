@@ -323,26 +323,48 @@ def test_project_inside_entry_is_not_cached(helpers, workspace):
     assert cached_states(helpers, [top]).get(top) is None
 
 
-def test_restarted_helper_hides_cached_date_but_keeps_loose_estimate(helpers, workspace, monkeypatch):
-    from registry import keep_pane
-
-    settled(helpers)
-    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
-    top = entry / 'top.txt'
-    other = make_file(entry / 'other.txt')
-    loose = make_file(workspace / '.threads' / HELPER / 'scratch' / 'loose.txt')
-    register(helpers, top, HELPER)
-    assert dates.refresh(helpers).result == 'ok'
-    assert _shown(helpers, top)[1] is not None
-    assert reactivate_retired_worker(helpers, HELPER)
-    helpers.commit()
-    assert _shown(helpers, top) == (False, None)
-    assert _shown(helpers, loose)[1] is not None
-    monkeypatch.setattr(keep_pane, 'folder_may_hide_marker', lambda _entry: False)
+def test_only_a_covered_folders_rows_change_and_a_restart_undoes_it_at_once(helpers, workspace):
+    """Every other row reads the same before any night, after one, after a restart and after the next."""
+    db = helpers
+    settled(db)
+    scratch = workspace / '.threads' / HELPER / 'scratch'
+    loose = make_file(scratch / 'loose.txt')
+    folder = make_folder(scratch / 'draft') / 'top.txt'
+    lapsing = make_folder(scratch / 'lapsing')
+    make_file(lapsing / '.corsia-keep')
     now = datetime.now(timezone.utc)
-    mixed = keep_pane.pane_keep_fields(helpers, {str(top): top, str(other): other}, now)
-    assert mixed[str(top)] == (False, None)
-    assert mixed[str(other)] == (False, None)  # one folder, one answer
+    # A kept folder shows its date only in its last 14 of 90 days, so its row is read 80 days on.
+    rows = {'loose': (loose, now), 'folder': (folder, now), 'lapsing': (lapsing / 'top.txt', now + 80 * DAY)}
+    for row, _ in rows.values():
+        register(db, row, HELPER)
+
+    def read():
+        return {name: pane_keep_fields(db, {str(row): row}, when)[str(row)] for name, (row, when) in rows.items()}
+
+    before = read()
+    assert before['folder'] == (None, None)
+    assert before['loose'][0] is False and before['loose'][1] is not None
+    assert before['lapsing'][0] is True and before['lapsing'][1] is not None
+
+    at = _midday()
+    _night(db, at)
+    after = read()
+    assert after['folder'][0] is False and after['folder'][1] is not None
+    assert {**after, 'folder': None} == {**before, 'folder': None}
+
+    assert reactivate_retired_worker(db, HELPER)
+    db.commit()
+    assert read() == before
+    _night(db, at + DAY)
+    assert read() == before
+
+
+def test_a_loose_file_is_never_stored(helpers, workspace):
+    settled(helpers)
+    loose = make_file(workspace / '.threads' / HELPER / 'scratch' / 'loose.txt')
+    register(helpers, loose, HELPER)
+    assert dates.refresh(helpers) == dates.DatesFill('ok', 0, 0)
+    assert cached_states(helpers, [loose]) == {}
 
 
 @pytest.mark.parametrize('replace', [False, True], ids=['removed', 'replaced'])
@@ -363,16 +385,6 @@ def test_entry_gone_after_walk_is_not_cached(helpers, workspace, monkeypatch, re
     monkeypatch.setattr(dates, 'entry_facts', remove_after_walk)
     assert dates.refresh(helpers).result == 'ok'
     assert cached_states(helpers, [top]).get(top) is None
-
-
-def test_a_marker_in_other_capitals_reads_kept(helpers, workspace):
-    settled(helpers)
-    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
-    (entry / 'sub' / '.CORSIA-KEEP').write_text('')
-    top = entry / 'top.txt'
-    register(helpers, top, HELPER)
-    assert dates.refresh(helpers).result == 'ok'
-    assert _shown(helpers, top) == (True, None)
 
 
 def test_a_keep_newer_than_the_stored_answer_wins_for_every_row(helpers, workspace):

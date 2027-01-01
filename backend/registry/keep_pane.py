@@ -23,17 +23,31 @@ def _row_times(resolved_paths: dict) -> dict:
     return times
 
 
+def _standing_answers(db, paths: list[Path]) -> dict:
+    """The stored answers the cleanup stands behind now, by row.
+
+    An agent can be started again after the night that stored its folders' answers.
+    Its rows are then read as if nothing were stored, as they are after the next night.
+    """
+    states = cached_states(db, paths)
+    if not states:
+        return states
+    wait = first_wait(db, [state['entry'] for state in states.values() if state is not None])
+    return {path: state for path, state in states.items()
+            if state is None or wait.covers(agent_of(state['entry']))}
+
+
 def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_invalid=False) -> dict:
     """Read each row's Keep answer for the Files list.
 
-    A cached answer comes from the cleanup walk. A row without one is estimated from
+    A stored answer comes from the cleanup walk, for folders only. A row without one is estimated from
     its entry's own inode and the row's file, never walked and never stored, so the
     list costs a few lstats per row. An estimate can only be earlier than the walk's
     answer, so an estimated leave date that has already passed is not shown. An unkept
     folder may hold a nested marker the estimate cannot see, so it reads unknown.
     What goes only once its agent is purged has no leave date.
     """
-    states = cached_states(db, list(resolved_paths.values()))
+    states = _standing_answers(db, list(resolved_paths.values()))
     stored = {state['entry'] for state in states.values() if state is not None}
     unknown = set()
     missing = [path for path, resolved in resolved_paths.items() if resolved not in states]
@@ -81,9 +95,8 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
             row_change = datetime.fromtimestamp(newest_rows[entry], timezone.utc)
             state = {**state, 'last_change': max(state['last_change'], row_change)}
         leave, show = leave_date(state, db, now, wait=wait)
-        # A stored answer holds only while the cleanup covers the agent; an estimate only until its date.
-        holds = wait.covers(agent_of(entry)) if entry in stored else leave >= now
-        show = show and holds and not is_purge_only(entry)
+        if is_purge_only(entry) or (entry not in stored and leave < now):
+            show = False
         entries[entry] = (state['kept'], leave.isoformat() if show else None)
     result = {path: entries[state['entry']] for path, resolved in resolved_paths.items()
               if (state := states.get(resolved)) is not None}

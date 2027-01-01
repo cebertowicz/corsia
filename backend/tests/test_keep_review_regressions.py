@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 from infra.database import get_db
-from tests.test_keep_pane_read import _open, _setup
+from tests.test_keep_pane_read import _open, _register, _setup
 
 
 def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch, caplog, request):
@@ -47,7 +47,11 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
 def test_failed_walk_does_not_cache_entry(integration_client, monkeypatch, caplog):
     from registry import keep_facts
     from tests.registry_helpers import refresh_all_work_areas
-    thread, _, entries, _, _ = _setup(monkeypatch)
+    thread, root, _, _, _ = _setup(monkeypatch)
+    entries = [root / 'unreadable', root / 'readable']
+    for entry in entries:
+        entry.mkdir()
+        _register(thread, entry)
     original = refresh_all_work_areas
     from core import file_cleanup_dates
     actual = file_cleanup_dates.entry_facts

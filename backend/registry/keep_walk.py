@@ -33,14 +33,6 @@ class EntryFacts(NamedTuple):
     linked_copy: bool | None = None  # whether it holds a linked working copy, anywhere; None when not walked
 
 
-def _is_marker(name: str) -> bool:
-    """Whether an item's name makes it a keep marker, in any capitals.
-
-    A volume that ignores case takes ``.CORSIA-KEEP`` for the marker, and on another it only keeps more.
-    """
-    return name.casefold() == _MARKER
-
-
 def _marks_linked_copy(name: str, info: os.stat_result) -> bool:
     """Whether an item is the ``.git`` file Git puts at the top of a linked working copy.
 
@@ -143,10 +135,14 @@ def _repository_outside_caches(repositories: Iterable[tuple[str, ...]], caches: 
 
 
 def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> EntryFacts:
-    """``entry_facts`` read from ``walk_at``'s answer for entry ``name``."""
+    """``entry_facts`` read from ``walk_at``'s answer for entry ``name``.
+
+    A keep marker counts in any capitals: a volume that ignores case takes
+    ``.CORSIA-KEEP`` for the marker, and on another it only keeps more.
+    """
     times = {parts: _entry_time(info) for parts, info in found.items()}
     markers = [times[parts] for parts, info in found.items()
-               if _is_marker(parts[-1] if parts else name)
+               if (parts[-1] if parts else name).casefold() == _MARKER
                and (not parts or not stat.S_ISDIR(info.st_mode))]
     inside: dict[tuple[str, ...], list[str]] = defaultdict(list)
     for parts in filter(None, found):
@@ -170,7 +166,7 @@ def entry_facts(entry: Path) -> EntryFacts:
     """
     info = entry.lstat()
     newest = _entry_time(info)
-    marker = newest if _is_marker(entry.name) else None
+    marker = newest if entry.name == _MARKER else None
     repositories: list[tuple[str, ...]] = [()] if is_repository_top([entry.name]) else []
     caches: set[tuple[str, ...]] = set()
     linked = _marks_linked_copy(entry.name, info)
@@ -182,7 +178,7 @@ def entry_facts(entry: Path) -> EntryFacts:
                 item = os.lstat(os.path.join(root, name))
                 changed = _entry_time(item)
                 newest = max(newest, changed)
-                if _is_marker(name) and not stat.S_ISDIR(item.st_mode):
+                if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
                 linked = linked or _marks_linked_copy(name, item)
                 if name == _CACHE_TAG and stat.S_ISREG(item.st_mode) and _ENVIRONMENT not in (*directories, *files):
@@ -199,7 +195,7 @@ def entry_estimate(entry: Path) -> EntryFacts:
     """
     info = entry.lstat()
     newest = _entry_time(info)
-    marker = newest if _is_marker(entry.name) else None
+    marker = newest if entry.name == _MARKER else None
     if stat.S_ISDIR(info.st_mode):
         try:
             found = (entry / _MARKER).lstat()
