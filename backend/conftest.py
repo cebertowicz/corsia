@@ -416,10 +416,6 @@ def integration_client(integration_workspace):
         (request_timing, "_flush_loop"),
     )
 
-    # The integration app shares this pytest process with tests that temporarily
-    # point infra.database at per-test files. Long-running production startup
-    # work must not later read or rewrite whichever isolated database happens to
-    # be active then. Dedicated lifecycle tests exercise the real owners.
     client = TestClient(app)
     with ExitStack() as suspended:
         suspended.enter_context(patch.object(
