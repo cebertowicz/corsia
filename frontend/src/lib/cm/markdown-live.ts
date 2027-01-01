@@ -1,10 +1,11 @@
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { Facet, type EditorState, type Extension, type Range } from '@codemirror/state';
+import { type EditorState, type Extension, type Range } from '@codemirror/state';
 import type { SyntaxNodeRef } from '@lezer/common';
 import { mountMermaid, type MermaidMount } from '$lib/mermaid';
 import { markdownImages, openSelectedImageOnEnter, renderableImage, selectImageOnClick } from './markdown-image';
-import { linkDecoration, openLinkOnAltEnter, openLinkOnClick } from './markdown-link';
+import { linkDecoration, openLinkOnAltEnter, openLinkOnClick, showAutolinkMarks } from './markdown-link';
+import { caretBesideAddress } from './markdown-link-caret';
 import { blockSource, isMermaidFence, mermaidSource } from './widget-blocks';
 import { BlockWidget, priorWidget, syntaxDecorationField } from './block-widget';
 import { markdownTableDecorations } from './widget-table';
@@ -68,9 +69,6 @@ function mermaidFence(node: SyntaxNodeRef, doc: EditorState['doc']): string | nu
 }
 
 const HEADING = /^ATXHeading(\d)$/;
-
-/** On for an email draft, where `Name <address>` is the address itself: its brackets stay in view so typing lands outside them. */
-export const showAutolinkMarks = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
 
 /**
  * Hides markdown syntax marks so the doc reads as rendered prose. Marks stay
@@ -214,8 +212,9 @@ export const markdownLivePreview: Extension = [
 	openSelectedImageOnEnter,
 	openLinkOnClick,
 	openLinkOnAltEnter,
+	caretBesideAddress,
 	markdownCellEditing,
 	// A cell's own editor drops the same markdown syntax marks the document does, over the cell's own source, and draws its
 	// images as the document does: shown, with their markdown one unit the caret steps over and a delete removes whole.
-	cellEditorExtensions.of([markdownInlinePreview, markdownImages])
+	cellEditorExtensions.of([markdownInlinePreview, markdownImages, caretBesideAddress])
 ];

@@ -1,7 +1,7 @@
 import { EditorState, Facet, StateField, Transaction, type ChangeSpec, type Extension, type Range } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 import { currentRecipients, headerLayout, type ServerHeader } from '$lib/emailDraft';
-import { showAutolinkMarks } from './markdown-live';
+import { showAutolinkMarks } from './markdown-link';
 import { emailHeaderTheme } from './email-header-theme';
 import {
 	AddedMarkWidget, AddressHintWidget, AttachmentsWidget, CcButtonWidget, FromWidget, QuietNotesWidget,

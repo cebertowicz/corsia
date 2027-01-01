@@ -9,6 +9,9 @@ export const linkOpener = Facet.define<(href: string) => void, ((href: string) =
 	combine: (openers) => openers[0] ?? null,
 });
 
+/** On for an email draft, where `Name <address>` is the address itself: its brackets stay in view so typing lands outside them. */
+export const showAutolinkMarks = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
+
 /** The target of a lezer `Link` node as written, with a `<...>` wrapper removed; null for a link that has none (`[a][ref]`). */
 function linkHref(node: SyntaxNode, doc: Text): string | null {
 	const url = node.getChild('URL');
