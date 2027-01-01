@@ -13,7 +13,7 @@ from registry.keep_removals import expire_removals, record_removal, removed_for_
 from registry.keep_state import keep_state, leave_date
 from registry.keep_store import write_keep
 from registry.keep_walk import entry_facts
-from tests.registry_helpers import make_thread
+from tests.registry_helpers import make_thread, refresh_for_thread
 
 
 @pytest.fixture
@@ -561,7 +561,7 @@ def test_cache_mutations_are_transactional(db, tmp_path):
 def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
     from infra import config
     import registry.keep_state as state_module
-    from registry.keep_facts import cached_states, refresh_for_thread
+    from registry.keep_facts import cached_states
 
     owner = make_thread(db, prefix='cache-race')
     entry = config.WORKSPACE / '.threads' / owner / 'working' / 'race'
@@ -589,7 +589,7 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     from infra import config
     from infra.project_repo_policy import RepoPolicyQueryError
     import registry.keep_areas as areas_module
-    from registry.keep_facts import cached_states, refresh_for_thread
+    from registry.keep_facts import cached_states
 
     owner = make_thread(db, prefix='cache-refresh')
     entry = config.WORKSPACE / '.threads' / owner / 'working' / 'folder'

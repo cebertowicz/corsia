@@ -21,7 +21,7 @@ import pytest
 from core import file_cleanup as cleanup
 from core.file_cleanup_state import activate
 from infra.database import get_db
-from registry.keep_facts import refresh_for_thread
+from tests.registry_helpers import refresh_for_thread
 from registry.keep_pane import pane_keep_fields
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     AGENT, DAY, SECOND, STARTED, agent, make_file, make_folder, newest, register, workspace,

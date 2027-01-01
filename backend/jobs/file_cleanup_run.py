@@ -13,6 +13,7 @@ from loguru import logger
 
 from core.file_cleanup import forget_uncovered, run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
+from core.file_cleanup_dates import DatesFill, covered_registrations, refresh
 from core.file_cleanup_listed import WARNING_OUTCOME, told_only, warning_outcome
 from core.file_cleanup_names import counted_only, sorting_rules, still_sorted
 from core.file_cleanup_notes import leaving_notes, remember_failure, write_night_notes
@@ -31,6 +32,7 @@ _COUNTS = ("removed", "put_back", "kept", "held", "undeleted", "unread", "refuse
 _HIGHEST = ("lookalikes", "script_held", "repository_held", "record_passes")
 _TERMINAL = ("ok", "ended")
 _ATTEMPTED = "document.file_cleanup.attempted"
+_DATES_FILLED = "document.file_cleanup.dates_filled"
 
 
 @contextmanager
@@ -90,6 +92,7 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False,
         if result is not None:
             _attempt(db, current, result)
             _finish_notes(db, now)
+            _fill_dates(db, current)
 
 
 def _clock(now: datetime | None) -> datetime:
@@ -131,6 +134,29 @@ def _attempt(db, now: datetime, result: dict) -> None:
     workspace_failure = _collect_workspace(db, result)
     _counts(result, report, monotonic() - started)
     _finish_attempt(db, day.record_key(now.date()), now, result, cleanup_failure or workspace_failure)
+
+
+def _fill_dates(db, now: datetime) -> None:
+    """Store the leave dates for the folders this night covers, after its removals and notes.
+
+    Last, and apart: its failure is logged and counted, and changes nothing
+    else -- not the night's status, not its notes, not whether it retries.
+    """
+    started = monotonic()
+    try:
+        fill = refresh(db, covered_registrations(db), now=now)
+    except Exception as error:
+        logger.warning("file cleanup dates: {}", failure_category(error))
+        fill = DatesFill("failed", 0, 0)
+    try:
+        with write_transaction(db, scope="file_cleanup_dates_record") as connection:
+            record_outcome_event(
+                connection, dedupe_key=f"{_DATES_FILLED}:{day.night_label(day.record_key(now.date()))}",
+                event_name=_DATES_FILLED, source="corsia", provenance="instrumented", ts=now.isoformat(),
+                attributes={"result": fill.result, "stored": fill.stored, "unread": fill.unread,
+                            "seconds": round(monotonic() - started, 3)})
+    except Exception as error:
+        logger.warning("file cleanup dates record: {}", failure_category(error))
 
 
 def _collect_work_areas(result: dict, report: CleanupReport, failure: str | None) -> None:

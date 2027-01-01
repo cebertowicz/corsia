@@ -291,6 +291,7 @@ def test_only_registered_events_are_the_test_seed_and_the_github_intake():
         "document.comment.posted", "document.file.gone_while_open",
         "document.waiting_draft.file_missing", "document.file_cleanup.attempted",
         "document.file_cleanup.started", "document.file_cleanup.start_stopped", "document.file_cleanup.needed",
+        "document.file_cleanup.dates_filled",
         "activity.ask.placed", "activity.ask.left",
     }
 

@@ -1,17 +1,16 @@
-"""Disposable Keep facts from the cleanup walk; the Files list reads them and never writes them."""
+"""Disposable Keep facts from the cleanup walk; the Files list reads them and never writes them.
+
+The nightly fill that writes them lives in ``core.file_cleanup_dates``: the
+import direction runs core to registry, and the fill reads the cleanup's own
+readers.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
-import logging
 from pathlib import Path
-
-from infra.database import get_db, write_transaction
-from infra.path_resolve import resolve_with_memo
-
-log = logging.getLogger(__name__)
 
 
 def invalidate(db, path: str | Path) -> None:
@@ -83,84 +82,3 @@ def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
                                     'last_change': datetime.fromtimestamp(row[5], timezone.utc),
                                     'entry': entry}
     return result
-
-
-def refresh_for_thread(thread_id: str) -> bool:
-    """Walk every pane entry of a thread and store the facts; return whether the fill committed.
-
-    This is the walk. No request path calls it; the nightly removal job will (not built yet).
-    """
-    from registry.keep_areas import WorkAreas
-    from registry.keep_state import collect_marks, keep_state
-    from registry.view import _pane_visible_where
-
-    db = get_db()
-    try:
-        where, params = _pane_visible_where()
-        rows = db.execute(f'''SELECT i.id, i.integration, i.type, i.external_id, i.path,
-                                     r.parent_thread_id FROM artifact_identities i
-                              JOIN artifact_registrations r ON r.artifact_id=i.id
-                              WHERE {where}''', (thread_id, *params)).fetchall()
-        paths = [row[4] for row in rows if row[4] and '://' not in row[4]]
-        memo: dict[Path, Path] = {}
-        resolved = {path: resolve_with_memo(path, memo) for path in paths}
-        previous = cached_states(db, list(resolved.values()))
-        generation = db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
-        areas = WorkAreas(db)
-        locations = areas.entries_for(paths, resolved=resolved)
-        if not areas.valid:
-            return False
-        marks = collect_marks(db, list(locations.values()), areas=areas)
-        states = {}
-        now = datetime.now(timezone.utc)
-        for path, location in locations.items():
-            entry = location[1]
-            if entry not in states:
-                try:
-                    states[entry] = keep_state(path, db, now, areas=areas, location=location, marks=marks)
-                except OSError as error:
-                    log.warning('Keep walk failed for %s: %r', entry, error)
-                    states[entry] = None
-        stamp = now.isoformat()
-        values = {}
-        for path, canonical in resolved.items():
-            location = locations.get(path)
-            state = states.get(location[1]) if location else None
-            if location and state is None:
-                continue
-            entry = location[1] if location and state else canonical
-            values[canonical] = (entry, location[0] if location and state else None, state)
-        with write_transaction(db, scope='refresh_keep_entry_facts') as connection:
-            if connection.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0] != generation:
-                return False
-            entries = {str(entry) for entry, _, _ in values.values()}
-            stored = {row[0]: tuple(row[1:]) for row in connection.execute('''
-                SELECT path,root,in_work_area,kept,kept_at,source,newest FROM file_keep_entry_facts
-                WHERE path IN (SELECT value FROM json_each(?))''', (json.dumps(list(entries)),))}
-            mappings = dict(connection.execute('''SELECT path,entry_path FROM file_keep_paths
-                WHERE path IN (SELECT value FROM json_each(?))''', (json.dumps([str(p) for p in values]),)))
-            for canonical, (entry, root, state) in values.items():
-                entry_key = str(entry)
-                facts = (str(root) if root else None, int(state is not None), int(state['kept']) if state else 0,
-                         state['kept_at'].isoformat() if state and state['kept_at'] else None,
-                         state['source'] if state else None, state['last_change'].timestamp() if state else None)
-                if stored.get(entry_key) != facts:
-                    connection.execute('''INSERT INTO file_keep_entry_facts(path,root,in_work_area,kept,kept_at,source,newest,computed_at)
-                        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET root=excluded.root,
-                        in_work_area=excluded.in_work_area, kept=excluded.kept, kept_at=excluded.kept_at,
-                        source=excluded.source, newest=excluded.newest, computed_at=excluded.computed_at''',
-                        (entry_key, *facts, stamp))
-                    stored[entry_key] = facts
-                if mappings.get(str(canonical)) != entry_key:
-                    connection.execute('''INSERT INTO file_keep_paths(path,entry_path) VALUES (?,?)
-                        ON CONFLICT(path) DO UPDATE SET entry_path=excluded.entry_path''', (str(canonical), entry_key))
-        changed = {path for path, (_, _, state) in values.items() if previous.get(path) != state}
-        if changed:
-            from registry.notifications import notify_changed
-            for identity, integration, kind, external_id, path, owner in rows:
-                if resolved.get(path) in changed:
-                    notify_changed({'id': identity, 'integration': integration, 'type': kind,
-                                    'external_id': external_id, 'parent_thread_id': owner})
-        return True
-    finally:
-        db.close()

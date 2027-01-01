@@ -7,8 +7,8 @@ from tests.test_keep_pane_read import _open, _setup
 
 
 def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch, caplog, request):
-    from registry import keep_facts
     from infra import config
+    from tests.registry_helpers import refresh_for_thread
 
     thread, _, entries, _, _ = _setup(monkeypatch)
     project = config.WORKSPACE / 'projects' / 'bad-project'
@@ -32,7 +32,7 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
         finally:
             db.close()
     request.addfinalizer(cleanup)
-    assert keep_facts.refresh_for_thread(thread) is False
+    assert refresh_for_thread(thread) is False
     _open(integration_client, thread)
     db = get_db()
     try:
@@ -46,8 +46,9 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
 
 def test_failed_walk_does_not_cache_entry(integration_client, monkeypatch, caplog):
     from registry import keep_facts
+    from tests.registry_helpers import refresh_for_thread
     thread, _, entries, _, _ = _setup(monkeypatch)
-    original = keep_facts.refresh_for_thread
+    original = refresh_for_thread
     from registry import keep_state
     actual = keep_state.keep_state
     def walk(path, *args, **kwargs):

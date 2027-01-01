@@ -247,19 +247,25 @@ def _artifact_item(a: dict, not_exempt_ids: set[str]) -> dict:
 
 def _pane_visible_where(
     registration_states: tuple[str, ...] = PANE_REGISTRATION_STATES,
+    *,
+    every_thread: bool = False,
 ) -> tuple[str, list]:
     """The one WHERE clause that decides which registrations the pane shows.
 
     Shared by the live pane and the checkpoint snapshot so the frozen set
-    cannot drift from the pane it mirrors. The first parameter is the thread.
+    cannot drift from the pane it mirrors. The first parameter is the thread;
+    ``every_thread`` asks for every thread's visible registrations under the
+    same rule, which is what a reader covering all lists needs.
     """
     placeholders = ",".join("?" for _ in registration_states)
     exclude_clause, exclude_params = _non_pane_type_exclusion()
     clause = (
-        "r.parent_thread_id=? AND i.state='active' AND r.surfacing='visible' "
+        f"i.state='active' AND r.surfacing='visible' "
         f"AND r.relationship_state IN ({placeholders}) AND {exclude_clause}"
     )
-    return clause, [*registration_states, *exclude_params]
+    if every_thread:
+        return clause, [*registration_states, *exclude_params]
+    return f"r.parent_thread_id=? AND {clause}", [*registration_states, *exclude_params]
 
 
 def _artifacts_for_thread(

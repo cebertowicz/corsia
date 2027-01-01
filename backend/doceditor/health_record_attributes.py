@@ -3,6 +3,13 @@
 
 def attributes(id_attr, enum_attr, numeric_attr, count_attr):
     return {
+        **_document_attributes(id_attr, enum_attr, numeric_attr, count_attr),
+        **_file_cleanup_attributes(id_attr, enum_attr, numeric_attr, count_attr),
+    }
+
+
+def _document_attributes(id_attr, enum_attr, numeric_attr, count_attr):
+    return {
         "document.side_run.ended": {
             "run_id": id_attr(), "task_id": id_attr(), "started_by": enum_attr("person", "agent"),
             "how": enum_attr("clean", "out_of_time", "usage_limit", "failed", "interrupted", "not_started",
@@ -46,6 +53,14 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         "document.waiting_draft.file_missing": {
             "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
         },
+        "document.comment.posted": {
+            "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),
+        },
+    }
+
+
+def _file_cleanup_attributes(id_attr, enum_attr, numeric_attr, count_attr):
+    return {
         # The night cleanup started on this install, for whose files, and what it marked Keep then.
         "document.file_cleanup.started": {
             "covers": enum_attr("finished_helpers", "everything"),
@@ -77,7 +92,9 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             "warned": count_attr(), "warned_kept": count_attr(),
             "unwarned": count_attr(),  # due to leave, but there was no agent to warn, so they stay
         },
-        "document.comment.posted": {
-            "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),
+        # One night's fill of the Files list's cached leave dates, after its removals. Never a path or a name.
+        "document.file_cleanup.dates_filled": {
+            "result": enum_attr("ok", "changed_meanwhile", "failed"), "stored": count_attr(),
+            "unread": count_attr(), "seconds": numeric_attr(),
         },
     }
