@@ -21,6 +21,7 @@ from core.thread_lifecycle import reactivate_retired_worker
 from jobs import file_cleanup_run as run
 from registry.keep_facts import cached_states
 from registry.keep_pane import pane_keep_fields
+from registry.keep_walk import entry_estimate
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     DAY, SECOND, STARTED, db, make_file, make_folder, register, workspace,
 )
@@ -542,6 +543,34 @@ def test_every_row_of_a_folder_reads_the_same_alone_or_together(helpers, workspa
     assert _rows(helpers, [registered]) == _rows(helpers, [other]) == together[:1]
 
 
+def _leaves_after(item):
+    """The date of an entry whose newest change is this item's own."""
+    return (datetime.fromtimestamp(entry_estimate(item).newest, timezone.utc) + 7 * DAY).isoformat()
+
+
+def test_a_date_counts_from_the_later_of_the_nights_walk_and_the_folder_now(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    row, deep = entry / 'top.txt', entry / 'sub' / 'result.txt'
+    register(helpers, row, HELPER)
+    deep.write_text('the newest change, which the list cannot see')
+    assert dates.refresh(helpers).stored == 1
+    assert _shown(helpers, row) == (False, _leaves_after(deep))
+    make_file(entry / 'added.txt').unlink()  # Changes the folder itself and nothing the row names.
+    assert _shown(helpers, row) == (False, _leaves_after(entry))
+    assert _leaves_after(entry) > _leaves_after(deep)
+
+
+def test_a_nested_keep_stands_when_the_folder_itself_was_the_newest_change(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    make_file(entry / 'sub' / '.corsia-keep')
+    register(helpers, entry / 'top.txt', HELPER)
+    make_file(entry / 'added.txt').unlink()
+    assert dates.refresh(helpers).stored == 1
+    assert _shown(helpers, entry / 'top.txt') == (True, None)
+
+
 @pytest.mark.parametrize('nested_keep', [True, False], ids=['kept', 'unkept'])
 @pytest.mark.parametrize('kind', ['file', 'link', 'folder'])
 def test_a_folder_replaced_after_the_night_does_not_keep_its_answer(helpers, workspace, nested_keep, kind):
@@ -560,7 +589,7 @@ def test_a_folder_replaced_after_the_night_does_not_keep_its_answer(helpers, wor
     else:
         make_folder(entry)
     if kind == 'folder' and not nested_keep:
-        assert _shown(helpers, entry)[0] is False  # Its date counts from the new folder's own time.
+        assert _shown(helpers, entry) == (False, _leaves_after(entry))
     else:
         assert _rows(helpers, [entry]) == _unfilled(helpers, [entry])
 
