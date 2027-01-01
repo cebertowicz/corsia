@@ -7,6 +7,23 @@ design, the later entry describes the current behavior.
 
 _Changes merged since the last release. Some or all of them may still be separate files in the repository's `changelog.d/` folder; they join this list when a release is made. To add one, see Pull requests in `CONTRIBUTING.md`._
 
+## v0.5.8 — Stop that works while a chat is starting, and Activity that keeps updating after a review closes
+
+Released 2027-01-01.
+
+### Highlights
+
+- Stopping a chat just as it starts now keeps its message from being sent.
+- Activity keeps updating when a review closes while another document from the same chat is open.
+
+### Chat
+
+- Stopping a chat just as it starts now keeps its message from being sent to Claude Code, Codex or the model. Before, pressing Stop could be missed, and the message could still go out after the chat was stopped. (Checked by tests; an installed app and a real provider were not tried.)
+
+### Activity
+
+- Activity keeps working when a review closes while another document from the same chat is open. Before, switching projects with that review open, or approving the last review in the list, could stop Activity from updating until you left it and came back (thanks @dealcoach).
+
 ## v0.5.7 — Messages kept when a starting chat reaches its plan limit, files kept when a pull request merges, and tool output you can open in the chat
 
 Released 2026-12-30.
