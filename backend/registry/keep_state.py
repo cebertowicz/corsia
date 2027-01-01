@@ -14,7 +14,7 @@ from typing import NamedTuple
 from registry.entry_index import EntryIndex
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
-from registry.keep_walk import entry_facts
+from registry.keep_walk import entry_facts, folder_may_hide_marker
 from registry.script_holds import SCRIPT, registered_scripts, script_marks
 from registry.waiting_drafts import waiting_draft_marks, waiting_drafts
 
@@ -155,6 +155,11 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     if cache is not None:
         cache[entry] = result
     return result
+
+
+def needs_walk(estimated: dict) -> bool:
+    """Whether only a walk can tell if this entry is kept, given its state read from ``entry_estimate``."""
+    return not estimated["kept"] and folder_may_hide_marker(estimated["entry"])
 
 
 def rollout_date(db) -> str:

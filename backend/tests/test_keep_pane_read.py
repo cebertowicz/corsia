@@ -170,13 +170,12 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
     finally:
         db.close()
     monkeypatch.setattr(keep_pane, '_entry_time', lambda info: old)
+    monkeypatch.setattr(keep_pane, 'entry_estimate', lambda entry: (old, None))
     if walked:
         from core import file_cleanup_dates
         from registry.keep_walk import EntryFacts
         monkeypatch.setattr(file_cleanup_dates, 'entry_facts', lambda entry: EntryFacts(old, None))
         assert refresh_all_work_areas()
-    else:
-        monkeypatch.setattr(keep_pane, 'entry_estimate', lambda entry: (old, None))
     node = _node(_open(integration_client, thread), row)
     assert node['kept'] is False
     if walked:
@@ -199,6 +198,7 @@ def test_row_change_after_the_walk_moves_the_date_later(integration_client, monk
 
 def test_unresolved_registration_is_healed_by_the_walk(integration_client, monkeypatch, tmp_path):
     from infra import config
+    from registry import keep_pane
     from registry.keep_facts import cached_states
 
     thread, _, _, _, _ = _setup(monkeypatch)
@@ -222,14 +222,16 @@ def test_unresolved_registration_is_healed_by_the_walk(integration_client, monke
         db.execute("INSERT INTO artifact_identities(id,integration,type,external_id,title,path,state,retention,created_at,updated_at) VALUES ('alias-identity','local','document',?,'alias',?,'active','durable',?,?)", (str(unresolved), str(unresolved), now, now))
         db.execute("INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,surfacing,created_at,updated_at) VALUES ('alias-registration','alias-identity',?,'owner-active','visible',?,?)", (thread, now, now))
         db.commit()
-        assert not cached_states(db, [child.resolve()])[child.resolve()]['kept']
+        assert not cached_states(db, [entry.resolve()])[entry.resolve()]['kept']
     finally:
         db.close()
     assert refresh_all_work_areas()
     db = get_db()
     try:
-        state = cached_states(db, [child.resolve()])[child.resolve()]
-        assert state['kept'] and state['source'] == 'registration'
+        # Kept by a registration the list reads itself, so nothing is stored.
+        assert cached_states(db, [entry.resolve()]) == {}
+        assert keep_pane.pane_keep_fields(db, {str(child): child.resolve()}, datetime.now(timezone.utc)) == {
+            str(child): (True, None)}
     finally:
         db.close()
 

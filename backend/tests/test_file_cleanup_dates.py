@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import shutil
 import sqlite3
 
@@ -109,12 +110,12 @@ def test_a_helper_started_again_loses_its_stored_answer_the_next_night(helpers, 
     register(db, top, HELPER)
     at = _midday()
     _night(db, at)
-    assert cached_states(db, [top])[top] is not None
+    assert cached_states(db, [drafts])[drafts] is not None
 
     assert reactivate_retired_worker(db, HELPER)
     db.commit()
     _night(db, at + DAY)
-    assert cached_states(db, [top]).get(top) is None
+    assert cached_states(db, [drafts]) == {}
     assert _shown(db, top) == (None, None)
 
 
@@ -139,7 +140,7 @@ def test_a_registration_during_the_walk_does_not_lose_the_fill(helpers, workspac
     monkeypatch.setattr(dates, "entry_facts", walking)
     fill = dates.refresh(db)
     assert fill.result == "ok"
-    assert cached_states(db, [top])[top] is not None
+    assert cached_states(db, [drafts])[drafts] is not None
 
 
 def test_a_takeover_during_the_walk_loses_the_date(helpers, workspace, monkeypatch):
@@ -164,7 +165,7 @@ def test_a_takeover_during_the_walk_loses_the_date(helpers, workspace, monkeypat
     monkeypatch.setattr(dates, "entry_facts", walking)
     fill = dates.refresh(db)
     assert walked_once and fill.result == "ok"
-    assert cached_states(db, [top]).get(top) is None
+    assert cached_states(db, [drafts]) == {}
 
 
 def test_a_repository_registered_during_the_walk_loses_the_date(helpers, workspace, monkeypatch):
@@ -194,7 +195,7 @@ def test_a_repository_registered_during_the_walk_loses_the_date(helpers, workspa
     monkeypatch.setattr(dates, "entry_facts", walking)
     fill = dates.refresh(db)
     assert walked_once and fill.result == "ok"
-    assert cached_states(db, [top]).get(top) is None
+    assert cached_states(db, [drafts]) == {}
 
 
 def test_a_fill_that_raises_leaves_the_night_ok_and_unretried(helpers, workspace, monkeypatch):
@@ -282,11 +283,11 @@ def test_a_failed_ownership_read_keeps_the_stored_dates(helpers, workspace, monk
     def unreadable(_db):
         raise sqlite3.OperationalError("ownership read failed")
 
-    monkeypatch.setattr(keep_areas, "person_owned_paths", unreadable)
-    fill = dates.refresh(db)
-
     # Which files the person owns is not known, so no file may be taken for one outside every work area.
-    assert fill.result == "failed"
+    with monkeypatch.context() as broken:
+        broken.setattr(keep_areas, "person_owned_paths", unreadable)
+        assert dates.refresh(db).result == "failed"
+        assert _shown(db, top) == (None, None)
     assert _shown(db, top) == before
 
 
@@ -320,7 +321,7 @@ def test_project_inside_entry_is_not_cached(helpers, workspace):
     top = entry / 'top.txt'
     register(helpers, top, HELPER)
     assert dates.refresh(helpers).result == 'ok'
-    assert cached_states(helpers, [top]).get(top) is None
+    assert cached_states(helpers, [entry]) == {}
 
 
 def test_only_a_covered_folders_rows_change_and_a_restart_undoes_it_at_once(helpers, workspace):
@@ -384,7 +385,7 @@ def test_entry_gone_after_walk_is_not_cached(helpers, workspace, monkeypatch, re
 
     monkeypatch.setattr(dates, 'entry_facts', remove_after_walk)
     assert dates.refresh(helpers).result == 'ok'
-    assert cached_states(helpers, [top]).get(top) is None
+    assert cached_states(helpers, [entry]) == {}
 
 
 def test_a_keep_newer_than_the_stored_answer_wins_for_every_row(helpers, workspace):
@@ -423,7 +424,7 @@ def test_registrations_are_read_again_after_the_walk(helpers, workspace, monkeyp
         assert _shown(helpers, sibling) == _shown(helpers, top)
         assert _shown(helpers, top)[1] is not None
     else:
-        assert cached_states(helpers, [top]) == {}
+        assert cached_states(helpers, [entry]) == {}
 
 
 def test_a_fill_that_loses_the_race_still_drops_a_date_it_knows_is_wrong(helpers, workspace, monkeypatch):
@@ -486,3 +487,113 @@ def test_registration_query_only_reads_covered_folders(helpers, workspace):
     query = next(sql for sql in statements if 'r.surfacing=' in sql and 'artifact_registrations' in sql)
     plan = ' '.join(row[3] for row in helpers.execute('EXPLAIN QUERY PLAN ' + query))
     assert 'SEARCH i USING INDEX idx_artifact_identities_keep_path (path>? AND path<?)' in plan
+
+
+def _rows(db, rows, now=None):
+    """What the Files list gives for several rows opened together, in this order."""
+    shown = pane_keep_fields(db, {str(row): row for row in rows}, now or datetime.now(timezone.utc))
+    return [shown[str(row)] for row in rows]
+
+
+def _unfilled(db, rows, now=None):
+    """The same read on an install where no night has stored anything."""
+    db.execute('SAVEPOINT unfilled')
+    try:
+        db.execute('DELETE FROM file_keep_entry_facts')
+        return _rows(db, rows, now)
+    finally:
+        db.execute('ROLLBACK TO unfilled')
+        db.execute('RELEASE unfilled')
+
+
+@pytest.mark.parametrize('change', ['added', 'renewed', 'removed', 'above removed', 'lapsed'])
+def test_a_keep_the_list_can_see_reads_as_if_nothing_were_stored(helpers, workspace, change):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    rows = [entry / 'top.txt', entry / 'sub' / 'result.txt']
+    marker = (entry.parent if change == 'above removed' else entry) / '.corsia-keep'
+    register(helpers, rows[0], HELPER)  # The other row had no registration on the night.
+    if change != 'added':
+        make_file(marker)
+    assert dates.refresh(helpers).result == 'ok'
+    now = datetime.now(timezone.utc)
+    if change == 'added':
+        make_file(marker)
+    elif change == 'renewed':
+        later = (now + 11 * DAY).timestamp()
+        os.utime(marker, (later, later))
+        now += 80 * DAY
+    elif change == 'lapsed':
+        now += 91 * DAY
+    else:
+        marker.unlink()
+    for order in (rows, rows[::-1], rows[:1], rows[1:]):
+        assert _rows(helpers, order, now) == _unfilled(helpers, order, now)
+
+
+def test_every_row_of_a_folder_reads_the_same_alone_or_together(helpers, workspace):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    registered, other = entry / 'top.txt', entry / 'sub' / 'result.txt'
+    register(helpers, registered, HELPER)
+    assert dates.refresh(helpers).stored == 1
+    together = _rows(helpers, [registered, other])
+    assert together[0] == together[1] and together[0][1] is not None
+    assert _rows(helpers, [registered]) == _rows(helpers, [other]) == together[:1]
+
+
+@pytest.mark.parametrize('nested_keep', [True, False], ids=['kept', 'unkept'])
+@pytest.mark.parametrize('kind', ['file', 'link', 'folder'])
+def test_a_folder_replaced_after_the_night_does_not_keep_its_answer(helpers, workspace, nested_keep, kind):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    if nested_keep:
+        make_file(entry / 'sub' / '.corsia-keep')
+    register(helpers, entry, HELPER)
+    assert dates.refresh(helpers).stored == 1
+    assert _shown(helpers, entry)[0] is nested_keep
+    shutil.rmtree(entry)
+    if kind == 'file':
+        make_file(entry)
+    elif kind == 'link':
+        entry.symlink_to(make_folder(workspace / 'elsewhere'), target_is_directory=True)
+    else:
+        make_folder(entry)
+    if kind == 'folder' and not nested_keep:
+        assert _shown(helpers, entry)[0] is False  # Its date counts from the new folder's own time.
+    else:
+        assert _rows(helpers, [entry]) == _unfilled(helpers, [entry])
+
+
+@pytest.mark.parametrize('moment', ['before the walk', 'after the walk'])
+def test_a_folder_that_becomes_a_file_during_the_fill_is_not_stored(helpers, workspace, monkeypatch, moment):
+    settled(helpers)
+    entry = make_folder(workspace / '.threads' / HELPER / 'scratch' / 'draft')
+    register(helpers, entry, HELPER)
+    at = (datetime.now(timezone.utc) + 2 * DAY).timestamp()
+    os.utime(entry, (at, at))
+    walk = dates.entry_facts
+
+    def replace(path):
+        facts = walk(path) if moment == 'after the walk' else None
+        shutil.rmtree(path)
+        make_file(path)
+        os.utime(path, (at, at))  # The change time alone can't tell the two apart.
+        return facts or walk(path)
+
+    monkeypatch.setattr(dates, 'entry_facts', replace)
+    assert dates.refresh(helpers) == dates.DatesFill('ok', 0, 0)
+    assert _rows(helpers, [entry]) == _unfilled(helpers, [entry])
+
+
+def test_only_a_folder_the_list_cannot_judge_is_stored(helpers, workspace):
+    settled(helpers)
+    scratch = workspace / '.threads' / HELPER / 'scratch'
+    unkept, nested, marked = (make_folder(scratch / name) for name in ('unkept', 'nested', 'marked'))
+    make_file(nested / 'sub' / '.corsia-keep')
+    for marker in (marked / '.corsia-keep', marked / 'sub' / '.corsia-keep'):
+        make_file(marker)
+    for folder in (unkept, nested, marked):
+        register(helpers, folder / 'top.txt', HELPER)
+    assert dates.refresh(helpers).stored == 2
+    assert set(cached_states(helpers, [unkept, nested, marked])) == {unkept, nested}

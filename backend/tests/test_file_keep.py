@@ -580,7 +580,7 @@ def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
 
     monkeypatch.setattr(state_module, 'keep_state', concurrent_keep)
     assert not refresh_all_work_areas()
-    assert child not in cached_states(db, [child])
+    assert cached_states(db, [entry, child]) == {}
     assert state_module.keep_state is concurrent_keep
     assert original(child, db, datetime.now(timezone.utc))['kept']
 
@@ -596,25 +596,26 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     entry.mkdir(parents=True, exist_ok=True)
     child = entry / 'file'
     child.write_text('x')
-    marker = entry / '.corsia-keep'
+    marker = entry / 'nested' / '.corsia-keep'  # One at the folder's top is read live, not stored.
+    marker.parent.mkdir()
     marker.write_text('')
     models.register_artifact(integration='local', type='document', external_id=str(child),
                              path=str(child), parent_thread_id=owner, retention='ephemeral', db=db)
     db.commit()
     refresh_all_work_areas()
-    assert cached_states(db, [child])[child]['kept']
+    assert cached_states(db, [entry])[entry]['kept']
     marker.unlink()
     refresh_all_work_areas()
-    assert not cached_states(db, [child])[child]['kept']
+    assert not cached_states(db, [entry])[entry]['kept']
 
     def fail(**kwargs):
         raise RepoPolicyQueryError('unavailable')
 
-    previous = cached_states(db, [child])[child]
+    previous = cached_states(db, [entry])[entry]
     row = tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone())
     monkeypatch.setattr(areas_module, 'list_registered_repo_policies', fail)
     assert refresh_all_work_areas() is False
-    assert cached_states(db, [child])[child] == previous
+    assert cached_states(db, [entry])[entry] == previous
     assert tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone()) == row
     assert "RepoPolicyQueryError('unavailable')" in caplog.text
 
