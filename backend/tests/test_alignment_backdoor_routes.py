@@ -141,12 +141,12 @@ async def test_the_lead_handing_over_a_file_it_owns_is_unchanged(world, relative
 
 
 @pytest.mark.asyncio
-async def test_a_project_owned_instruction_file_still_gets_the_old_project_refusal(world):
+async def test_a_project_owned_instruction_file_still_gets_the_old_project_refusal_from_others(world):
     from registry import models
     from tools.artifact_person_handover import PROJECT_DOCUMENT_REFUSAL
 
     path, artifact = _make(world, "projects/alpha/context/PROJECT.md", models.project_sentinel("alpha"))
-    assert await _hand_over(artifact, "cond") == f"Error: {PROJECT_DOCUMENT_REFUSAL}"
+    assert await _hand_over(artifact, "plain-p") == f"Error: {PROJECT_DOCUMENT_REFUSAL}"
     assert _owner(path) == models.project_sentinel("alpha")
 
 
