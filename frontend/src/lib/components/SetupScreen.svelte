@@ -20,7 +20,7 @@
 	import { cancelLocalDownload, sourceIsReady, type ModelSource } from '$lib/conductorSources';
 	import { stopLocalServer } from '$lib/conductorSourcesApi';
 	import { createSetupConnect, POLL_MS } from '$lib/setupConnect.svelte';
-	import { loadProviders, testedProviders, type ProviderEntry } from '$lib/stores/providers';
+	import { loadProviders, providers, testedProviders, type ProviderEntry } from '$lib/stores/providers';
 	import { on } from '$lib/ws/events';
 	import { connect } from '$lib/ws';
 	import { checkSetupModels, hasReadySetupModel, setupModelWorks, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
@@ -57,6 +57,8 @@
 	let localStartError = $state<'other' | ''>(''), localStartReference = $state(''), startFix = $state<string | undefined>(), localBusy = $state(false);
 	// The pre-start (pick, then start) is under way, so the local row shows progress instead of a Download button.
 	let localPreparing = $state(false);
+	/** The start under way was asked for while the row read Off, so it reads Off until it is answered. */
+	let startedFromOff = $state(false);
 	let finishing = $state(false), showAdd = $state(false), openProvider = $state<HostProvider | null>(null);
 	// The subscriptions answer; null until answered (or skipped, or a resumed setup), when every CLI row shows.
 	// toolsOff: tools turned off from a row before the question was answered; nothing is recorded for them.
@@ -98,7 +100,7 @@
 			meta: localFailed ? [localStartError ? startFix : local?.fix, local?.detail].filter(Boolean).join(' ') : local?.local_state === 'starting' ? 'Starting the local model…' : [`Downloading ${local?.download_percent ?? 0}%`, measuredDownloadTime(local?.download_eta_seconds)].filter(Boolean).join(' · '), accentMeta: !localFailed && local?.local_state !== 'starting' }] : []),
 		...(accountBusy ? [{ label: 'Starting CORSIA', state: 'busy' as const }] : []),
 	]);
-	const localRow = $derived(setupLocalRow({ source: local, pick: localPick.pick, eligible, downloading, preparing: localPreparing || localBusy || localPick.pick?.state === 'checking', ready: localReady, startError: localStartError, startFix, startReference: localStartReference, freeDisk: status.free_disk_gb,
+	const localRow = $derived(setupLocalRow({ source: local, pick: localPick.pick, eligible, downloading, preparing: localPreparing || localBusy || localPick.pick?.state === 'checking', settingUp: localPreparing || localPick.pick?.state === 'checking' || (localBusy && !startedFromOff), ready: localReady, startError: localStartError, startFix, startReference: localStartReference, freeDisk: status.free_disk_gb,
 		cloudReady, confirmingStop: confirmLocalStop, turnOffFailed: localOffFailed, stopFailed: localStopFailed, start: () => void startLocal(), stop: () => void stopLocal(true), check: () => void checkLocal(),
 		confirmStop: (next) => { confirmLocalStop = next; if (next) localStopFailed = undefined; }, turnOff: () => void turnOffLocal() }));
 	const aiRows = $derived.by((): AiRow[] => {
@@ -117,7 +119,7 @@
 		if (!neverLocal) rows.push(withReportAction({ ...localRow, localOnly }, reportRows));
 		const provider = tested.find((test) => hasReadySetupModel(catalog.filter((row) => row.connection !== 'omlx' && row.connection !== 'claude-code' && row.connection !== 'codex'), [test]));
 		const ready = provider || endpoint;
-		rows.push({ key: 'api', name: 'API provider', meta: provider ? `${provider.source} · passed a test call` : endpoint ? `${endpoint.name} · added` : 'Pay as you go, with a key from Anthropic, OpenAI or another provider.', pill: ready ? { state: 'success', label: 'Ready' } : undefined, action: ready ? undefined : { label: 'Add provider', run: () => { showAdd = true; } } });
+		rows.push({ key: 'api', name: 'API provider', meta: provider ? `${$providers.find((entry) => entry.name === provider.source)?.label ?? provider.source} · passed a test call` : endpoint ? `${endpoint.name} · added` : 'Pay as you go, with a key from Anthropic, OpenAI or another provider.', pill: ready ? { state: 'success', label: 'Ready' } : undefined, action: ready ? undefined : { label: 'Add provider', run: () => { showAdd = true; } } });
 		return rows;
 	});
 	const finishNote = $derived(setupStartNote(canFinish, eligible && !neverLocal, localRow.phase, local?.download_eta_seconds));
@@ -212,6 +214,7 @@
 	async function readLocalProgress() { preauthLocal = (await readPreauthLocal()) ?? preauthLocal; }
 	async function startLocal() {
 		if (!eligible || localBusy) return;
+		startedFromOff = localRow.phase === 'off';
 		localBusy = true; localStopFailed = undefined; localStartError = ''; localStartReference = ''; startFix = undefined;
 		try {
 			const current = get(token);
@@ -343,6 +346,8 @@
 		}, POLL_MS);
 		return () => clearInterval(timer);
 	});
+	// The model works, so an earlier failed start is no longer why it isn't running if it stops later.
+	$effect(() => { if (localReady && localStartError) { localStartError = ''; localStartReference = ''; startFix = undefined; } });
 	$effect(() => (page === 'connect' ? remote.start() : undefined));
 	let localAutoStarted = false; // a failed Claude Code or Codex sign-in can leave no model when the installer skipped the free download: start it without a click
 	$effect(() => {

@@ -1,0 +1,5 @@
+- Setup now shows your API provider by its name, such as Anthropic.
+- The two password boxes during setup stay level when only one of them shows an error.
+- In Settings under Providers, if saving a report for Claude Code or Codex fails, you're now told and can try again.
+- Setup no longer shows the local model as Off while it is still getting ready, or when it couldn't start.
+- Screen readers now announce the name of each box when you add a provider by address.

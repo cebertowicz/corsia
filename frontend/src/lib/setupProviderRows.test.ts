@@ -197,6 +197,12 @@ describe('setup local row switch', () => {
 		expect(start).toHaveBeenCalledOnce();
 	});
 
+	it.each([true, false])('says why a start failed, never Off, when the server is not answering (still setting up: %s)', (settingUp) => {
+		const row = setupLocalRow({ ...actions(), source: { source: 'omlx', name: 'Local model', state: 'needs_setup', reason_code: 'not_running', local_state: 'stopped' }, pick: null, eligible: true, downloading: false, ready: false, settingUp, startError: 'other', startFix: 'Why it failed.', startReference: 'local-1' });
+		expect(row).toMatchObject({ phase: 'failed', meta: 'Why it failed.', reference: 'local-1', reportable: true, action: { label: 'Retry' } });
+		expect(row.toggle).toBeUndefined();
+	});
+
 	it('keeps a failed turn-off on the Ready row, with its reference and a report', () => {
 		const row = setupLocalRow({ ...actions(), source: undefined, pick: null, eligible: true, downloading: false, ready: true, startError: '', cloudReady: true, turnOffFailed: { reference: 'local-0123456789abcdef' } });
 		expect(row).toMatchObject({ error: true, reportable: true, reference: 'local-0123456789abcdef', toggle: { on: true, held: false } });

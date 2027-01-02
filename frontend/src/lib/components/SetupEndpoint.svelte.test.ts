@@ -31,7 +31,7 @@ async function openSetup(count: number, reachable = true, modelStatus = 'ready',
 		}
 		if (url.includes('/api/settings/network-servers')) return json({ servers: added ? [{ id: 'server-1', instance_name: 'My server' }] : [] });
 		if (url.startsWith('/api/models')) return json({ models: testedApi ? [{ id: 'api', status: 'ready', provider: 'anthropic' }] : added && (count || declared) ? [{ id: 'm', status: modelStatus, connection: 'external', provider: 'external', litellm_model: 'external@server-1/model' }] : [] });
-		if (url.includes('/api/settings/providers')) return json({ providers: [] });
+		if (url.includes('/api/settings/providers')) return json({ providers: testedApi ? [{ name: 'anthropic', label: 'Anthropic', type: 'cloud', has_key: true }] : [] });
 		return json({});
 	}));
 	host = document.createElement('div'); document.body.appendChild(host);
@@ -75,7 +75,7 @@ describe('own endpoint during setup', () => {
 	});
 	it('keeps the test-call label for a tested API provider', async () => {
 		await openSetup(0, true, 'ready', false, true);
-		expect(host.textContent).toContain('anthropic · passed a test call');
+		expect(host.textContent).toContain('Anthropic · passed a test call');
 	});
 	it('enables setup for a ready declared model when the model list is empty', async () => {
 		await openSetup(0, true, 'ready', true);

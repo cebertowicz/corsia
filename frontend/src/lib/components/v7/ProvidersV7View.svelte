@@ -33,6 +33,7 @@
 	import { on } from '$lib/ws/events';
 	import { createSetupConnect, POLL_MS, VENDOR_COPY } from '$lib/setupConnect.svelte';
 	import { withReportAction } from '$lib/setupReport';
+	import { createRowActionFailure } from '$lib/rowActionFailure.svelte';
 	import { HARNESSES } from '$lib/stores/harnessMembership';
 
 	const expanded = new SvelteSet<string>();
@@ -159,6 +160,7 @@
 		const { cli } = VENDOR_COPY[name], view = connectFlow.row(source);
 		return [withReportAction({ key: name, name: cli, ...view }, () => [{ key: name as 'claude-code' | 'codex', name: cli, reference: view.reference, cause: connectFlow.attempts[name]?.cause }])];
 	}));
+	const cliActionFailure = createRowActionFailure();
 	$effect(() => {
 		if (!connectFlow.active) return;
 		const timer = setInterval(() => void connectFlow.tick(), POLL_MS);
@@ -273,7 +275,8 @@
 					>
 						{#snippet footer()}
 							{#if row.reference}<p class="cli-note">Reference: {row.reference}</p>{/if}
-							{#if row.confirm ?? row.more}<div class="cli-actions">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={item.run}>{item.label}</Button>{/each}</div>{/if}
+							{#if row.confirm ?? row.more}<div class="cli-actions">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={() => void cliActionFailure.run(row, item.run)}>{item.label}</Button>{/each}</div>{/if}
+							{#if cliActionFailure.of(row)}{#key cliActionFailure.of(row)}<p class="cli-error" role="alert">{cliActionFailure.of(row)?.text}</p>{/key}{/if}
 						{/snippet}
 					</ProviderRow>
 				{/each}
@@ -307,6 +310,7 @@
 	.page-head h2.page-title { margin: 0; }
 
 	.cli-note { margin: 0; }
+	.cli-error { margin: var(--space-1) 0 0; color: var(--red-text); }
 	.cli-actions { display: flex; gap: var(--space-2); margin-top: var(--space-1); }
 
 	.error { margin: 0 0 var(--space-4); padding: 0 var(--space-2); font-size: var(--text-footnote); color: var(--red-text); }
