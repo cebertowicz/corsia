@@ -104,6 +104,33 @@ describe('LoginScreen', () => {
 		await vi.waitFor(() => expect(onNoAccount).toHaveBeenCalledOnce());
 	});
 
+	it('never shows the CLI guidance on its way to setup', async () => {
+		let answerSetup!: (response: unknown) => void;
+		const setupAnswer = new Promise((resolve) => { answerSetup = resolve; });
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === '/api/setup/status' ? setupAnswer : statusResponse(false));
+		vi.stubGlobal('fetch', fetchMock);
+		const onNoAccount = vi.fn();
+		mountScreen({ onNoAccount });
+
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/setup/status'));
+		flushSync();
+		expect(host.textContent).not.toContain('corsia user add');
+		answerSetup({ ok: true, status: 200 });
+		await vi.waitFor(() => expect(onNoAccount).toHaveBeenCalledOnce());
+		flushSync();
+		expect(host.textContent).not.toContain('corsia user add');
+	});
+
+	it('shows the error page, not the CLI guidance, when setup cannot answer', async () => {
+		const onNoAccount = vi.fn();
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input) === '/api/setup/status' ? { ok: false, status: 500 } : statusResponse(false)));
+		mountScreen({ onNoAccount });
+
+		await vi.waitFor(() => expect(host.querySelector('h1')?.textContent).toBe('CORSIA couldn’t start'));
+		expect(host.textContent).not.toContain('corsia user add');
+		expect(onNoAccount).not.toHaveBeenCalled();
+	});
+
 	it('keeps the CLI guidance and never hands over to setup when setup refuses the client', async () => {
 		const onNoAccount = vi.fn();
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

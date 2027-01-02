@@ -1,0 +1,1 @@
+- Opening CORSIA for the first time in a browser goes straight to setup. It no longer shows a command to run for a moment first, and the setup page no longer jumps into place.

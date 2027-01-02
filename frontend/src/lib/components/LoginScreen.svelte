@@ -32,14 +32,9 @@
 	// Setup is reachable only from the computer CORSIA runs on; the setup routes
 	// answer 403 to anyone else, who keeps the `corsia user add` guidance.
 	async function setupCapable(): Promise<boolean> {
-		try {
-			const response = await apiFetch('/api/setup/status');
-			if (!response.ok && response.status !== 403 && response.status !== 409) throw new Error('setup status');
-			return response.ok;
-		} catch {
-			phase = 'error';
-			return false;
-		}
+		const response = await apiFetch('/api/setup/status');
+		if (!response.ok && response.status !== 403 && response.status !== 409) throw new Error('setup status');
+		return response.ok;
 	}
 
 	async function loadStatus() {
@@ -47,8 +42,10 @@
 			const res = await apiFetch('/api/auth/status');
 			if (!res.ok) throw new Error(`status check failed (${res.status})`);
 			const data = await res.json();
-			phase = data.has_users ? 'form' : 'no-account';
-			if (!data.has_users && (await setupCapable())) onNoAccount?.();
+			if (data.has_users) phase = 'form';
+			// Setup answers first, so the guidance never shows on its way to setup.
+			else if ((await setupCapable()) && onNoAccount) onNoAccount();
+			else phase = 'no-account';
 		} catch {
 			phase = 'error';
 		}

@@ -85,6 +85,32 @@ async function createAccount(page: Page, width: number) {
 
 test.describe('@surface:first-run setup layout', () => {
 	test.beforeEach(({}, testInfo) => { test.skip(testInfo.project.name !== 'chromium-desktop', 'The sizes are set by this spec; one project proves them.'); });
+	for (const [width, height] of [[1440, 900], [393, 852]] as const) {
+		test(`setup opens in place at ${width}x${height}, with no sign-in guidance on the way`, async ({ page }) => {
+			await page.setViewportSize({ width, height });
+			await serve(page, notInstalled);
+			// Every drawn frame from the first: where setup starts, and whether the page tells the person to add an account by hand.
+			await page.addInitScript(() => {
+				const seen = { tops: [] as number[], leaving: 0, guidance: false };
+				(window as unknown as Record<string, unknown>).__opening = seen;
+				const look = () => {
+					const setup = document.querySelector('.setup-shell');
+					if (setup) seen.tops.push(Math.round(setup.getBoundingClientRect().top));
+					if (setup && document.querySelector('.login-screen')) seen.leaving++;
+					if (document.body?.textContent?.includes('corsia user add')) seen.guidance = true;
+					requestAnimationFrame(look);
+				};
+				requestAnimationFrame(look);
+			});
+			await page.goto('/');
+			await expect(page.getByRole('heading', { name: 'Welcome to CORSIA' })).toBeVisible();
+			await expect(page.locator('.login-screen')).toHaveCount(0);
+			const seen = await page.evaluate(() => (window as unknown as { __opening: { tops: number[]; leaving: number; guidance: boolean } }).__opening);
+			expect(seen.leaving, 'the sign-in page was seen leaving over setup').toBeGreaterThan(0);
+			expect([...new Set(seen.tops)], 'setup is at the top of the window in every frame').toEqual([0]);
+			expect(seen.guidance, 'the sign-in guidance never shows').toBe(false);
+		});
+	}
 	for (const [width, height] of SIZES) {
 		test(`every screen at ${width}x${height} keeps text clear of the logo`, async ({ page }) => {
 			await page.setViewportSize({ width, height });
