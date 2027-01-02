@@ -6,7 +6,6 @@ looked up through the module so one patch point serves every tool.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -18,6 +17,7 @@ from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
 from infra.tool_result_errors import ToolResultText
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
+from subagents.cc_confinement import ConfinementRefused, readable_dirs_or_refusal
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
 from tools.base import Tool
@@ -200,7 +200,6 @@ async def _spawn(
         return {**started, **receipt} if isinstance(started, dict) else started
     if confinement == CONFINEMENT_UNTRUSTED and rule_start is None:
         from llm.resolution import resolve_execution_target
-        from subagents.cc_confinement import ConfinementRefused
         from subagents.codex_confinement import verify_version
 
         target = await run_in_db(resolve_execution_target, model)
@@ -279,19 +278,7 @@ async def _native_read_dirs(
     if confinement == CONFINEMENT_NONE:
         return ()
     working_dir, _project = await run_in_db(resolve_spawn_working_dir, parent_thread_id)
-    return await _readable_dirs(parent_thread_id, read_paths, working_dir)
-
-
-async def _readable_dirs(
-    parent_thread_id: str, read_paths: list[str], working_dir: str,
-) -> tuple[str, ...] | str:
-    """``read_paths`` checked as the parent's reads from ``working_dir``, or the refusal."""
-    from subagents.cc_confinement import ConfinementRefused, require_readable_dirs
-
-    try:
-        return await asyncio.to_thread(require_readable_dirs, read_paths, working_dir, thread_id=parent_thread_id)
-    except ConfinementRefused as e:
-        return f"Error: {e}"
+    return await readable_dirs_or_refusal(parent_thread_id, read_paths, working_dir)
 
 
 def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
@@ -345,10 +332,7 @@ async def _hand_over(
 def _cc_start_inputs(
     parent_thread_id: str, model_id: str,
 ) -> tuple[str, Any, str, str | None] | str:
-    """A Claude Code start's binary, target, working folder and project id, or the refusal.
-
-    The start's database reads, as one job for the DB pool.
-    """
+    """One DB job: a Claude Code start's binary, target, working folder and project id, or the refusal."""
     from connections.models import get_connection
     from infra.fresh_threads import resolve_spawn_working_dir
 
@@ -392,7 +376,7 @@ async def _spawn_claude_code_child(
     binary, target, working_dir, project_id = inputs
     read_dirs: tuple[str, ...] | str = ()
     if confinement != CONFINEMENT_NONE:
-        read_dirs = await _readable_dirs(parent_thread_id, read_paths or [], working_dir)
+        read_dirs = await readable_dirs_or_refusal(parent_thread_id, read_paths or [], working_dir)
         if isinstance(read_dirs, str):
             return read_dirs
     try:
