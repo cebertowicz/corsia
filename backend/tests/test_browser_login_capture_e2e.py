@@ -59,8 +59,8 @@ FIRST_PAGE = """<!doctype html><title>Sign in</title>
 <input id=user name=user type=email autocomplete=username>
 <button type=submit>Next</button>
 </form>"""
-# A page whose link loads the sign-in page: an agent can click it, then type on the page it loads.
-LINKS = """<!doctype html><title>Start</title><a id=go href=/login.html>Sign in</a>"""
+# A page whose link loads the two-step sign-in: an agent can click it, then type on the page it loads, which shows no password field yet.
+LINKS = """<!doctype html><title>Start</title><a id=go href=/two.html>Sign in</a>"""
 SECOND_PAGE = """<!doctype html><title>Sign in</title>
 <form method=post action=/login>
 <input id=pw name=pw type=password autocomplete=current-password>
@@ -390,11 +390,11 @@ async def test_an_agent_that_loads_the_sign_in_page_then_types_means_no_offer_th
                 # The link opens a new page instead, and agent-browser runs the fill there.
                 await page_value(await owner.page_endpoint(thread_id), "document.getElementById('go').target = '_blank'")
             # One command at a time: click, wait for the destination, then type into its document.
-            for args in (("click", "#go"), ("wait", "--url", "**/login.html"), ("fill", "#user", ACCOUNT)):
+            for args in (("click", "#go"), ("wait", "--url", "**/two.html"), ("fill", "#user", ACCOUNT)):
                 result = await owner.run(thread_id, args, session="existing")
                 assert not result.startswith("Error:"), result
             endpoint = await owner.page_endpoint(thread_id)
-            assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/login.html {ACCOUNT}"
+            assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/two.html {ACCOUNT}"
             with pytest.raises(BrowserSessionError, match="asks for a password"):
                 await owner.run(thread_id, ("snapshot", "-i"), session="existing")
             person = Person(owner, thread_id, endpoint)
