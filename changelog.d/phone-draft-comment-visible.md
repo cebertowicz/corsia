@@ -1,0 +1,1 @@
+- On a phone, the Comment button stays in view while you type a new document comment when it and the field's text fit above the keyboard; when they do not fit, the field stays in view.
