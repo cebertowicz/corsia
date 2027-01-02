@@ -332,24 +332,16 @@ async def test_a_warm_forks_own_files_are_made_and_deleted_off_the_loop(
     claude_target, tmp_path, monkeypatch, deletes, cancelled,
 ):
     from core import fork_cc
-    from subagents import cc_runtime_helpers
     from subagents.cc_invocation import ClaudeInvocation
 
     transcript = tmp_path / "source.jsonl"
     transcript.write_text('{"type":"user"}\n')
-    seed = tmp_path / "restored-seed.txt"
-
-    def write_seed(_thread_id, text):
-        seed.write_text(text)
-        return str(seed)
-
-    monkeypatch.setattr(cc_runtime_helpers, "_write_seed_file", write_seed)
     source = fork_cc.CCWarmSource(
         "thread-1", HistoryBoundary("thread-1", 4, 91, "message-91"), "source-session", str(transcript),
         transcript.stat().st_size, hashlib.sha256(transcript.read_bytes()).hexdigest(),
         ClaudeInvocation(binary="claude", permission_mode="bypassPermissions", session_id="source-session",
                          working_dir=str(tmp_path), model="sonnet", effort="high"),
-        default_home("claude-code"), restored_seed_text="seed",
+        default_home("claude-code"),
         vendor_account_receipt=default_receipt("claude-code"),
     )
     launched = asyncio.Event()
@@ -357,7 +349,7 @@ async def test_a_warm_forks_own_files_are_made_and_deleted_off_the_loop(
 
     async def spawn(argv, *, cwd, env):
         copies.append(transcript.with_name(f"{argv[argv.index('--resume') + 1]}.jsonl"))
-        assert copies[0].read_bytes() == transcript.read_bytes() and seed.exists()
+        assert copies[0].read_bytes() == transcript.read_bytes()
         launched.set()
         if cancelled:
             await asyncio.Event().wait()
@@ -377,8 +369,8 @@ async def test_a_warm_forks_own_files_are_made_and_deleted_off_the_loop(
             await fork
 
     assert [entry for entry in blocking if "_snapshot" in entry or "_warm_files" in entry] == []
-    assert deletes == [(seed.name, False), (copies[0].name, False)]
-    assert not seed.exists() and not copies[0].exists()
+    assert deletes == [(copies[0].name, False)]
+    assert not copies[0].exists()
 
 
 async def test_a_closed_launchs_files_are_deleted_off_the_loop_and_count_as_gone_at_once(tmp_path, deletes):
