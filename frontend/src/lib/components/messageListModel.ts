@@ -119,7 +119,7 @@ export function collapseToolOnlyAssistantSteps(
 			metadata: {
 				...first.metadata,
 				tool_hints: toolHints,
-				tool_calls: group.flatMap((step) => step.metadata.tool_calls),
+				tool_calls: group.flatMap((step) => step.metadata.tool_calls.map((call: Record<string, any>) => ({ ...call, source_message_id: step.id }))),
 			},
 		});
 	}

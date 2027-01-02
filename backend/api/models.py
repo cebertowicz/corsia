@@ -8,11 +8,12 @@ from infra.time import utc_now_iso
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from api.measurement_join import joined_read
 from infra.auth import require_user
 from infra.database import get_db, init_model_profiles, write_transaction
 from infra.db_async import run_in_db, run_read
 from llm import catalog as model_catalog
-from llm.capabilities import get_model_capabilities, snapshot_active_threads
+from llm.capabilities import get_model_capabilities
 from llm.context_window import (
     resolve_unsaved_window_facts,
     resolve_window_facts,
@@ -20,6 +21,7 @@ from llm.context_window import (
     saved_window_override,
     validate_profile_context_window,
 )
+from llm.model_catalog_projection import model_catalog_projection, running_local_threads
 
 router = APIRouter(prefix="/api", tags=["models"])
 
@@ -30,6 +32,12 @@ _RESOLVED_PROFILE_FIELDS = frozenset({"context_window", "max_tokens"})
 # API and agent tool intentionally share llm.model_catalog_projection.
 
 
+@joined_read
+async def running_local_count() -> int:
+    """``running_local_threads`` off the event loop; reads that overlap share one."""
+    return await run_read(running_local_threads)
+
+
 @router.get("/models")
 # FastAPI always injects ``request``; None reaches only in-process callers of the
 # unscoped catalog, and authorize_scope refuses a scoped read without it.
@@ -38,7 +46,6 @@ async def list_models(refresh_usage: bool = False, request: Request = None,  # t
                       account_id: str | None = None):
     # Status truth is computed in one place (llm.model_status) so the switcher,
     # the catalog, and spawn-safety all read the same source (IP36).
-    from llm.model_catalog_projection import model_catalog_projection
     from api.model_account_scope import authorize_scope
 
     scoped = await run_read(authorize_scope, request, project_id=project_id,
@@ -51,8 +58,9 @@ async def list_models(refresh_usage: bool = False, request: Request = None,  # t
         from connections.harness_refresh import schedule_stale_refresh
 
         schedule_stale_refresh()
-        return await run_read(model_catalog_projection, snapshot_active_threads())
-    return await run_read(model_catalog_projection, snapshot_active_threads(), thread_id=thread_id,
+        # Agents following a spawn policy read the count here.
+        return {**await run_read(model_catalog_projection), "active_local_threads": await running_local_count()}
+    return await run_read(model_catalog_projection, thread_id=thread_id,
                           project_id=project_id, account_id=account_id)
 
 

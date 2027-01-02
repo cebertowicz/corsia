@@ -386,7 +386,7 @@ class BashTool(Tool):
             )
             if cwd_denial is not None:
                 return cwd_denial
-            await agent_shell_tools.wait_for_prefetch()
+            env.update(await agent_shell_tools.cache_environment_after_prefetch())
             ran = await spawn_command(
                 command, canonical_cwd, consumed, owner=PROCESS_OWNER, leased=leased, thread_id=thread_id,
                 turn_id=authoritative_turn_id, grant_policies=grant_policies, policies=policies,

@@ -20,7 +20,7 @@ What CORSIA listens on, who can reach it, how phones and other devices connect, 
 
 | Who can call it | Routes |
 |---|---|
-| Anyone who can reach the server | `/api/health`, `/api/version`, `/api/auth/status`, `/api/auth/login`, `/api/upload/limits`, `/api/models` (the model list, with account ids and usage), `/api/models/{id}/profile`, `/api/devices/outside-address`, `/api/devices/identity` (signs a caller's challenge to prove this server's certificate key), and the web app's own files |
+| Anyone who can reach the server | `/api/health`, `/api/version`, `/api/auth/status`, `/api/auth/login`, `/api/upload/limits`, `/api/models` (the model list, with account ids and usage, and how busy your local models are), `/api/models/{id}/profile`, `/api/devices/outside-address`, `/api/devices/identity` (signs a caller's challenge to prove this server's certificate key), and the web app's own files |
 | Anyone, with a check of its own | Webhooks (`/webhooks/…`): the sender's signature. Device pairing (`/api/devices/pair/…`): only while you have pairing open, with its pairing code. Sign-in callbacks: a matching sign-in you started. The Claude Code tool bridge (`/api/cc/_tool-bridge/{id}`), which lists and runs agent tools: a direct loopback connection plus the token CORSIA issues for that session (`backend/api/cc_attach.py`) |
 | Only programs on this machine, through a direct loopback connection | First-run setup routes, which close once an account exists. Also, at any time: whether an update or restart is running (`/api/system/operation-active`), stopping the local model servers CORSIA manages (`/api/system/stop-local-model`), and the corrections classifier's status and download (`/api/setup/classifier…`) |
 
@@ -39,6 +39,17 @@ What CORSIA listens on, who can reach it, how phones and other devices connect, 
 Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, the shared browser and connected apps can connect to any address: the internet, your local network (printers, routers, other machines' admin pages) and services on the same machine. Nothing inspects or filters what is sent. `web_fetch` refuses the few ports CORSIA keeps for its shared browser (`backend/host_access/browser_ports.py`), on any address.
 
 On Linux the sandbox has no network namespace, so the same is true there.
+
+**Certificate authorities.** On a Mac, CORSIA checks some servers' certificates against Mozilla's list of authorities, which ships with CORSIA, plus any you add to `/etc/ssl/certs`. Among them are mail and calendar hosts other than Google and Microsoft, its update check, the skill library, and the Git servers it fetches from itself (`backend/infra/https_context.py`). It doesn't read your keychain or `/etc/ssl/cert.pem` for these. Git is the exception: if you chose a certificate list or the keychain in Git's own settings, that still applies. On Linux, the same connections use the list your distribution maintains.
+
+To add an authority of your own on a Mac, such as the one that signs your company's mail server, you need an administrator account and the authority's certificate in PEM format, in a file whose name ends in `.pem`. Run both commands in Terminal, with your file in place of `~/Downloads/company-ca.pem`. The first copies the certificate into the folder; until you run the second, CORSIA doesn't find it:
+
+```bash
+sudo /usr/bin/install -m 644 ~/Downloads/company-ca.pem /etc/ssl/certs/
+sudo /usr/bin/openssl certhash /etc/ssl/certs
+```
+
+Some connections use neither that folder nor a Linux distribution's list. Those to Google and Microsoft accounts, and CORSIA's check of an API provider you add, trust only the list that ships with CORSIA, unless you [name another](../reference/configuration.md) in `SSL_CERT_FILE` or `SSL_CERT_DIR`. Commands agents run on Google Docs, Sheets, Drive and Calendar use the shipped list even then (`backend/tools/gws_run.py`). When the desktop app downloads an update of itself, macOS checks the certificate instead. If your network uses its own authority, that authority must also be trusted in your Mac's keychain, or the update can't download.
 
 CORSIA itself can hold one connection open to a measurement relay, only if one was set up through its API. Measurements for one agent come in over that connection, and it opens no port (`backend/infra/relay_client.py`). See [Data and privacy](data-and-privacy.md) for what it sends.
 

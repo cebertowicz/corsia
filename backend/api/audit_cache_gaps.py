@@ -91,6 +91,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 
+from api.audit_cache_gaps_agents import add_agent_counts
 from api.audit_cache_gaps_fold import _REPORT_KIND, _SHARE_LABELS, _fold
 from api.audit_kinds import KIND_CASE
 from api.audit_restart_holds import COUNTS_FROM_SQL
@@ -173,8 +174,8 @@ _BUCKET_COLUMNS = ", ".join(
 #: call (whole-turn rows already set apart, so never a previous call) -- the
 #: gap in minutes, the P term, the bin, whether an installed checkpoint fell
 #: inside the gap, and the hit-share bucket of target and control calls.
-#: Aggregated at the finest grain the report folds: kind, bin, checkpoint
-#: split and vendor account. Calls at the same instant are ordered by the
+#: Aggregated at the finest grain the report folds: kind, thread, bin,
+#: checkpoint split and vendor account. Calls at the same instant are ordered by the
 #: ledger's primary key, so the same rows always give the same previous call
 #: whatever order they were written or scanned in.
 #:
@@ -237,7 +238,7 @@ _MAIN_SQL = (
     "  WHERE installed_at>:lookback AND installed_at<:until\n"
     "),\n"
     "flagged AS MATERIALIZED (\n"
-    "  SELECT b.kind, b.bin, b.vendor_account_id, b.prompt_tokens,\n"
+    "  SELECT b.kind, b.thread_id, b.bin, b.vendor_account_id, b.prompt_tokens,\n"
     "         b.cache_creation_tokens, b.cache_read_tokens, b.p_term,\n"
     "         CASE WHEN b.bin=2 AND EXISTS (\n"
     "           SELECT 1 FROM installs cp\n"
@@ -247,7 +248,7 @@ _MAIN_SQL = (
     "  FROM binned b\n"
     "),\n"
     "scored AS (\n"
-    "  SELECT f.kind, f.bin, f.cp_inside, f.vendor_account_id, f.prompt_tokens,\n"
+    "  SELECT f.kind, f.thread_id, f.bin, f.cp_inside, f.vendor_account_id, f.prompt_tokens,\n"
     "         f.cache_creation_tokens, f.cache_read_tokens, f.p_term,\n"
     "         CASE WHEN f.bin=2 AND f.cp_inside=0 THEN 1 ELSE 0 END AS is_target,\n"
     "         CASE WHEN f.bin=1 THEN 1 ELSE 0 END AS is_control,\n"
@@ -257,7 +258,7 @@ _MAIN_SQL = (
     "  FROM flagged f\n"
     "),\n"
     "bucketed AS (\n"
-    "  SELECT s.kind, s.bin, s.cp_inside, s.vendor_account_id, s.prompt_tokens,\n"
+    "  SELECT s.kind, s.thread_id, s.bin, s.cp_inside, s.vendor_account_id, s.prompt_tokens,\n"
     "         s.cache_creation_tokens, s.cache_read_tokens, s.p_term,\n"
     "         s.is_target, s.is_control,\n"
     "         CASE WHEN s.share IS NULL THEN NULL\n"
@@ -267,7 +268,7 @@ _MAIN_SQL = (
     "              WHEN s.share<=1.0 THEN 5 ELSE 6 END AS share_idx\n"
     "  FROM scored s\n"
     ")\n"
-    "SELECT kind, bin, cp_inside, vendor_account_id,\n"
+    "SELECT kind, thread_id, bin, cp_inside, vendor_account_id,\n"
     "  count(*) AS calls,\n"
     "  sum(prompt_tokens) AS fresh_tokens,\n"
     "  sum(cache_creation_tokens) AS cache_write_tokens,\n"
@@ -283,8 +284,8 @@ _MAIN_SQL = (
     "  sum(CASE WHEN is_control=1 THEN cache_read_tokens ELSE 0 END) AS control_reads,\n"
     + _BUCKET_COLUMNS + "\n"
     "FROM bucketed\n"
-    "GROUP BY kind, bin, cp_inside, vendor_account_id\n"
-    "ORDER BY kind, bin, cp_inside, vendor_account_id"
+    "GROUP BY kind, thread_id, bin, cp_inside, vendor_account_id\n"
+    "ORDER BY kind, thread_id, bin, cp_inside, vendor_account_id"
 )
 
 #: Whether some checkpoint was installed before ``checkpoint_sizes`` existed, so
@@ -378,4 +379,6 @@ def read_cache_gaps(db: sqlite3.Connection, user_id: str, since: str, until: str
     for row in db.execute(_WHOLE_TURN_SQL, params).fetchall():
         kind = _REPORT_KIND.get(str(row["kind"]), str(row["kind"]))
         whole[kind] = whole.get(kind, 0) + int(row["whole_turn_rows"])
-    return _fold(groups, whole)[:limit]
+    rows = _fold(groups, whole)
+    add_agent_counts(db, params, groups, rows, _LOOKBACK)
+    return rows[:limit]

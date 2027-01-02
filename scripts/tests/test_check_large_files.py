@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from check_large_files import ALLOWLIST, MAX_BYTES, is_allowlisted, main  # noqa: E402
@@ -44,7 +46,8 @@ def test_shipped_subfolders_have_their_own_entries():
     assert is_allowlisted("desktop/src-tauri/icons/light/icon.png", ALLOWLIST)
 
 
-def test_base_mode_flags_added_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["big.bin", "\u674e\u660e.bin", "my dump.bin", 'a"b.bin', "tab\there.bin"])
+def test_git_modes_flag_a_file_whatever_its_name(tmp_path, monkeypatch, capsys, name):
     def git(*args):
         subprocess.run(
             ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
@@ -55,9 +58,11 @@ def test_base_mode_flags_added_file(tmp_path, monkeypatch):
     (tmp_path / "a.txt").write_text("a")
     git("add", "-A")
     git("commit", "-qm", "base")
-    _write(tmp_path / "big.bin", MAX_BYTES + 1)
+    _write(tmp_path / name, MAX_BYTES + 1)
     git("add", "-A")
     git("commit", "-qm", "add big")
     monkeypatch.chdir(tmp_path)
-    assert main(["--base", "HEAD~1"], allowlist={}) == 1
-    assert main(["--all"], allowlist={"big.bin": "test"}) == 0
+    for mode in (["--base", "HEAD~1"], ["--all"]):
+        assert main(mode, allowlist={}) == 1, mode
+        assert f"{name}: {MAX_BYTES + 1} bytes" in capsys.readouterr().err
+        assert main(mode, allowlist={name: "test"}) == 0, mode

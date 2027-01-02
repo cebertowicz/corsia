@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import uuid
+from contextlib import closing
 from typing import Callable
 
 from infra.database import get_db, is_lock_refusal, write_transaction
@@ -15,6 +16,7 @@ from infra.thread_driver import TerminalResult, TerminalSettlement, finish_turn
 from infra.thread_input_types import TurnIdentity
 from infra.time import utc_now_iso
 
+from core.stop_causes import being_stopped
 from core.thread_identity import visible_root_or_none
 
 BOOT_EPOCH = str(uuid.uuid4())
@@ -84,15 +86,10 @@ def _open_turn_row(connection: sqlite3.Connection, thread_id: str) -> sqlite3.Ro
 
 
 def _require_open_turn(thread_id: str, identity: TurnIdentity) -> None:
-    connection = get_db()
-    try:
+    with closing(get_db()) as connection:
         row = _open_turn_row(connection, thread_id)
-    finally:
-        connection.close()
     if row is None or str(row["id"]) != identity.turn_id:
-        raise TurnNotPreadmittedError(
-            f"Turn {identity.turn_id} ended before its runtime bound it"
-        )
+        raise TurnNotPreadmittedError(f"Turn {identity.turn_id} ended before its runtime bound it")
 
 
 async def bind_preadmitted_turn(
@@ -103,12 +100,16 @@ async def bind_preadmitted_turn(
 ) -> None:
     """Bind a runtime to its admitted Turn, then prove the Turn is still open.
 
-    Binding first means a Stop that ends the Turn either commits before the
-    check, which unbinds and raises here, or after it, when its retirement
-    pass finds this bound owner.
+    The bind is where a start and a Stop meet. A Stop that came first left its
+    mark, kept until its end is saved, so the start looks for one and then the
+    other. A Stop that comes later finds this owner and tells it. So nothing
+    waits between ``bind`` and the look, and no runtime waits before ``bind``:
+    a start that outlived its stopped Turn must not take the next one's place.
     """
     bind(identity)
     try:
+        if being_stopped(identity.turn_id):
+            raise asyncio.CancelledError
         await run_in_db(_require_open_turn, thread_id, identity)
     except BaseException:
         unbind(identity)

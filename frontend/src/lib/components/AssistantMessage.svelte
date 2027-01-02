@@ -27,7 +27,7 @@
 		expandedReasoning: Set<string>;
 		onToggleToolBlock: (id: string) => void;
 		onToggleReasoning: (msgId: string) => void;
-		onLoadToolResult?: (toolCallId: string) => void;
+		onLoadToolResult?: (messageId: string, toolCallId: string) => void;
 		showActivity?: boolean;
 		showContent?: boolean;
 		/** Holds whose ask card renders on their blocked update row instead. */
@@ -72,6 +72,7 @@
 			resultState: calls[j]?.result_state,
 			resultError: calls[j]?.result_error,
 			callId: calls[j]?.id,
+			messageId: calls[j]?.source_message_id ?? msg.id,
 			status: 'done' as const,
 		}));
 	});
@@ -144,7 +145,7 @@
 				onToggle={onToggleToolBlock}
 					onLoadResult={onLoadToolResult
 						? (tool) => {
-							if (tool.callId) onLoadToolResult(tool.callId);
+							if (tool.callId) onLoadToolResult(tool.messageId ?? msg.id, tool.callId);
 						}
 						: undefined}
 			/>

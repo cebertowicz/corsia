@@ -110,7 +110,8 @@ def persist_client_positions(db, artifact_id: str, text: str | None, requested: 
         if reason:
             log.info('comment snapshot mismatch id=%s reason=%s', comment['id'], reason)
             legacy.append(prepared)
-            invalid.append({**expected, 'cause': reason})
+            # What the caller sent doesn't fit; the words are gone only if the resolver found no place either.
+            invalid.append({**expected, 'cause': reason if text is None or candidate.get('orphaned') else 'placed'})
         else:
             versioned.append({**prepared, **expected})
     with write_transaction(db, scope='client_comment_positions') as connection:
@@ -169,6 +170,10 @@ def resolve_versioned(threads: list[dict], text: str, db=None, *, versions=None,
             update['expected_anchor'] = expected[update['id']]
             versioned_updates.append(update)
     legacy_updates = comment_anchoring.resolve_threads(legacy, text)
+    orphaned = {comment['id'] for comment in legacy if comment.get('orphaned')}
+    for row in invalid:
+        if row['id'] not in orphaned:
+            row['cause'] = 'placed'  # The search above found its words, so they are not gone.
     return legacy_updates, versioned_updates, invalid
 
 
@@ -196,7 +201,8 @@ def _accept(eligible, candidates, spans, ranges, old, new, old_index, new_index,
     """
     accepted = set()
     for original, candidate, old_span in zip(eligible, candidates, spans):
-        quote = comment_anchoring._anchored_quote(original)
+        # Accepting an insertion leaves its quote in the document, and these rows' stored offsets hold the quote.
+        quote = original['anchor_text'] if original.get('insert_after') else comment_anchoring._anchored_quote(original)
         allowed, _, _ = snapshot_showing.evaluate(
             old, new, old_span, (candidate['from_off'], candidate['to_off']), quote,
             line_pairs=line_pairs, line_counts=line_counts, old_index=old_index, new_index=new_index)

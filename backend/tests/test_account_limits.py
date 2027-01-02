@@ -1615,8 +1615,8 @@ async def test_cause_reaches_each_harness_runtime_and_user_stop_is_unchanged(mon
         monkeypatch.setattr(runtime, "has_pending_or_live", lambda _sid: True)
     cause = PlanLimitStop()
 
-    await stop_runtimes("sid", None, None, "turn", Mock(), cause=cause)
-    await stop_runtimes("sid", None, None, "turn", Mock())
+    await stop_runtimes("sid", "turn", Mock(), cause=cause)
+    await stop_runtimes("sid", "turn", Mock())
 
     for runtime in (cc_runtime, codex_runtime):
         system, user = runtime.stop.await_args_list
@@ -1638,7 +1638,7 @@ async def test_system_stop_shares_the_one_stop_writer(isolated_db, monkeypatch) 
     exact.assert_awaited_once()
     call = exact.await_args
     assert call is not None
-    assert (call.args[0], call.args[4]) == ({"id": "user"}, "turn")
+    assert (call.args[0], call.args[2]) == ({"id": "user"}, "turn")
     assert isinstance(call.kwargs["cause"], PlanLimitStop)
 
 

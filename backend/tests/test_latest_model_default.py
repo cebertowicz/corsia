@@ -256,7 +256,7 @@ def test_a_chat_keeps_its_own_model_in_its_list_after_a_release(accounts):  # no
     db.commit()
 
     def listed(**scope) -> set[str]:
-        return {row["id"] for row in model_catalog_projection([], **scope)["models"]
+        return {row["id"] for row in model_catalog_projection(**scope)["models"]
                 if row["connection"] == "codex"} - _SEEDED
 
     assert listed(thread_id="destination") == {"codex/gpt-6.2-sol", "codex/gpt-6.1-sol"}

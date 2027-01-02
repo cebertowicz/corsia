@@ -18,7 +18,9 @@ const ACTIVITY_SYSTEM_TYPES = new Set([
 const NEVER_DRAWN_SYSTEM_TYPES = new Set(['seed']);
 // Events the transcript never draws: the continue input that re-runs a Turn its
 // provider refused for size is the agent's, and the checkpoint row already shows it.
-const NEVER_DRAWN_EVENT_TYPES = new Set(['context_overflow.continue', 'vendor_usage_limit_refusal']);
+const NEVER_DRAWN_EVENT_TYPES = new Set([
+	'context_overflow.continue', 'vendor_usage_limit_refusal', 'account_login_ended',
+]);
 
 // Rows that end a turn with an error. One stays a notice until the agent's next turn
 // starts with nothing to read in between; that start writes `recovered: true` on it.

@@ -10,6 +10,7 @@ from api.thread_message_rows import public_delivery_message
 from core.reply_context import DELIVERY_WARNING
 from infra.chat_comment_index import comment_only
 from infra.database import get_db
+from infra.delivery_retry import ENDED_ATTEMPT_STATES, RetriedInputRuns
 from infra.delivery_retry import retry_id as _retry_id
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -102,9 +103,6 @@ async def run_inbox_message_action(
     return {"thread_id": thread_id, "message": projected}
 
 
-_ENDED_ATTEMPT_STATES = frozenset({"failed", "ambiguous", "cancelled"})
-
-
 def _latest_attempt(thread_id: str, message: dict) -> dict:
     """Follow a row's Retry copies to the newest; one read per earlier Retry that sent."""
     db = get_db()
@@ -117,7 +115,7 @@ def _latest_attempt(thread_id: str, message: dict) -> dict:
             if row is None:
                 return message
             message = dict(row)
-            if message["delivery_state"] not in _ENDED_ATTEMPT_STATES:
+            if message["delivery_state"] not in ENDED_ATTEMPT_STATES:
                 return message
     finally:
         db.close()
@@ -172,7 +170,7 @@ async def retry_thread_delivery_now(
     # sending again, and retries the copy if that one ended too. Admission's
     # duplicate check can't: a copy's metadata gains stamps once a Turn takes it in.
     message = await run_in_db(_latest_attempt, thread_id, message)
-    if message["delivery_state"] not in _ENDED_ATTEMPT_STATES:
+    if message["delivery_state"] not in ENDED_ATTEMPT_STATES:
         return _revived(thread_id, str(message["id"]))
     retry_id = _retry_id(str(message["id"]))
     content, metadata = _retry_content(message)
@@ -196,6 +194,8 @@ async def retry_thread_delivery_now(
         )
     except SendRejected as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
+    except RetriedInputRuns:  # a stopped start put it back in the queue since the read above, so it runs itself
+        return _revived(thread_id, str(message["id"]))
     except ValueError:
         # A concurrent press admitted this copy first and a Turn stamped it
         # before this press reached admission's duplicate check.
