@@ -1,0 +1,1 @@
+- Approving a document that changed after you opened it no longer counts as a yes to text you haven't seen. The review bar asks you to try again.

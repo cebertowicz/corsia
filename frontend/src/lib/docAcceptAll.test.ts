@@ -122,3 +122,20 @@ describe('acceptAllOpen', () => {
 		});
 	});
 });
+
+describe('the accepted text an approval names', () => {
+	it('is told as soon as the server accepts, whatever tab is shown by then', async () => {
+		mocks.acceptAllSuggestions.mockResolvedValue({ text: 'accepted text', revision: 'r2', accepted: ['c1'] });
+		const shown = vi.fn().mockReturnValueOnce(target).mockReturnValue({ instanceId: 'tab-2', path: '/other.md' } as DocViewerTarget);
+		const onAccepted = vi.fn();
+		await acceptAllOpen(shown, 'artifact-1', { ...hooks(), onAccepted });
+		expect(onAccepted).toHaveBeenCalledWith('accepted text');
+	});
+
+	it('is not told when the server had nothing to accept', async () => {
+		mocks.acceptAllSuggestions.mockResolvedValue({ text: null, revision: null, accepted: [] });
+		const onAccepted = vi.fn();
+		await acceptAllOpen(() => target, 'artifact-1', { ...hooks(), onAccepted });
+		expect(onAccepted).not.toHaveBeenCalled();
+	});
+});

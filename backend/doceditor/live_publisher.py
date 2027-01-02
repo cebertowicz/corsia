@@ -133,6 +133,38 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
 
     ``state`` is the document state ``text`` came from, when the store still has it.
 
+    A person's write to a document that has an approval records a new approved version in the same
+    transaction. Its copies are made first; an approval that arrives or leaves in between is retried once.
+    """
+    from plans import public as plans_public
+
+    for attempt in range(2):
+        prepared = plans_public.prepare_save_approval(
+            publication.target_path(), text.encode("utf-8"), db=db,
+        ) if publication.direct_user else None
+        recorded = [False]
+        try:
+            _register_publication(publication, text, result_hash, stamp=stamp, db=db, state=state,
+                                  approval_copy=prepared, recorded=recorded, retry=attempt > 0)
+        except plans_public.ApprovalChangedDuringSave:
+            if prepared is not None:
+                prepared.discard()
+            if attempt:
+                raise
+            continue
+        except BaseException:
+            if prepared is not None:
+                prepared.discard()
+            raise
+        if prepared is not None and not recorded[0]:
+            prepared.discard()
+        return
+
+
+def _register_publication(publication: Publication, text: str, result_hash: str, *, stamp: dict | None,
+                          db, state: bytes | None, approval_copy, recorded: list[bool], retry: bool) -> None:
+    """One registration attempt of ``register_publication``.
+
     With a store stamp, a row this store already published is skipped. With
     none (a damaged store's one save), the registration always runs.
     """
@@ -167,6 +199,10 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
                 actor_thread_id=publication.actor,
                 metadata={"last_written_sha256": result_hash, **({_STAMP: stamp} if stamp else {})},
             )
+            if publication.direct_user:
+                from plans import public as plans_public
+                recorded[0] = plans_public.record_saved_version(
+                    db, artifact["id"], approval_copy, publication.accepted, retry=retry)
             current_rows = _roots_not_moved_since(db, artifact['id'], publication)
             eligible = {identifier for identifier, state in expected.items() if current_rows.get(identifier) == state}
             preserved = unplaced & eligible

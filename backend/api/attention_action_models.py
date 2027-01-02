@@ -10,6 +10,7 @@ class ClearBody(BaseModel):
     verdict: str | None = None
     note: str | None = None
     hold_ids: list[str] | None = None
+    doc_sha256: str | None = None
 
 
 class DisposeBody(BaseModel):

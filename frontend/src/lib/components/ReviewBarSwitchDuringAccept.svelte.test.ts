@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +66,27 @@ async function approveA(onAnswered = vi.fn()) {
 }
 
 describe('ReviewBar when another document is shown while Approve accepts', () => {
+	it('names the accepted text of the document it was pressed on, not the one shown now', async () => {
+		let shown = 'A before the accept';
+		let finish!: () => void;
+		const props = $state({
+			artifactId: 'doc-a', pendingSuggestions: 2, documentText: () => shown,
+			onAcceptAll: vi.fn((accepted: (text: string) => void) => new Promise<number>((resolve) => { finish = () => { accepted('A accepted'); resolve(2); }; })),
+		});
+		component = mount(ReviewBar, { target: host, props });
+		await vi.waitFor(() => expect(host.textContent).toContain('Agent A'));
+		button('Approve')!.click();
+		flushSync();
+		shown = 'B on screen';
+		props.artifactId = 'doc-b';
+		props.pendingSuggestions = 0;
+		flushSync();
+		await vi.waitFor(() => expect(host.textContent).toContain('Agent B'));
+		finish();
+		await vi.waitFor(() => expect(api.answerReview).toHaveBeenCalledWith(
+			'doc-a', 'approved', '', ['hold-a'], createHash('sha256').update('A accepted').digest('hex')));
+	});
+
 	it('sends the approval to the document it was pressed on, with the asks its bar showed', async () => {
 		const answered = vi.fn();
 		const { show } = await approveA(answered);

@@ -1,4 +1,5 @@
-import { writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/test';
@@ -184,7 +185,7 @@ test('going back to a chat never moves the text, its ask still open or answered 
 
 	const review = await (await request.get(`/api/attention/${first.doc.artifactId}/review`, { params: { token: TEST_TOKEN } })).json();
 	const sent = await request.post(`/api/attention/${first.doc.artifactId}/clear`, {
-		params: { token: TEST_TOKEN }, data: { token: TEST_TOKEN, outcome: 'answer', verdict: 'approved', note: null, hold_ids: review.hold_ids },
+		params: { token: TEST_TOKEN }, data: { token: TEST_TOKEN, outcome: 'answer', verdict: 'approved', note: null, hold_ids: review.hold_ids, doc_sha256: createHash('sha256').update(readFileSync(first.doc.docPath)).digest('hex') },
 	});
 	expect(sent.ok(), await sent.text()).toBeTruthy();
 	// Long enough for the page to hear of it and read the closed document's ask again.

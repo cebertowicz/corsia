@@ -15,7 +15,7 @@ def _columns(conn: sqlite3.Connection) -> list[tuple]:
 
 
 def test_step_is_registered_and_current() -> None:
-    assert SCHEMA_VERSION == 241
+    assert SCHEMA_VERSION == 242
     assert MIGRATIONS[240] is migrate_240_to_241
 
 

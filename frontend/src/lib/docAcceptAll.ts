@@ -17,7 +17,7 @@ export function openSuggestionCount(comments: DocComment[]): number {
  */
 export async function acceptAllOpen(
 	shown: () => DocViewerTarget | null, artifactId: string,
-	hooks: { onText: (text: string, history?: { eventId: string; ids: string[] }) => void; onDocumentChanged: () => void },
+	hooks: { onText: (text: string, history?: { eventId: string; ids: string[] }) => void; onDocumentChanged: () => void; onAccepted?: (text: string) => void },
 ): Promise<number> {
 	const target = shown();
 	const stillShown = () => { const now = shown(); return now && now.instanceId === target?.instanceId ? now : null; };
@@ -32,6 +32,7 @@ export async function acceptAllOpen(
 		if (error instanceof SuggestionRefused && error.kind === 'unrecorded') recover();
 		throw error;
 	}
+	if (typeof result.text === 'string') hooks.onAccepted?.(result.text);
 	// The server has accepted them. A failure from here on is this side's follow-up, never a failed accept: the caller still sends its verdict.
 	try {
 		// Nothing to accept comes back with a null text and revision: the screen stays as it is.
