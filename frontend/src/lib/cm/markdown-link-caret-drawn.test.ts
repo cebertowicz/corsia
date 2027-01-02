@@ -150,7 +150,9 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 /** Names holding markdown that is hidden, or drawn as nothing, so what is left in the text says little about what is left on screen. */
 const NAMES = ['*x*', '***x***', '**`x`**', '~~x~~', '*x* y', '*x*~~y~~', '![](https://a.b)x', 'x![](https://a.b)', 'x *![](https://a.b)*', '![](https://a.b "T")x', `${PICTURE}x`, 'x ', ' x', '\\*', '<b>x</b>',
 	// Marks that are drawn until the letter beside them goes, and then are not.
-	'*![](https://a.b)*x', 'x**![](https://a.b)**', '~~![](https://a.b)~~x'];
+	'*![](https://a.b)*x', 'x**![](https://a.b)**', '~~![](https://a.b)~~x',
+	// A mark that is hidden until the one it pairs with goes, and then is drawn.
+	'`![](https://a.b)`'];
 
 /** Deletes every stretch of a link's name: the link stays while something drawn of it is left that the text without the stretch still draws, and goes otherwise. */
 function expectNoneUnseen(name: string, open: (text: string) => EditorView) {

@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language';
-import { type ChangeSet, EditorSelection, EditorState, Prec, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
+import { EditorSelection, EditorState, Prec, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { hiddenSyntax } from './markdown-hidden';
@@ -144,20 +144,6 @@ function withoutHeld(state: EditorState, from: number, to: number, goes: SyntaxN
 }
 
 /**
- * The links a reader's edit takes whole: those it reached with nothing left that was on screen before it and still is after it.
- * `set` is the edit with every address kept, and `after` the text it leaves, so what is hidden there is read from the links as they then are.
- */
-function leftUnseen(before: EditorState, after: EditorState, set: ChangeSet, reached: SyntaxNode[]): SyntaxNode[] {
-	const start = Math.min(...reached.map((link) => link.from)), end = Math.max(...reached.map((link) => link.to)), still = new Set<number>();
-	set.iterGaps((was, now, length) => {
-		const from = Math.max(was, start), to = Math.min(was + length, end);
-		if (from < to) for (const at of drawnPlaces(after, from - was + now, to - was + now)) still.add(at - now + was);
-	});
-	const left = drawnPlaces(before, start, end).filter((at) => still.has(at));
-	return reached.filter((link) => !left.some((at) => link.from <= at && at < link.to));
-}
-
-/**
  * A delete, or typing over a selection, never takes part of an address: it takes the whole link or leaves the address as it is.
  * A word being composed can be emptied on its way to the next letter, so that keeps the link as typing over its name does.
  */
@@ -185,10 +171,16 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 		const at = taken[0]?.from ?? around(state, from)?.to ?? heldAt(state, from, (part) => part.from === from)?.to ?? from;
 		return insert?.length ? [{ from: at, to: at, insert }, ...taken] : taken;
 	});
-	let changes = apply([]), set = state.changes(changes);
-	if (reached.length) {
-		const goes = leftUnseen(state, state.update({ changes: set, filter: false }).state, set, reached);
-		if (goes.length) { changes = apply(goes); set = state.changes(changes); }
+	// A link goes whole when the edit took all of it that was on screen.
+	const goes: SyntaxNode[] = [], rest: SyntaxNode[] = [];
+	const took = (from: number, to: number) => edits.some((edit) => edit.from <= from && to <= edit.to);
+	for (const link of reached) (took(link.from, link.to) || drawnPlaces(state, link.from, link.to).every((at) => took(at, at + 1)) ? goes : rest).push(link);
+	let changes = apply(goes), set = state.changes(changes);
+	// It also goes when nothing of it would be on screen afterwards: taking a letter can turn marks that were drawn into hidden ones.
+	if (rest.length) {
+		const after = state.update({ changes: set, filter: false }).state;
+		const unseen = rest.filter((link) => !drawnPlaces(after, set.mapPos(link.from, 1), set.mapPos(link.to, -1)).length);
+		if (unseen.length) { changes = apply([...goes, ...unseen]); set = state.changes(changes); }
 	}
 	if (changes.length === edits.length && changes.every((change, n) => change === edits[n])) return tr;
 	const first = changes[0];

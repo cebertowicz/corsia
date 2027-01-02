@@ -292,6 +292,17 @@ describe('a delete that leaves nothing of a link on screen', () => {
 		expect(view.state.doc.toString()).toBe(left);
 	});
 
+	it.each<[string, string, (view: EditorView) => void]>([
+		['the tick selected', 'See [`![](https://a.b)`](b.md) now', selected('`')],
+		['Delete from before the link', 'See |[`![](https://a.b)`](b.md) now', times(1, 'Delete')],
+	])('keeps a link named only in code when one tick is deleted and the other then shows, and takes it with the second: %s', (_name, marked, erase) => {
+		const view = mount(marked);
+		erase(view);
+		expect(view.state.doc.toString()).toBe('See [![](https://a.b)`](b.md) now');
+		selected('`')(view);
+		expect(view.state.doc.toString()).toBe('See  now');
+	});
+
 	it('keeps a link when deleting a code tick turns its words into a picture with nothing to draw', () => {
 		const view = mount('See [x`![](https://a.b)`](b.md) now');
 		selected('`')(view);

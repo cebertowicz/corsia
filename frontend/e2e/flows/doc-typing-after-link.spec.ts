@@ -140,5 +140,20 @@ for (const layout of LAYOUTS.filter((l) => l.width !== 900)) {
 				expect(others(await savedText(page, seeded)), 'every other line is saved as it was').toEqual(others(before));
 			});
 		}
+
+		test('a link left holding only a drawn picture stays, and so does the picture', async ({ page }) => {
+			test.setTimeout(120_000);
+			await seedPicture(page);
+			const pictured = `[![tree](${PICTURE})x](https://example.com/pictured.html)`;
+			const before = document(typed, composed, pictured), seeded = await openTableDocument(page, layout, { text: before });
+			const target = PLACES[0][1](page, 2), picture = page.locator('.md-editor .cm-md-image img').first();
+			await expect(picture, 'the picture is drawn').toBeVisible();
+			await pressEnd(page, target, layout);
+			await expect.poll(() => caretLine(page), { message: 'the caret is on the pressed line' }).toContain('Line three');
+			await page.keyboard.press('Backspace');
+			const want = before.split('\n').map((line) => (line.startsWith('Line three') ? line.replace('x](', '](') : line)).join('\n');
+			await expect.poll(() => savedText(page, seeded), { message: 'the saved file', timeout: 20_000 }).toBe(want);
+			await expect(picture, 'the picture is still drawn').toBeVisible();
+		});
 	});
 }
