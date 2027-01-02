@@ -1,5 +1,6 @@
 import { StateEffect, RangeSet } from '@codemirror/state';
 import { Decoration, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { spanToShown } from './stored-text';
 import { selectionRange, type CommentSelection } from '$lib/stores/commentSelection';
 
 /** The draft's captured selection while its composer is open; null once it posts or is cancelled. */
@@ -27,7 +28,7 @@ export const pendingCommentMark = ViewPlugin.fromClass(class {
 			}
 		}
 		if (!changed) return;
-		const range = this.selection && selectionRange(this.selection);
+		const found = this.selection && selectionRange(this.selection), range = found && spanToShown(update.state, found);
 		const length = update.state.doc.length;
 		this.range = range && range.to <= length ? range : null;
 		this.decorations = range && range.to <= length ? RangeSet.of([pending.range(range.from, range.to)]) : Decoration.none;

@@ -56,17 +56,27 @@ _USAGE_BY_KIND = (
     "cover only a turn's own calls; in agent_day_levels the same kinds also include those threads' "
     "checkpoints, chat naming and reviews, so the two differ for one window. Local-model calls carry "
     "no dollars on purpose and are not counted as unpriced; External-endpoint calls with no list "
-    "price are. "
+    "price are. cache_write_1h is the part of cache_write that Claude reported keeping for 1 hour, which costs "
+    "more to write than the 5-minute kind; dollars already include that. A call that recorded no such split "
+    "adds nothing to it, so read it as at least that much. It is null when the window ends before this "
+    "install's first recorded split. "
 )
 
 _CACHE_GAPS = (
-    "cache_gaps returns, per kind of thread -- top_level_agent, worker, "
-    "access_review, checkpoint_side; other_chat, chat_naming, document_review "
-    "and other are outside the question -- whether Claude calls would cost "
-    "less on Anthropic's 1-hour prompt cache than on the 5-minute one. Read "
-    "one day at a time: at today's volume a cold full-day read can pass the "
-    "1.5-second deadline and be refused, so on a timeout split the day into "
-    "shorter windows. Reads add up: the counts, tokens, P, P_unread, W0 and each "
+    "cache_gaps returns, per kind of thread (top_level_agent, worker, access_review, "
+    "checkpoint_side), whether Claude calls would cost less on Anthropic's 1-hour prompt cache "
+    "than on the 5-minute one: calls by gap since the previous call, their tokens and cache-hit "
+    "shares. Its answer opens with how_to_read, which defines every field. Read one day at a time: "
+    "at today's volume a cold full-day read can pass the 1.5-second deadline and be refused, so on "
+    "a timeout split the day into shorter windows. A window that reaches back before checkpoint "
+    "install times were saved is refused with the earliest start it can answer. "
+)
+
+#: What each ``cache_gaps`` field means. It comes with that answer, where it is needed, so the
+#: tool's own schema stays small enough to reach an agent whole (#5123).
+_CACHE_GAPS_HOW_TO_READ = (
+    "The kinds other_chat, chat_naming, document_review and other are outside "
+    "the question and have no row. Reads add up: the counts, tokens, P, P_unread, W0 and each "
     "share's numerator and denominator sum across windows, and the shares "
     "and the formula are recomputed from those sums. "
     "Gaps run from the previous recorded Claude call in the row's own "
@@ -91,16 +101,14 @@ _CACHE_GAPS = (
     "share's numerator and denominator (the cache reads and the P term over "
     "the same calls) plus the target share per vendor account; and "
     "whole_turn_rows, Turn-total fallback rows counted apart and never as "
-    "calls. Which cache life was in force is not recorded; W0 is right under "
+    "calls. Which cache life was in force is not reported; W0 is right under "
     "either. Weights are relative to fresh input and come from the Anthropic "
-    "list rates; a Claude Code row records the alias it was called with, not "
-    "the model that served it, and a target call's read may be a 1-hour read "
-    "or, on the 5-minute cache, a prefix another sequence kept warm, so "
+    "list rates, 1-hour write included; a Claude Code row records the alias "
+    "it was called with, not the model that served it, and a target call's "
+    "read may be a 1-hour read or, on the 5-minute cache, a prefix another sequence kept warm, so "
     "one_hour_minus_five_minute is given as low and high across the listed "
     "models' read rates and across P down to P_unread: high below zero means "
-    "the 1-hour cache pays on every listed model and either reading. The "
-    "1-hour write at 2.0 is "
-    "an assumption -- the price table has no 1-hour row. "
+    "the 1-hour cache pays on every listed model and either reading. "
     "Call run time is not reported: call start is not stored for Claude "
     "Code, so no median or estimate is given. Only harness-side Claude calls "
     "count: the Claude Code harness source, or a model the catalog places on "
@@ -109,6 +117,23 @@ _CACHE_GAPS = (
     "contract proves cache counts only for the harness, checkpoint and "
     "review writers. access_review merges the two host-access review "
     "sources; usage_by_kind keeps them separate. "
+    "hour_earns_back (top_level_agent and worker) sorts the window's agents by the most the "
+    "1-hour cache could have earned back of its extra write cost, (1.25 - r)*P over 0.75*W0 at "
+    "the listed model that saves the most: 100_pct_or_more, 50_to_100_pct and under_50_pct, each "
+    "with its number of agents and their W0. An agent that wrote nothing and had no target call "
+    "is in no band. It shows whether agents of one kind pause alike. Never add a band across "
+    "windows: each window sorts an agent again, so it can be counted twice or change band. Use "
+    "the longest window that answers. "
+    "next_call_after_idle_checkpoint (top_level_agent only: workers never get one) counts the "
+    "idle checkpoints of agents on Claude Code by the time from the checkpoint's install until that "
+    "agent's own next Claude usage is recorded; over_60_min includes none since. A turn recorded "
+    "only as a whole-turn row counts from that row, written when the turn ends, so it can land a "
+    "bin high. "
+    "It covers the checkpoints installed from an hour before the window's start to an hour "
+    "before its end, so each has had its full hour, and back-to-back windows add up. It differs "
+    "from checkpoint_split_5_to_60, which counts calls, not checkpoints: those after a gap of 5 to "
+    "60 minutes since the last recorded call, often the checkpoint's own, with checkpoints of any "
+    "trigger."
 )
 
 _REVIEW_ROUNDS = (
@@ -181,25 +206,23 @@ _STORED_MESSAGE_PRESSURE = (
 )
 
 _RESTART_HOLDS = (
-    "restart_holds measures what a restart -- the first call after a checkpoint -- holds, per kind "
-    "of thread (temporary_worker, persistent_agent, other_chat), over installed checkpoints whose "
-    "started_at is in the UTC window. Per part it gives rendered bytes and approx_tokens "
-    "(characters/4), each with median, p90 and total: summary (the narrative as rendered), "
-    "saved_entries (rendered from the frozen snapshot; five fields in full, other entries one "
-    "index line, so smaller than stored), plan_status, files_list, and kept_messages (the "
-    "stored_message_pressure measure per checkpoint's boundary: messages after it and up to its "
-    "install -- the tail the restart actually carried). A NULL snapshot column counts under "
-    "not_captured and an off-contract one under "
-    "unreadable, never as zero bytes. Instructions and tool definitions are token estimates not "
-    "from the checkpoint (every call carries them), labelled not_from_checkpoint and estimate: "
-    "instructions sum the restart Turn's guidance manifest; tool definitions are the first "
-    "terminal receipt's tool_def_tokens after the boundary, which for claude-code and codex "
-    "counts only the CORSIA MCP tools, and native threads return null with a reason, never 0. "
-    "Saved entries' life, over the scope's whole history -- all time, not the "
-    "window: entry_survival gives the count, median, p90 and max of how many of the thread's "
-    "own installed checkpoints each entry revision rode, and reviewed_at_age buckets each "
-    "active entry's last-review age with never_reviewed its own bucket. No entry text or ids "
-    "leave the read. "
+    "restart_holds gives how much a restart -- the first call after a checkpoint -- holds and how old "
+    "its saved entries are, per kind of thread (temporary_worker, persistent_agent, other_chat), over "
+    "checkpoints installed in the UTC window. The sizes are saved once, just after each install; "
+    "counts_from is the first install this covers, and older checkpoints are not counted. not_saved "
+    "counts checkpoints in the window with no saved sizes, and is null before counts_from exists. "
+    "all covers every checkpoint with sizes; latest covers each chat's last one in the window, the "
+    "basis for comparing weeks, and leaves out a chat whose last one is not_saved. "
+    "columns names the order of each list. parts are UTF-8 "
+    "bytes as the agent receives them, except kept_messages_stored: messages after the checkpoint's "
+    "boundary, at their stored size at install, though long tool results reach the agent shortened. "
+    "approx_tokens is bytes/4. no_size counts checkpoints whose part was not_captured or unreadable; "
+    "they are never zero bytes. entries gives, per kind of saved entry, its count and bytes, split by "
+    "time since the entry was last changed or reviewed (age_unknown: it changed again or was retired "
+    "before the save); never_reviewed is a separate count, and those entries are in the bands too. "
+    "carried is how many of the chat's checkpoints an entry has been in, edits included. "
+    "Instructions and tool definitions are not in a checkpoint and not included, so the parts do not "
+    "add up to a whole restart. No entry text or ids leave the read. "
 )
 
 _SCOPE_AND_LIMITS = (
@@ -210,9 +233,9 @@ _SCOPE_AND_LIMITS = (
     "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
     "For stored_message_pressure, omit both for the full current scope or supply both to rank threads "
     "whose updated_at is in that window. On a timeout: for stored_message_pressure, supply or narrow "
-    "its activity window; for agent_hours, agent_day_levels and usage_by_kind, narrow the window or "
-    "call again in a few minutes; for other metrics, narrow the window once. A scope denial is final "
-    "for this identity."
+    "its activity window; for agent_hours, agent_day_levels, usage_by_kind and restart_holds, narrow the "
+    "window or call again in a few minutes; for other metrics, narrow the window once. A scope denial is "
+    "final for this identity."
 )
 
 #: The blocks in the order the description reads.
@@ -256,8 +279,8 @@ class AuditReadTool(Tool):
                 "since": {
                     "type": "string",
                     "description": (
-                        "UTC ISO 8601 inclusive start: checkpoint started_at, "
-                        "lease created_at, llm_usage created_at, or thread updated_at by metric."
+                        "UTC ISO 8601 inclusive start: checkpoint started_at "
+                        "(restart_holds: installed_at), lease created_at, llm_usage created_at, or thread updated_at by metric."
                     ),
                 },
                 "until": {
@@ -298,6 +321,8 @@ class AuditReadTool(Tool):
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")
             )
+        if kwargs["metric"] == "cache_gaps":
+            result = {"how_to_read": _CACHE_GAPS_HOW_TO_READ, **result}
         # Spaced, not compact: the agent's view counts a long run with no space in it at one
         # token per character, so compact JSON is previewed at a third of the length.
         return json.dumps(result)

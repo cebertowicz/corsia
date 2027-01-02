@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime
 import json
+import re
 from typing import Any
 
 from infra.local_only import reads_on_cloud
@@ -13,6 +14,8 @@ from infra.project_fence import (
 )
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
+from prompts.plan_local_only_chat import DELETED_CHAT, DELETED_CHAT_WAITS, LOCAL_ONLY_CHAT_WAITS
+from prompts.plan_tools import HAS_CHILDREN, condition_text
 
 # These keys carry plan vocabulary rather than free-form text. Everything else
 # is withheld unless it is an identifier or a timestamp.
@@ -22,21 +25,23 @@ _STATES = frozenset({
     "awaiting_user",  # an approval's, in Activity
 })
 _ENUM_VALUES = {
-    **{key: _STATES for key in ("state", "prior_state", "new_state")},
+    **{key: _STATES for key in ("state", "prior_state", "new_state", "selected_node_state")},
     "status": _STATES | {"complete", "in_progress", "partial"},  # the last three are a cost's
     "kind": frozenset({"phase", "track", "task", "paused", "blocked", "waiting", "thread", "project_scope", "workspace_scope", "user", "external", "system", "human_review", "human_decision", "parent_agent"}),
     **{key: frozenset({"thread", "project_scope", "workspace_scope", "user", "external", "system"})
        for key in ("owner_kind", "held_by")},
-    "condition": frozenset({"running", "waiting", "blocked", "paused", "ready", "review", "terminal"}),
+    "condition": frozenset({"running", "waiting", "blocked", "paused", "ready", "review", "terminal",
+                            "executor_selected"}),  # a conflict's: another task holds the slot
     "condition_type": frozenset({"deadline", "dependency", "event", "milestone"}),
     "type": frozenset({"deadline", "dependency", "event", "milestone"}),
-    "label_key": frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"}),
+    **{key: frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"})
+       for key in ("label_key", "label")},  # a status row's name for it is label
     "tone_key": frozenset({"active", "human-review", "waiting", "complete", "failed", "closed"}),
     "liveness": frozenset({"idle", "advancing", "waiting", "blocked", "paused", "needs-review"}),
     "assignee": frozenset({"user", "coordinator", "subagent"}),
     "size": frozenset({"XS", "S", "M", "L", "XL", "XXL", "unknown"}),
     "section": frozenset({"current", "recent", "later"}),
-    "severity": frozenset({"idle", "moving", "waiting", "blocked"}),
+    "severity": frozenset({"idle", "moving", "waiting", "blocked", "needs_input", "not_moving", "paused", "ready"}),
     "spawn_kind": frozenset({"delegated", "claude-code", "codex", "native"}),
 }
 # A page cursor and the reads a projection offers are built from ids and offsets,
@@ -44,6 +49,8 @@ _ENUM_VALUES = {
 _PAGING_KEYS = READ_KEYS | {"cursor", "next_cursor"}
 # Ids under names that don't say so.
 _ID_KEYS = frozenset({"id", "ranked_by", "written_by", "unmet_dependencies", "attention_path"})
+#: The ids CORSIA makes: a UUID, whole or its first 8 or 12 characters, or its 32 digits.
+_GENERATED_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{3}|-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})?")
 
 
 def _timestamp(key: str, value: str) -> bool:
@@ -60,11 +67,16 @@ def _timestamp(key: str, value: str) -> bool:
 def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> Any:
     """Keep structural facts; unknown string fields are withheld by default, ``words`` in their place."""
     if isinstance(value, dict):
-        return {k: project(v, k, words=words) for k, v in value.items()}
+        shown = {k: project(v, k, words=words) for k, v in value.items()}
+        if value.get("owner_kind") == "external" and value.get("owner_id"):
+            shown["owner_id"] = words  # someone outside CORSIA has no id it made
+        return shown
     if isinstance(value, (list, tuple)):
         return [project(item, key, words=words) for item in value]
     if isinstance(value, str):
         if key == "external_id":  # a document's is its file path, so it goes with the title
+            return words
+        if key == "owner_id" and not _GENERATED_ID.fullmatch(value):  # a blocker's can be a typed name
             return words
         if (key in _ID_KEYS or key.endswith(("_id", "_ids")) or key in _PAGING_KEYS
                 or value in _ENUM_VALUES.get(key, ()) or _timestamp(key, value)):
@@ -103,6 +115,16 @@ def fences_thread(
     if withheld is None:  # only this project matters, so the reader is looked up only if it is Local only
         withheld = _outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
     return project_id in withheld
+
+
+def _owning_chat(plan_id: str | None, *, db) -> str | None:
+    """The chat whose plan this is, archived or not, or None for a project's or the workspace's own plan.
+
+    ``fences_thread`` reads None as not withheld. That is right for a plan with no chat: every edit
+    of one is refused, a person's included, and an agent's plan read names a chat.
+    """
+    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    return str(row["owner_id"]) if row is not None and row["owner_kind"] == "thread" else None
 
 
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
@@ -173,8 +195,8 @@ def no_documents(_references: set[str]) -> dict[str, str]:
     return {}
 
 
-#: The parts of a row that quote whoever ranked or placed it: the part, its writer's id, its text.
-_REASONS = (("rank", "ranked_by", "reason"), ("place_reason", "written_by", "note"))
+#: The parts of a row that quote whoever ranked or placed it: the part, its writer's id, its texts.
+_REASONS = (("rank", "ranked_by", ("reason",)), ("place_reason", "written_by", ("note", "name")))
 
 
 def for_activity(
@@ -205,9 +227,9 @@ def for_activity(
             if hidden := agents.get(row["key"]):
                 named = [hidden.get(label, label) for label in row["detail"]["agents"]]
                 row = {**row, "detail": {**row["detail"], "agents": named}}
-            for part, by, text in _REASONS:
+            for part, by, texts in _REASONS:
                 if words := chats.get(str((row.get(part) or {}).get(by))):
-                    row = {**row, part: {**row[part], text: words}}
+                    row = {**row, part: {**row[part], **{text: words for text in texts if text in row[part]}}}
         out.append(row)
     return out
 
@@ -270,62 +292,87 @@ def _withheld_row(row: dict, words: str) -> dict:
     return {**project(row, words=words), **kept}
 
 
-def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db) -> None:
-    """Withhold foreign prerequisite text inside an otherwise visible plan."""
-    withheld = withheld_projects(recipient, db=db)
-    if fences_thread(db, recipient, plan_owner, withheld=withheld):
-        return  # The complete plan is projected at the read boundary.
-    for node in facts["nodes"]:
-        for cause in node.get("execution", {}).get("causes", []):
-            if cause.get("reason_key") not in {"dependency", "dependency_failed"}:
-                continue
-            reason = cause.get("reason")
-            if reason and fences_thread(db, recipient, cause.get("owner_id"), withheld=withheld):
-                cause["reason"] = project(reason)
-                if node.get("status_reason") == reason:
-                    node["status_reason"] = project(reason)
-                if node["execution"].get("primary_reason") == reason:
-                    node["execution"]["primary_reason"] = project(reason)
+def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db, sent: bool = False) -> None:
+    """Withhold foreign prerequisite text inside an otherwise visible plan.
+
+    ``sent`` is a line its own agent gets without asking (``notice_words``); otherwise it answers a read.
+    """
+    waits = [(node, cause) for node in facts["nodes"] for cause in node.get("execution", {}).get("causes", [])
+             if cause.get("reason_key") in LOCAL_ONLY_CHAT_WAITS and cause.get("reason")]
+    owners = {cause.get("owner_id") for _node, cause in waits}
+    if sent:
+        from plans.notice_words import notice_words
+
+        words = notice_words(db, recipient=str(recipient), owners=owners)
+    else:
+        withheld = withheld_projects(recipient, db=db)
+        if fences_thread(db, recipient, plan_owner, withheld=withheld):
+            return  # The complete plan is projected at the read boundary.
+        words = {owner: WITHHELD_LOCAL_ONLY for owner in owners
+                 if fences_thread(db, recipient, owner, withheld=withheld)}
+    for node, cause in waits:
+        stand_in = words.get(cause.get("owner_id"))
+        if stand_in in {WITHHELD_LOCAL_ONLY_CHAT, DELETED_CHAT}:
+            by_key = DELETED_CHAT_WAITS if stand_in == DELETED_CHAT else LOCAL_ONLY_CHAT_WAITS
+            stand_in = by_key[cause["reason_key"]]
+        if stand_in:
+            reason, cause["reason"] = cause["reason"], stand_in
+            if node.get("status_reason") == reason:
+                node["status_reason"] = stand_in
+            if node["execution"].get("primary_reason") == reason:
+                node["execution"]["primary_reason"] = stand_in
 
 
-def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
-    """Project foreign dependency reasons in a mutation's admission result."""
-    execution = result.get("admission")
-    if not isinstance(execution, dict):
-        return
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    owner = row["owner_id"] if row is not None and row["owner_kind"] == "thread" else None
-    dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=owner, db=db)
+def edit_reply(result: dict, *, operation: str, params: dict, recipient: str, plan, db) -> dict:
+    """The reply to recipient's own plan edit, by the rule its plan read follows.
+
+    An add or insert into another agent's plan answers with what its sender wrote, so that is kept.
+    """
+    if not withheld_projects(recipient, db=db):
+        return result
+    if operation not in {"add", "insert"}:
+        result = for_thread(result, recipient=recipient, owner=plan["owner_id"], db=db)
+    if isinstance(execution := result.get("admission"), dict):
+        dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=plan["owner_id"], db=db)
+    if isinstance(block := result.get("next"), dict):
+        wake_next(block, recipient=recipient, plan_id=plan["id"], db=db, named=params.get("next_node_id"))
+    return result
 
 
-def wake_next(block: dict, *, recipient: str, plan_id: str, db) -> dict:
-    """Remove fenced prerequisite reasons from the recipient's next-work block."""
+def wake_next(
+    block: dict, *, recipient: str, plan_id: str, db, sent: bool = False, named: str | None = None,
+) -> dict:
+    """Remove prerequisite reasons the recipient may not have from its next-work block.
+
+    ``sent`` is a block inside a notice (``notice_words``); otherwise it answers the reader's own call.
+    ``named`` is the task that call asked to start next: when it could not, the block says what it waits on.
+    """
     from plans import admission
+    from plans.close_next_refusals import NOT_READY
 
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if row is not None and row["owner_kind"] == "thread" and fences_thread(db, recipient, row["owner_id"]):
+    if fences_thread(db, recipient, _owning_chat(plan_id, db=db)):
         return block  # The wake writer projects the entire source plan.
-    for item in block.get("open_tasks", []):
-        node_id = item.get("id")
-        if not node_id or not item.get("wait"):
-            continue
-        execution = admission.project(node_id, db=db)
-        for cause in execution.get("causes", []):
-            if (cause.get("reason_key") in {"dependency", "dependency_failed"}
-                    and cause.get("reason") == execution.get("primary_reason")
-                    and fences_thread(db, recipient, cause.get("owner_id"))):
-                item["wait"] = project(item["wait"])
-                break
+    waits = [(item, "wait", admission.project(item["id"], db=db)) for item in block.get("open_tasks", [])
+             if item.get("id") and item.get("wait")]
+    refused = block.get("named") or {}
+    if named and refused.get("refusal") == NOT_READY and refused["reason"] != HAS_CHILDREN:
+        waits.append((refused, "reason", admission.project(named.strip(), db=db)))
+    reasons = [execution["primary_reason"] for _item, _key, execution in waits]
+    dependencies({"nodes": [{"execution": execution} for _item, _key, execution in waits]},
+                 recipient=recipient, plan_owner=recipient, db=db, sent=sent)
+    for (item, key, execution), reason in zip(waits, reasons, strict=True):
+        stand_in = execution["primary_reason"]
+        if stand_in != reason:
+            item[key] = (stand_in if stand_in == WITHHELD_LOCAL_ONLY
+                         else condition_text(execution["condition"], stand_in))
     return block
 
 
 def notice(summary: str, details: dict, *, parent_plan_id: str, db) -> tuple[str, dict]:
     """Project a worker notice at its receiving parent's boundary."""
-    parent = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (parent_plan_id,)).fetchone()
+    parent = _owning_chat(parent_plan_id, db=db)
     worker = details.get("worker_thread_id")
-    if parent is None or parent["owner_kind"] != "thread" or not worker:
-        return summary, details
-    if fences_thread(db, str(parent["owner_id"]), worker):
+    if parent is not None and worker and fences_thread(db, parent, worker):
         return project(summary), project(details)
     return summary, details
 
@@ -336,18 +383,12 @@ def for_plan(value: Any, *, recipient: str | None, plan_id: str | None, db, node
         node = db.execute("SELECT plan_id FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
         if node is not None:
             plan_id = node["plan_id"]
-    if plan_id is None:
-        return value
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if row is None or row["owner_kind"] != "thread":
-        return value
-    return for_thread(value, recipient=recipient, owner=row["owner_id"], db=db)
+    return for_thread(value, recipient=recipient, owner=_owning_chat(plan_id, db=db), db=db)
 
 
 def wake_content(content: str, *, recipient: str, plan_id: str, db) -> str:
     """Project a wake's prose and structured JSON tail, retaining actionable IDs."""
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if row is None or row["owner_kind"] != "thread" or not fences_thread(db, recipient, row["owner_id"]):
+    if not fences_thread(db, recipient, _owning_chat(plan_id, db=db)):
         return content
     lines = content.splitlines()
     try:

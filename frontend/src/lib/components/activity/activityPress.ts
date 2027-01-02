@@ -12,12 +12,12 @@ import { emitProductEvent } from '$lib/product_events';
 export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'approve' | 'reject';
 
 /** Why a press could not go: the words its own button's Try again replaces. */
-const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
-const CLOSED_FAILED = 'Couldn’t close this task. Try again.';
+export const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
+export const CLOSED_FAILED = 'Couldn’t close this task. Try again.';
 
-/** What that item's band did with it, wherever its controls are. */
+/** What that item's band, or its row's menu, did with it, wherever its controls are. */
 export function emitActed(
-	surface: 'activity' | 'lane', kind: string, action: PressAction, outcome: 'succeeded' | 'refused' | 'failed', reason?: string,
+	surface: 'activity' | 'lane', kind: string, action: PressAction | 'dismiss_comments', outcome: 'succeeded' | 'refused' | 'failed', reason?: string,
 ) {
 	emitProductEvent('activity', 'acted', {
 		surface, kind, action, outcome, ...(outcome === 'refused' ? { reason } : {}),
@@ -86,7 +86,7 @@ export async function markDocumentsReadPress(document: ActivityDocumentDetail): 
  * Won't do on a task the person was asked to do, in one tap: no reason is sent, so the server records its own
  * (`plans.user_settle.CLOSE_REASON`). The task stays on its plan as closed, not done.
  */
-export async function wontDoTaskPress(task: ActivityTaskDetail): Promise<Pressed> {
+export async function wontDoTaskPress(task: Pick<ActivityTaskDetail, 'plan_id' | 'node_id' | 'revision'>): Promise<Pressed> {
 	const key = `close_node:${task.node_id}:${task.revision}`;
 	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key);
 	return taskPressed(outcome, CLOSED_FAILED);

@@ -48,7 +48,7 @@ def test_an_unkept_entry_leaves_seven_days_after_its_newest_change(db, agent, of
 
     assert entry.exists() is not leaves
     assert report.removed == ([entry] if leaves else []) and removals(db) == [str(path) for path in report.removed]
-    assert [path for path, _when in report.leaving.get(AGENT, [])] == ([] if leaves else [entry])
+    assert [path for path, *_ in report.leaving.get(AGENT, [])] == ([] if leaves else [entry])
 
 
 @pytest.mark.parametrize("offset, leaves", [(-SECOND, False), (SECOND, True)])
@@ -56,7 +56,7 @@ def test_nothing_leaves_in_the_fourteen_days_after_rollout(isolated_db, workspac
     connection = get_db()
     entry = make_folder(agent / "working" / "draft")
     rollout = newest(entry) + 20 * DAY  # Its own 7 days are long past by the time it may go.
-    activate(connection, rollout)
+    activate(connection, rollout, everything=True)
 
     report = cleanup.run_cleanup(connection, now=rollout + 14 * DAY + offset)
 
@@ -116,7 +116,7 @@ def test_every_work_area_is_covered_and_nothing_else(db, workspace):  # noqa: F8
                (folders["busy"].name, datetime.now(timezone.utc).isoformat()))
     db.commit()
     leaving = [
-        make_folder(folders["active"] / "working" / "draft"), make_folder(folders["active"] / "scratch"),
+        make_folder(folders["active"] / "working" / "draft"), make_folder(folders["active"] / "scratch" / "draft"),
         make_file(folders["active"] / "notes.md"), make_folder(folders["busy"] / "working" / "mid-turn"),
         make_folder(folders["done"] / "working" / "snapshot"), make_folder(folders["gone"] / "working" / "left"),
         make_folder(workspace / ".threads" / "no-row" / "working" / "left"),
@@ -183,14 +183,30 @@ def test_an_attached_file_stays(db, agent):  # noqa: F811
 
 # --- links ------------------------------------------------------------------
 
-def test_a_link_leaves_as_a_link_and_what_it_names_stays(db, workspace, agent):  # noqa: F811
-    target = make_folder(workspace / "elsewhere")
+@pytest.mark.parametrize("leads_to", ["a folder elsewhere", "nothing", "an entry beside it", "another agent's entry"])
+def test_an_entry_that_is_a_link_stays_wherever_it_leads(db, workspace, agent, leads_to):  # noqa: F811
+    target = {"a folder elsewhere": workspace / "elsewhere", "nothing": workspace / "gone",
+              "an entry beside it": agent / "working" / "beside",
+              "another agent's entry": agent.parent / "another-agent" / "working" / "theirs"}[leads_to]
+    if leads_to != "nothing":
+        make_folder(target)
     link = agent / "working" / "shortcut"
-    link.symlink_to(target, target_is_directory=True)
+    link.symlink_to(target)
 
     report = cleanup.run_cleanup(db, now=SOON)
 
-    assert report.removed == [link] and not link.is_symlink()
+    in_a_work_area = leads_to in ("an entry beside it", "another agent's entry")
+    assert link.is_symlink() and report.removed == ([target] if in_a_work_area else [])
+    assert not report.unread and not report.refused and not report.kept
+    assert all(listed.path != link for entries in report.leaving.values() for listed in entries)
+
+
+def test_a_link_inside_a_folder_leaves_with_it_and_what_it_names_stays(db, workspace, agent):  # noqa: F811
+    target = make_folder(workspace / "elsewhere")
+    folder = make_folder(agent / "working" / "results")
+    (folder / "shortcut").symlink_to(target, target_is_directory=True)
+
+    assert cleanup.run_cleanup(db, now=SOON).removed == [folder] and not folder.exists()
     assert (target / "top.txt").exists() and (target / "sub" / "result.txt").exists()
 
 
@@ -218,9 +234,9 @@ def test_nothing_is_removed_until_the_cleanup_is_activated(isolated_db, workspac
 
 def test_activating_twice_never_moves_the_rollout_date(isolated_db, workspace):  # noqa: F811
     connection = get_db()
-    first = activate(connection, SOON)
+    first = activate(connection, SOON, everything=True)
 
-    assert activate(connection, SOON + 5 * DAY) == first == SOON.isoformat()
+    assert activate(connection, SOON + 5 * DAY, everything=True) == first == SOON.isoformat()
 
 
 def test_a_run_needs_a_clean_connection(db):  # noqa: F811
@@ -230,14 +246,50 @@ def test_a_run_needs_a_clean_connection(db):  # noqa: F811
     db.rollback()
 
 
-def test_a_repository_list_that_cannot_be_read_stops_the_run(db, workspace, agent):  # noqa: F811
+def test_registrations_that_cannot_be_read_stop_the_run(db, workspace, agent):  # noqa: F811
     entry = make_folder(agent / "working" / "old")
+    _repository(db, workspace, workspace / "repo")
+    db.execute("UPDATE project_repo_policies SET repo_name='.hidden'")
+    db.commit()
+
+    report = cleanup.run_cleanup(db, now=WHEN)
+
+    assert report.stopped == INVENTORY and report.removed == [] and entry.exists()
+
+
+def test_a_missing_repository_holds_only_linked_working_copies(db, workspace, agent):  # noqa: F811
+    old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    (_repository(db, workspace, workspace / "repo") / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=WHEN)
+
+    assert report.stopped is None and report.removed == [old]
+    assert (copy / "top.txt").exists() and report.unread == []
+
+
+def test_a_night_that_only_holds_linked_copies_says_why(db, workspace, agent, caplog):  # noqa: F811
+    """Nothing else is due, so the shared Keep answer is never asked."""
+    copy = make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
     repo = _repository(db, workspace, workspace / "repo")
     (repo / ".git").rmdir()
 
     report = cleanup.run_cleanup(db, now=WHEN)
 
-    assert report.stopped == INVENTORY and report.removed == [] and entry.exists()
+    assert report.removed == [] and (copy / "top.txt").exists()
+    (line,) = [line for line in caplog.messages if "linked working copy" in line]
+    assert str(repo) in line
+
+
+def test_a_copy_cleanup_will_leave_alone_is_never_announced_as_leaving(db, workspace, agent):  # noqa: F811
+    old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    (_repository(db, workspace, workspace / "repo") / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=newest(old) + 7 * DAY - SECOND)
+
+    assert [path for path, *_ in report.leaving[AGENT]] == [old]
 
 
 @pytest.mark.parametrize("locked", ["a folder inside an entry", "an agent's folder"])
@@ -256,8 +308,8 @@ def test_what_cannot_be_read_is_reported_as_unread_and_the_rest_still_goes(db, w
 
     assert (entry / "sub" / "result.txt").exists()
     assert report.removed == [other] and report.refused == [] and report.held == []
-    if folder is agent:  # Nobody could look: its own folder and the working folder in it.
-        assert set(report.unread) <= {agent, agent / "working"} and agent in report.unread
+    if folder is agent:  # Nobody could look: its own folder and the work folders in it.
+        assert set(report.unread) <= {agent, agent / "working", agent / "scratch"} and agent in report.unread
     else:
         assert report.unread == [entry]
     ours = [line for line in lines if "file cleanup" in line]

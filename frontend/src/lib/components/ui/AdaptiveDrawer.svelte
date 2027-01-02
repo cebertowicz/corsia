@@ -3,6 +3,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import type { Snippet } from 'svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
+	import { keyboardScroll } from '$lib/actions/keyboardScroll';
 	import { portal } from '$lib/actions/portal';
 	import { settleHeight } from '$lib/actions/settleHeight';
 	import { trackColumnBox, type ColumnBox } from '$lib/actions/trackColumnBox';
@@ -206,7 +207,7 @@
 					<button class="drawer-done" type="button" onclick={onClose}>{doneLabel}</button>
 				</div>{/if}
 			</div>
-			<div class="drawer-body" class:fill class:flush-bottom={flushBottom}>
+			<div class="drawer-body" class:fill class:flush-bottom={flushBottom} use:keyboardScroll={ariaLabel}>
 				{@render children()}
 			</div>
 		</div>
@@ -278,9 +279,7 @@
 	.drawer-panel.opaque { background: var(--bg-secondary); backdrop-filter: none; -webkit-backdrop-filter: none; }
 	.drawer-panel.half { max-height: min(calc(46dvh + var(--drawer-pull)), 82dvh, calc(100dvh - max(16px, var(--safe-top)))); }
 	.within .drawer-panel.half { max-height: min(calc(var(--drawer-h) * 0.46 + var(--drawer-pull) + var(--drawer-half-extra, 0px)), calc(var(--drawer-h) * 0.82)); }
-	.drawer-panel:focus {
-		outline: none;
-	}
+	.drawer-panel:focus { outline: none; }
 	/*
 	 * The canonical drawer header, promoted from the artifact tab sheet because
 	 * its padding, spacing and text "Done" affordance read better than a corner
@@ -361,7 +360,7 @@
 		padding: 6px 8px;
 		cursor: pointer;
 	}
-	.drawer-done:focus-visible {
+	.drawer-done:focus-visible, .drawer-body:focus-visible {
 		outline: 2px solid var(--accent);
 		outline-offset: -2px;
 		border-radius: var(--radius-sm);
@@ -374,6 +373,8 @@
 		padding: 0 var(--space-4) max(var(--space-4), env(safe-area-inset-bottom, 0px));
 		scroll-padding-bottom: max(var(--space-4), env(safe-area-inset-bottom, 0px));
 	}
+	/* Its ring follows the panel's own bottom corners, which would otherwise cut it off. */
+	.drawer-body:focus-visible { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
 	.drawer-body.flush-bottom { padding-bottom: 0; scroll-padding-bottom: 0; }
 	.drawer-body.fill { display: flex; flex-direction: column; overflow: auto; }
 	@media (max-width: 620px) {

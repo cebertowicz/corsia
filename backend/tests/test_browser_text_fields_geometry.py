@@ -33,7 +33,7 @@ async def test_scrolled_page_hit_tests_in_document_pixels_and_clips_to_its_viewp
                 return {'searchId': 'search', 'resultCount': int('type=email' in params['query'])}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': [7, 8]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'Page.getLayoutMetrics':
                 return {'cssVisualViewport': {'pageX': 5, 'pageY': 1000, 'clientWidth': 400, 'clientHeight': 300}}
@@ -46,7 +46,7 @@ async def test_scrolled_page_hit_tests_in_document_pixels_and_clips_to_its_viewp
                 return {7: {'nodeId': 7}, 8: {'nodeId': 8}}.get({1030: 7, 1295: 8}.get(params['y']), {'nodeId': 1})
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     async def no_frames(*_args):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
@@ -83,7 +83,7 @@ async def test_one_read_probes_at_most_the_bounded_number_of_nodes(monkeypatch):
                 return {'searchId': 'search', 'resultCount': len(matched) if 'type=email' in params['query'] else 0}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': matched}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'DOM.getBoxModel':
                 probed.append(params['nodeId'])
@@ -96,7 +96,7 @@ async def test_one_read_probes_at_most_the_bounded_number_of_nodes(monkeypatch):
                 return UNSCROLLED
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     async def no_frames(*_args):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
@@ -132,13 +132,13 @@ async def test_a_page_whose_layout_metrics_lack_its_scroll_or_viewport_fails_the
                 return {'searchId': 'search', 'resultCount': int('type=email' in params['query'])}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': [7]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'Page.getLayoutMetrics':
                 return metrics
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
         await browser_text_fields.probe_fields('test', 400, 300)
     assert 'DOM.getBoxModel' not in calls and 'DOM.getNodeForLocation' not in calls

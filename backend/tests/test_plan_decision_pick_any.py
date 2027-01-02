@@ -310,11 +310,17 @@ def test_an_answer_naming_an_unknown_choice_is_refused_and_leaves_it_raised(db, 
     assert decisions.read(decision["id"], db=db)["state"] == "raised"
 
 
-def test_an_over_long_note_is_refused(db):
+def test_a_long_note_is_kept_and_delivered_whole(db):
     _plan, decision = _raised(db)
+    note = "Ship it. " * 1000 + "Then tell me."
 
-    with pytest.raises(decision_fields.DecisionInputError):
-        _answer(db, decision, option_ids=["A"], other_text="x" * 2001)
+    stored = _answer(db, decision, option_ids=["A"], other_text=note).result["decision"]
+
+    assert stored["answer"] == {"option_ids": ["A"], "text": note}
+    delivered = db.execute(
+        "SELECT content FROM messages WHERE id=?", (f"plan-decision-answer:{decision['id']}",),
+    ).fetchone()["content"]
+    assert f'Note: "{note}"' in delivered
 
 
 def test_pick_any_answered_with_option_id_says_to_reload(db):

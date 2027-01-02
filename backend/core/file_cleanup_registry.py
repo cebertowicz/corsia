@@ -7,7 +7,8 @@ the lock a removal only compares the stamp: unchanged, the reading is still the
 truth, and it serves the next entry too.
 
 The stamp covers Keeps, registrations, identities and registered repositories.
-Waiting-draft and project rows are compared under the lock after their file checks.
+Waiting drafts, registered scripts, project rows and whether the entry's agent is a
+finished helper are compared under the lock after their file checks.
 Git's lists of working copies are read for each entry before its record.
 
 A removal that finds the registry changed reads it again with its entry already moved
@@ -23,15 +24,16 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 import sqlite3
+from typing import NamedTuple
 
 from core.file_cleanup_judge import Entry, Standing, spelled_index
 from core.thread_lifecycle_keep import NOT_KEPT, UNKNOWN, keep_verdicts
 from registry.entry_index import EntryIndex
 from registry.keep_areas import WorkAreas, project_scope_rows
 from registry.keep_removals import active_identities, taken_with
-from registry.keep_state import collect_draft_marks
+from registry.keep_state import FirstWait, LiveHolds, collect_live_marks, first_wait, live_holds
+from registry.keep_walk import EntryFacts
 from registry.path_spelling import Respelling
-from registry.waiting_drafts import waiting_drafts
 
 #: What a registry read raises when it cannot answer.
 _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
@@ -39,6 +41,13 @@ _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
 
 class Unchecked(Exception):
     """A check before the record could not be made; its cause says why. Never "could not be removed"."""
+
+
+class LiveInputs(NamedTuple):
+    """What the stamp does not cover and one entry's date was worked out from."""
+
+    holds: LiveHolds
+    wait: FirstWait
 
 
 def read_stamp(db) -> tuple[int, int | None]:
@@ -65,8 +74,9 @@ class Snapshot:
     """One reading for every due entry."""
 
     def __init__(self, db, stamp: tuple[int, int | None], areas: WorkAreas,
-                 due: Mapping[Entry, tuple], now: datetime, paths: Paths):
+                 due: Mapping[Entry, tuple], now: datetime, paths: Paths, warned: Mapping[Path, datetime]):
         self.stamp = stamp
+        self._warned = warned
         self.areas = areas
         self._standing = Standing(db, areas, list(due), paths.spelled)
         if not areas.valid:
@@ -87,30 +97,36 @@ class Snapshot:
         except _UNREADABLE as error:
             raise Unchecked from error
 
-    def live_inputs_match(self, db, drafts: list[dict]) -> bool:
-        """Check the database inputs to the most recent project and draft file checks."""
+    def live_inputs_match(self, db, entry: Entry, live: LiveInputs) -> bool:
+        """Check the database inputs to the most recent project, draft, script and first-wait checks."""
         try:
-            return project_scope_rows(db) == self.areas.project_rows and waiting_drafts(db) == drafts
+            return (project_scope_rows(db) == self.areas.project_rows
+                    and LiveInputs(live_holds(db), first_wait(db, [entry.path])) == live)
         except _UNREADABLE as error:
             raise Unchecked from error
 
-    def still_due(self, db, entry: Entry, facts: tuple, now: datetime, rollout: str,
-                  held: Mapping[Path, Path] | None = None) -> tuple[bool, list[dict]]:
-        """Whether the entry is due, with the waiting-draft rows used to check it.
+    def still_due(self, db, entry: Entry, facts: EntryFacts, now: datetime,
+                  held: Mapping[Path, Path] | None = None) -> tuple[bool, LiveInputs | None]:
+        """Whether the entry is due, with the live inputs used to check it.
 
         The shared Keep answer must be ``NOT_KEPT``. That also covers the platform's own
-        entries and entries not yet due, so it is needed and never enough.
+        entries and entries not yet due, so it is needed and never enough. The cleanup must
+        still cover the entry's folder: its helper may have been started again since the
+        listing. An entry an agent was warned about leaves only on the date the warning was for.
         """
         verdict = self._verdicts[entry.path]
         if verdict == UNKNOWN:
             raise Unchecked
         if verdict != NOT_KEPT or not self._standing.allows(entry):
-            return False, []
+            return False, None
         try:
-            drafts = waiting_drafts(db)
-            marks = collect_draft_marks(drafts, [entry.location], areas=self.areas,
-                                        index=spelled_index([entry], held=held))
-            return not marks[entry.path] and self._standing.leaves(entry, facts, now, rollout) <= now, drafts
+            holds, wait = live = LiveInputs(live_holds(db), first_wait(db, [entry.path]))
+            if not wait.covers(entry.folder.owner):
+                return False, live
+            marks = collect_live_marks(holds, [entry.location], areas=self.areas,
+                                       index=spelled_index([entry], held=held))
+            leaves = self._standing.leaves(entry, facts, now, wait, live=marks[entry.path])
+            return leaves <= now and self._warned.get(entry.path, leaves) == leaves, live
         except _UNREADABLE as error:
             raise Unchecked from error
 
@@ -120,10 +136,13 @@ class Snapshot:
 
 
 class Registry:
-    """The latest ``Snapshot`` for one run's due entries, each given with the facts it was walked with."""
+    """The latest ``Snapshot`` for one run's due entries, each given with the facts it was walked with.
 
-    def __init__(self, db, due: Mapping[Entry, tuple], now: datetime):
-        self._db, self._due, self._now = db, due, now
+    ``warned`` has the date each entry's agent was warned of, for the entries that have an agent.
+    """
+
+    def __init__(self, db, due: Mapping[Entry, tuple], now: datetime, warned: Mapping[Path, datetime]):
+        self._db, self._due, self._now, self._warned = db, due, now, warned
         self._latest: Snapshot | None = None
         self._paths = Paths(due)
 
@@ -141,10 +160,12 @@ class Registry:
                 raise OSError("the work-area inventory could not be read")
             latest = self._latest
             if (latest is None or latest.stamp != stamp or latest.areas.project_rows != areas.project_rows
-                    or (latest.areas.scopes, latest.areas.repos) != (areas.scopes, areas.repos)):
+                    or (latest.areas.scopes, latest.areas.repos) != (areas.scopes, areas.repos)
+                    or latest.areas.unlisted.keys() != areas.unlisted.keys()):
                 self._latest = None
                 self._paths.names.held = held or {}
-                self._latest = latest = Snapshot(self._db, stamp, areas, self._due, self._now, self._paths)
+                self._latest = latest = Snapshot(
+                    self._db, stamp, areas, self._due, self._now, self._paths, self._warned)
             return latest
         except _UNREADABLE as error:
             raise Unchecked from error

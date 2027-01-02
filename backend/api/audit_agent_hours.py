@@ -13,6 +13,8 @@ THREAD_KIND_SQL = (
     "CASE WHEN t.spawned_by IS NOT NULL THEN 'temporary_worker' "
     "WHEN coalesce(t.agent_enabled,0)=1 THEN 'persistent_agent' ELSE 'other_chat' END"
 )
+#: Every kind it can give.
+THREAD_KINDS = ("other_chat", "persistent_agent", "temporary_worker")
 
 
 def read_agent_hours(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,

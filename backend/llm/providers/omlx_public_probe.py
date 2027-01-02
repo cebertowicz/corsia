@@ -6,7 +6,9 @@ import asyncio
 
 import httpx
 
+from infra.db_async import run_in_db
 from llm.network_endpoints import mgmt_status_url, probe_endpoint_status
+from llm.providers.omlx_endpoints import _TIMEOUT, _resolve_endpoint
 from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
 
 
@@ -41,12 +43,28 @@ def status_queue_counts(payload: dict) -> tuple[int, int] | None:
     return None if active is None or waiting is None else (active, waiting)
 
 
+def status_in_use(payload: dict) -> bool | None:
+    """Whether one ``/api/status`` payload reports a request or a model load; None when it doesn't say."""
+    counts, loading = status_queue_counts(payload), payload.get("models_loading")
+    return None if counts is None or loading is None else counts != (0, 0) or loading != 0
+
+
 async def probe_registered_status(
     client: httpx.AsyncClient, server_id: str, host: str, port: int,
 ) -> tuple[str, int, dict | None] | None:
     """:func:`probe_registered_with_cause` for a caller that needs only the reading."""
     result, _cause = await probe_registered_with_cause(client, server_id, host, port)
     return result
+
+
+async def read_status(server_id: str) -> dict:
+    """One ``/api/status`` answer from the server's current address; empty when it gave none."""
+    host, port = await run_in_db(_resolve_endpoint, {"server_id": server_id})
+    if not host or not port:
+        return {}
+    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        result = await probe_registered_status(client, server_id, host, int(port))
+    return (result[2] if result else None) or {}
 
 
 async def probe_registered_statuses(

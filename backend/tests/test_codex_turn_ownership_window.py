@@ -185,11 +185,18 @@ async def _drive(route: str, thread_id: str, live) -> None:
             thread_id, live, "stop_requested", _silent,
         )
     elif route == "rejected_input":
-        await codex_turn_settlement._finish_rejected_input(
-            thread_id, live, live.corsia_turn, "provider rejected", _silent,
-        )
+        from subagents.codex_runtime_terminal import CommittedTerminalFailure
+        from subagents.codex_turn_spawn import _finish_failed_app_server_spawn
+
+        lock = codex_runtime._LIVE.lock(thread_id)
+        async with lock:
+            with pytest.raises(CommittedTerminalFailure, match="provider rejected"):
+                await _finish_failed_app_server_spawn(
+                    thread_id, live, live.session, RuntimeError("provider rejected"), _silent,
+                    db=None, held_lock=lock, terminalize=True,
+                )
     elif route == "unverified_input_delivery":
-        await codex_runtime._finish_unverified_input_delivery(
+        await codex_turn_settlement._finish_unverified_input_delivery(
             thread_id, live, live.corsia_turn, _silent,
         )
     elif route == "stop":

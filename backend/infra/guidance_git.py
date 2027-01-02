@@ -23,6 +23,7 @@ from loguru import logger
 
 from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
+from infra.git_failure_text import git_failure_text
 from infra.guidance_cache_lock import cache_lock
 from infra.guidance_history_paths import digest as digest, file_version as file_version, is_empty_git_dir, write_bytes as _write_bytes
 from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records, still_behind
@@ -63,7 +64,7 @@ def _git_bytes(repo: Path, *args: str, env: dict[str, str] | None = None,
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitFault(f"git {args[0]}: {exc}") from exc
     if done.returncode not in ok:
-        raise GitFault(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()[:200] or done.returncode}")
+        raise GitFault(f"git {args[0]} failed: {git_failure_text(done.stderr.decode(errors='replace')) or done.returncode}")
     return done.stdout
 
 
@@ -307,7 +308,7 @@ def _save(
     expected: dict[Path, str | None] | None, atomic: bool, binary_safe_history: bool,
     write: Callable[[Path, bytes], object], timing: dict[str, float],
 ) -> SaveResult:
-    from infra.history_record import Version, put_back, record, write_checked
+    from infra.history_record import Version, put_back, record, write_checked, write_whole
 
     not_recorded = SAVE_NOT_KEPT if atomic else SAVE_FAILED
 
@@ -340,7 +341,10 @@ def _save(
     except (GitFault, ValueError) as exc:
         return unrecorded("failed", str(exc), not_recorded.format(error=exc))
     with _locked(handle):
-        if isinstance(prior := write_checked(writes, expected, write), SaveResult):
+        # A caller's own write says itself what a failure left, so only the default one is undone here.
+        whole = atomic and write is _write_bytes
+        prior = write_whole(writes, expected) if whole else write_checked(writes, expected, write)
+        if isinstance(prior, SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
         started = time.monotonic()
         version = Version({rels[path]: (prior[path], data) for path, data in writes.items()}, author, message, target.kind)

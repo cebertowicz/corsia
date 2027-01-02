@@ -1,16 +1,16 @@
 import * as Y from 'yjs';
 import { writable } from 'svelte/store';
-import type { DocOpenRefusal } from '$lib/docOpenRefusal';
+import { mayClear, type DocOpenRefusal } from '$lib/docOpenRefusal';
 import { isCallHeld } from './docCommentHolds';
 import { DocumentDurability } from './documentDurability';
 import type { DeviceDocument } from './deviceDocument';
 import type { DeviceRecovery } from './deviceRecovery';
 import { liveUpdateAuthor, withLiveUpdateAuthor } from './liveUpdateAuthor';
 import { decodeUpdate, encodeUpdate, type DocumentFrame, type HeldDocument, type PositionReservation } from './documentWire';
-
 import { publicFailureMessage, LiveOperationError, type BlockingFailure } from './documentFailures';
 import { DocumentFailureLedger } from './documentFailureLedger';
 import { DeviceSaveWatch } from './deviceSaveWatch';
+import { versionRecorded } from './recordedVersions';
 
 const SERVER = Symbol('server-document-update');
 type Send = (frame: Record<string, unknown>) => boolean;
@@ -145,13 +145,13 @@ export class LiveDocumentSession {
 		this.changed();
 	}
 
-	/** Reopening ends any refusal, so its Retry cannot ask twice; the session stays read-only until a live answer. */
+	/** Reopening ends any refusal, so its Retry cannot ask twice; a session it made read-only stays so until a live answer. */
 	reconnecting(): void { this.connection = 'reconnecting'; this.refusal = null; this.changed(); }
 
-	/** A reopen answered non-live or by a typed refusal: keep the text and device copy, read-only, and send nothing. */
+	/** A reopen that got no live answer: keep the text and device copy, and send nothing. Read-only, unless it may clear: then typing goes on and unsent edits hold the tab open. */
 	refuse(refusal: DocOpenRefusal): void {
 		this.refusal = refusal;
-		this.writable = false;
+		this.writable &&= mayClear(refusal);
 		this.connection = 'refused';
 		for (const request of this.requests.values()) request.reject(new Error(refusal.message));
 		this.requests.clear();
@@ -188,6 +188,7 @@ export class LiveDocumentSession {
 		}
 		if (['doc_opened', 'doc_saved', 'doc_pending'].includes(frame.type)) {
 			this.pending = frame.pending === true;
+			if (frame.version_path) versionRecorded(frame.version_path);
 			this.held = frame.held ?? null;
 			if (!this.pending && this.storeError === 'Written, not stored; retry to finish saving') this.storeError = '';
 		}

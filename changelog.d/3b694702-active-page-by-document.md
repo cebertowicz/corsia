@@ -1,0 +1,1 @@
+- Fixed a wait that could keep an agent's browser command from finishing on some pages.

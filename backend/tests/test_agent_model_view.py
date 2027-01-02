@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
+
 from core.token_estimation import _estimate_tokens
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
 from llm.account_catalog import _apply_locality, _runnable_status
@@ -57,7 +59,7 @@ def _local(server: str, model: str, *, status="ready") -> dict:
 
 
 def _payload(models: list[dict], load: dict | None = None) -> dict:
-    return {"models": models, "active_local_threads": 0, "local_server_load": load or {}}
+    return {"models": models, "local_server_load": load or {}}
 
 
 def _size(view: dict) -> int:
@@ -143,14 +145,15 @@ def test_an_unreadable_reset_costs_only_that_time():
     assert view["accounts"]["claude-code"][_account_id("first")]["limits"] == {"five_hour": "100% used"}
 
 
-def test_with_cloud_models_off_a_model_says_why_and_nothing_more():
-    """Its account still reads ready, so the account alone would say a worker can start."""
-    row = _harness("claude-code", "opus", [_entry("first", selected=True)])
-    _apply_locality(row, "cloud_models_off")
+@pytest.mark.parametrize("entry", [_entry("first", selected=True), _limited("first", selected=True)])
+def test_with_cloud_models_off_a_model_says_why_and_nothing_more(entry):
+    """Its account still says ready, or limited until a reset that would change nothing."""
+    row = _harness("claude-code", "opus", [entry])
+    _apply_locality(row, "project_cloud_off")
     view = agent_model_view(_payload([row]))
 
     assert view["models"] == [{"selector": "claude-code/opus", "status": "unavailable",
-                               "status_reason": "cloud_models_off", "resolved_identity": "opus-full-id"}]
+                               "status_reason": "project_cloud_off", "resolved_identity": "opus-full-id"}]
 
 
 def test_a_limit_on_one_model_shows_under_except_and_not_as_the_accounts_state():

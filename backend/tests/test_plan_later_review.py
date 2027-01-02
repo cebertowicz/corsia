@@ -10,13 +10,17 @@ trigger row or schedule row holds any of it.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from automation.continuation.sources.later_review import LaterReviewSource
 from plans import later_review, lifecycle, service, status, status_cursor, wake_currency
 from plans.errors import PlanError
 from plans.plan_wake import LATER_REVIEW
 from prompts.later_review import LATER_REVIEW_MOVES
+from registry.priorities_ownership import priorities_written_after
 from tests.plan_close_next_helpers import (
     OWNER, owner_plan, plan_update, revision, row, task,
 )
@@ -187,17 +191,56 @@ def test_project_priorities_written_after_review_count_as_changed(db, tmp_path, 
     priorities = root / "context" / "PRIORITIES.md"
     priorities.parent.mkdir(parents=True)
     priorities.write_text("1. Ship the release\n")
-    reviewed = service._now()
-    at = datetime.fromisoformat(reviewed).timestamp()
+    reviewed = datetime.fromisoformat(service._now())
+    at = reviewed.timestamp()
     os.utime(priorities, (at - 3600, at - 3600))
-    assert later_review._priorities_written_after(db, "owner", reviewed) is False
+    assert priorities_written_after("owner", reviewed, workspace=workspace, db=db) == []
     os.utime(priorities, (at + 60, at + 60))
-    assert later_review._priorities_written_after(db, "owner", reviewed) is True
+    assert priorities_written_after("owner", reviewed, workspace=workspace, db=db)
 
 
-def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("closed", ["every agent's folder", "the agent's", "the project's"])
+def test_a_closed_priorities_folder_is_logged_and_the_other_file_still_counts(db, tmp_path, monkeypatch, closed):
+    """The weekly review goes on as for a file nobody changed, whichever of the two can't be checked."""
+    from loguru import logger
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    monkeypatch.setattr("infra.config.WORKSPACE", str(tmp_path))
+    root = tmp_path / "projects" / "proj"
+    plan = owner_plan(db)
+    _below_cut(db, plan.id, "Someday")
+    _reviewed_once(db, plan.id)
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('proj','Proj','t','t')")
+    db.execute("UPDATE threads SET project_id='proj' WHERE id='owner'")
+    projects, own = root / "context/PRIORITIES.md", root / ".threads/owner/context/PRIORITIES.md"
+    for file in (projects, own):
+        file.parent.mkdir(parents=True)
+        file.write_text("1. Ship the release\n")
+    now = datetime.fromisoformat(service._now()).timestamp()
+    seen, shut = {"every agent's folder": (projects, root / ".threads"), "the agent's": (projects, own.parent),
+                  "the project's": (own, projects.parent)}[closed]
+    for file in (projects, own):
+        os.utime(file, (now - 3600, now - 3600))
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    mode = shut.stat().st_mode
+    try:
+        shut.chmod(0)
+        assert _top_empties_again(db, plan.id) == []
+        assert [line for line in lines if "priorities file" in line and "PermissionError" in line]
+        os.utime(seen, (now + 3600, now + 3600))
+        assert _top_empties_again(db, plan.id) == [plan.id]
+    finally:
+        shut.chmod(mode)
+        logger.remove(sink)
+
+
+def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypatch):
     import errno
     from pathlib import Path
+
+    from loguru import logger
 
     path = tmp_path / "PRIORITIES.md"
     monkeypatch.setattr(
@@ -212,14 +255,18 @@ def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypa
         return real_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", denied)
-    with caplog.at_level("WARNING", logger="plans.later_review"):
-        assert later_review._priorities_written_after(db, "owner", service._now()) is False
-    assert any("PRIORITIES.md" in r.getMessage() for r in caplog.records)
-    caplog.clear()
-    with caplog.at_level("WARNING", logger="plans.later_review"):
+    now = datetime.fromisoformat(service._now())
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    try:
+        assert priorities_written_after("owner", now, workspace=tmp_path, db=db) == []
+        assert any("PRIORITIES.md" in line for line in lines)
+        lines.clear()
         monkeypatch.setattr(Path, "stat", real_stat)
-        assert later_review._priorities_written_after(db, "owner", service._now()) is False
-    assert caplog.records == []
+        assert priorities_written_after("owner", now, workspace=tmp_path, db=db) == []
+        assert lines == []
+    finally:
+        logger.remove(sink)
 
 
 def test_weekly_review_is_sent_on_an_unchanged_pile(db):

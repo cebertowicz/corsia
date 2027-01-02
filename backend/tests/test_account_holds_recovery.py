@@ -216,14 +216,16 @@ async def test_actual_model_route_completion_keeps_same_brief_and_conditional_cl
         return {'id': 'user'}
 
     monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
-    result = await set_thread_model('worker', 'synthetic-route-auth', {
-        'model': model, 'from_thread_id': 'parent', 'reason': 'authorized same-child recovery'})
+    body = {'model': model, 'from_thread_id': 'parent', 'reason': 'authorized same-child recovery'}
     if same_vendor:
-        assert result.status_code == 202
-        receipt = json.loads(result.body)
-        assert receipt['switched'] is False and receipt['operation_id']
-        assert receipt['status'] == 'failed', receipt
+        # The same account has not discovered this model either: refused before any switch starts.
+        with pytest.raises(HTTPException) as exc:
+            await set_thread_model('worker', 'synthetic-route-auth', body)
+        assert exc.value.status_code == 422 and 'account_model_not_discovered' in exc.value.detail
+        assert db.execute("SELECT switch_operation_id FROM threads WHERE id='worker'").fetchone()[0] is None
     else:
+        monkeypatch.setattr('infra.key_store_providers.provider_keys', lambda: {'openai': 'key'})
+        result = await set_thread_model('worker', 'synthetic-route-auth', body)
         assert result['ok'] is True and result['changed'] is True and result['new_model'] == model
     await drive_thread('worker')
     row = db.execute("SELECT * FROM messages WHERE id='brief'").fetchone()
@@ -277,6 +279,7 @@ async def test_actual_route_pending_receipt_keeps_input_unclaimed_until_source_f
         return {'id': 'user'}
 
     monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
+    monkeypatch.setattr('infra.key_store_providers.provider_keys', lambda: {'openai': 'key'})
     result = await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
     assert result.status_code == 202
     body = json.loads(result.body)
@@ -308,7 +311,7 @@ async def test_denied_target_and_public_queued_rebind_moves_unwritten_hold_only(
     monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     with pytest.raises(HTTPException) as exc:
         await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
-    assert exc.value.status_code == 409 and 'account_project_denied' in exc.value.detail
+    assert exc.value.status_code == 422 and 'account_project_denied' in exc.value.detail
     assert tuple(db.iterdump()) == before
 
 
@@ -794,7 +797,10 @@ async def test_actual_boot_claims_ready_account_head_once_after_lost_notificatio
 
         custom = set_account_state(custom['id'], 'signed_in', expected_revision=custom['revision'], db=db)
         fresh = capture_receipt('codex', account_id=custom['id'], db=db)
-        assert cleanup_stale(fresh, quiesced=True, db=db)
+        assert cleanup_stale(fresh, db=db)
+        # The old links are gone, so the message now waits only for the new login's model list.
+        assert _row(db) == {**before, 'delivery_error': 'account_model_not_discovered'}
+        before = _row(db)
     _ready(db, custom)  # Stored readiness: application loop is absent, notification is lost.
     receipt = capture_receipt('codex', account_id=custom['id'], db=db)
     assert _row(db) == before

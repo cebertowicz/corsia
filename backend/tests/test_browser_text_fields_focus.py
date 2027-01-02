@@ -50,7 +50,7 @@ def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False,
                 return {'searchId': query, 'resultCount': count}
             if method == 'DOM.getSearchResults':
                 return {'nodeIds': state['focus'] if params['searchId'] == ':focus' else [6, 7]}
-            if method == 'DOM.discardSearchResults':
+            if method in {'DOM.discardSearchResults', 'Inspector.enable'}:
                 return {}
             if method == 'Page.getLayoutMetrics':
                 return VIEW
@@ -91,7 +91,7 @@ def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False,
     async def no_frames(*_args):
         return []
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
     return state
 

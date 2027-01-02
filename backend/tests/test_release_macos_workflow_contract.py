@@ -78,8 +78,8 @@ def test_the_saved_copy_is_restored_by_exact_key_and_saved_only_after_the_build(
 
 
 def test_the_app_never_shares_a_saved_copy_with_the_test_jobs() -> None:
-    # unit-tests.yml keeps wheels of the same four packages, compiled with its own Python for the
-    # tests, under a key that ignores the compiler. Those must not end up inside the app.
+    # unit-tests.yml and unit-tests-macos.yml keep wheels of the same four packages, compiled with
+    # their own Python for the tests, under a key that ignores the compiler. Those must not end up inside the app.
     others = [path.name for path in WORKFLOWS.glob("*.yml") if "dev-source-packages" in path.read_text()]
     assert others == ["release-macos.yml"]
     assert "source-wheels" not in (WORKFLOWS / "release-macos.yml").read_text()
@@ -114,6 +114,14 @@ def test_a_new_compiler_or_new_pins_name_a_new_copy(tmp_path: Path) -> None:
 
 def test_an_unreadable_compiler_names_no_copy(tmp_path: Path) -> None:
     assert _name_copy(tmp_path, "exit 1") == {}
+
+
+def test_every_pip_in_the_build_uses_pythons_own_certificate_check() -> None:
+    script = BUILD_SCRIPT.read_text()
+    setting = "\nexport PIP_USE_DEPRECATED=legacy-certs\n"
+    assert script.count("PIP_USE_DEPRECATED") == script.count(setting) == 1
+    before, after = script.split(setting)
+    assert "-m pip" not in before and "-m pip" in after
 
 
 def _install_source_packages(tmp_path: Path, wheelhouse: str | None, copies_install: bool) -> tuple[list[str], str]:

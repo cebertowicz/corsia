@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 import logging
@@ -41,14 +42,36 @@ def apply_keep(db, path: str, when: str, source: str) -> None:
                        (when, source, str(entry), when))
 
 
+def apply_entry_keeps(db, entries: Sequence[str], when: str, source: str) -> None:
+    """Apply one moment's marks, each on an entry itself, to the entries already cached."""
+    db.execute('UPDATE file_keep_generation SET value=value+1 WHERE singleton=1')
+    db.execute('''UPDATE file_keep_entry_facts SET kept=1, kept_at=?, source=?
+                  WHERE in_work_area=1 AND path IN (SELECT value FROM json_each(?))
+                    AND (kept_at IS NULL OR julianday(kept_at)<julianday(?))''',
+               (when, source, json.dumps(list(entries)), when))
+
+
+def _is_outdated(path: Path, root: str | None) -> bool:
+    """Whether a cached answer for a path inside an agent's ``scratch`` took that whole folder for one entry.
+
+    Each thing in it is an entry of its own, under the root ``scratch``.
+    """
+    parts = path.parts
+    roots = [str(Path(*parts[:at + 3])) for at in range(len(parts) - 3)
+             if parts[at] == ".threads" and parts[at + 2] == "scratch"]
+    return bool(roots) and root not in roots
+
+
 def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
     """Return cached full answers for canonical paths; missing keys need a cold read."""
     result: dict[Path, dict | None] = {}
     values = {str(path): path for path in paths}
     entries = dict(values)
-    for row in db.execute('''SELECT p.path,f.in_work_area,f.kept,f.kept_at,f.source,f.newest,f.path
+    for row in db.execute('''SELECT p.path,f.in_work_area,f.kept,f.kept_at,f.source,f.newest,f.path,f.root
                              FROM file_keep_paths p JOIN file_keep_entry_facts f ON f.path=p.entry_path
                              WHERE p.path IN (SELECT value FROM json_each(?))''', (json.dumps(list(values)),)):
+        if _is_outdated(values[row[0]], row[7]):
+            continue
         if not row[1]:
             result[values[row[0]]] = None
         else:

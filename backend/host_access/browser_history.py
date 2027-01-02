@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from functools import partial
 from typing import Any
 
-from host_access import browser_cdp, browser_control
+from host_access import browser_cdp, browser_cdp_frames, browser_control
 from host_access.browser_session_state import BrowserSessionError
 
 # Every frame's document request on a reload, held so a form's POST is never sent again.
@@ -44,6 +44,7 @@ async def reopen_fresh(endpoint: str) -> None:
     download) raises, so the caller blanks the page.
     """
     async with browser_cdp.CdpClient(endpoint) as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
         history = await cdp.call("Page.getNavigationHistory")
         entries = history.get("entries")
         index = browser_cdp.protocol_int(history.get("currentIndex"))
@@ -94,6 +95,7 @@ async def _reload_sending_no_form(cdp: browser_cdp.CdpClient) -> None:
                 await _decide(cdp, message, get_goes_on=True)
     finally:
         await _release(cdp, loaded)
+    await browser_cdp_frames.hear_crash(cdp)  # The loops above read past Chrome's word that the page crashed.
     for _ in range(COMMIT_READS):
         frame = (await cdp.call("Page.getFrameTree")).get("frameTree", {}).get("frame", {})
         if frame.get("loaderId") and frame.get("loaderId") != before:

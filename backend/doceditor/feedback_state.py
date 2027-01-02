@@ -1,17 +1,14 @@
-"""Read-only feedback batch projections for document consumers."""
+"""Feedback batch state for document consumers: batch counts for the app, the one-time report of undelivered batches, and the person's read marks, which it writes."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from registry import models as registry_models
+from registry.shared_principals import UI_PRINCIPAL
 
-USER_AUTHOR_ID = "ui"
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+USER_AUTHOR_ID = UI_PRINCIPAL
 
 
 def undelivered_for_document(db, *, author_kind: str, author_id: str, artifact_id: str) -> list[dict]:
@@ -93,12 +90,12 @@ def held_counts_for_thread(db, thread_id: str, policy: str) -> list[dict[str, An
     return [{"artifact_id": row["artifact_id"], "open_count": int(row["count"])} for row in rows]
 
 
-# A retry from one lane's control also retries the immediate batches that failed beside it, since a
-# document header is where those show; an image lane's retry stays image-only.
+# A retry from one lane's control also retries the immediate batches that failed beside it, since the
+# document header and an image viewer's bar both show those.
 RETRY_LANES = {
     "immediate": ("immediate",),
     "document-held": ("document-held", "immediate"),
-    "image-held": ("image-held",),
+    "image-held": ("image-held", "immediate"),
 }
 
 

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 from plans import node_states, service
 
-WORDS_MAX_BYTES = 1200
+#: Bound on the earlier comments sent beside the person's words; the words themselves are never cut.
+THREAD_CONTEXT_MAX_BYTES = 1200
 _RUNNING = ("running", "review")
 
 
@@ -111,7 +112,7 @@ def _content(db, node, source: Source, recipient: str, answer: list[str], *, con
         facts["intent_input"] = {
             "node_id": str(node["id"]), "requirements_revision": revision, "title": title,
             "source_kind": source.kind, "said_at": source.said_at,
-            "words": source.words.encode()[:WORDS_MAX_BYTES].decode(errors="ignore"),
+            "words": source.words,
         }
     if context:
         facts["thread_context"] = context

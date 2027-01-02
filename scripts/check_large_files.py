@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,19 +28,24 @@ ALLOWLIST: dict[str, str] = {
     "desktop/src-tauri/icons/*/*": "desktop bundle icons required by the build",
     "docs/*.png": "documentation screenshots",
     "docs/readme/*.gif": "README demo animations",
+    "docs/readme/*.png": "README screenshots",
     "THIRD-PARTY-NOTICES.md": "licence texts of every bundled package, shipped inside the app",
 }
 
 
-def _git(*args: str) -> list[str]:
-    out = subprocess.run(
-        ["git", *args], check=True, capture_output=True, text=True
-    ).stdout
-    return [line for line in out.splitlines() if line]
+def _git_paths(*args: str) -> list[str]:
+    """Paths from a Git listing command given ``-z``, which keeps each name as it is on disk."""
+    out = subprocess.run(["git", *args], check=True, capture_output=True).stdout
+    return [path for path in os.fsdecode(out).split("\0") if path]
 
 
 def is_allowlisted(path: str, allowlist: dict[str, str]) -> bool:
-    return any(fnmatch.fnmatchcase(path, pattern) for pattern in allowlist)
+    """Match folder by folder, so ``*`` in an entry never reaches into a subfolder."""
+    parts = path.split("/")
+    return any(
+        len(parts) == len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern))
+        for pattern in (entry.split("/") for entry in allowlist)
+    )
 
 
 def find_oversized(
@@ -66,9 +72,9 @@ def main(argv: list[str] | None = None, allowlist: dict[str, str] | None = None)
         parser.error("give exactly one of FILE..., --base REF, or --all")
 
     if args.all:
-        paths = _git("ls-files")
+        paths = _git_paths("ls-files", "-z")
     elif args.base:
-        paths = _git("diff", "--name-only", "--diff-filter=AM", f"{args.base}...HEAD")
+        paths = _git_paths("diff", "--name-only", "-z", "--diff-filter=AM", f"{args.base}...HEAD")
     else:
         paths = args.files
 

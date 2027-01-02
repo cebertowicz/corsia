@@ -41,7 +41,6 @@ import listSource from './ActivityList.svelte?raw';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 import { activityOpenRequest, openActivity } from '$lib/stores/activityOpen';
-import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
 import { closeArtifactTab, consumeTabLanding, openArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
 import { token, user } from '$lib/stores/auth';
@@ -95,6 +94,7 @@ beforeEach(() => {
 	mobile.store?.set(false);
 	connectionState.set('connected');
 	activityPhoneItem.set(null);
+	threadWorkspaces.set({});
 	mutate.mockReset();
 	emit.mockReset();
 	closeTab.mockClear();
@@ -130,7 +130,7 @@ describe('Activity browser steps', () => {
 		served = [ordinary, browser];
 		render();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		expect(get(threadWorkspaces)[key]?.tabs.some((tab) => tab.kind === 'browser')).not.toBe(true);
 		rows()[1].click();
 		await settle();
@@ -148,7 +148,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
 		// Nothing of the task sits above the browser: the leaf's notice slot is empty, and the bar docks under it.
 		const leaf = pane().querySelector<HTMLElement>('.leaf')!;
@@ -159,7 +159,7 @@ describe('Activity browser steps', () => {
 		expect(bar.getAttribute('aria-label')).toBe('Task for you');
 		expect(bar.textContent).toContain('Done');
 		// Folded, the bar's line is what names the task: the asker, then the task's title.
-		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Packaging & Onboarding');
+		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Pathways & Orientation');
 		expect(bar.querySelector('.rb-dock-q')?.textContent).toBe('Continue in browser');
 		// The steps are collapsed until the question line is pressed; the bar sits in the flow, not over the page.
 		expect(bar.classList.contains('inline')).toBe(true);
@@ -237,6 +237,7 @@ describe('Activity browser steps', () => {
 	it('starts the open steps with the whole title when the bar’s line cuts it', async () => {
 		const bar = await openBrowserTask(500);
 		const details = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(bar.classList.contains('short-status')).toBe(false); // an agent's own words rest on one line
 		expect(details.firstElementChild?.classList.contains('rb-details-heading')).toBe(true);
 		expect(details.firstElementChild?.textContent).toBe(longTitle);
 		expect(details.textContent).toContain('Enter your password.');
@@ -246,7 +247,7 @@ describe('Activity browser steps', () => {
 		const bar = await openBrowserTask(0);
 		expect(bar.querySelector('.rb-details-heading')).toBeNull();
 		expect(bar.querySelector('.rb-dock-asker')?.getAttribute('aria-hidden')).toBe('true');
-		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Packaging');
+		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Pathways');
 	});
 
 	it('folds the steps while the person types into the page on a touch screen, and brings them back as they were', async () => {
@@ -397,7 +398,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		expect(get(threadWorkspaces)[key]?.tabs.some((tab) => tab.kind === 'browser' && tab.threadId === 'browser-owner')).toBe(true);
 		expect(pane().textContent).toContain('Type an address above');
 		expect(pane().textContent).toContain('Enter your password.');
@@ -416,7 +417,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
 		get(activityPhoneItem)!.artifact!.onTabs();
 		await settle();
@@ -439,7 +440,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		const browser = get(threadWorkspaces)[key]!.activeTabId!;
 		openArtifactTab(key, { artifactId: 'art-held', path: '/held.md', title: 'held.md' });
 		const held = get(threadWorkspaces)[key]!.activeTabId!;
@@ -623,11 +624,11 @@ describe('Activity list', () => {
 		expect(tabNamed('tasks').getAttribute('aria-selected')).toBe('true');
 		expect(tabNamed('tasks').getAttribute('aria-label')).toBe('Your tasks, 7');
 		expect(host.querySelector('.count')?.textContent).toBe('7');
-		expect(host.querySelector('.by')?.textContent).toContain('Order set by CORSIA Conductor');
+		expect(host.querySelector('.by')?.textContent).toContain('Order set by Concert Curators');
 		expect(openRow()).toBe(rows()[0]);
 		expect(openRow()?.querySelector('.why')?.textContent).toContain('0.5.0 publishes Nov 24');
 		expect(rows()[1].querySelector('.why')).toBeNull();
-		expect(rows()[4].querySelector('.sub')?.textContent).toContain('Packaging & Onboarding · Task');
+		expect(rows()[4].querySelector('.sub')?.textContent).toContain('Pathways & Orientation · Task');
 	});
 
 	it('keeps a review with unread replies in Your tasks, carrying its reply count', async () => {
@@ -1967,8 +1968,8 @@ describe('product events', () => {
 
 describe('Activity’s bottom band at rest', () => {
 	it.each([
-		[1, 'CORSIA Conductor', 'Waiting for your answer'],
-		[4, 'Packaging & Onboarding', 'A step only you can do'],
+		[1, 'Concert Curators', 'Waiting for your answer'],
+		[4, 'Pathways & Orientation', 'A step only you can do'],
 		[5, 'Ecosystem', 'Waiting for your yes before it’s sent'],
 	])('row %i names %s before its status, without being opened', async (row, agent, status) => {
 		render();
@@ -1978,6 +1979,7 @@ describe('Activity’s bottom band at rest', () => {
 		const band = pane().querySelector<HTMLElement>('.rb-dock')!;
 		expect(band.classList.contains('open')).toBe(false);
 		expect(band.classList.contains('asker')).toBe(true);
+		expect(band.classList.contains('short-status')).toBe(true);
 		expect(band.querySelector('.rb-dock-who')?.textContent).toBe(agent);
 		expect(band.querySelector('.rb-dock-q')?.textContent).toBe(status);
 	});
@@ -1990,16 +1992,16 @@ describe('Activity’s bottom band at rest', () => {
 		};
 		// At rest the band's own line is not cut to one line: the pane beside the list, or with the Workspace panel
 		// open, is narrow at any window width, so the asker and its question wrap instead of being truncated.
-		const line = rule('.rb-dock.asker:not(.open) .rb-dock-text');
+		const line = rule('.rb-dock.asker.short-status:not(.open) .rb-dock-text');
 		expect(line).toContain('display: flex; flex-wrap: wrap;');
 		expect(line).toContain('line-clamp: none;');
 		// The question wraps as a whole to the line under the name, where it is as wide as the band and no wider.
-		expect(rule('.rb-dock.asker:not(.open) .rb-dock-q')).toContain('flex: 0 1 auto; min-width: 0; max-width: 100%;');
+		expect(rule('.rb-dock.asker.short-status:not(.open) .rb-dock-q')).toContain('flex: 0 1 auto; min-width: 0; max-width: 100%;');
 		// The dot between them is the question's own, drawn in the room before it, and that room is clipped off the
 		// line's start: a question that took the next line never leaves a dot behind the name or leads with one.
 		expect(line).toContain('margin-left: calc(-1 * var(--sep));');
 		expect(line).toContain('clip-path: inset(0 0 0 var(--sep));');
-		const dot = rule('.rb-dock.asker:not(.open) .rb-dock-q::before');
+		const dot = rule('.rb-dock.asker.short-status:not(.open) .rb-dock-q::before');
 		expect(dot).toContain("content: '·';");
 		expect(dot).toContain('width: var(--sep); margin-left: calc(-1 * var(--sep));');
 		// In that narrow pane the band's controls wrap inside it instead of running past its edge; the rule is the
@@ -2012,12 +2014,20 @@ describe('Activity’s bottom band at rest', () => {
 
 	it('keeps the name shown on the resting line', () => {
 		// The docked card hides the asker at rest everywhere else; this rule is what shows it in Activity.
-		const selector = '.rb-dock.asker:not(.open) .rb-dock-by {';
+		const selector = '.rb-dock.asker.short-status:not(.open) .rb-dock-by {';
 		const start = shellSource.indexOf(selector);
 		expect(start).toBeGreaterThan(-1);
 		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: flex;');
 		// It must come after the rule that hides it, or that rule wins.
 		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by {'));
+	});
+
+	it('leads the resting line of a document’s ask with the asker and a dot', () => {
+		// An ask an agent wrote isn't a short status, so this rule alone shows its asker and the dot at rest.
+		const selector = '.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open):not(.short-status) .rb-dock-sep {';
+		const start = shellSource.indexOf(selector);
+		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by { display: none; }'));
+		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: inline;');
 	});
 });
 
@@ -2029,7 +2039,7 @@ describe('item bodies', () => {
 		await settle();
 		const steps = [...pane().querySelectorAll('ol.steps li')].map((li) => li.textContent);
 		expect(steps).toEqual([
-			'Packaging & Onboarding starts the signing.',
+			'Pathways & Orientation starts the signing.',
 			'Sign in with your Apple ID and enter the code Apple sends.',
 			'Press Done.',
 		]);
@@ -2055,8 +2065,8 @@ describe('item bodies', () => {
 });
 
 describe('a document row in Notifications', () => {
-	const activityTab = () => {
-		const ws = get(threadWorkspaces)[activityWorkspaceKey('project-1')];
+	const activityTab = (thread = 'thread-plans') => {
+		const ws = get(threadWorkspaces)[thread];
 		return ws?.tabs.find((tab) => tab.instanceId === ws.activeTabId);
 	};
 	let reads: unknown[] = [];
@@ -2066,7 +2076,7 @@ describe('a document row in Notifications', () => {
 		notes = [
 			activityDocument('plan-pane', {
 				unread: 3, latest_reply_id: 'plan-pane-reply-3',
-				agents: ['Governance & Scopes', 'Structured Plans', 'Ecosystem'],
+				agents: ['Greenhouses & Soils', 'Structured Plans', 'Ecosystem'],
 			}, 1),
 			activityDocument('tabs', { unread: 1, latest_reply_id: 'tabs-reply-1' }, 30),
 		];
@@ -2158,7 +2168,7 @@ describe('a document row in Notifications', () => {
 		await openNotifications();
 		expect(openRow()).toBe(rows()[0]);
 		expect(activityTab()).toMatchObject({ artifactId: 'art-plan-pane', landOn: 'new-replies', landOnCommentId: 'plan-pane-root' });
-		expect(pane().querySelector('.doc-who')?.textContent).toBe('Governance & Scopes and 2 others');
+		expect(pane().querySelector('.doc-who')?.textContent).toBe('Greenhouses & Soils and 2 others');
 		expect(pane().querySelector('.doc-at')?.textContent).toBe('1 of 3 replies to your comments');
 		expect(pane().querySelector('.doc-line .doc-done button')?.textContent?.trim()).toBe('Done');
 	});
@@ -2202,7 +2212,7 @@ describe('a document row in Notifications', () => {
 	it('switching tabs changes only the list; the open item stays', async () => {
 		await openNotifications(false);
 		expect(openRow()).toBeNull();
-		expect(activityTab()?.artifactId).toBe(served[0].open?.artifact_id);
+		expect(activityTab('thread-governance')?.artifactId).toBe(served[0].open?.artifact_id);
 		tabNamed('tasks').click();
 		await settle();
 		expect(openRow()).toBe(rows()[0]);

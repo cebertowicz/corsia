@@ -43,7 +43,7 @@ from doceditor.comment_actions import (
 )
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
-from infra.auth import authenticate_async
+from infra.auth import RequestToken, authenticate_async
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
 from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
@@ -58,7 +58,7 @@ router = APIRouter(prefix="/api", tags=["doc-comments"])
 
 @router.get("/artifacts/{artifact_id}/comments")
 async def list_comments(
-    artifact_id: str, token: str,
+    artifact_id: str, token: RequestToken,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
     user = await authenticate_async(token)
@@ -223,7 +223,7 @@ def _person_writer(user: dict, saved: dict):
             DocumentSave(path=path, text=text, project_id=project_id), user["id"], reason=reason,
             expected_sha256=expected_sha256, accepted=accepted, suppress_feedback=suppress_feedback,
         )
-        saved.update(text=text, revision=receipt["revision"])
+        saved.update(text=text, revision=receipt["revision"], version=receipt.get("version"))
         return receipt
     return write
 
@@ -348,15 +348,12 @@ async def patch_comment(comment_id: str, token: str, body: CommentPatch):
                 return None
             _assert_owns_artifact(artifact_id, user["id"], db)
             comment = store.get_comment(comment_id, db=db)
-            try:
-                check_user_text_edit(comment, fields)
-                artifact = registry_models.get_artifact(artifact_id, db=db) or {}
-                moved = doc_images.region_patch(
-                    db, comment, fields, doc_path=artifact.get("path"), owner_thread_id=artifact.get("parent_thread_id"),
-                    require_diagram_source=True)
-                patch = reopen_fields(comment, moved)
-            except CommentActionError as exc:
-                raise HTTPException(comment_action_status(exc), exc.message) from exc
+            check_user_text_edit(comment, fields)
+            artifact = registry_models.get_artifact(artifact_id, db=db) or {}
+            moved = doc_images.region_patch(
+                db, comment, fields, doc_path=artifact.get("path"), owner_thread_id=artifact.get("parent_thread_id"),
+                require_diagram_source=True)
+            patch = reopen_fields(comment, moved)
             with write_transaction(db, scope="patch_user_comment") as connection:
                 row = update_comment(connection, comment_id, patch, user_name=user["name"])
                 apply_user_transition(connection, comment, patch, user, body.delivery_policy)
@@ -368,6 +365,8 @@ async def patch_comment(comment_id: str, token: str, body: CommentPatch):
         row = await run_in_db(_patch)
     except CommentSelectionChanged as exc:
         return selection_refusal(exc)
+    except CommentActionError as exc:
+        raise HTTPException(comment_action_status(exc), exc.message) from exc
     if row is None:
         raise HTTPException(404, "Comment not found")
     return {"comment": row}

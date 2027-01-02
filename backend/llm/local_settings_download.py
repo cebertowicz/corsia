@@ -13,7 +13,6 @@ from typing import Callable
 from llm import local_downloads
 from llm.local_keep_loaded import keep_loaded
 from llm.local_model import LocalModel
-from llm.local_setup_download import StillDownloading
 from llm.local_setup_runtime import start_managed_omlx
 
 log = logging.getLogger(__name__)
@@ -23,7 +22,7 @@ class DownloadedNotListed(RuntimeError):
     """The bytes are on disk but CORSIA could not finish listing the model."""
 
 
-async def _note_reachable(server_id: str) -> None:
+async def note_reachable(server_id: str) -> None:
     """Report the just-reached server as online before refreshing its catalog."""
     from infra.db_async import run_in_db
     from llm import network_discovery as nd
@@ -58,8 +57,6 @@ async def _run_flight(model: LocalModel) -> dict:
     except asyncio.CancelledError:
         ls._release_operation_lock()
         raise
-    except StillDownloading:
-        result = ls._stopped_following(model, events)
     except DownloadedNotListed as exc:
         ls.log.exception("Settings model downloaded but not listed")
         ls._emit("failed", kind="settings", model=model.repository, error_type=type(exc.__cause__ or exc).__name__)
@@ -72,9 +69,9 @@ async def _run_flight(model: LocalModel) -> dict:
         ls._emit("failed", kind="settings", model=model.repository, error_type=type(exc).__name__)
         result = {"ok": False, "message": f"Couldn't download {model.display_name}. Try again.", "detail": str(exc), "progress": events}
     else:
-        if result.get("ok") and not result.get("downloading"):
+        if result.get("ok"):
             ls._emit("completed", kind="settings", model=model.repository)
-    if not result.get("ok") and not result.get("downloading"):
+    if not result.get("ok"):
         local_downloads.write(local_downloads.Download(
             model, status="failed", detail=str(result.get("detail") or result.get("message") or ""),
             downloaded=bool(result.get("downloaded")),
@@ -85,7 +82,7 @@ async def _run_flight(model: LocalModel) -> dict:
 
 async def run(report: Callable[..., None], model: LocalModel) -> dict:
     """Complete a Settings download and preserve a separate terminal result."""
-    from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings
+    from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings, require_own_name
     from llm.catalog_network_models import discover_network_models
 
     events: list[str] = []
@@ -97,7 +94,8 @@ async def run(report: Callable[..., None], model: LocalModel) -> dict:
     server_id = await _managed_download(stage, model)
     # From here the bytes are on disk: a failure is "downloaded, not listed", never "couldn't download".
     try:
-        await _note_reachable(server_id)
+        await note_reachable(server_id)
+        await require_own_name(server_id, model)
         # An applied benchmark owns the one settings PUT and carries CORSIA's
         # required fields first. A missing/offline benchmark falls back to the
         # ordinary per-model writer without treating that best-effort step as a

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os.path
 import shlex
 from pathlib import Path
 
@@ -10,14 +12,16 @@ from tools.git_branch_options import changes_branch, only_reads_branch
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance
 from tools.shell_argv import command_tokens, direct_argv
 from tools.sandbox_config import (
-    get_allowed_dirs_rw, list_registered_repo_policies, registered_repo_for_path,
-    repo_worktree_root,
+    get_allowed_dirs_rw, list_registered_repo_policies, policy_has_verified_worktree,
+    registered_repo_for_path, repo_worktree_root,
 )
 from tools.git_command_shape import (
     _WORKTREE_DIRECT_ERROR, _WORKTREE_MUTATION_ACTIONS, _WORKTREE_PATH_ACTIONS, _direct_git_command,
-    _is_allowed_base_fetch, _is_within_path, _registered_repo_for_path,
+    _is_allowed_base_fetch, _is_within_path, _registered_repo_for_path, _resolve_literal_path,
     _worktree_add_creates_branch, _worktree_add_creates_tracked_branch, _worktree_path_args,
 )
+
+log = logging.getLogger(__name__)
 
 
 def check_worktree_targets(command: str, cwd: str) -> str | None:
@@ -274,47 +278,85 @@ def _segment_is_base_grantable_git(segment: str, cwd: str) -> bool:
         return False
     if subcommand == "fetch" and _is_allowed_base_fetch(args, repo):
         return True
-    if subcommand == "pull" and args == ["--ff-only"] and target == repo:
+    # Alone, only this exact form run in the base is granted; `git -C <repo> pull` is refused too.
+    if direct_argv(segment) == ["git", "pull", "--ff-only"] and target == repo:
         return True
     return (
         subcommand == "worktree"
         and bool(args)
         and args[0] == "add"
         and target == repo
-        and not (
-            policy.protect_base_checkout
-            and _worktree_add_creates_branch(args)
-        )
         and not _worktree_add_creates_tracked_branch(args, target)
+        and check_worktree_targets(segment, cwd) is None
     )
+
+
+def _folder_after(segment: str, folder: Path) -> Path | None:
+    """Return the folder the next segment runs in; None after a folder change that can't be read."""
+    if not {"cd", "pushd", "popd"} & set(command_tokens(segment)):
+        return folder
+    argv = direct_argv(segment)
+    if argv is None or len(argv) != 2 or argv[0] != "cd":
+        return None
+    target = _resolve_literal_path(argv[1], folder)
+    # A ``cd`` to a folder that isn't there fails and leaves the shell where it was.
+    # Not ``Path.is_dir``: on Python 3.11 it raises for a folder that can't be looked at.
+    return folder if target is not None and not os.path.isdir(target) else target
+
+
+def _git_open_from_elsewhere(segment: str, folder: Path, start: Path) -> bool:
+    """Whether a live worktree already lets this fetch run for a shell started outside the base.
+
+    What was refused was then another part of the command, so the chained-Git
+    line would name the wrong cause. A chained ``pull`` or ``worktree add``
+    stays refused with a live worktree, because the base's files, index and
+    branch stay closed.
+    """
+    direct = _direct_git_command(segment, str(folder))
+    if direct is None or direct[1] != "fetch":
+        return False
+    policy = _registered_repo_for_path(direct[0])
+    if policy is None:
+        return False
+    repo = policy.path.resolve(strict=False)
+    started_in_base = _is_within_path(start, repo) and repo_worktree_root(start, repo) is None
+    return not started_in_base and policy_has_verified_worktree(policy, repo)
 
 
 def chained_base_git_denial_guidance(command: str, cwd: str) -> str | None:
     """Teach the one-literal-command rule for chained Git on a protected base.
 
+    Reads the repository policies and can run Git, so call it off the event loop.
+
     Verified-worktree inventory grants ordinary Git independently of cwd, so
     this residual guidance is scoped to the base checkout: a composed command
-    (never a single literal Git
-    invocation) whose working directory is a protected or branch-pinned base
-    checkout, and that contains at least one Git operation the base checkout
+    (never a single literal Git invocation) with at least one Git operation
+    that runs in a protected or branch-pinned base checkout, reached from the
+    working directory, a ``cd`` or ``git -C``, and that the base checkout
     grants on its own (``fetch`` / ``pull --ff-only`` / ``worktree add``). For
     those, unchaining resolves the denial, so the teaching is accurate. It is
     advisory recovery text appended only after Safehouse has already denied the
-    write; it never grants access.
+    write; it never grants access. The command has run by then, so a path that
+    can't be read gives no line instead of an error that would replace its output.
     """
+    try:
+        return _chained_base_git_line(command, cwd)
+    except (OSError, RuntimeError):
+        log.warning("Chained-Git guidance skipped: a path in the command can't be read", exc_info=True)
+        return None
+
+
+def _chained_base_git_line(command: str, cwd: str) -> str | None:
     if _direct_git_command(command, cwd) is not None:
         return None
-    location = Path(cwd).expanduser().resolve(strict=False)
-    policy = _registered_repo_for_path(location)
-    if policy is None or not (
-        policy.branch_pinned or policy.protect_base_checkout
-    ):
-        return None
-    if repo_worktree_root(location, policy.path) is not None:
-        return None
-    if any(
-        _segment_is_base_grantable_git(segment, cwd)
-        for segment in _split_top_level_segments(command)
-    ):
-        return _CHAINED_BASE_GIT_GUIDANCE
+    folder = start = Path(cwd).expanduser().resolve(strict=False)
+    for segment in _split_top_level_segments(command):
+        if _segment_is_base_grantable_git(segment, str(folder)) and not _git_open_from_elsewhere(
+            segment, folder, start
+        ):
+            return _CHAINED_BASE_GIT_GUIDANCE
+        after = _folder_after(segment, folder)
+        if after is None:
+            return None
+        folder = after
     return None

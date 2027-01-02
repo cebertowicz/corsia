@@ -6,6 +6,7 @@ from llm.context_window import WindowFacts
 import asyncio
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import pytest
 from core.continuity_accounting import ContinuityAccounting
@@ -369,6 +370,7 @@ async def test_cc_stale_stop_cannot_poison_successor_bound_under_transition_lock
         name="cc",
         corsia_turn=predecessor,
         turn_active=False,
+        turn_terminal=asyncio.Event(),  # it was active once, and ended
     )
     predecessor_scope = live.checkpoint_wait_scope
     successor_bound = asyncio.Event()
@@ -418,6 +420,45 @@ async def test_cc_stale_stop_cannot_poison_successor_bound_under_transition_lock
         cc_runtime._LIVE.reset()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_open", [True, False])
+async def test_cc_stop_tells_a_start_that_is_checking_its_turn_is_open(monkeypatch, still_open) -> None:
+    """The bound start is told without its process being halted, and a refused start leaves the handle clean."""
+    from core import turn_core
+    from core.turn_core import TurnIdentity, TurnNotPreadmittedError
+    from subagents import cc_accept, cc_runtime, cc_runtime_state, cc_stop
+
+    thread_id = "cc-stop-during-open-check"
+    identity = TurnIdentity("turn-cc-starting", 1)
+    live = cc_runtime_state._Live(session=SimpleNamespace(), parent_thread_id=None, name="cc")
+    halt = AsyncMock(return_value=True)
+    told: list[bool] = []
+
+    async def check_during_a_stop(*_args) -> None:
+        assert await cc_stop.stop(thread_id, expected_turn_id=identity.turn_id) is False
+        told.append(live.checkpoint_wait_scope.stop_requested)
+        if not still_open:
+            raise TurnNotPreadmittedError("ended")
+
+    monkeypatch.setattr(turn_core, "run_in_db", check_during_a_stop)
+    monkeypatch.setattr(cc_stop, "halt_exact_live_before_transition", halt)
+    cc_runtime._LIVE.reset()
+    cc_runtime._LIVE.put(thread_id, live)
+    try:
+        admit = cc_accept._admit_turn(thread_id, live, SimpleNamespace(), identity.turn_id, identity)
+        if still_open:
+            assert await admit == identity
+        else:
+            with pytest.raises(TurnNotPreadmittedError):
+                await admit
+        assert told == [True]
+        halt.assert_not_awaited()
+        assert live.checkpoint_wait_scope.stop_requested is still_open
+        assert live.corsia_turn == (identity if still_open else None)
+    finally:
+        cc_runtime._LIVE.reset()
+
+
 async def _wait_for_successor_drive(driven_settlements, successor_driven):
     """Wait for Stop's background drive; only one drive may carry a successor."""
     async with asyncio.timeout(_HANG_GUARD_SECONDS):
@@ -451,6 +492,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
     from infra.database import get_db
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
+    from infra.send_types import StoppedBeforeWrite
     from infra.thread_driver import admit_input
     from subagents import cc_accept, cc_runtime, cc_stop
     from subagents import cc_runtime_state
@@ -659,8 +701,6 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
         stop_task = asyncio.create_task(do_stop(
             {"id": "user-1"},
             thread_id,
-            None,
-            None,
             turn_id,
             owns_thread_fn=owns_thread,
         ))
@@ -676,7 +716,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
             )
         )
         if expected_dispatch_error is None:
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(StoppedBeforeWrite):  # not a cancel of the task that sent it
                 await _within_guard(asyncio.shield(dispatch_task))
         else:
             with pytest.raises(RuntimeError, match=expected_dispatch_error):
@@ -1950,6 +1990,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
     from subagents import codex_runtime_retire
     from subagents import codex_live_fence
@@ -2006,7 +2047,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
             self.calls.append("terminate")
 
     old_session = Session("old")
-    old_live = codex_runtime._LiveCodex(
+    old_live = codex_runtime_state._LiveCodex(
         codex_thread_id=old_session.codex_thread_id,
         session=old_session,
         parent_thread_id=None,
@@ -2474,11 +2515,12 @@ async def test_codex_stop_does_not_reclassify_postwrite_start_failure() -> None:
     """A Stop latch cannot erase observed provider-write ambiguity."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     thread_id = "codex-stop-postwrite-start"
     session = SimpleNamespace(_closing=True)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         session=session,
         parent_thread_id=None,
         name="codex",
@@ -2513,6 +2555,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
     """Inherited Stop cancellation cannot become checkpoint rejection error."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
     from subagents import codex_turn_settlement
 
@@ -2533,7 +2576,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
         project_id=None,
         effort=None,
     )
-    old_live = codex_runtime._LiveCodex(
+    old_live = codex_runtime_state._LiveCodex(
         session=session,
         parent_thread_id=None,
         name="old",
@@ -2544,7 +2587,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
     rejected = []
 
     async def spawn_replacement(*_args, **kwargs):
-        replacement = codex_runtime._LiveCodex(
+        replacement = codex_runtime_state._LiveCodex(
             session=SimpleNamespace(),
             parent_thread_id=None,
             name="replacement",
@@ -2567,7 +2610,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
         codex_runtime, "_release_delivery_event_barrier", lambda *_args: asyncio.sleep(0),
     )
     monkeypatch.setattr(codex_runtime, "_spawn_turn", spawn_replacement)
-    monkeypatch.setattr(codex_turn_settlement, "_finish_rejected_input", reject_input)
+    monkeypatch.setattr(codex_turn_settlement, "_end_owned_turn", reject_input)
     codex_runtime._LIVE.reset()
     codex_runtime._LIVE.put(thread_id, old_live)
     try:
@@ -2697,16 +2740,17 @@ async def test_codex_stop_does_not_follow_different_turn_replacement(
     """A captured Stop never signals a successor installed behind its lock."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-different-turn-replacement"
-    captured = codex_runtime._LiveCodex(
+    captured = codex_runtime_state._LiveCodex(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="captured",
         corsia_turn=TurnIdentity("turn-captured", 1),
     )
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="successor",
@@ -2759,12 +2803,13 @@ async def test_codex_stop_accepts_owner_finishing_during_fence(monkeypatch) -> N
     """Natural completion during the Stop fence is already settled."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
     from subagents.codex_turn_transitions import _settle_stop_owner
 
     thread_id = "codex-stop-fence-race"
     session = SimpleNamespace()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         session=session,
         parent_thread_id=None,
         name="codex",
@@ -2804,6 +2849,7 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
     """A stopped Codex source cannot recursively acquire its transition lock."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-pending-switch"
@@ -2830,7 +2876,7 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
             events.append("runtime_retired")
 
     session = Session()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread",
         session=session,
         parent_thread_id=None,
@@ -2882,6 +2928,7 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
     """A post-commit Codex marker error cannot strand the committed successor."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
     from subagents import codex_turn_settlement
 
@@ -2909,7 +2956,7 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
             events.append("runtime_retired")
 
     session = Session()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread", session=session,
         parent_thread_id=None, name="codex", model="source",
         catalog_model_id="codex/source", corsia_turn=identity,
@@ -2961,6 +3008,7 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
     """Caller cancellation cannot strand a Turn after Codex has been halted."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-caller-cancelled"
@@ -2987,7 +3035,7 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
             events.append("runtime_retired")
 
     session = Session()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread", session=session,
         parent_thread_id=None, name="codex", model="source",
         catalog_model_id="codex/source", corsia_turn=identity,
@@ -3069,8 +3117,6 @@ async def test_stop_receipt_comes_from_canonical_terminal(
     receipt = await do_stop(
         {"id": "user-1"},
         "thread-1",
-        None,
-        None,
         "turn-1",
         owns_thread_fn=_owns,
     )
@@ -3134,6 +3180,7 @@ async def test_codex_stop_fails_loudly_when_transition_lock_stays_held(monkeypat
     holder hung the user's Stop forever. It now fails within the shared bound."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime, codex_turn_transitions, live_registry
+    from subagents import codex_runtime_state
 
     thread_id = "codex-stop-lock-held-by-stalled-transition"
     identity = TurnIdentity("turn-codex-stalled-holder", 1)
@@ -3147,7 +3194,7 @@ async def test_codex_stop_fails_loudly_when_transition_lock_stays_held(monkeypat
         async def terminate(self) -> None:
             return None
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread", session=Session(), parent_thread_id=None,
         name="stalled", model="codex/source", catalog_model_id="codex/source",
         corsia_turn=identity,
@@ -3250,7 +3297,7 @@ async def test_stop_task_cancellation_propagates_from_cc_owner(monkeypatch) -> N
     log = _StopLogLevels()
 
     stop = asyncio.create_task(stop_runtime.stop_runtimes(
-        "sid-stop-cancel", None, None, "turn-stop-cancel",
+        "sid-stop-cancel", "turn-stop-cancel",
         _noop_broadcast, log=log,
     ))
     await asyncio.sleep(0)
@@ -3288,7 +3335,7 @@ async def test_stop_task_cancellation_propagates_from_native_owner(monkeypatch) 
     log = _StopLogLevels()
 
     stop = asyncio.create_task(stop_runtime.stop_runtimes(
-        sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
+        sid, identity.turn_id, _noop_broadcast, log=log,
     ))
     await asyncio.sleep(0)
     stop.cancel()
@@ -3328,7 +3375,7 @@ async def test_already_cancelled_teardown_is_not_logged_as_a_stop_failure(
     log = _StopLogLevels()
 
     stopped = await _within_guard(stop_runtime.stop_runtimes(
-        sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
+        sid, identity.turn_id, _noop_broadcast, log=log,
     ))
 
     assert stopped is True
@@ -3361,7 +3408,7 @@ async def test_stale_terminal_owner_is_not_logged_as_a_stop_failure(
     log = _StopLogLevels()
 
     stopped = await _within_guard(stop_runtime.stop_runtimes(
-        sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
+        sid, identity.turn_id, _noop_broadcast, log=log,
     ))
 
     assert stopped is True
@@ -3386,7 +3433,7 @@ async def test_unexpected_teardown_failure_is_still_logged_as_error(
     log = _StopLogLevels()
 
     stopped = await _within_guard(stop_runtime.stop_runtimes(
-        sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
+        sid, identity.turn_id, _noop_broadcast, log=log,
     ))
 
     assert stopped is True

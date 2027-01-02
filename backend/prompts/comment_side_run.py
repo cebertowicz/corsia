@@ -12,11 +12,11 @@ from __future__ import annotations
 
 # The one plan write a side run can make, said exactly, in its instruction and as the answer to an add_follow_up
 # whose params isn't an object. The keys are plans.boundary_fields.OPERATION_FIELDS["add_follow_up"] and the
-# byte limit is plans.intent_creation.MAX_INTENT_BYTES (a test holds both to their source).
+# length limit is plans.intent_creation.MAX_INTENT_CHARS (a test holds both to their source).
 FOLLOW_UP_CALL = (
     'Add a follow-up with plan_update: plan_id "{plan_id}", operation "add_follow_up", and params holding exactly '
     'node_id "{node_id}", expected_revision {revision}, title, size, intent and acceptance_criteria, with no other '
-    "keys. Keep intent to at most {max_intent_bytes} bytes. If the call is refused as stale, read the task with "
+    "keys. Keep intent to at most {max_intent_chars} characters. If the call is refused as stale, read the task with "
     "plan_read and use its revision."
 )
 
@@ -96,6 +96,12 @@ OVER_ROOM_TEXT = (
 SIDE_RUN_STARTED = ("A side run of yours (you, copied from where you were) is working on {page}, because {who} "
                     "{why}. Don't change that page or its comments until it ends.")
 SIDE_RUN_ENDED = "Your side run on {page} has ended."
+# In place of SIDE_RUN_ENDED when the launch was refused after the start note and someone still waits on the page.
+SIDE_RUN_NOT_STARTED = (
+    "A side run of yours on {page} couldn't start, so it answered nothing: {who} is still waiting, and the page's "
+    "task is still open. Carry on with your own task. You'll be told when to take the page, or if another side run "
+    "starts on it."
+)
 WRAP_UP_LINE = (
     "This side run stops in about {n} minute{plural}. Finish the comment you're on if you can. If you can't, "
     "first add what's left as a follow-up to this page's task, then reply with what's done and what's "
@@ -109,20 +115,20 @@ def instruction(*, page: str, key: str, value: str, task: str, node_id: str, pla
     """The side run's whole instruction for one page; ``page`` is its name and the path its tools take
     (``side_run_scope.page_label``), ``key`` and ``value`` how its comment tools name it
     (``side_run_scope.page_key``), and the task's ids and revision are what its plan calls take."""
-    from plans.public import MAX_INTENT_BYTES
+    from plans.public import MAX_INTENT_CHARS
 
     return INSTRUCTION.format(
         page=page, key=key, value=value, task=task, node_id=node_id, plan_id=plan_id, revision=revision,
-        max_intent_bytes=MAX_INTENT_BYTES,
+        max_intent_chars=MAX_INTENT_CHARS,
         description=without_notes(description).strip() or "(nothing more)", open_lines=open_lines or "(nothing)",
     )
 
 
 def follow_up_call(*, node_id: str, plan_id: str, revision: int) -> str:
     """FOLLOW_UP_CALL for the page's task at its current revision."""
-    from plans.public import MAX_INTENT_BYTES
+    from plans.public import MAX_INTENT_CHARS
 
-    return FOLLOW_UP_CALL.format(node_id=node_id, plan_id=plan_id, revision=revision, max_intent_bytes=MAX_INTENT_BYTES)
+    return FOLLOW_UP_CALL.format(node_id=node_id, plan_id=plan_id, revision=revision, max_intent_chars=MAX_INTENT_CHARS)
 
 
 def without_notes(description: str) -> str:

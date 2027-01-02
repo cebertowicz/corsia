@@ -165,7 +165,7 @@ export function heldIn(artifactId: string, policy: 'document-held' | 'image-held
 }
 
 /** Batches the server delivered for a document, by lane. */
-export function deliveredBatches(artifactId: string, policy: 'document-held' | 'image-held'): number {
+export function deliveredBatches(artifactId: string, policy: 'document-held' | 'image-held' | 'immediate'): number {
 	return batchRows(artifactId).filter((row) => row.policy === policy && row.state === 'delivered').length;
 }
 

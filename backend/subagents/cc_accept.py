@@ -17,11 +17,10 @@ from core.turn_core import (
     bind_preadmitted_turn, persist_turn_start_bound, terminal_error_detail,
 )
 from core.turn_activity import turn_activity_frame
+from infra.send_types import StoppedBeforeWrite
 from subagents import cc_trust
 from subagents.cc_process_exit import _CommittedTerminalFailure, claim_terminal
-from subagents.cc_event_context_usage import (
-    consume_and_attach_terminal_context_usage,
-)
+from subagents.cc_event_context_usage import consume_and_attach_terminal_context_usage
 from subagents.cc_input_settlement import settle_input_delivery, settle_unverified_input_write
 from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, ResumeVerdictOwnsWrite
 from subagents.cc_runtime_state import Broadcast, _Live, activate_bound_turn
@@ -116,6 +115,7 @@ async def _admit_turn(
     def unbind(identity: TurnIdentity) -> None:
         if live.corsia_turn == identity:
             live.corsia_turn = None
+            live.checkpoint_wait_scope = CheckpointWaitScope()  # a Stop of this Turn is not the next one's
 
     if preadmitted_turn is not None:
         if preadmitted_turn.turn_id != turn_id:
@@ -191,9 +191,7 @@ async def _feed_frame(
     async with live.event_lock:
         try:
             if live.checkpoint_wait_scope.stop_requested:
-                raise asyncio.CancelledError(
-                    "Claude Code Stop requested before provider write"
-                )
+                raise asyncio.CancelledError("Claude Code Stop requested before provider write")
             feed_kwargs: dict[str, Any] = (
                 {"media_projection": media_projection}
                 if media_projection is not None else {}
@@ -232,6 +230,8 @@ async def _feed_frame(
                     await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)
                 if not stopped:
                     await _report_prewrite_failure(thread_id, live, identity, error, bcast)
+                elif not isinstance(error, asyncio.CancelledError):  # Stop landed inside feed: not a failed send
+                    raise StoppedBeforeWrite from error
             if observation.write_observed and (
                 not observation.accepted or settle_delivery is not None
             ):

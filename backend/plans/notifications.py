@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -305,12 +305,9 @@ async def drive_threads(threads: Iterable[str]) -> None:
                 thread_id,
                 exc.detail,
             )
-        except Exception as exc:  # noqa: BLE001 - durable FIFO owns recovery
-            logger.warning(
-                "Post-commit plan wake drive failed for thread %s: %s",
-                thread_id,
-                type(exc).__name__,
-            )
+        except Exception:  # noqa: BLE001 - durable FIFO owns recovery
+            # A failure before the claim is recorded nowhere else, so log its cause.
+            logger.warning("Post-commit plan wake drive failed for thread %s", thread_id, exc_info=True)
 
 
 async def drive_after(release, threads: Iterable[str]) -> None:
@@ -345,9 +342,17 @@ def deliver_deferred(value):
     return value.result
 
 
-#: Where the outermost plan write on this call stack reports the plans it touched,
-#: when its caller delivers its own nudge (``collect_touched``).
-_TOUCHED_SINK: ContextVar[list[str] | None] = ContextVar("plan_touched_sink", default=None)
+class _Collector(threading.local):
+    """Where a plan write reports the plans it touched, when its caller delivers its own nudge.
+
+    Kept per thread, not in the context: the ``collect_touched`` block is synchronous, and a task
+    started inside it takes a copy of the context that outlives the block.
+    """
+
+    touched: list[str] | None = None
+
+
+_COLLECTOR = _Collector()
 
 
 @contextmanager
@@ -360,16 +365,16 @@ def collect_touched() -> Iterator[list[str]]:
     named.
     """
     touched: list[str] = []
-    token = _TOUCHED_SINK.set(touched)
+    outer, _COLLECTOR.touched = _COLLECTOR.touched, touched
     try:
         yield touched
     finally:
-        _TOUCHED_SINK.reset(token)
+        _COLLECTOR.touched = outer
 
 
 def report_touched(plan_ids: Iterable[str], *, db) -> None:
     """Hand the plans a write touched to the caller's nudge, or schedule their own."""
-    sink = _TOUCHED_SINK.get()
+    sink = _COLLECTOR.touched
     if sink is not None:
         sink.extend(plan_ids)
     else:

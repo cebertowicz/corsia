@@ -17,7 +17,7 @@ IMMEDIATE = "immediate"
 DOCUMENT_HELD = "document-held"
 IMAGE_HELD = "image-held"
 HELD_POLICIES = (DOCUMENT_HELD, IMAGE_HELD)
-# The lanes a person may name for a document comment; an image-region comment is forced into IMAGE_HELD server-side.
+# The lanes a person may name for a document comment. The server puts a held image-region comment in IMAGE_HELD.
 # Typing owns the one spelling (a Literal cannot name the constants above), so requests and handlers import it from here.
 PersonDocumentLane = Literal["immediate", "document-held"]
 
@@ -27,8 +27,8 @@ def utc_now() -> str:
 
 
 def person_comment_lane(requested: str, *, region: bool) -> str:
-    """The lane a person's new comment or re-open queues in: an image-region comment is always image-held, whatever lane was asked for."""
-    return IMAGE_HELD if region else requested
+    """The lane a person's new comment or re-open queues in: an image-region comment that is to be held waits in the image lane."""
+    return IMAGE_HELD if region and requested == DOCUMENT_HELD else requested
 
 
 def _after(value: str, seconds: int) -> str:
@@ -132,6 +132,22 @@ def add_comment_item(
         db, batch_id, author_kind=author_kind, delivery_policy=delivery_policy, now=now, item_delta=1,
     )
     return True
+
+
+def recount_or_delete_batch(db, batch_id: str, now: str) -> None:
+    """Recount one batch's comment and edit items after items were removed: stamp the count, or delete the empty batch."""
+    remaining = db.execute(
+        "SELECT COUNT(*) FROM doc_feedback_batch_items WHERE batch_id=?", (batch_id,)
+    ).fetchone()[0] + db.execute(
+        "SELECT COUNT(*) FROM doc_feedback_edit_items WHERE batch_id=?", (batch_id,)
+    ).fetchone()[0]
+    if remaining:
+        db.execute(
+            "UPDATE doc_feedback_batches SET item_count=?,updated_at=? WHERE id=?",
+            (remaining, now, batch_id),
+        )
+    else:
+        db.execute("DELETE FROM doc_feedback_batches WHERE id=?", (batch_id,))
 
 
 def holds_rows(db, artifact_id: str) -> bool:

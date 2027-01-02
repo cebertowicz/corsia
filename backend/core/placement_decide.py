@@ -153,7 +153,7 @@ def validate_decision(raw: object) -> Decision:
         skill_name=_optional(raw, "skill_name"),
         skill_description=_optional(raw, "skill_description"),
         reference_file=_optional(raw, "reference_file"),
-        rationale=" ".join(rationale.split())[:200],
+        rationale=" ".join(rationale.split()),
         trial=trial,
         case_metadata=case_metadata,
     )
@@ -239,35 +239,53 @@ def _trial_destination(place: ThreadPlace, decision: Decision) -> Destination:
     return Destination("trial", place.tray / "skills" / name / "SKILL.md")
 
 
+def _show(texts: dict[str, Any], part: str, whole: str | list, limit: int, unit: str) -> None:
+    """Put the first ``limit`` of one part in the block, with a line that says what was cut.
+
+    The review is skipped whole when it leaves the checkpoint no room, so each part is
+    bounded. Its reader is a checkpoint, which cannot open files: the line sends it only
+    to what it may already hold.
+    """
+    texts[part] = whole[:limit]
+    if len(whole) > limit:
+        texts[f"{part}_cut"] = (
+            f"Only the first {limit} of {len(whole)} {unit} are shown. Before you add anything new, look for it in "
+            "your delivered bootloader and skill list too, if you have them. You can name a skill or file not shown."
+        )
+
+
 def destination_texts(
-    place: ThreadPlace, *, include_bootloader: bool = True,
+    place: ThreadPlace, *, db=None, include_bootloader: bool = True,
 ) -> dict[str, Any]:
     """The candidate destinations' current text, bounded, for the review block.
 
     ``include_bootloader=False`` leaves the bootloader file out, for a review
     whose copy already holds it as delivered (``core.placement_review``).
+    A file its context leaves out as a closed link is left out here too.
     """
+    from core.context_links import closed_links
+
     texts: dict[str, Any] = {}
-    if include_bootloader:
-        context = context_file(place)
-        if context is not None and context.exists():
-            texts["bootloader"] = context.read_text()[:12_000]
-    skills = []
-    if place.tray is not None and (place.tray / "skills").is_dir():
-        for skill in sorted((place.tray / "skills").glob("*/SKILL.md"))[:20]:
+    skills: list[dict[str, str]] = []
+    context = context_file(place)
+    if place.tray is not None and context is not None:
+        found = sorted((place.tray / "skills").glob("*/SKILL.md"))
+        closed = closed_links([context, *found], root=place.tray, thread_id=place.thread_id, db=db)
+        if include_bootloader and context not in closed and context.exists():
+            _show(texts, "bootloader", context.read_text(), 12_000, "characters")
+        for skill in [path for path in found if path not in closed]:
             # A folder filed under a null placeholder is no skill name the
             # model can answer with: _optional reads that name as no value.
             if skill.parent.name.lower() in _NULL_PLACEHOLDERS:
                 continue
-            skills.append({
-                "name": skill.parent.name,
-                "description": skill_description(skill.read_text()) or "",
-            })
-    texts["skills"] = skills
-    if place.reference_dir is not None and place.reference_dir.is_dir():
-        texts["reference_files"] = sorted(
-            path.name for path in place.reference_dir.glob("*.md")
-        )[:40]
+            description = skill_description(skill.read_text()) or ""
+            skills.append({"name": skill.parent.name, "description": description})
+    _show(texts, "skills", skills, 20, "skills")
+    if place.tray is not None and place.reference_dir is not None and place.reference_dir.is_dir():
+        files = sorted(place.reference_dir.glob("*.md"))
+        closed = closed_links(files, root=place.tray.parent.parent, thread_id=place.thread_id, db=db)
+        names = [path.name for path in files if path not in closed]
+        _show(texts, "reference_files", names, 40, "reference files")
     return texts
 
 

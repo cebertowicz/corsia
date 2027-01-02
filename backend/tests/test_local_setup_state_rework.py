@@ -148,6 +148,7 @@ async def test_setup_download_registers_then_forces_a_pin_and_read_back(flight, 
     monkeypatch.setattr(flow.ls, "_record_model", lambda _model: None)
     monkeypatch.setattr(flow.ls, "_download", AsyncMock())
     monkeypatch.setattr(flow.ls, "record_downloaded", lambda: None)
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
     monkeypatch.setattr(flow, "apply_optimal_settings", AsyncMock(return_value=SimpleNamespace(status="applied", writer_attempted=True)))
     monkeypatch.setattr("llm.catalog_network_models.discover_network_models", AsyncMock(return_value={"ok": True}))
     monkeypatch.setattr(flow, "record_set_up", lambda _model: None)

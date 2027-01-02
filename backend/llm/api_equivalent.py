@@ -2,14 +2,18 @@
 
 The pure counterpart of ``llm.pricing``: where that module records what a call
 cost when it ran, this prices the retained token buckets at today's public list
-prices. It never writes ``cost_usd`` and owns no price history.
+prices. A call on the person's own key takes its rates from the same source in
+both (``llm.own_key_prices``: the maintained list, then LiteLLM's model map).
+It never writes ``cost_usd`` and owns no price history.
 """
 
 from __future__ import annotations
 
-from typing import cast
+from collections.abc import Mapping
+from typing import Any, cast
 
-from llm.list_prices import LIST_PRICES, ListPrice
+from llm.list_prices import LIST_PRICES, ListPrice, price_buckets, published_rates
+from llm.own_key_prices import own_key_price
 from llm.pricing import is_external_model, is_local_model
 
 # A price is one identity on one list: an External identity can appear on
@@ -19,13 +23,16 @@ if len(_PRICES) != len(LIST_PRICES):
     raise ValueError("LIST_PRICES lists an identity twice on the same list")
 
 
-def _price(model: str, listing: str | None) -> ListPrice | None:
+def _price(model: str, listing: str | None,
+           model_map: Mapping[str, Any] | None = None) -> ListPrice | None:
     """The list price a recorded selector bills at, or None when unknown.
 
     Only a literal identity prices: a Claude Code alias such as ``opus`` names
     whatever the catalog resolved at call time, which the ledger did not keep.
     ``listing`` is the regional price list an External selector's endpoint
     selects (``llm.list_prices.listing_for_host``), None otherwise.
+    ``anthropic/`` and ``openai/`` selectors price as the call did, from
+    ``llm.own_key_prices``, out of ``model_map`` when a read pins one.
     """
     harness, _, selector = model.partition("/")
     if harness.startswith("external@"):
@@ -34,12 +41,13 @@ def _price(model: str, listing: str | None) -> ListPrice | None:
     selector = selector.removesuffix("[1m]")
     if harness == "codex" or (harness == "claude-code" and selector.startswith("claude-")):
         return _PRICES.get((selector, None))
-    return None
+    return own_key_price(model, model_map)
 
 
-def price_identity(model: str, listing: str | None = None) -> str | None:
+def price_identity(model: str, listing: str | None = None,
+                   model_map: Mapping[str, Any] | None = None) -> str | None:
     """The exact public identity a recorded selector names, or None when unknown."""
-    price = _price(model, listing)
+    price = _price(model, listing, model_map)
     return price.model if price is not None else None
 
 
@@ -52,73 +60,73 @@ def _known(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def long_context_bound(model: str, listing: str | None = None) -> int | None:
+def writes_may_hide_in_prompt(model: str, model_map: Mapping[str, Any] | None = None) -> bool:
+    """Whether a stored ``openai/`` row's prompt count may hold tokens billed at another rate.
+
+    OpenAI rows stored before cache writes were read kept them inside the
+    prompt, and nothing stored tells those rows from newer ones. Only a model
+    whose write rate equals its input rate, short and long, prices the same
+    either way; a different or unlisted write rate does not.
+    """
+    price = own_key_price(model, model_map) if model.startswith("openai/") else None
+    return price is not None and (
+        price.cache_write_per_million != price.input_per_million
+        or price.long_cache_write_per_million != price.long_input_per_million
+    )
+
+
+def long_context_bound(model: str, listing: str | None = None,
+                       model_map: Mapping[str, Any] | None = None) -> int | None:
     """The input size above which the recorded identity bills its published long vector, or None.
 
     The official boundary is one call's input only: output tokens do not move a
     call into the long tier. ``measurement_pricing.INPUT_TIER_SQL`` applies it.
     """
-    price = _price(model, listing)
+    price = _price(model, listing, model_map)
     return price.long_context_above_input_tokens if price is not None else None
 
 
-def _rates(price: ListPrice, *, long_context: bool,
-           idle_hours: bool = False) -> tuple[float | None, float | None, float | None, float | None]:
-    """Choose the published Standard vector, falling back only when no long or idle vector exists."""
-    if idle_hours and price.idle_input_per_million is not None:
-        return (
-            price.idle_input_per_million,
-            price.idle_cache_write_per_million,
-            price.idle_cache_read_per_million,
-            price.idle_output_per_million,
-        )
-    if long_context and price.long_input_per_million is not None:
-        return (
-            price.long_input_per_million,
-            price.long_cache_write_per_million,
-            price.long_cache_read_per_million,
-            price.long_output_per_million,
-        )
-    return (
-        price.input_per_million,
-        price.cache_write_per_million,
-        price.cache_read_per_million,
-        price.output_per_million,
-    )
-
-
-def has_unpublished_cache_rate(model: str, cache_write: int, cache_read: int, *, idle_hours: bool = False,
-                               listing: str | None = None) -> bool:
-    """Whether a positive cache bucket has no published rate for the recorded identity."""
-    price = _price(model, listing)
+def has_unpublished_cache_rate(model: str, cache_write: int, cache_read: int, *,
+                               one_hour_cache_write: int = 0, idle_hours: bool = False,
+                               listing: str | None = None,
+                               model_map: Mapping[str, Any] | None = None) -> bool:
+    """Whether a positive cache bucket, or its 1-hour part, has no published rate."""
+    price = _price(model, listing, model_map)
     if price is None:
         return False
-    _, write_rate, read_rate, _ = _rates(price, long_context=False, idle_hours=idle_hours)
-    return (cache_write > 0 and write_rate is None) or (cache_read > 0 and read_rate is None)
+    _, write_rate, read_rate, _, one_hour_rate = published_rates(
+        price, long_context=False, idle_hours=idle_hours)
+    return ((cache_write - one_hour_cache_write) > 0 and write_rate is None) or (
+        one_hour_cache_write > 0 and one_hour_rate is None) or (cache_read > 0 and read_rate is None)
 
 
 def api_equivalent(model: str, prompt: int | None, completion: int | None,
                    cache_write: int | None, cache_read: int | None, *,
+                   one_hour_cache_write: int | None = None,
                    long_context: bool = False, idle_hours: bool = False,
-                   listing: str | None = None) -> float | None:
+                   listing: str | None = None,
+                   model_map: Mapping[str, Any] | None = None) -> float | None:
     """Dollars at the verified Standard list rate, or ``None`` when unknown.
 
     The buckets are disjoint ledger columns. A positive bucket without a
-    published price is Unknown, never silently free. ``long_context`` is
-    determined per call before aggregation because the public tier threshold
+    published price is Unknown, never silently free. ``one_hour_cache_write``
+    is the part of ``cache_write`` that Claude kept 1 hour, never added to it:
+    it prices at the 1-hour rate, and a positive part without a published
+    1-hour rate, or a part above the write total, is Unknown. ``long_context``
+    is determined per call before aggregation because the public tier threshold
     applies to input tokens for an individual call; ``idle_hours`` selects a
-    provider's idle-hours vector where one is published; ``listing`` is as
-    for ``_price``.
+    provider's idle-hours vector where one is published; ``listing`` and
+    ``model_map`` are as for ``_price``.
     """
-    price = _price(model, listing)
+    price = _price(model, listing, model_map)
     buckets = (prompt, completion, cache_write, cache_read)
     if price is None or not all(_known(bucket) for bucket in buckets):
         return None
-    validated_buckets: tuple[int, int, int, int] = (
-        cast(int, prompt), cast(int, completion), cast(int, cache_write), cast(int, cache_read))
-    input_rate, cache_write_rate, cache_read_rate, output_rate = _rates(
-        price, long_context=long_context, idle_hours=idle_hours)
-    rates = (input_rate, output_rate, cache_write_rate, cache_read_rate)
-    if any(rate is None and bucket > 0 for bucket, rate in zip(validated_buckets, rates, strict=True)):
+    one_hour = 0 if one_hour_cache_write is None else one_hour_cache_write
+    if not _known(one_hour):
         return None
-    return sum(bucket * (rate or 0) for bucket, rate in zip(validated_buckets, rates, strict=True)) / 1_000_000
+    return price_buckets(
+        price, cast(int, prompt), cast(int, completion),
+        cast(int, cache_write), cast(int, cache_read),
+        one_hour_cache_write=one_hour, long_context=long_context, idle_hours=idle_hours,
+    )

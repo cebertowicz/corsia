@@ -20,7 +20,7 @@ from connections.corsia_agent_account import (
     require_corsia_agent,
 )
 
-from infra.auth import require_user
+from infra.auth import require_human_user, require_user
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 
@@ -255,9 +255,9 @@ async def record_vendor_account_overage(account_id: str, body: AccountOverage):
         expected_billing_revision=body.expected_billing_revision)
 
 
-@router.put("/vendor-accounts/{account_id}/usage")
+@router.put("/vendor-accounts/{account_id}/usage", dependencies=[Depends(require_human_user)])
 async def update_vendor_account_usage(account_id: str, body: AccountUsage):
-    """Set this account's 'Spend past usage limit' switch (off by default)."""
+    """Set this account's 'Spend past usage limit' switch (off by default); only the signed-in person may."""
     from infra.state.ws import notify_models_changed
 
     account = await _call(_set_allow_overage, account_id, body.allow_overage)

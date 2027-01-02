@@ -144,7 +144,7 @@ def test_interrupted_confirmation_settles_without_holding(
     monkeypatch.setattr("infra.platform_paths.app_bundle_root", lambda: bundle)
     monkeypatch.setattr("infra.build_info.app_version", lambda: running)
     restart_startup.close_out_prior_self_restart()
-    assert restart_startup._complete_restart_operation() == operation_id
+    assert restart_startup._complete_restart_operation() == ((), operation_id)
     row = self_restart.operation_by_id(operation_id)
     assert row["status"] == "failed" and row["failure_code"] == code
     assert not self_restart.restart_holds_new_work()
@@ -466,6 +466,31 @@ async def test_unconfirmed_update_settles_after_timeout(
     assert reason == ("confirmation_timeout" if code is None else "mismatch")
     assert not self_restart.restart_holds_new_work()
     assert not drain.SIGNAL_FILE.exists() and state._drain is None
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
+
+
+async def test_restored_backend_settles_update_after_startup_migration_failure(isolated_db, monkeypatch, tmp_path):
+    from loguru import logger
+    from automation.update_verification import settle_unconfirmed_update
+
+    # The new backend failed before startup reconciliation; the restored one
+    # inherits the pre-bounce restarting phase and adopts the operation.
+    operation_id = await run_in_db(operation_in, "restarting")
+    bundle = tmp_path / "CORSIA.app"
+    bundle.mkdir()
+    monkeypatch.setattr("infra.platform_paths.app_bundle_root", lambda: bundle)
+    monkeypatch.setattr("infra.build_info.app_version", lambda: "0.4.1")
+    monkeypatch.setattr("infra.thread_execution.drive_thread", AsyncMock())
+    await run_in_db(restart_startup.close_out_prior_self_restart)
+    assert (await run_in_db(self_restart.operation_by_id, operation_id))["phase"] == "resuming"
+    assert await run_in_db(restart_startup._complete_restart_operation) == ((), None)
+    row = await run_in_db(self_restart.operation_by_id, operation_id)
+    assert (row["status"], row["phase"], row["failure_code"]) == ("in_flight", "verifying", None)
+    await settle_unconfirmed_update(logger, timeout=0)
+    row = await run_in_db(self_restart.operation_by_id, operation_id)
+    assert (row["status"], row["phase"], row["failure_code"]) == ("failed", None, "rolled_back")
     release_tasks = release_detached_tasks()
     if release_tasks:
         await asyncio.gather(*release_tasks)

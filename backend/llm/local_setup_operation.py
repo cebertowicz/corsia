@@ -42,6 +42,9 @@ class Operation:
     result: dict | None = None
     downloaded: bool = False
     notified: bool = False
+    # The folder a stop may delete, judged before each download is requested: "" when it already held
+    # files, None until judged. It says nothing about the next download, so no other operation takes it over.
+    delete_from: str | None = None
     resident_bytes: int | None = None
     smarts_level: float | None = None
     tokens_per_second: float | None = None
@@ -64,8 +67,8 @@ class Operation:
 
     @property
     def in_flight(self) -> bool:
-        """True until the flight has a terminal result; a download still running in oMLX stays in flight."""
-        return self.result is None or bool(self.result.get("downloading"))
+        """True until the flight has a terminal result."""
+        return self.result is None
 
     @property
     def model(self) -> LocalModel | None:
@@ -113,11 +116,15 @@ def read() -> Operation | None:
         logger.warning("discarding an invalid or retired local setup operation record")
         clear()
         return None
+    result = payload.get("result")
+    if result and result.get("downloading"):
+        result = None  # an earlier version stopped following this download before it ended, so it has no result yet
     return replace(
         Operation.for_model(model, kind, task_id, onboarding=payload.get("onboarding") is True),
         flight_id=payload.get("flight_id") or (model.repository if model else "local-model"),
-        result=payload.get("result"), downloaded=payload.get("downloaded") is True,
+        result=result, downloaded=payload.get("downloaded") is True,
         notified=payload.get("notified") is True,
+        delete_from=payload["delete_from"] if isinstance(payload.get("delete_from"), str) else None,
     )
 
 
@@ -128,7 +135,7 @@ def write(operation: Operation) -> None:
                                      "kind": operation.kind, "task_id": operation.task_id,
                                      "onboarding": operation.onboarding, "flight_id": operation.flight_id,
                                      "result": operation.result, "downloaded": operation.downloaded,
-                                     "notified": operation.notified}, sort_keys=True).encode("utf-8"))
+                                     "notified": operation.notified, "delete_from": operation.delete_from}, sort_keys=True).encode("utf-8"))
 
 
 def clear() -> None:

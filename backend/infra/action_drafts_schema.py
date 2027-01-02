@@ -1,8 +1,10 @@
 """Drafts of outbound actions (email, calendar invites, texts) awaiting the person's reply.
 
-``recorded_revision`` and ``recorded_at`` are written only by
-``tools.action_drafts``; the action gate compares the document's current bytes
-and the person's newest message against them, never against a file timestamp.
+``recorded_revision`` and ``recorded_at`` are written only by ``tools.action_drafts``.
+While a draft is ``open``, ``recorded_revision`` is the version the agent last saved; the
+action gate compares the document's current bytes and the person's newest message against
+it, never against a file timestamp. A send claims the row in one statement, recording the
+hash of the bytes that go out, so after a send the record names what actually went out.
 
 ``state`` is the one lifecycle fact; ``discarded_by`` only says who closed a
 ``discarded`` draft, and is NULL while the draft is not discarded.

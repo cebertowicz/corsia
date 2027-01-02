@@ -318,11 +318,11 @@ class _LivePage:
             "SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
         self._comments = comments
 
-    def anchor(self, text, start, end):
+    def anchor(self, text, start, end, replacement=None):
         row, _ = self._comments.create_with_status(
             self.artifact_id, body="", author="author", author_kind="agent",
             author_thread_id=self.actor, anchor_text=text, from_off=start, to_off=end,
-            db=self.scope["db"])
+            replacement=replacement, db=self.scope["db"])
         self.entry.live.track_range(row["id"], start, end)
         return row["id"]
 
@@ -353,12 +353,13 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     page = _LivePage(ownership_scope, entry)
     page.snapshot("a b\nsecond\n")
-    # "a b\nsecond\n": one edit at offset 2 loses "b", shifts "second" along, leaves "a" alone.
+    # "a b\nsecond\n": deleting "b" at offset 2 loses it, shifts "second" back, leaves "a" alone. Nothing is
+    # typed in its place: a comment whose words are typed over keeps its place on the new ones.
     stayed = page.anchor("a", 0, 1)
     gone = page.anchor("b", 2, 3)
     moved = page.anchor("second", 4, 10)
     page.snapshot("a b\nsecond\n")
-    typing(entry, 2, delete=1, insert="Xy")
+    typing(entry, 2, delete=1, insert="")
     try:
         await _publish(entry, ownership_scope,
                        until=lambda: bool(_outcome_rows(ownership_scope["db"], "document.comment.reanchored")))
@@ -379,7 +380,7 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
         # The wait is on the moved root's stored offsets: the offsets and the record are committed
         # together, so once the second publication has moved them its record is already in.
         monkeypatch.setattr(health_records, "_today", lambda: "2099-01-01")
-        typing(entry, 0, insert="Q")
+        typing(entry, 0, insert="QQQ")
         await _publish(entry, ownership_scope, until=lambda: page.offset(moved) == (6, 12))
         after = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
         assert [row["result"] for row in after if row["comment_id"] == moved] == ["kept", "kept"], \
@@ -434,6 +435,23 @@ def test_a_failed_outside_write_judgement_is_one_event_per_occurrence_and_reads_
     assert db.execute("SELECT COUNT(*) FROM doc_comments").fetchone()[0] == before
 
 
+def test_each_apart_writer_returns_none_and_raises_nothing_when_the_connection_cannot_be_opened(monkeypatch):
+    """A failure of ``get_db`` itself is dropped like any recording failure, and no work runs."""
+    def refuse():
+        raise RuntimeError("the connection cannot be opened")
+
+    monkeypatch.setattr("infra.database.get_db", refuse)
+    writers = (
+        lambda: health_records.outside_write_reanchored("artifact-1"),
+        lambda: health_records.file_gone_while_open("artifact-1"),
+        lambda: health_records.save_refused("/no/such/document.md", "project-1", "base_changed"),
+        lambda: health_records.posted_document("artifact-1", "post-1", "ok"),
+        lambda: health_records.posted_chat("thread-1", "post-1", "ok"),
+    )
+    for write in writers:
+        assert write() is None
+
+
 async def _no_actor(_text, _actor):
     return None
 
@@ -486,7 +504,7 @@ def test_only_a_failed_judgement_counts_as_a_fallback():
     original = live_comments.carried_places
     live_comments.carried_places = lambda _live, _judgement: None
     try:
-        assert live_comments.settle_places(live, ("projection", {})) is True
+        assert live_comments.settle_places(live, ("projection", {}, {})) is True
     finally:
         live_comments.carried_places = original
 

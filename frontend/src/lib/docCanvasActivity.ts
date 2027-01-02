@@ -1,4 +1,5 @@
 import type { EditorView } from '@codemirror/view';
+import { spanToShown } from '$lib/cm/stored-text';
 import type { DocActivityFrame, DocSpan } from '$lib/docPresence';
 
 export type ActivityPosition = { direction: 'above' | 'below' | 'visible'; distance: number };
@@ -37,8 +38,10 @@ export class UnseenDocActivity {
 	}
 }
 
-/** CodeMirror owns text layout; off-screen lines need its virtual block geometry. */
-export function locateDocumentActivity(view: EditorView, clip: DOMRect, from: number, to: number): ActivityPosition | null {
+/** CodeMirror owns text layout; off-screen lines need its virtual block geometry. `from` and `to` are held in the document's own text. */
+export function locateDocumentActivity(view: EditorView, clip: DOMRect, heldFrom: number, heldTo: number): ActivityPosition | null {
+	// An arrival's span is held in the document's text, which keeps each line's stored line break; the editor draws them all as one character.
+	const { from, to } = spanToShown(view.state, { from: heldFrom, to: heldTo });
 	if (from < 0 || to < from || to > view.state.doc.length || clip.height <= 0) return null;
 	const scroll = view.scrollDOM.getBoundingClientRect();
 	const top = Math.max(scroll.top, clip.top), bottom = Math.min(scroll.bottom, clip.bottom);

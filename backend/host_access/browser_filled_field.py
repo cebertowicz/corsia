@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-# Once a password step ends on its own visit (done, declined, or its field hidden), any field on that visit may
+# Once a password step ends (done, declined, the page left, or its field hidden), any field on that visit may
 # display what the person typed: a text-type field, a show-password toggle, or one that swaps the field for a
 # new text input the probe can't tell from any other. So for the rest of the visit only commands that never
 # render a field's value or run a page script run, even after the field is gone.

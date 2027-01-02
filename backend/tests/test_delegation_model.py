@@ -24,7 +24,7 @@ def test_scoped_delegation_keeps_the_api_label_after_an_earlier_removal(monkeypa
     from llm.delegation_model import _account_label
 
     account = {
-        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/default",
+        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/example",
         "state": "signed_in", "is_default": True,
         "identity": {"plan": "Plus"},
     }
@@ -301,10 +301,12 @@ async def test_all_delegation_tools_refuse_limited_selector(deleg_db, monkeypatc
     from tools.delegation import DelegateCreateThreadTool
     from tools.delegation_model import DelegateSetModelTool
 
-    monkeypatch.setattr(status, "get_model_status_rows", lambda: [
-        _row("anthropic/claude-3-5-sonnet", "unavailable", status_reason="usage_limited"),
-        _row("anthropic/claude-3-5-opus", "ready"),
-    ])
+    def rows(**_scope):
+        return [_row("anthropic/claude-3-5-sonnet", "unavailable", status_reason="usage_limited"),
+                _row("anthropic/claude-3-5-opus", "ready")]
+
+    monkeypatch.setattr(status, "get_model_status_rows", rows)
+    monkeypatch.setattr(status, "scoped_status_rows", rows)
 
     create = await DelegateCreateThreadTool().execute(
         model="anthropic/claude-3-5-sonnet", _thread_id="sender-self",
@@ -324,13 +326,15 @@ async def test_all_delegation_tools_refuse_limited_selector(deleg_db, monkeypatc
 
 @pytest.mark.asyncio
 async def test_model_catalog_tool_returns_the_agent_view_of_the_shared_projection(monkeypatch):
+    import api.models as api_models
     import llm.model_catalog_projection as projection
-    from tools.model_catalog import ModelCatalogTool
+    from tools import model_catalog
 
-    payload = {"models": [_row("m", "ready")], "active_local_threads": 2, "local_server_load": {}}
-    monkeypatch.setattr(projection, "model_catalog_projection", lambda _threads: payload)
+    payload = {"models": [_row("m", "ready")], "local_server_load": {}}
+    monkeypatch.setattr(api_models, "running_local_threads", lambda: 2)
+    monkeypatch.setattr(projection, "model_catalog_projection", lambda: payload)
 
-    assert json.loads(await ModelCatalogTool().execute()) == {
+    assert json.loads(await model_catalog.ModelCatalogTool().execute()) == {
         "models": [{"selector": "m", "status": "ready", "vision": False}],
         "not_loaded": [], "accounts": {}, "active_local_threads": 2, "local_server_load": {},
     }

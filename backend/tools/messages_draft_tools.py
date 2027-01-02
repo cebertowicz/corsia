@@ -158,13 +158,13 @@ class MessagesSendTool(Tool):
             return texts.NOT_CHECKED
         if isinstance(prepared, str):
             return prepared
-        target, body = prepared
+        approved, target, body = prepared
 
         async def acquire() -> None:
             return None
 
         return await deliver_claimed(
-            draft_id,
+            approved,
             acquire=acquire,
             provider_errors=(messages_send.SendFailed,),
             send=lambda _: messages_send.send(target.get("chat_guid"), target.get("handle"), body),
@@ -179,8 +179,8 @@ class MessagesSendTool(Tool):
             label="messages_send",
         )
 
-    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[dict, str] | str:
-        """The approved draft's target and text, or the error to return."""
+    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[Approved, dict, str] | str:
+        """The approval, its target and its text, or the error to return."""
         row = await run_in_db(open_draft, str(thread_id), draft_id, "message")
         if row is not None and row["state"] == "sending":
             return f"Error: {texts.STILL_SENDING}"
@@ -197,4 +197,4 @@ class MessagesSendTool(Tool):
             body = parse_body(verdict.data)
         except UnicodeDecodeError:
             body = None
-        return f"Error: {texts.BAD_DOCUMENT}" if body is None else (target, body)
+        return f"Error: {texts.BAD_DOCUMENT}" if body is None else (verdict, target, body)

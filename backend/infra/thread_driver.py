@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from core.stop_causes import clear_stop, terminal_cause
 from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
@@ -85,7 +86,7 @@ def admit_input(
                 turn_id=turn_id,
                 boot_epoch=boot_epoch,
                 started_at=admitted_at,
-                db=connection,
+                db=connection, caller_fact_reads=True,
             )
         )
     return InputAdmission(accepted, batch, held_for_restart, passive)
@@ -168,13 +169,15 @@ def _terminal_duplicate(
     return TerminalSettlement(result, str(row["thread_id"]))
 
 
-def _end_turn_process_state(turn_id: str, outcome: str) -> None:
-    """The backstop for every harness: no streamed edit preview or memory cap outlives its Turn."""
+def _end_turn_process_state(turn_id: str, outcome: str, *, saved: bool) -> None:
+    """The backstop for every harness: no edit preview, memory cap or Stop mark outlives its Turn."""
     from doceditor.live_preview import turn_ended
     from llm.memory_fit import end_turn as end_memory_fit
 
     turn_ended(turn_id, {"completed": "turn_ended", "cancelled": "stopped"}.get(outcome, "failed"))
     end_memory_fit(turn_id)
+    if saved:  # a start must find the mark until the end is saved; a Stop clears its own after its commit
+        clear_stop(turn_id)
 
 
 def finish_turn(
@@ -211,15 +214,14 @@ def finish_turn(
         error = limits.error
         if isinstance(limits.limit, Unrecorded):
             outcome = "error"
+        user_stop, error, reason = terminal_cause(turn_id, outcome, error)
         updated = connection.execute(
             "UPDATE active_turns SET status=?,ended_at=?,error=?,retry_at=NULL "
             "WHERE id=? AND status='running'",
-            (outcome, ended_at, str(error) if error is not None else None, turn_id),
+            (outcome, ended_at, reason, turn_id),
         )
         if updated.rowcount != 1:
-            return TerminalSettlement(
-                TerminalResult.CONFLICTING_TERMINAL, thread_id,
-            )
+            return TerminalSettlement(TerminalResult.CONFLICTING_TERMINAL, thread_id)
         from plans.public import settle_turn_dispatches as settle_plan_dispatches
 
         unknown_dispatches = settle_plan_dispatches(turn_id, db=connection)
@@ -231,7 +233,7 @@ def finish_turn(
         line_wakes = _pass_on_writer_turns(connection, row, turn_id, boot_epoch)
         queue_continue_or_withdraw_wake(
             connection, turn_id, thread_id, outcome=outcome, error=error,
-            limit_recorded=isinstance(limits.limit, Recorded))
+            limit_recorded=isinstance(limits.limit, Recorded), user_stop=user_stop)
         successor, switch_transition, switch_request, idle = _claim_after_terminal(
             connection, thread_id=thread_id, turn_id=turn_id,
             outcome=outcome, ended_at=ended_at,
@@ -242,7 +244,7 @@ def finish_turn(
         )
         notice = admission_failure_hook(connection, thread_id, turn_id) if admission_failure_hook else ((), False)
         settle_turn_login(turn_id, outcome, limited=isinstance(limits.limit, Recorded), db=connection)
-    _end_turn_process_state(turn_id, outcome)
+    _end_turn_process_state(turn_id, outcome, saved=usage.owns_commit)
     wakes = tuple(dict.fromkeys(((parent,) if parent is not None else ()) + line_wakes))
     return TerminalSettlement(
         TerminalResult.APPLIED,
@@ -316,20 +318,15 @@ def _claim_after_terminal(
         successor = None
         held_input = bool(idle_threads_with_held_input(connection, thread_id))
     else:
-        from connections.fact_memo import fact_reads
-
-        # The claim updates bindings and holds, but not the shared account,
-        # catalog, or policy facts reused by its admission checks.
-        with fact_reads():
-            successor = start_idle_turn(
-                thread_id,
-                turn_id=successor_turn_id,
-                boot_epoch=boot_epoch,
-                started_at=ended_at,
-                db=connection,
-                hold_expired_limit_at_startup=hold_expired_limit_at_startup,
-                lift_account=lift_account,
-            )
+        successor = start_idle_turn(
+            thread_id,
+            turn_id=successor_turn_id,
+            boot_epoch=boot_epoch,
+            started_at=ended_at,
+            db=connection,
+            hold_expired_limit_at_startup=hold_expired_limit_at_startup,
+            lift_account=lift_account,
+        )
     idle = _write_idle_marker(connection, idle_marker_due(
         connection, turn_id, outcome=outcome,
         successor_claimed=isinstance(successor, ClaimedBatch),

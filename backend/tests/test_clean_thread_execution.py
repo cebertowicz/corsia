@@ -18,6 +18,7 @@ HUMAN_FOOTER = (
     "If no reply is needed, do not send one."
 )
 from core.continuity_accounting import ContinuityAccounting
+from infra.send_types import StoppedBeforeWrite
 
 # These waits cross real SQLite commits. The bound only stops a hung test from
 # eating the job; it is not a latency assertion, so a stalled shared runner
@@ -757,6 +758,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
     from subagents import codex_live_fence
     import infra.input_writes as input_writes
@@ -809,7 +811,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
     checkpoint_waiting = asyncio.Event()
     foreground_waiting = asyncio.Event()
     release_foreground = asyncio.Event()
-    live_ref: list[codex_runtime._LiveCodex] = []
+    live_ref: list[codex_runtime_state._LiveCodex] = []
     evidence_ref = []
     driven_settlements = []
     settled_input = (
@@ -1000,7 +1002,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
             "persistence": "input settlement persistence failed",
         }[settlement_failure]
         if expected_dispatch_error is None:
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(StoppedBeforeWrite):  # not a cancel of the task that sent it
                 await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=HANG_GUARD_SECONDS)
         else:
             with pytest.raises(RuntimeError, match=expected_dispatch_error):

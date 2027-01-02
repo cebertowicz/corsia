@@ -40,7 +40,11 @@ async def _save(workspace: Path, thread_id: str, kind: str = "email", target: di
 
 
 def _unconfirmed(db, draft_id: str) -> None:
-    action_drafts.claim_for_send(draft_id, db=db)
+    row = db.execute(
+        "SELECT id, recorded_revision, target_json FROM action_drafts WHERE id=?", (draft_id,),
+    ).fetchone()
+    checked = {"id": row[0], "recorded_revision": row[1], "target_json": row[2]}
+    action_drafts.claim_for_send(checked, b"the bytes a send would go out with", db=db)
 
 
 def _done(db, draft_id: str) -> None:

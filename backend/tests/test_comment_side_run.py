@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from doc_feedback_helpers import add_comment, add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
@@ -64,7 +64,7 @@ def _person_edit(db, artifact_id: str) -> str:
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 
@@ -476,30 +476,30 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
         "without re-reading the page. "
         f'Add a follow-up with plan_update: plan_id "{node.plan_id}", operation "add_follow_up", and params '
         f'holding exactly node_id "{page}", expected_revision {node.revision}, title, size, intent and '
-        "acceptance_criteria, with no other keys. Keep intent to at most 600 bytes. If the call is refused as "
+        "acceptance_criteria, with no other keys. Keep intent to at most 600 characters. If the call is refused as "
         "stale, read the task with plan_read and use its revision. "
         'End your last message with a section headed "For the agent:" that lists anything else this page leaves '
         "for your main run. Don't check your main run's other work, and don't tell it what to do next on that "
         "work. If you can't read the page, change nothing and say so there. Leave the section out if there is none.")
 
 
-def test_the_follow_up_call_names_exactly_the_keys_add_follow_up_accepts_and_the_intent_byte_limit():
-    """The call's keys and byte limit are the validator's own, so the text can't drift from what it accepts."""
+def test_the_follow_up_call_names_exactly_the_keys_add_follow_up_accepts_and_the_intent_limit():
+    """The call's keys and length limit are the validator's own, so the text can't drift from what it accepts."""
     import re
 
     from plans.boundary_fields import OPERATION_FIELDS
-    from plans.intent_creation import MAX_INTENT_BYTES
+    from plans.intent_creation import MAX_INTENT_CHARS
 
     call = text.follow_up_call(node_id="n-1", plan_id="p-1", revision=4)
     held = call.split("params holding exactly ", 1)[1].split(", with no other keys", 1)[0]
     named = {re.match(r"\w+", part).group(0) for part in re.split(r", | and ", held)}
     assert named == OPERATION_FIELDS["add_follow_up"]
-    assert f"Keep intent to at most {MAX_INTENT_BYTES} bytes." in call
+    assert f"Keep intent to at most {MAX_INTENT_CHARS} characters." in call
     assert text.FOLLOW_UP_CALL in text.INSTRUCTION
     assert call == (
         'Add a follow-up with plan_update: plan_id "p-1", operation "add_follow_up", and params holding exactly '
         'node_id "n-1", expected_revision 4, title, size, intent and acceptance_criteria, with no other keys. '
-        f"Keep intent to at most {MAX_INTENT_BYTES} bytes. If the call is refused as stale, read the task with "
+        f"Keep intent to at most {MAX_INTENT_CHARS} characters. If the call is refused as stale, read the task with "
         "plan_read and use its revision.")
 
 
@@ -1080,7 +1080,7 @@ def test_a_mixed_batch_that_landed_during_the_run_names_its_edit_in_main_s_wake(
         reply, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                                       parent_id=root["id"], body="And this line too.")
         assert feedback["batch_ids"] == [edit]
-        feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+        deliver_person_comment(db, [edit], artifact_id)
 
         holder, wakes = _release_to_free_main(db, fork_id, None)
 
@@ -1108,7 +1108,7 @@ def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and
 
     db = get_db()
     try:
-        _artifact, _root, _page, fork_id = side_run_page(db)
+        _artifact, _root, page, fork_id = side_run_page(db)
         runtime.add_spend(fork_id, {"prompt_tokens": 500, "completion_tokens": 25, "cache_read_tokens": 0,
                                     "cache_creation_tokens": 3000, "cost_usd": costs[0]})
         runtime.add_spend(fork_id, {"prompt_tokens": 400, "completion_tokens": 15, "cache_read_tokens": 800,
@@ -1118,7 +1118,7 @@ def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and
         (line,) = [record.getMessage() for record in caplog.records if "comment side run end" in record.getMessage()]
         assert line == (f"comment side run end fork_id={fork_id} outcome=failed trigger=person start=- start_case=- "
                         f"seconds=- items=2 tokens_in=900 tokens_out=40 tokens_cached=800 tokens_cache_write=3000 calls=2 "
-                        f"cost_usd={shown}")
+                        f"cost_usd={shown} page={page} after=-")
         assert fork_id not in runtime._spend
     finally:
         db.close()

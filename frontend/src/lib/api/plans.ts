@@ -5,13 +5,10 @@
  * body is admitted only once its decoder proves it is the envelope
  * (`plansDecode`); anything else is a failed read, reported as one.
  */
-import type { ActivityIndexReadOutcome } from './activityIndexTypes';
-import { decodeActivityIndexEnvelope } from './activityIndexDecode';
 import type { OperatorNodeAction, OperatorReadOutcome } from './plansTypes';
 import { decodeOperatorEnvelope } from './plansDecode';
 import { measureServerClock, onClientClock } from './planClock';
 
-export * from './activityIndexTypes';
 export * from './plansCostTypes';
 export * from './plansExecutionTypes';
 export * from './plansTypes';
@@ -31,14 +28,6 @@ async function readOperator(
 	}
 	return outcome;
 }
-
-async function readActivityIndex(
-	url: string,
-	etag: string | null | undefined,
-): Promise<ActivityIndexReadOutcome> {
-	return readPlan(url, etag, decodeActivityIndexEnvelope);
-}
-
 
 export type PlanLifecycleOperation = 'pause' | 'resume';
 export type PlanLifecycleMutationOutcome =
@@ -107,7 +96,7 @@ export async function mutatePlanLifecycle(
 	}, 'Couldn’t update this plan.');
 }
 
-/** Apply the user's control on a task: Mark done, Pause, Resume, Won't do (with its reason) or a move (with its place). */
+/** Apply the user's control on a task: Done, Pause, Resume, Won't do (with its reason) or a move (with its place). */
 export async function mutateUserTask(
 	planId: string,
 	operation: OperatorNodeAction,
@@ -129,19 +118,6 @@ export async function mutateUserTask(
 	}, 'Couldn’t update this task.', true);
 }
 
-
-export async function readActivityWorkspace(etag?: string | null,
-): Promise<ActivityIndexReadOutcome> {
-	return readActivityIndex('/api/plans/activity/scopes/workspace', etag);
-}
-
-export async function readActivityProject(projectId: string, etag?: string | null,
-): Promise<ActivityIndexReadOutcome> {
-	return readActivityIndex(
-		`/api/plans/activity/scopes/projects/${encodeURIComponent(projectId)}`,
-		etag,
-	);
-}
 
 export async function readOperatorWorkspace(etag?: string | null,
 ): Promise<OperatorReadOutcome> {

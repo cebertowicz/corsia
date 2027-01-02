@@ -50,7 +50,7 @@ Each series carries rules that the API enforces, so no chart has to remember the
 
 ### Cost
 
-Cost is computed at read time. The token ledger is priced at each provider's published API prices (`backend/llm/api_equivalent.py`, `backend/api/measurement_cost.py`). That is an API-equivalent figure, not what was charged. It is a subtotal of the usage records that could be priced, reported with the count of those that could not and why: no maintained list price for the recorded model, no published rate for cached tokens, an unproven context tier, unreported or inconsistent token counts, or an unproven counting format. Actual spend is recorded separately and its completeness is reported with the figure. A series for dollars over time is declared in the registry as unavailable.
+Cost is computed at read time. The token ledger is priced at each provider's published API prices (`backend/llm/api_equivalent.py`, `backend/api/measurement_cost.py`); calls on your own Anthropic or OpenAI key use the maintained list first and LiteLLM's model map for models it doesn't have (`backend/llm/own_key_prices.py`). That is an API-equivalent figure, not what was charged. It is a subtotal of the usage records that could be priced, reported with the count of those that could not and why: no list price for the recorded model, no published rate for cached tokens, an unproven context tier, unreported or inconsistent token counts, or an unproven counting format. Among calls on your own key, those that used the prompt cache have an unproven format, and so do OpenAI calls to models whose cache-write rate differs from their input rate or isn't listed. Actual spend is recorded separately and its completeness is reported with the figure. A series for dollars over time is declared in the registry as unavailable.
 
 ### Presence
 
@@ -58,7 +58,7 @@ Time is estimated from the person's presence in the app, recorded as visits, mer
 
 ### Your own measures and events
 
-An agent can declare facts from its own work in `measures.yaml`, record them, react to events with rules, and read a KPI back (`backend/infra/measure_registry.py`, `backend/core/agent_kpi_formula.py`). Measurement's API returns an agent's KPIs (`/api/measurement/agent-kpis`, `backend/api/measurement_agent_kpis.py`); the Measurement page doesn't show them.
+An agent can declare facts from its own work in `measures.yaml`, record them, react to events with rules, and read a KPI back (`backend/infra/measure_registry.py`, `backend/core/agent_kpi_formula.py`). Measurement's API returns an agent's KPIs (`/api/measurement/agent-kpis`, `backend/api/measurement_agent_kpis.py`); the Measurement page doesn't show them. With `summary=true` it returns only each KPI's current and last complete period, for an agent reading through `corsia_api`, which refuses an answer over 32 KB.
 
 - **Events** come from connected mail, GitHub, CORSIA itself, agents' scripts and outside tools on the same computer, not from calendar or chat (`backend/events/intake.py`).
 - **Outside tools.** A tool that exports OpenTelemetry logs can send an agent's declared events. The agent mints a measure key with its `measure_key` tool, and the tool posts OTLP/HTTP logs to `/v1/logs` on a loopback-only port: 47921, or the next free port up to 47930. Setting `CORSIA_OTLP_PORT` replaces those with that one port. Each record needs an `event.name` the agent declared. The key sets the agent and project, and a record that names another is refused. Each agent gets 60 requests and 600 records a minute, and a request holds at most 500 records and 1 MB as sent (`backend/infra/otlp_receiver.py`, `backend/infra/otlp_admission.py`, `backend/infra/measure_keys.py`).
@@ -87,7 +87,7 @@ An agent can declare facts from its own work in `measures.yaml`, record them, re
 | Source queries | `backend/api/measurement_queries.py`, `backend/api/measurement_prepared.py` |
 | Scope handling | `backend/api/measurement_scope.py` |
 | Presence time | `backend/api/measurement_presence.py`, `backend/infra/presence.py` |
-| Cost | `backend/api/measurement_cost.py`, `backend/llm/api_equivalent.py` |
+| Cost | `backend/api/measurement_cost.py`, `backend/llm/api_equivalent.py`, `backend/llm/own_key_prices.py` |
 | Size series | `backend/api/measurement_size.py` |
 | Comparability breaks | `backend/api/measurement_breaks.py` |
 | In-app page and reading guide | [Measurement](../measurement.md) |

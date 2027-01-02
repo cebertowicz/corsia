@@ -25,6 +25,7 @@
 	import { findModelById, loadModels, loadThreadCatalog } from '$lib/stores/models';
 	import { sendMessage, stopTurn } from '$lib/ws';
 	import { watchComposer } from './inputBarLifecycle';
+	import { watchOpenSheet } from './inputBarSheetKeys';
 	import { toasts } from '$lib/stores/toast';
 	import { emitProductEvent } from '$lib/product_events';
 	import { emitComposerSend, postChatComment, type ComposerDeliveryIntent } from './composerSend';
@@ -79,19 +80,7 @@
 		const activeModel = $derived(findModelById(selection.models, selection.modelId));
 		const catalogThreadId = $derived(!selection.isOpen ? selection.threadId : null); // another thread's composer reads its own catalog
 		$effect(() => { if (catalogThreadId) void loadThreadCatalog(catalogThreadId); });
-		$effect(() => {
-		if (!sheetView) return;
-		const onPointerDown = (e: PointerEvent) => {
-			const t = e.target as HTMLElement | null;
-			if (!t) return;
-			if (typeof t.closest !== 'function') return;
-			if (t.closest('.action-sheet')) return;
-			if (t.closest('[data-sheet-trigger]')) return;
-			closeSheet();
-		};
-		document.addEventListener('pointerdown', onPointerDown, true);
-		return () => document.removeEventListener('pointerdown', onPointerDown, true);
-	});
+		$effect(() => sheetView ? watchOpenSheet(() => inputAreaEl, closeSheet) : undefined);
 
 	const drafts = createComposerDrafts({
 		current: currentComposerDraft,

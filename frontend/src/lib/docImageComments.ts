@@ -3,6 +3,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { GFM } from '@lezer/markdown';
 import { isMermaidFence, mermaidSource } from '$lib/cm/widget-blocks';
+import { parseStored, storedTextExtension, toStored } from '$lib/cm/stored-text';
 import { plainQuote } from '$lib/plainQuote';
 import type { DocComment } from '$lib/stores/docComments';
 
@@ -67,10 +68,10 @@ type Diagram = { source: string; caption: string };
 let parsedText: string | undefined;
 let diagrams = new Map<number, Diagram>();
 
-/** The diagram at a line anchor and the nearest preceding heading, using the editor's Markdown tree. */
+/** The diagram at a line anchor and the nearest preceding heading, using the editor's Markdown tree. `text` and `from` are the document's own, whatever its line breaks. */
 export function diagramAtAnchor(text: string, from: number): Diagram | null {
 	if (text !== parsedText) {
-		const state = EditorState.create({ doc: text, extensions: [markdown({ extensions: GFM })] });
+		const state = EditorState.create({ doc: parseStored(text).text, extensions: [storedTextExtension(text), markdown({ extensions: GFM })] });
 		const found = new Map<number, Diagram>();
 		let heading = '';
 		const tree = ensureSyntaxTree(state, state.doc.length, Infinity) ?? syntaxTree(state);
@@ -80,7 +81,7 @@ export function diagramAtAnchor(text: string, from: number): Diagram | null {
 			}
 			if (node.name === 'FencedCode' && isMermaidFence(node, state.doc)) {
 				const name = plainQuote(heading);
-				found.set(state.doc.lineAt(node.from).from, { source: mermaidSource(node, state.doc), caption: name ? `Diagram in \u201c${name}\u201d` : 'Diagram' });
+				found.set(toStored(state, state.doc.lineAt(node.from).from), { source: mermaidSource(node, state.doc), caption: name ? `Diagram in \u201c${name}\u201d` : 'Diagram' });
 				return false;
 			}
 		} });

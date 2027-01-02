@@ -7,10 +7,12 @@ worker-owned task, and both seeding paths share one creation.
 
 They differ in the guard. ``seed_worker_hand_over`` seeds only when the
 worker's plan holds no open step for the handed step -- the attach path's
-idempotency, so a re-attach adds no second step. ``create_worker_step``
-creates unconditionally -- the rejection path's, whose ``Revise:`` step must
-exist for every reject. The guard cannot gate that path: it keys on the
-handed step's canonical intent, a key wider than one hand-over.
+idempotency, so a re-attach adds no second open step. A review handed over
+again after its check script gave no result does get a new one:
+``close_unsettled_return`` closes the returned step first.
+``create_worker_step`` creates unconditionally -- the rejection path's, whose
+``Revise:`` step must exist for every reject. The guard cannot gate that path:
+it keys on the handed step's canonical intent, a key wider than one hand-over.
 """
 
 from __future__ import annotations
@@ -79,6 +81,25 @@ def seed_worker_hand_over(
         acceptance_criteria=acceptance_criteria, description=description,
         actor_id=actor_id, provenance=provenance,
     )
+
+
+#: The close reason of a reviewer's returned step when its review is handed over again.
+HANDED_OVER_AGAIN = "Handed over again: the check script did not settle this return"
+
+
+def close_unsettled_return(connection, node, *, actor_id: str | None, provenance: str) -> None:
+    """Close the reviewer's steps behind a return its check script left unsettled.
+
+    Handing the review over again seeds the reviewer a new step, and that step's verdict
+    alone is the new return: left in review, the old one would hold back the seed and
+    its verdict would be read together with the new one.
+    """
+    from plans import closure, delegation_harvest
+
+    for leaf in delegation_harvest.returned_steps(connection, node):
+        closure.close_node(
+            str(leaf["id"]), reason=HANDED_OVER_AGAIN, actor_id=actor_id, provenance=provenance, db=connection,
+        )
 
 
 def seed_review_hand_over(connection, node, worker: str, *, actor_id: str | None, provenance: str) -> None:

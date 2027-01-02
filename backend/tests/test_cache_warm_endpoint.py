@@ -539,11 +539,10 @@ def test_warm_endpoint_rejects_unknown_context_after_discovery_before_build_or_p
     provider_factory.assert_not_called()
 
 
-def test_warm_endpoint_does_not_fall_back_to_volatile_thread_model(
+def test_warm_endpoint_refuses_a_chat_with_no_model(
     monkeypatch, main_db,
 ):
     from api import thread_cache_warm as api_runtime
-    from infra import state
 
     install_warm_endpoint_session(
         monkeypatch,
@@ -551,15 +550,9 @@ def test_warm_endpoint_does_not_fall_back_to_volatile_thread_model(
         "",
         db=main_db,
     )
-    state._active_thread_models["sess-1"] = {
-        "model_id": "omlx@srv-volatile/model-1",
-    }
-    get_agent = AsyncMock(side_effect=AssertionError("volatile fallback built context"))
+    get_agent = AsyncMock(side_effect=AssertionError("built context without a model"))
     monkeypatch.setattr("core.agent.get_agent", get_agent)
-    try:
-        response = asyncio.run(api_runtime.warm_thread_cache("sess-1", token="t"))
-    finally:
-        state._active_thread_models.pop("sess-1", None)
+    response = asyncio.run(api_runtime.warm_thread_cache("sess-1", token="t"))
 
     assert response["ok"] is False
     assert "no model configured" in response["message"].lower()
@@ -1180,7 +1173,7 @@ def test_model_load_does_not_warm_without_composer_intent(monkeypatch, mock_post
              patch("core.context_builder.ContextBuilder",
                    lambda *_a, **_kw: MagicMock(build_system_prompt=lambda **_: "S")):
             body = ns.ModelBody(model="qwen3.6-35b-a3b-mxfp8")
-            await ns.load_model("srv-1", body)
+            await ns.load_model("srv-1", body, user={"token_kind": "session"})
             await asyncio.sleep(0)
 
     asyncio.run(_drive())

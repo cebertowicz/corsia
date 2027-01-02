@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import quote
 
 import pytest
 
 from host_access import (
     browser_cdp, browser_cli, browser_control, browser_output_blanking, browser_pane_state, browser_saved_fills,
-    browser_session_commands, browser_step_lifecycle as lifecycle,
+    browser_session_commands, browser_step_lifecycle as lifecycle, browser_tab_script,
 )
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
@@ -67,11 +68,12 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
 
     `page` is what a snapshot the server takes for itself returns; `ran` collects every command run.
     """
-    runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=object()))
+    chrome: Any = SimpleNamespace(endpoint="ws://browser", exited=False)
+    runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=object()), chrome=chrome)
     ran = [] if ran is None else ran
 
     class Owner:
-        _queued_actions = 0
+        _queued_actions = _active_commands = 0
         _native = SimpleNamespace(version="0.31.3")
 
         async def _pin_native(self):
@@ -79,6 +81,9 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
 
         async def _admit(self, *_args, **_kwargs):
             return runtime
+
+        def _assert_admitted(self, _runtime, _lease_id):
+            pass
 
         async def _run_admitted(self, _runtime, command_args, **_kwargs):
             ran.append(tuple(command_args))
@@ -98,7 +103,13 @@ async def _run(monkeypatch, args: tuple[str, ...], *, visit: str = FILLED, sessi
     async def finished(*_args):
         pass
 
+    async def script(_endpoint, text, document, _timeout):
+        assert document == visit
+        ran.append(("eval", text))
+        return browser_cli.CommandResult(0, output, "")
+
     monkeypatch.setattr(browser_cli, "check_local_mode", lambda _args: {})
+    monkeypatch.setattr(browser_tab_script, "_evaluate", script)
     monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)
     monkeypatch.setattr(browser_cdp, "page_password_probe", lambda _endpoint, known: _page(visit)(known))
     monkeypatch.setattr(browser_pane_state, "has_pane", lambda _thread: False)

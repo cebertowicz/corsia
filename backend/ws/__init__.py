@@ -161,10 +161,9 @@ def _handle_stop(
 ) -> None:
     """Route an exact Stop, resolving a missed client identity when needed.
 
-    Known IDs snapshot runtime handles synchronously. An omitted ID first
-    resolves exactly one current durable Turn, then takes the same snapshot.
-    ``_do_stop`` keeps the exact-ID and object-identity guards, so a successor
-    that appears during either path is never cancelled by a stale Stop.
+    An omitted ID first resolves exactly one current durable Turn. ``_do_stop``
+    asks each runtime for that Turn by ID, so a successor that appears during
+    either path is never cancelled by a stale Stop.
     """
     if not sid:
         return
@@ -173,9 +172,7 @@ def _handle_stop(
         action = _resolve_and_do_stop(user, sid)
     elif isinstance(expected_turn_id, str) and expected_turn_id:
         requested_turn_id = expected_turn_id
-        turn_event = state._active_turns.get(sid)
-        llm_task = state._active_llm_tasks.get(sid)
-        action = _do_stop(user, sid, turn_event, llm_task, expected_turn_id)
+        action = _do_stop(user, sid, expected_turn_id)
     else:
         action = _immediate_stop_receipt(sid)
     task = asyncio.create_task(
@@ -189,26 +186,19 @@ async def _resolve_and_do_stop(user: dict, sid: str) -> StopReceipt:
     expected_turn_id = await _resolve_active_turn_id(user, sid)
     if expected_turn_id is None:
         return StopReceipt(sid, "no_active_turn")
-    turn_event = state._active_turns.get(sid)
-    llm_task = state._active_llm_tasks.get(sid)
-    return await _do_stop(user, sid, turn_event, llm_task, expected_turn_id)
+    return await _do_stop(user, sid, expected_turn_id)
 
 
 async def _do_stop(
     user: dict,
     sid: str,
-    turn_event: "asyncio.Event | None",
-    llm_task: "asyncio.Task | None",
     expected_turn_id: str,
 ) -> StopReceipt:
-    """Stop the captured Native owner, then live CC and Codex owners.
+    """Stop the Native owner of one exact Turn, then its live CC and Codex owners.
 
-    ``turn_event`` and ``llm_task`` are captured before entering this function.
-    After the ownership check, each handle is cancelled only if it is still the
-    live object at ``state._active_turns[sid]`` / ``state._active_llm_tasks[sid]`` — a new
-    turn that registered while the ownership check was in flight will have
-    replaced the slot with a new object, so the identity check fails and the
-    new turn is left running.
+    Each owner is looked up after the ownership check and only when it is bound
+    to ``expected_turn_id``: a Turn that bound its runtime during that check is
+    stopped, and a newer Turn is left running.
 
     Native cancellation runs first so it is never delayed by harness-stop
     serialization. Exact foreground process cleanup follows the signal, then
@@ -216,7 +206,7 @@ async def _do_stop(
     and re-raised only after all applicable owners have been attempted.
     """
     return await _do_stop_impl(
-        user, sid, turn_event, llm_task, expected_turn_id,
+        user, sid, expected_turn_id,
         owns_thread_fn=_owns_thread,
         log=logger,
     )

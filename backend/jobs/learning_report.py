@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import sqlite3
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from loguru import logger
@@ -20,7 +20,7 @@ from core.corrections_recording import (
     SOURCE_KIND_MESSAGE,
 )
 from core.workflow_verdict_read import PLANNED_EVENT, REACHED_EVENT
-from core.lesson_report_receipts import read_offer_evidence
+from core.lesson_trial_receipts import read_trial_deliveries
 from events.learning_report import deliver_learning_report_sync
 from plans import public as plans
 
@@ -52,23 +52,21 @@ def _scope_thread_ids(db: sqlite3.Connection, scope: str) -> tuple[str, ...]:
     ))
 
 
-def install_timezone() -> tzinfo:
-    """The install's local zone; CORSIA has no persisted timezone setting on dev."""
-    return datetime.now().astimezone().tzinfo or timezone.utc
-
-
 def _day_bounds(report_date: str) -> tuple[str, str]:
-    """UTC instants enclosing one local install calendar day, used by every report read."""
+    """UTC instants enclosing one local install calendar day, used by every report read.
+
+    A time without a zone is local, so each midnight gets the offset in force on its own date. It goes
+    through timestamp() because Python 3.11's astimezone() is an hour early where the clocks skip midnight.
+    """
     day = date.fromisoformat(report_date)
-    zone = install_timezone()
-    start = datetime.combine(day, time.min, zone).astimezone(timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
-    return start.isoformat(), end.isoformat()
+    midnights = (datetime.combine(local_day, time.min) for local_day in (day, day + timedelta(days=1)))
+    start, end = (datetime.fromtimestamp(midnight.timestamp(), timezone.utc).isoformat() for midnight in midnights)
+    return start, end
 
 
 def report_date_for(now: datetime) -> str:
     """The local-install report day containing one instant."""
-    return now.astimezone(install_timezone()).date().isoformat()
+    return now.astimezone().date().isoformat()
 
 
 def _count(refs: list[str]) -> dict[str, Any]:
@@ -97,10 +95,11 @@ def _correction_rows(
 def _in_use(
     db: sqlite3.Connection, scope: str, start: str, end: str,
 ) -> dict[str, Any] | None:
-    """Count that day's recorded trial lessons with complete receipt-backed evidence.
+    """Count that day's recorded trial lessons that a task received at its start that day.
 
-    The receipt reader owns manifest parsing and offer membership; the public Plans
-    read owns review-key projection. No job-local offer or key rule is duplicated.
+    Every delivery is recorded before its text is handed over, so a day without one counts
+    zero. The delivery reader owns what counts as delivered; the public Plans read owns
+    review-key projection. No job-local delivery or key rule is duplicated.
     """
     owners = db.execute(
         "SELECT id,user_id FROM threads WHERE project_id=? ORDER BY user_id,id", (scope,),
@@ -110,24 +109,18 @@ def _in_use(
         by_user[str(owner["user_id"])].append(str(owner["id"]))
     if not by_user:
         return None
-    offered: set[tuple[str, str]] = set()
-    calls = 0
-    for user_id, thread_ids in by_user.items():
-        receipt = read_offer_evidence(
+    delivered = {
+        (row["lesson_id"], row["behavioral_sha256"])
+        for user_id, thread_ids in by_user.items()
+        for row in read_trial_deliveries(
             db, user_id=user_id, thread_ids=tuple(thread_ids), from_ts=start, to_ts=end,
         )
-        period = receipt["period"]
-        calls += period["calls"]
-        if period["unavailable_calls"]:
-            return None
-        offered.update(period["offers"].counts)
-    if calls == 0:
-        return None
+    }
     history = plans.lesson_review_history(db, owner_thread_ids=tuple(owner["id"] for owner in owners))
     matching = [
         row for row in history
         if start <= str(row["opened_at"]) < end and row["kind"] == "lesson"
-        and (row["subject_id"], row["subject_hash"]) in offered
+        and (row["subject_id"], row["subject_hash"]) in delivered
     ]
     refs = [str(row["key"]) for row in matching]
     return {**_count(refs), "count": len({str(row["subject_id"]) for row in matching})}
@@ -262,7 +255,7 @@ def emit_daily_reports(*, now: datetime | None = None) -> list[str]:
     from infra.database import get_db
 
     instant = now or datetime.now(timezone.utc)
-    current_day = instant.astimezone(install_timezone()).date()
+    current_day = instant.astimezone().date()
     report_dates = tuple((current_day - timedelta(days=offset)).isoformat() for offset in (2, 1))
     db = get_db()
     try:

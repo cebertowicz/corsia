@@ -222,7 +222,7 @@ def _fixed_text(
     place = thread_place(connection, thread_id)
     where = {
         "thread": {"title": place.title, "persistent_agent": place.agent},
-        "destinations": destination_texts(place, include_bootloader=include_bootloader),
+        "destinations": destination_texts(place, db=connection, include_bootloader=include_bootloader),
     }
     return (
         head + _PLACEMENT + GUIDE + "\n\nWhere it can go:\n"
@@ -235,12 +235,13 @@ def _due_entries(
 ) -> list[dict[str, Any]] | None:
     """The entries due for review, front of the queue first; None when skipped."""
     from infra.continuity_staging import _base_entries, _checkpoint
+    from infra.queries import thread_is_temporary
     from infra.review_queue import review_queue
 
     thread = connection.execute(
-        "SELECT spawned_by FROM threads WHERE id=?", (thread_id,)
+        "SELECT spawned_by,agent_enabled FROM threads WHERE id=?", (thread_id,)
     ).fetchone()
-    if thread is None or thread["spawned_by"]:
+    if thread is None or thread_is_temporary(thread):
         _skip(checkpoint_id, thread_id, "child-thread")
         return None
     checkpoint = _checkpoint(connection, checkpoint_id, thread_id)

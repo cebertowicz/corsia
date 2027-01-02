@@ -65,12 +65,15 @@ def node_paused(execution: dict) -> bool:
     return pause is not None and user_steering.is_user_pause(pause)
 
 
-def ask_deferred(*, plan_paused: bool = False, node_paused: bool = False, later: bool = False) -> bool:
+def ask_deferred(
+    *, plan_paused: bool = False, node_paused: bool = False, later: bool = False, later_asks: bool = False,
+) -> bool:
     """The one rule for suppressing a plan-owned ask's attention until resume.
 
-    A task in Later asks no one (Later design PS1): look and attention.
+    A task in Later asks no one (Later design PS1): look and attention. ``later_asks`` leaves
+    only the pauses, as in ``ask_deferred_sql``: the ask stays open while its task is in Later.
     """
-    return plan_paused or node_paused or later
+    return plan_paused or node_paused or (later and not later_asks)
 
 
 def review_deferred(
@@ -146,6 +149,16 @@ def row_asks_user(node: dict, review: dict | None, execution: dict) -> bool:
     )
 
 
+def row_ask_listed(node: dict, review: dict | None, execution: dict, *, parent: bool) -> bool:
+    """Whether Activity lists this row's ask, in Today or Later (``ask_open``).
+
+    The person's own task is listed only as a leaf (``activity_rows._due_person_tasks``); a
+    question or a document asked from a ``parent`` keeps its row.
+    """
+    asks = row_asks_user({**node, "assignee": None} if parent else node, review, execution)
+    return asks and not ask_deferred(plan_paused=plan_paused(execution), node_paused=node_paused(execution))
+
+
 def display_from_facts(
     state: str,
     condition: str,
@@ -213,10 +226,15 @@ def shown_condition_from_facts(
     return condition
 
 
-def queued_reason(node: dict) -> str | None:
-    """Why a presented leaf that nothing blocks is not moving, or ``None``."""
+def queued_reason(node: dict, *, begun: bool = False) -> str | None:
+    """Why a presented leaf that nothing blocks is not moving, or ``None``.
+
+    A comment task is created ``active``, so its state can't say whether its agent has begun it: an
+    attempt does, or ``begun``, what a run that records none has done on it (``comment_task_facts``).
+    """
     if node["display"]["label_key"] != "waiting" or node["execution"]["condition"] != "ready":
         return None
     if node["child"] is not None:
         return "Worker idle"
-    return "Not started" if node["state"] == "pending" else "Set aside"
+    begun = node["state"] != "pending" and (begun or node["execution"]["attempt_count"] > 0)
+    return "Set aside" if begun else "Not started"

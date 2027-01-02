@@ -228,7 +228,7 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
 
     browser_control.pane_connected(thread_id, connection_token, report,
                                    partial(browser_pane.password_probe, thread_id, connection_token),
-                                   session=partial(browser_pane.session_identity, thread_id))
+                                   session=partial(browser_pane.session_identity, thread_id), page=partial(browser_pane.page_target, thread_id, connection_token))
 
     async def from_pane() -> None:
         async with contextlib.aclosing(browser_pane_input.pane_messages(pane, stats)) as messages:
@@ -255,8 +255,8 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
                     started = time.perf_counter()
                     await browser_pane.key_event(thread_id, data, connection_token)
                     stats.input_handled(data, time.perf_counter() - started)
-                    browser_control.person_input(thread_id)
-                    if data.get("eventType") in {"keyDown", "rawKeyDown"}:
+                    browser_control.person_input(thread_id, typed=(pressed := data.get("eventType") in {"keyDown", "rawKeyDown"}))
+                    if pressed:
                         report({"type": "pane_error", "source": "clipboard", "error": None})
                 elif kind == "pane_stats":
                     stats.client_report(data)

@@ -21,10 +21,11 @@ def owned():
     from codex_runtime_fixtures import _reset_runtime
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     def own(session):
         codex_runtime._APP_SESSIONS[THREAD] = session
-        codex_runtime._LIVE.put(THREAD, codex_runtime._LiveCodex(
+        codex_runtime._LIVE.put(THREAD, codex_runtime_state._LiveCodex(
             codex_thread_id="provider", session=session, parent_thread_id=None, name="codex",
             corsia_turn=TurnIdentity(TURN, 1),
         ))
@@ -109,7 +110,7 @@ async def test_app_server_abandoned_while_starting_is_stopped_at_the_latest_at_s
     monkeypatch, owned, kill_refused,
 ):
     from subagents import codex_runtime, codex_runtime_support
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
     before_spawn, spawn = threading.Event(), threading.Event()
     session = CodexAppServerSession(binary=sys.executable, task=None, control_only=True)
@@ -132,7 +133,7 @@ async def test_app_server_abandoned_while_starting_is_stopped_at_the_latest_at_s
         assert list(codex_runtime_support._SET_ASIDE_SESSIONS.values()) == [(THREAD, session)]
         with monkeypatch.context() as patched:
             if kill_refused:
-                patched.setattr(CodexProcessGroup, "send", refuse)
+                patched.setattr(OwnedProcessGroup, "send", refuse)
             spawn.set()
             with pytest.raises(PermissionError if kill_refused else RuntimeError):
                 await starting

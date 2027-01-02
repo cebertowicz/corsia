@@ -127,7 +127,7 @@ def test_setup_operation_write_keeps_its_bytes_and_mode(monkeypatch, tmp_path, u
     expected = json.dumps({
         "model": to_record(operation.model), "kind": "setup", "task_id": "task-1",
         "onboarding": True, "flight_id": "fixed-flight", "result": None,
-        "downloaded": False, "notified": False,
+        "downloaded": False, "notified": False, "delete_from": None,
     }, sort_keys=True).encode("utf-8")
     assert target.read_bytes() == expected
     assert stat.S_IMODE(target.stat().st_mode) == 0o644

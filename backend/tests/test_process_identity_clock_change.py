@@ -61,10 +61,14 @@ _DETACH_WRAPPER = (
 )
 
 
-def _spawn_detached(argv, *, ready):
-    """Fork a child through a launcher that exits, and wait until the child really is the target
-    process. The launcher prints the pid at fork, before setsid and execv run, so a stop or an
-    identity read made before that would meet a group that is not there yet."""
+def _spawn_group_leader(argv):
+    """A real process that leads its own group and is adopted by launchd, like a background command
+    whose owner is gone: a stop of it settles, because nothing here leaves a zombie holding the group.
+
+    Fork it through a launcher that exits, and wait until the child really is the target process. The
+    launcher prints the pid at fork, before setsid and execv run, so a stop or an identity read made
+    before that would meet a group that is not there yet. Only the first argument tells the two apart:
+    the launcher's own arguments hold the target's too, so a look for any other one passes too soon."""
     launcher = subprocess.Popen([sys.executable, "-c", _DETACH_WRAPPER, *argv],
                                 stdout=subprocess.PIPE, text=True)
     pid = int(launcher.stdout.readline())
@@ -73,19 +77,13 @@ def _spawn_detached(argv, *, ready):
     deadline = time.monotonic() + 10.0
     while True:
         try:
-            if os.getpgid(pid) == pid and ready(proc):
+            if os.getpgid(pid) == pid and (proc.cmdline() or [None])[0] == argv[0]:
                 return proc
-        except (psutil.NoSuchProcess, psutil.ZombieProcess, ProcessLookupError):
-            pass
+        except (psutil.Error, ProcessLookupError):
+            pass  # macOS refuses to read the arguments while execv runs
         if time.monotonic() >= deadline:
             pytest.fail("the detached process never became its own group's target")
         time.sleep(0.05)
-
-
-def _spawn_group_leader(argv):
-    """A real process that leads its own group and is adopted by launchd, like a background command
-    whose owner is gone: a stop of it settles, because nothing here leaves a zombie holding the group."""
-    return _spawn_detached(argv, ready=lambda proc: (proc.cmdline() or [None])[0] == argv[0])
 
 
 @pytest.fixture
@@ -155,10 +153,9 @@ def _spawn_chrome_orphan(monkeypatch, tmp_path):
     chrome.symlink_to(sys.executable)
     profile = tmp_path / "profile"
     profile.mkdir()
-    proc = _spawn_detached(
+    proc = _spawn_group_leader(
         [str(chrome), "-c", "import time; time.sleep(120)", "--headless=new",
-         "--user-data-dir=" + str(profile)],
-        ready=lambda p: "--headless=new" in (p.cmdline() or []))
+         "--user-data-dir=" + str(profile)])
     deadline = time.monotonic() + 10.0
     while proc.ppid() != 1:
         if time.monotonic() >= deadline:

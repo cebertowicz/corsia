@@ -27,7 +27,7 @@ import json
 from typing import Any
 
 from infra.db_hold_spans import span
-from plans import not_moving, operator_nodes, plan_top, service, status
+from plans import not_moving, operator_nodes, plan_top, service, status, withheld_projection
 from prompts.plan_tools import DELEGATED_PLAN_GUIDANCE
 
 #: Engineering budget from the brief: the checkpoint plan projection is at
@@ -167,6 +167,10 @@ def _project(db, plan_row, *, actor, clock: str) -> dict[str, Any]:
     # open work, so a write to a plan with long history owes the same short digest.
     with span("rollup"):
         facts = status._facts(db, plan_row, actor, clock, costs=False)
+        # Before anything below names a wait: this line reaches the agent without it asking.
+        withheld_projection.dependencies(
+            facts, recipient=actor.thread_id, plan_owner=str(plan_row["owner_id"]), db=db, sent=True,
+        )
         overview = status._overview(db, plan_row, facts)
     thin: dict[str, Any] = {
         "plan": overview["plan"],

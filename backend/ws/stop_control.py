@@ -7,11 +7,12 @@ from typing import Literal
 
 from loguru import logger as default_logger
 
-from core.stop_causes import PlanLimitStop, frame_cause
+from core.stop_causes import PlanLimitStop, clear_stop, frame_cause, mark_stop
 from core.turn_core import TerminalSettlement, TurnIdentity
 from core.turn_core import active_turns_for_owner
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
+from infra.write_effects import after_commit
 from infra import state
 
 
@@ -145,11 +146,10 @@ def _commit_stop_terminal(
     applied the terminal, what its caller publishes and drives. A fenced write
     with no outcome may have reached the provider, so it is recorded
     ambiguous; finishing the Turn records unfenced input cancelled, and every
-    write fence requires the Turn to still be running. This is the one place
-    every runtime's Stop durably commits, so it is also the one place that
-    cancels a plan-liveness wake for the applied cancel, atomically with it;
-    a failure there is not swallowed and rolls the cancel back with it rather
-    than leaving a wake armed for a Turn that no longer exists.
+    write fence requires the Turn to still be running. A runtime may commit
+    the cancel before this does, so the Turn is only marked here:
+    ``finish_turn`` ends the plan reminder in the same write as the cancel,
+    whichever side commits it.
     """
     from core.turn_core import TurnTerminalResult, persist_turn_settlement
     from infra.thread_recovery import ambiguous_stale_writes
@@ -165,17 +165,8 @@ def _commit_stop_terminal(
         ambiguous_stale_writes(
             connection, turn_id, error="Stop ended the turn after provider dispatch",
         )
-        # A user Stop must not restart the agent on a plan wake, armed or
-        # already queued. Both end here, before the terminal claims a successor,
-        # so no claim (now, or after a restart or admission hold lifts) can run
-        # the queued one. A steer never commits here. A plan-limit pause is not
-        # a user Stop: its wake survives, held by admission.
-        if cause is None:
-            from automation import plan_liveness
-            from infra.queued_input_settlement import cancel_queued_liveness_wakes
-
-            plan_liveness.cancel_plan_wake(sid, db=connection)
-            cancel_queued_liveness_wakes(connection, sid)
+        mark_stop(turn_id, cause)
+        after_commit(connection, lambda: clear_stop(turn_id))  # a start must find the mark until this is saved
         settlement = persist_turn_settlement(turn_id, "cancelled", cause, db=connection)
         if settlement.result is not TurnTerminalResult.APPLIED:
             return _turn_status(user_id, sid, turn_id, db=connection), None
@@ -190,8 +181,6 @@ def _commit_stop_terminal(
 async def _stop_exact_turn(
     user: dict,
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     turn_id: str,
     *,
     log,
@@ -205,8 +194,11 @@ async def _stop_exact_turn(
     bound = live_registry.STOP_LOCK_TIMEOUT_S
     deadline = asyncio.get_running_loop().time() + bound
     broadcast = state.owner_broadcast(user["id"])
+    # Before any runtime is asked: a runtime may commit the cancel first, and its terminal must
+    # know what stopped this Turn, and so must a start that has not bound a runtime yet.
+    mark_stop(turn_id, cause)
     runtime_stop = asyncio.create_task(stop_runtimes(
-        sid, turn_event, llm_task, turn_id, broadcast, log=log, cause=cause,
+        sid, turn_id, broadcast, log=log, cause=cause,
     ))
     track_background_task(runtime_stop)
     await asyncio.wait({runtime_stop}, timeout=bound)
@@ -217,6 +209,7 @@ async def _stop_exact_turn(
         _commit_stop_terminal, user["id"], sid, turn_id, cause=cause,
     )
     if applied is None:  # Ended first, or its runtime owner committed it; nothing more to write.
+        clear_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
         return await _stop_receipt(user, sid, turn_id, status, runtime_stopped)
     identity, settlement, inputs = applied
     state.turn_buffers.clear(sid, identity)
@@ -263,8 +256,7 @@ async def stop_turn_for_cause(sid: str, turn_id: str, *, plan_limit: bool = True
     if user_id is None:
         return StopReceipt(sid, "no_active_turn")
     task = asyncio.create_task(_stop_exact_turn(
-        {"id": user_id}, sid, state._active_turns.get(sid),
-        state._active_llm_tasks.get(sid), turn_id,
+        {"id": user_id}, sid, turn_id,
         log=default_logger, cause=PlanLimitStop() if plan_limit else None,
     ))
     cancellation = await join_task_through_cancellation(task)
@@ -277,8 +269,6 @@ async def stop_turn_for_cause(sid: str, turn_id: str, *, plan_limit: bool = True
 async def do_stop(
     user: dict,
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     expected_turn_id: str,
     *,
     owns_thread_fn: OwnsThread,
@@ -297,7 +287,7 @@ async def do_stop(
     # against a durable snapshot here: a successor can appear after it, while a
     # just-spawned exact owner can briefly precede its durable admission.
     task = asyncio.create_task(_stop_exact_turn(
-        user, sid, turn_event, llm_task, expected_turn_id, log=log,
+        user, sid, expected_turn_id, log=log,
     ))
     cancellation = await join_task_through_cancellation(task)
     receipt = task.result()

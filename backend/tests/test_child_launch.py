@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import fcntl
 import os
 import select
 import signal
 import socket
+import subprocess
 import sys
+import threading
+import time
 from asyncio.subprocess import PIPE
 
 import pytest
@@ -92,6 +97,255 @@ def test_a_caller_cancelled_during_the_launch_leaves_no_child(held):
             with pytest.raises(asyncio.CancelledError):
                 await launch
         assert await seen[0].exited == -signal.SIGKILL
+
+    _on_server_loop(main)
+
+
+def _lock_free(path: str) -> bool:
+    """Whether no process holds an exclusive lock on the file; this test's lock holder holds one."""
+    with open(path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return True
+
+
+def _until(check, timeout: float = GIVE_UP) -> bool:
+    """Poll ``check`` until it answers True, or give up and answer whatever it last said."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+def test_a_cancelled_launch_that_led_its_own_group_kills_the_whole_program(tmp_path):
+    """A cancelled launch leaves nothing of the program: the children it started die with it (#4909)."""
+    lock, born = str(tmp_path / "lock"), str(tmp_path / "grandchild")
+    holder = (
+        f"import fcntl, os, sys, time; f = open({lock!r}, 'a');"
+        f" fcntl.flock(f, fcntl.LOCK_EX); open({born!r}, 'w').write(str(os.getpid())); time.sleep(600)"
+    )
+    program = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {holder!r}]); time.sleep(600)"
+
+    async def main() -> None:
+        started, gate = threading.Event(), threading.Event()
+        real = child_launch._launch
+
+        def launch_then_hold(argv, options):
+            popen = real(argv, options)
+            started.set()  # the program runs now, and starts the lock holder of its own
+            gate.wait(GIVE_UP)
+            return popen
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(child_launch, "_launch", launch_then_hold)
+            launch = asyncio.create_task(
+                asyncio.create_subprocess_exec(sys.executable, "-c", program, start_new_session=True),
+            )
+            await asyncio.to_thread(started.wait)
+            assert await asyncio.to_thread(_until, lambda: not _lock_free(lock)), (
+                "the program never started its lock holder"
+            )
+            launch.cancel()
+            gate.set()
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await launch
+                # The holder died with the killed family, so the lock is free again.
+                assert await asyncio.to_thread(_until, lambda: _lock_free(lock))
+            finally:
+                # Leave nothing behind, whether this run proved the fix or not.
+                if not _lock_free(lock):
+                    try:
+                        os.kill(int(open(born).read()), signal.SIGKILL)
+                    except (FileNotFoundError, ProcessLookupError, ValueError):
+                        pass
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tmp_path, leader_exits):
+    """A cancel one stage later, while the pipes are still being connected, kills the group too.
+
+    That holds when the program itself has already exited and only what it started is left.
+    """
+    lock, born = str(tmp_path / "lock"), str(tmp_path / "grandchild")
+    holder = (
+        f"import fcntl, os, sys, time; f = open({lock!r}, 'a');"
+        f" fcntl.flock(f, fcntl.LOCK_EX); open({born!r}, 'w').write(str(os.getpid())); time.sleep(600)"
+    )
+    program = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {holder!r}])"
+    if not leader_exits:
+        program += "; time.sleep(600)"
+
+    async def main() -> None:
+        gate, connected, children, pipes = threading.Event(), threading.Event(), [], []
+        real_connect = child_launch._LaunchedTransport._connect_pipes
+
+        async def connect_then_hold(self, waiter):
+            children.append(self._child)
+            pipes.extend((self._proc.stdin, self._proc.stdout, self._proc.stderr))
+            connected.set()  # the transport exists and the task now waits on the pipe connection
+            await asyncio.to_thread(gate.wait, GIVE_UP)
+            await real_connect(self, waiter)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(child_launch._LaunchedTransport, "_connect_pipes", connect_then_hold)
+            launch = asyncio.create_task(asyncio.create_subprocess_exec(
+                sys.executable, "-c", program, stdin=PIPE, stdout=PIPE, stderr=PIPE, start_new_session=True,
+            ))
+            try:
+                assert await asyncio.to_thread(connected.wait, GIVE_UP), "the transport was never built"
+                assert await asyncio.to_thread(_until, lambda: not _lock_free(lock)), (
+                    "the program never started its lock holder"
+                )
+                if leader_exits:
+                    assert await asyncio.wait_for(asyncio.shield(children[0].exited), GIVE_UP) == 0
+                await asyncio.sleep(0)  # one turn: the task now suspends on the held connection
+                assert not launch.done()
+                launch.cancel()
+                gate.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await launch
+                # The holder died with the killed group, so the lock is free again and the pipes can close.
+                assert await asyncio.to_thread(_until, lambda: _lock_free(lock))
+                async with asyncio.timeout(GIVE_UP):
+                    while any(pipe.fileno() != -1 for pipe in pipes):
+                        await asyncio.sleep(0.05)
+            finally:
+                gate.set()
+                # Leave nothing behind, whether this run proved the fix or not.
+                if not _lock_free(lock):
+                    try:
+                        os.kill(int(open(born).read()), signal.SIGKILL)
+                    except (FileNotFoundError, ProcessLookupError, ValueError):
+                        pass
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+def test_a_cancelled_launch_without_its_own_group_signals_no_group(held):
+    """A launch that shares the launcher's group kills only the new process, never that group (#4909)."""
+
+    async def main() -> None:
+        seen = []
+        sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        try:
+            real = child_launch._Child.wait_launched
+
+            async def wait_launched(self):
+                seen.append(self)
+                return await real(self)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+                launch = asyncio.create_task(asyncio.create_subprocess_exec("sleep", "600", preexec_fn=held.hold))
+                await held.begun()
+                launch.cancel()
+                await asyncio.sleep(0)
+                assert not launch.done()  # the launch still uses the caller's files
+                held.release()
+                with pytest.raises(asyncio.CancelledError):
+                    await launch
+            assert seen[0].family is None  # no group was bound: this launch shares the launcher's
+            assert await seen[0].exited == -signal.SIGKILL  # the new process died
+            assert sibling.poll() is None  # the launcher's group, this test's own included, lives on
+        finally:
+            sibling.kill()
+            sibling.wait()
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+@pytest.mark.parametrize("error", [PermissionError(errno.EPERM, "killpg refused"), RuntimeError("group ownership changed")])
+def test_a_group_kill_that_fails_still_kills_the_process_and_cancels(error):
+    """A group kill that is refused or no longer matches still kills the new process, closes the pipes and raises the cancel."""
+
+    async def main() -> None:
+        seen = []
+
+        class RefusingGroup:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+
+            def send(self, selected_signal: signal.Signals) -> None:
+                raise error
+
+        real = child_launch._Child.wait_launched
+
+        async def wait_launched(self):
+            seen.append(self)
+            return await real(self)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(child_launch, "OwnedProcessGroup", RefusingGroup)
+            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            launch = asyncio.create_task(asyncio.create_subprocess_exec(
+                "sleep", "600", stdin=PIPE, stdout=PIPE, stderr=PIPE, start_new_session=True,
+            ))
+            try:
+                await asyncio.sleep(0)  # let the launch start, or a cancel before its first step skips it whole
+                assert seen, "the launch never reached the waiting caller"
+                launch.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await launch
+                child = seen[0]
+                popen = child.launched.result()
+                assert await child.exited == -signal.SIGKILL  # the single kill got the new process
+                # The pipes are sockets; a closed socket answers -1 from fileno().
+                assert all(pipe is not None and pipe.fileno() == -1 for pipe in (popen.stdin, popen.stdout, popen.stderr))
+            finally:
+                # A failing run must not leave the program running either.
+                if seen and not seen[0].launched.exception():
+                    proc = seen[0].launched.result()
+                    if proc.returncode is None:
+                        proc.kill()
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+def test_a_binding_that_fails_never_strands_the_launch():
+    """Whatever the group binding does, the launch still hands the process to its caller."""
+
+    async def main() -> None:
+        seen = []
+        real = child_launch._Child.wait_launched
+
+        async def wait_launched(self):
+            seen.append(self)
+            return await real(self)
+
+        class Unbindable:
+            def __init__(self, pid: int) -> None:
+                raise OSError(errno.EACCES, "the leader could not be read")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(child_launch, "OwnedProcessGroup", Unbindable)
+            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            # asyncio.wait, not wait_for: a launch whose future never completes cannot be cancelled
+            # either — wait_launched waits for the launch by design — so the bound wait must fail.
+            launch = asyncio.create_task(asyncio.create_subprocess_exec("true", start_new_session=True))
+            try:
+                done, _ = await asyncio.wait({launch}, timeout=10)
+                assert done, "the launch never handed its process over"
+                child = launch.result()
+                assert await child.wait() == 0
+            finally:
+                # A failing run must not leave a launch the runner cannot shut down.
+                for child in seen:
+                    if not child.launched.done():
+                        child.launched.set_exception(RuntimeError("the test is ending"))
+                await asyncio.gather(launch, return_exceptions=True)
 
     _on_server_loop(main)
 

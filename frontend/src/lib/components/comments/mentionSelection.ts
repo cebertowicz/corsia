@@ -5,7 +5,7 @@ type Selection = { id: string; start: number; text: string };
 
 /** At send, a typed `@Name` naming exactly one taggable agent tags it, as if picked; the stored occurrence carries the id.
  *  Returns every occurrence, in text order. The text decides: the longest name wins, so a picked `@Agent` that now reads
- *  `@Agent Substrate` tags Agent Substrate. A picked occurrence otherwise stands, which is how a name two agents share
+ *  `@Agent Schedules` tags Agent Schedules. A picked occurrence otherwise stands, which is how a name two agents share
  *  gets tagged. Offsets are UTF-16 code units of `text`; names compare case-insensitively without changing its length. */
 export function withTypedMentions(text: string, agents: { id: string; name: string }[], picked: MentionOccurrence[]): MentionOccurrence[] {
 	const byName = new Map<string, { name: string; ids: Set<string> }>();

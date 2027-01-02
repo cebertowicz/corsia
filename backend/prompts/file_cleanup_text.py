@@ -3,14 +3,32 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Sequence
 import json
 from datetime import datetime, tzinfo
+import os
+from typing import NamedTuple
 
 from infra.passive_digest import NOTE_LINE_LIMIT
 
-#: Approved file keep and cleanup design, project owner's decision 2026-12-01: a note names at most 5 and counts the rest.
+#: Approved file keep and cleanup design, project owner's decision 2026-12-01: the note on files about to leave names
+#: at most 5 and counts the rest. The CORSIA agent's report names as many as fit in one line of its digest.
+#: That design says nothing of project names; naming at most 5 of those is this code's own choice.
 NAMED_MAX = 5
-KEEP_ACTION = "To keep one, call keep_file with its path exactly as quoted here."
+KEEP_ACTION = (
+    "Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "
+    "Let the rest go; the person doesn't need to hear about it."
+)
+AGENT_NAME_MAX = 80  # characters of another agent's name, as quoted
+
+
+class Leaving(NamedTuple):
+    """One entry that is due to leave, as the note of the agent warned gives it."""
+
+    path: str
+    when: datetime
+    folder: str  # the folder of the agent whose entry it is
+    agent: str | None  # that agent's name when it is not active; None for the reader's own entry
 
 
 def quoted(value: str) -> str:
@@ -31,19 +49,91 @@ def _not_named(projects: Counter[str | None]) -> str:
     return f"not named here: held in {where} set to Local models only ({named}{rest})"
 
 
-def leaving_note(night: str, items: dict[str, str], zone: tzinfo | None, unnamed: Counter[str | None]) -> str:
-    lines = []
-    if items:
-        ordered = sorted((datetime.fromisoformat(when), path) for path, when in items.items())
-        named = "; ".join(f"{quoted(path)} on or after {when.astimezone(zone).date().isoformat()}"
-                          for when, path in ordered[:NAMED_MAX])
-        more = len(ordered) - NAMED_MAX
-        rest = f"; and {more} more" if more > 0 else ""
-        lines.append(f"{_yours(len(ordered))} due to leave unless kept "
-                     f"(dates are this computer's local dates): {named}{rest}. {KEEP_ACTION}")
-    if count := unnamed.total():
-        lines.append(f"{_yours(count)} due to leave within 2 days, {_not_named(unnamed)}.")
-    return f"File cleanup, night of {night}: " + " ".join(lines)
+def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None) -> str:
+    """One agent's note about all it is warned of."""
+    ordered = sorted(items, key=lambda item: (item.when, item.path))
+
+    def note(named: int, folder: bool) -> str:
+        return f"File cleanup, night of {night}: {_leaving(ordered, named, zone, folder)}"
+
+    # A path is given whole or not at all, so a note that would be too long names fewer, and gives up
+    # the folder of the rest only to name one.
+    most = min(len(ordered), NAMED_MAX)
+    for named, folder in [*((count, True) for count in range(most, 0, -1)), (min(most, 1), False)]:
+        if len(text := note(named, folder)) <= NOTE_LINE_LIMIT:
+            return text
+    return note(0, False)
+
+
+def _leaving(ordered: Sequence[Leaving], named: int, zone: tzinfo | None, folder: bool) -> str:
+    """What is leaving: the first ``named`` entries by name, grouped by agent, and the rest counted."""
+    rest = ordered[named:]
+    lead = f"{_whose(ordered)} due to leave unless kept"
+    if not named:
+        return f"{lead}, with paths too long to name here."
+    lead += " (dates are this computer's local dates)"
+    where = _shared_folder(rest) if folder else ""
+    groups: dict[str, list[Leaving]] = {}
+    for item in ordered[:named]:
+        groups.setdefault(item.folder if item.agent is not None else "", []).append(item)
+    listed = [(group[0].agent, "; ".join(_dated(item, zone) for item in group)) for group in groups.values()]
+    if all(item.agent is None for item in ordered):
+        more = f"; and {len(rest)} more{where}" if rest else ""
+        return f"{lead}: {listed[0][1]}{more}. {KEEP_ACTION}"
+    sentences = [f"{_from(agent)} {names}." for agent, names in listed]
+    if rest:
+        sentences.append(f"Not named here: {_rest(rest)}{where}.")
+    return " ".join([f"{lead}.", *sentences, KEEP_ACTION])
+
+
+def _dated(item: Leaving, zone: tzinfo | None) -> str:
+    return f"{quoted(item.path)} on or after {item.when.astimezone(zone).date().isoformat()}"
+
+
+def _from(agent: str | None) -> str:
+    if agent is None:
+        return "Yours:"
+    return f"From {_agent_name(agent)}, not active there now:"
+
+
+def _agent_name(agent: str) -> str:
+    """An agent's name as quoted, cut to ``AGENT_NAME_MAX``."""
+    name, kept = quoted(agent), agent[:AGENT_NAME_MAX]
+    while len(name) > AGENT_NAME_MAX:
+        kept = kept[:-1]
+        name = quoted(f"{kept}...")
+    return name
+
+
+def _rest(items: Sequence[Leaving]) -> str:
+    """How many entries, from how many agents."""
+    folders = [item.folder for item in items if item.agent is not None]
+    own = len(items) - len(folders)
+    parts = [f"{own} more of yours"] if own else []
+    if folders:
+        parts.append(f"{len(folders)} more from {_agents(folders)}")
+    return " and ".join(parts)
+
+
+def _agents(folders: Iterable[str]) -> str:
+    count = len(set(folders))
+    return "1 agent not active there now" if count == 1 else f"{count} agents not active there now"
+
+
+def _shared_folder(items: Sequence[Leaving]) -> str:
+    """Where to find these entries, when one agent's folder or one folder of agents holds them all."""
+    folder = os.path.commonpath([os.path.dirname(item.path) for item in items]) if items else ""
+    return f", in {quoted(folder)}" if ".threads" in folder.split(os.sep) else ""
+
+
+def _whose(items: Sequence[Leaving]) -> str:
+    """How many entries these are and whose, up to the verb."""
+    folders = [item.folder for item in items if item.agent is not None]
+    if not folders:
+        return _yours(len(items))
+    entries = "1 file or folder" if len(items) == 1 else f"{len(items)} files or folders"
+    yours = "yours and " if len(folders) < len(items) else ""
+    return f"{entries}, {yours}from {_agents(folders)}, {_was(len(items))}"
 
 
 def _yours(count: int) -> str:
@@ -58,14 +148,29 @@ def _was(count: int) -> str:
     return "was" if count == 1 else "were"
 
 
+def _still_needed(count: int, where: str) -> str:
+    """Entries moved aside that did not go back, or that may not have left: never to be taken for leftovers."""
+    them, are = ("it", "It is") if count == 1 else ("them", "They are")
+    return (f"It moved {_entries(count)} aside and could not put {them} back, for example because something new has "
+            f"the same name. Treat {them} as still needed: don't delete {them}. {are} {where}.")
+
+
 def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     lines = []
     for earlier, reason in names["failures"]:
-        if earlier == night:
-            lines.append(f"It failed and its one retry did not finish: {quoted(reason)}.")
-        else:
-            lines.append(f"The cleanup of {earlier} did not finish: {quoted(reason)}.")
-    stuck, undeclared = names["stuck"], names["undeclared"]
+        failed = ("It failed and its one retry did not finish. It runs again the next night." if earlier == night
+                  else f"The cleanup of {earlier} did not finish.")
+        lines.append(f"{failed} Cause, for a problem report: {quoted(reason)}.")
+    wanted, stuck, undeclared = names["wanted"], names["stuck"], names["undeclared"]
+    if wanted:
+        places = ", ".join(quoted(path) for path, _ in wanted)
+        lines.append(_still_needed(len(wanted), f"at {places}, and can be moved back under another name"))
+    if count := withheld["wanted"].total():
+        lines.append(_still_needed(count, _not_named(withheld["wanted"])))
+    if count := counted["wanted"]:
+        are, them = ("is", "it") if count == 1 else ("are", "them")
+        lines.append(f"{_entries(count)} it moved aside on earlier nights, already named, "
+                     f"{are} still there and still needed: don't delete {them}.")
     if stuck:
         lines.append(f"It could not remove {_entries(len(stuck))}: "
                      f"{', '.join(quoted(path) for path, _ in stuck)}.")
@@ -85,7 +190,13 @@ def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
         lines.append(f"{count} earlier failed nights already named are awaiting delivery.")
     if count := unchecked.get("unread"):
         lines.append(f"It could not check {_entries(count)} in the work areas.")
-    if reason := unchecked.get("cleanup"):
+    if count := unchecked.get("unwarned"):
+        stay = "It stays" if count == 1 else "They stay"
+        lines.append(f"It left {_entries(count)} in place that {_was(count)} due to leave, "
+                     f"because it found no agent to warn. {stay} until it finds one, and it looks again each night. "
+                     "There is nothing for you to do, and the person doesn't need to hear about it.")
+    # Its cause is already in the note when the failure of this night is.
+    if (reason := unchecked.get("cleanup")) and (night, reason) not in names["failures"]:
         lines.append(f"It could not complete the work-area check: {quoted(reason)}.")
     if reason := unchecked.get("workspace"):
         lines.append(f"It could not check the workspace's top folder: {quoted(reason)}.")

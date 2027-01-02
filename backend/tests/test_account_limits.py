@@ -456,7 +456,7 @@ def api(isolated_db, monkeypatch):
 
     monkeypatch.setattr("infra.state.ws.notify_models_changed", Mock())
     app = FastAPI()
-    app.dependency_overrides[require_user] = lambda: {"id": "test"}
+    app.dependency_overrides[require_user] = lambda: {"id": "test", "token_kind": "session"}
     app.include_router(api_accounts.router)
     return TestClient(app)
 
@@ -1370,6 +1370,32 @@ async def test_a_probe_that_ends_without_completing_hands_the_window_back(isolat
     assert [item.subject for item in _due(db, later_minutes=4)] == [_subject()]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn_ended", [True, False])
+async def test_a_probe_that_fails_to_start_costs_one_attempt(turn_ended, isolated_db, launched) -> None:
+    """The Turn's end hands the window back; the drive does so only for a Turn that never ended."""
+    from infra.connection_limit_drive import Failed, drive_scope_release
+
+    db = get_db()
+    _held(db, "probe", "waiting")
+    _limit(db, _at(-1))
+
+    async def fail(_admission):
+        if turn_ended:
+            turn_id = db.execute("SELECT id FROM active_turns WHERE thread_id='probe'").fetchone()["id"]
+            finish_turn(turn_id, outcome="error", ended_at=_at(0), successor_turn_id="next",
+                        boot_epoch="b", error="process closed", db=db)
+        raise RuntimeError("process closed")
+
+    launched.side_effect = fail
+    (due,) = _due(db)
+
+    assert await drive_scope_release(due) == Failed("RuntimeError: process closed", "probe")
+    marker = _marker(db)
+    assert (marker["state"], marker["attempts"]) == ("failed", 1)
+    assert [item.attempts for item in _due(db, later_minutes=4)] == [1]
+
+
 @pytest.mark.parametrize(
     ("provider", "model", "scope"),
     [("claude-code", SONNET, "sonnet"), ("codex", "codex/gpt-5-codex", None)],
@@ -1589,8 +1615,8 @@ async def test_cause_reaches_each_harness_runtime_and_user_stop_is_unchanged(mon
         monkeypatch.setattr(runtime, "has_pending_or_live", lambda _sid: True)
     cause = PlanLimitStop()
 
-    await stop_runtimes("sid", None, None, "turn", Mock(), cause=cause)
-    await stop_runtimes("sid", None, None, "turn", Mock())
+    await stop_runtimes("sid", "turn", Mock(), cause=cause)
+    await stop_runtimes("sid", "turn", Mock())
 
     for runtime in (cc_runtime, codex_runtime):
         system, user = runtime.stop.await_args_list
@@ -1612,7 +1638,7 @@ async def test_system_stop_shares_the_one_stop_writer(isolated_db, monkeypatch) 
     exact.assert_awaited_once()
     call = exact.await_args
     assert call is not None
-    assert (call.args[0], call.args[4]) == ({"id": "user"}, "turn")
+    assert (call.args[0], call.args[2]) == ({"id": "user"}, "turn")
     assert isinstance(call.kwargs["cause"], PlanLimitStop)
 
 
@@ -1713,6 +1739,24 @@ def test_switch_route_stores_the_flag_identically_for_both_harnesses(api, provid
     assert (response.json()["id"], response.json()["allow_overage"]) == (account_id, True)
     usage = harness_usage.stored_usage(provider=provider, db=get_db(), account_id=account_id)
     assert harness_usage.project_for_model(usage)["allow_overage"] is True
+
+
+@pytest.mark.parametrize("token_kind", ["api", "service", "internal", None])
+def test_switch_route_takes_only_the_signed_in_person(api, no_stops, releases, token_kind) -> None:
+    from infra.auth import require_user
+
+    account_id = default_id("claude-code")
+    path = f"/api/vendor-accounts/{account_id}/usage"
+    harness_usage.record_usage(provider="claude-code", windows=[_window()], receipt=default_receipt("claude-code"))
+    for stored in (False, True):
+        api.app.dependency_overrides[require_user] = lambda: {"id": "test", "token_kind": "session"}
+        assert api.put(path, json={"allow_overage": stored}).json()["allow_overage"] is stored
+        before = harness_usage.stored_usage(provider="claude-code", account_id=account_id)
+        releases.reset_mock()
+        api.app.dependency_overrides[require_user] = lambda: {"id": "test", "token_kind": token_kind}
+        assert api.put(path, json={"allow_overage": not stored}).status_code == 403
+        assert harness_usage.stored_usage(provider="claude-code", account_id=account_id) == before
+        releases.assert_not_called()
 
 
 def test_switch_route_refuses_unknown_accounts_and_non_boolean_values(api) -> None:

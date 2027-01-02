@@ -8,7 +8,6 @@ from datetime import UTC
 from typing import Any
 
 from infra.db_async import run_in_db
-from llm.capabilities import snapshot_active_threads
 from tools.base import Tool
 
 
@@ -38,30 +37,16 @@ def _runnable(row: dict) -> dict:
     return row.get("runnable") or row
 
 
-def _turn_state(row: dict) -> dict[str, Any]:
-    """Whether a worker started on this row now would run, by the two checks a start passes.
-
-    First ``effective_status``, its account's answer. Then the local-only policy, which refuses a
-    cloud worker as its thread is created: there the account still reads ready and only
-    ``runnable`` carries the refusal.
-    """
-    from llm.account_catalog import effective_status, turn_entry
-
-    if effective_status(row)[0] == "ready" and _runnable(row)["status"] != "ready":
-        return _entry_state(_runnable(row))
-    return _entry_state(turn_entry(row) or row)
-
-
 def _model_line(row: dict) -> dict[str, Any]:
     """One model, with only what choosing it needs.
 
     A model no permitted account can run starts no worker, so it says only what it is and why not.
     """
-    from llm.account_catalog import turn_entry
+    from llm.account_catalog import answering_state, turn_entry
     from llm.locality import row_server_id
 
     identity = row.get("resolved_identity")
-    line = {"selector": row["selector"], **_turn_state(row),
+    line = {"selector": row["selector"], **_entry_state(answering_state(row)),
             "resolved_identity": None if row["selector"].endswith(f"/{identity}") else identity}
     if _runnable(row)["status"] != "ready":
         return _known(line)
@@ -141,13 +126,12 @@ def agent_model_view(payload: dict) -> dict[str, Any]:
         "models": [_model_line(row) for row in rows if row["status"] != "available"],
         "not_loaded": [row["selector"] for row in rows if row["status"] == "available"],
         "accounts": _account_lines(rows),
-        "active_local_threads": payload.get("active_local_threads", 0),
         "local_server_load": payload.get("local_server_load") or {},
     }
 
 
 class ModelCatalogTool(Tool):
-    """Return a short view of the live projection behind ``GET /api/models``."""
+    """Return a short view of the live projection behind ``GET /api/models``, and how many chats run locally."""
 
     @property
     def name(self) -> str:
@@ -166,7 +150,7 @@ class ModelCatalogTool(Tool):
             "use and reset of each plan limit, and under except any model it treats differently. A model "
             "whose account is limited still starts now if you pass another account under the same connection "
             "that is ready for it as account_id. "
-            "active_local_threads: recently active CORSIA chats on an oMLX model. "
+            "active_local_threads: CORSIA chats with a reply running on an oMLX model, counting yours if it runs on one. "
             "local_server_load: active and waiting requests on each oMLX server, keyed by the <server id> "
             "in omlx@<server id>/ selectors, as of read_at; state unreadable means the last read proved nothing. "
             "not_loaded: models on a server but not loaded, so no worker can start on them now."
@@ -177,18 +161,20 @@ class ModelCatalogTool(Tool):
         return {"type": "object", "properties": {}, "additionalProperties": False}
 
     async def execute(self, **_kwargs: Any) -> str:
+        from api.models import running_local_count
         from llm.delegation_model import caller_dispatch_scope
         from llm.model_catalog_projection import model_catalog_projection
 
         thread_id = _kwargs.get("_thread_id")
         if thread_id is None:
-            payload = await run_in_db(model_catalog_projection, snapshot_active_threads())
+            payload = await run_in_db(model_catalog_projection)
         elif not isinstance(thread_id, str) or not thread_id:
             return "Error: model_catalog requires a valid server-side thread context"
         else:
             # A child binds to the project's account, not to the caller's own binding.
             scope = await run_in_db(caller_dispatch_scope, thread_id)
-            payload = await run_in_db(model_catalog_projection, snapshot_active_threads(), **scope)
+            payload = await run_in_db(model_catalog_projection, **scope)
+        running = await running_local_count()
         # Spaced, not minified: a long run without spaces counts as one token per character in
         # core.token_estimation, so minified JSON would be cut at a third of the size.
-        return json.dumps(agent_model_view(payload))
+        return json.dumps({**agent_model_view(payload), "active_local_threads": running})

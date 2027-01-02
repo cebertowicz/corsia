@@ -12,9 +12,10 @@ from infra.db_async import run_in_db
 from infra.execution_class import is_subagent
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
+from infra.tool_result_errors import ToolResultText
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.document_comment_target import resolve_doc_target as _resolve_doc_target
 
 
@@ -145,7 +146,7 @@ class DocumentOpenTool(Tool):
         })
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -167,4 +168,5 @@ class DocumentOpenTool(Tool):
                 "count": result.get("count", 0),
             },
         )
-        return _json(result)
+        # A link is this tool's working answer when the user isn't looking; only a refusal gave the agent nothing.
+        return ToolResultText(_json(result), failed=result["outcome"] == "refused")

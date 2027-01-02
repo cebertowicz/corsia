@@ -54,19 +54,3 @@ class TestTerminalToolStepProjection:
             json.loads(row["metadata"])["tool_calls"][0]["id"]
             for row in display
         ] == ["tc-a", "tc-b"]
-
-
-def test_history_serializes_legacy_dict_tool_arguments_to_json() -> None:
-    """A legacy call stored with dict args replays as the JSON string providers require."""
-    from core.message_history import db_to_llm_history
-
-    rows = [{
-        "id": "a1",
-        "role": "assistant",
-        "content": "",
-        "metadata": {"tool_calls": [{"id": "c1", "name": "read", "args": {"path": "x"}}]},
-    }]
-
-    messages = db_to_llm_history(rows)
-
-    assert messages[0]["tool_calls"][0]["function"]["arguments"] == '{"path": "x"}'

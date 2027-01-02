@@ -99,6 +99,21 @@ def test_taggable_roster_includes_owner_and_corsia_excludes_viewer_and_unavailab
     db.close()
 
 
+def test_designated_corsia_agent_is_taggable_from_a_thread_outside_projects(isolated_db):
+    """A designated CORSIA agent that is not a registered agent is still a tag choice."""
+    db = get_db()
+    for name in ("viewer", "lead"):
+        seed_thread(db, name, model=None)
+    db.execute(
+        "INSERT INTO settings (key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
+        (json.dumps({"thread_id": "lead"}),),
+    )
+    agents = comment_recipients.taggable_agents(db, user_id="owner-token", thread_id="viewer")
+    assert agents == [{"id": "lead", "name": "lead", "responsibility": "Designated CORSIA agent."}]
+    comment_recipients.validate_tags(db, user_id="owner-token", thread_id="viewer", agent_ids=["lead"])
+    db.close()
+
+
 def test_top_level_routes_only_to_owner_and_tags(isolated_db):
     db = get_db()
     for name in ("owner", "writer", "tagged", "outsider"):
@@ -234,8 +249,8 @@ def test_mixed_held_replies_only_deliver_explicit_tag_to_left_agent(isolated_db)
     comment_recipients.save_tags(db, tagged, ["agent"])
     comment_recipients.leave(db, root, "agent")
     items = [{**untagged, "kind": "comment"}, {**tagged, "kind": "comment"}]
-    assert [item["id"] for item in comment_recipients.filter_stopped_replies(db, items, "agent", person_owner=False)] == [tagged["id"]]
-    assert len(comment_recipients.filter_stopped_replies(db, items, "agent", person_owner=True)) == 2
+    assert comment_recipients.stopped_replies(db, items, "agent", person_owner=False) == {untagged["id"]: "left"}
+    assert comment_recipients.stopped_replies(db, items, "agent", person_owner=True) == {}
     db.close()
 
 
@@ -628,7 +643,7 @@ def test_a_local_only_pending_batch_is_refused_as_a_whole_and_reported_once(isol
 def test_tagged_reply_context_is_bounded_and_not_an_item(isolated_db):
     from plans.feedback_items import feedback_item_counts
     from plans.feedback_nodes import item_blocks
-    from plans.person_input import WORDS_MAX_BYTES
+    from plans.person_input import THREAD_CONTEXT_MAX_BYTES
 
     db = get_db()
     for name in ("owner", "first", "second", "recipient"):
@@ -652,7 +667,7 @@ def test_tagged_reply_context_is_bounded_and_not_an_item(isolated_db):
     db.execute("UPDATE doc_comments SET body=? WHERE id=?", ("é" * 2000, prior["id"]))
     item.pop("thread_context")
     comment_recipients.prepare_notification(db, [item], "recipient")
-    assert len(item["thread_context"].encode()) <= WORDS_MAX_BYTES
+    assert len(item["thread_context"].encode()) <= THREAD_CONTEXT_MAX_BYTES
     assert '2 earlier comments not shown; read them all with doc_comments_list' in item["thread_context"]
     assert '- Second:' not in item["thread_context"]
     assert 'Feedback: Actionable text' in item_blocks({"author_kind": "agent"}, [item])

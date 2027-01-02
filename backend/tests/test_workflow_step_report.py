@@ -326,9 +326,9 @@ def test_unknown_usage_and_closed_node_are_reported(db):
 
 def test_main_json_has_export_shape(tmp_path, capsys):
     path = tmp_path / "report.db"
-    connection = sqlite3.connect(path)
-    connection.executescript(SCHEMA_SQL)
-    connection.close()
+    from tests.schema_template import new_database
+
+    new_database(path)
 
     assert main(["--db", str(path), "--json"]) == 0
     result = json.loads(capsys.readouterr().out)

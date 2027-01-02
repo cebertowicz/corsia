@@ -5,6 +5,7 @@ from datetime import datetime, time, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from time import monotonic, sleep
@@ -12,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core.file_cleanup_state import load_state
+from core.file_cleanup_state import HELPERS_ACTIVATED, load_state
 from infra.message_link_keep import LINK_VISIBILITY_PATH
 from infra.queries import insert_message
 from infra.settings import set_setting
@@ -57,8 +58,10 @@ def test_seeded_rollout_is_not_activation(db, agent):
     db.execute("DELETE FROM settings WHERE key='file_cleanup'")
     db.commit()
     assert db.execute("SELECT 1 FROM file_cleanup_rollout").fetchone() is not None
-    run.run_once(db, local(WHEN))
-    assert state(db, WHEN) == (None, {}) and file.exists()
+    run.run_once(db, local(WHEN), recovery_only=True)
+    assert state(db, WHEN) == (None, {}) and file.exists() and load_state(db) == {}
+    run.run_once(db, local(WHEN))  # The normal check starts the cleanup, and that run removes nothing.
+    assert state(db, WHEN) == (None, {}) and file.exists() and set(load_state(db)) == {HELPERS_ACTIVATED}
 
 
 def test_start_minute_sleep_and_new_local_day(db):
@@ -239,6 +242,134 @@ def test_failed_catchup_leaves_the_watermark_and_files_intact(db, agent, monkeyp
     assert path.exists() and not removals(db)
     run.run_once(db, local(SOON))
     assert state(db, SOON)[0] == "ok" and path.exists()
+
+
+def link_messages(db, agent, count):
+    """``count`` messages, each naming a file of its own, from before visibility was stamped."""
+    files = [make_file(agent / "working" / f"linked-{number}.txt") for number in range(count)]
+    messages = [insert_message(AGENT, "assistant", f"Read {file}.", {"turn_id": "t"}, created_at=STARTED.isoformat(), db=db)
+                for file in files]
+    db.execute("UPDATE messages SET metadata=json_remove(metadata,?)", (LINK_VISIBILITY_PATH,))
+    db.commit()
+    assert kept_paths(db) == set()
+    return files, messages
+
+
+def kept_paths(db):
+    return {row[0] for row in db.execute("SELECT path FROM file_keeps")}
+
+
+def cursor(db):
+    return load_state(db).get("message_catchup", {}).get("message")
+
+
+def rowid(db, message):
+    return db.execute("SELECT rowid FROM messages WHERE id=?", (message,)).fetchone()[0]
+
+
+@pytest.fixture
+def two_at_a_time(monkeypatch):
+    from core import file_cleanup_catchup
+
+    monkeypatch.setattr(file_cleanup_catchup, "_RANGE", 2, raising=False)
+    return file_cleanup_catchup
+
+
+def test_catchup_carries_on_from_the_last_range_it_finished(db, agent, two_at_a_time, monkeypatch):
+    thread(db)
+    files, messages = link_messages(db, agent, 7)
+    read = two_at_a_time._keep_message
+
+    def stop_at_the_sixth(connection, row):
+        if row["id"] == messages[5]:
+            raise OSError("stopped")
+        read(connection, row)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(two_at_a_time, "_keep_message", stop_at_the_sixth)
+        with pytest.raises(OSError):
+            run.catch_up_message_links(db, STARTED + DAY)
+    # The fifth message's Keep is written, but its range wasn't finished.
+    assert cursor(db) == [rowid(db, messages[3]), messages[3]]
+
+    seen = []
+    monkeypatch.setattr(two_at_a_time, "_keep_message", lambda connection, row: (seen.append(row["id"]), read(connection, row)))
+    run.catch_up_message_links(db, STARTED + DAY)
+    assert seen == messages[4:] and kept_paths(db) == set(map(str, files))
+    assert cursor(db) == [rowid(db, messages[-1]), messages[-1]]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_catchup_finds_a_message_promoted_after_its_range_was_read(db, agent, two_at_a_time, monkeypatch, stopped):
+    """In the same run, and in the next one when this run stopped part way."""
+    from infra.message_update_state import register as record_update
+
+    thread(db)
+    files, messages = link_messages(db, agent, 5)
+    db.execute("UPDATE messages SET metadata=json_set(metadata,?,0) WHERE id=?", (LINK_VISIBILITY_PATH, messages[0]))
+    db.commit()
+    read = two_at_a_time._keep_message
+
+    def promote_then_read(connection, row):
+        if row["id"] == messages[3] and not promoted:
+            promoted.append(True)
+            connection.execute("UPDATE messages SET metadata=json_set(metadata,?,1) WHERE id=?",
+                               (LINK_VISIBILITY_PATH, messages[0]))
+            record_update(connection, messages[0], AGENT, "reminder_fallback")
+            connection.commit()
+            if stopped:
+                raise OSError("stopped")
+        read(connection, row)
+
+    promoted: list[bool] = []
+    monkeypatch.setattr(two_at_a_time, "_keep_message", promote_then_read)
+    if stopped:
+        with pytest.raises(OSError):
+            run.catch_up_message_links(db, STARTED + DAY)
+        assert str(files[0]) not in kept_paths(db)
+        assert cursor(db)[0] >= rowid(db, messages[0])
+    run.catch_up_message_links(db, STARTED + DAY)
+
+    assert promoted and kept_paths(db) == set(map(str, files))
+
+
+def test_catchup_reads_a_message_that_took_a_deleted_ones_rowid_meanwhile(db, agent, two_at_a_time, monkeypatch):
+    thread(db)
+    files, messages = link_messages(db, agent, 5)
+    late = [make_file(agent / "working" / f"late-{number}.txt") for number in range(5)]
+    used = rowid(db, messages[1])
+    read = two_at_a_time._keep_message
+    replaced: list[str] = []
+
+    def replace_then_read(connection, row):
+        read(connection, row)
+        if row["id"] == messages[3] and not replaced:  # Everything from the second message on, already read or not.
+            connection.execute("DELETE FROM messages WHERE rowid>=?", (used,))
+            replaced.extend(insert_message(AGENT, "assistant", f"Read {file}.", {"turn_id": "t"},
+                                           created_at=STARTED.isoformat(), db=connection) for file in late)
+            connection.execute("UPDATE messages SET metadata=json_remove(metadata,?)", (LINK_VISIBILITY_PATH,))
+            connection.execute("DELETE FROM file_keeps WHERE path LIKE '%/late-%'")
+            connection.commit()
+
+    monkeypatch.setattr(two_at_a_time, "_keep_message", replace_then_read)
+    run.catch_up_message_links(db, STARTED + DAY)
+
+    assert rowid(db, replaced[0]) == used  # The new messages did take the old rowids.
+    assert set(map(str, late)) <= kept_paths(db) and cursor(db) == [rowid(db, replaced[-1]), replaced[-1]]
+
+
+def test_catchup_reads_no_more_than_one_range_at_a_time(db, agent, two_at_a_time):
+    thread(db)
+    link_messages(db, agent, 7)
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        run.catch_up_message_links(db, STARTED + DAY)
+    finally:
+        db.set_trace_callback(None)
+    reads = [re.search(r"m\.rowid>(\d+) AND m\.rowid<=(\d+)", " ".join(statement.split())) for statement in statements]
+    ranges = [(int(found[1]), int(found[2])) for found in reads if found]
+    assert len(ranges) >= 4 and all(high - low <= 2 for low, high in ranges)
 
 
 @pytest.mark.asyncio

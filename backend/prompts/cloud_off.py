@@ -1,6 +1,6 @@
 """Agent-facing text for a project that turned cloud models off: one source, one owner.
 
-Governance & Scopes owns this wording. Only a person can turn cloud models back on, so
+The governance owner owns this wording. Only a person can turn cloud models back on, so
 no text here tells an agent to do it.
 """
 
@@ -36,9 +36,9 @@ HOLD_ACTION = _hold_action("thread")
 WORKER_HOLD_ACTION = _hold_action("worker")
 
 
-def thread_local_only_text(selector: str, ready_local: list[str], *, spawn: bool = False) -> str:
-    """Return the agent-facing recovery text for a ``thread_local_only`` refusal."""
-    text = f"local_only_requires_local_model: {_held_clause(selector, 'thread_local_only')}. "
+def local_only_text(selector: str, ready_local: list[str], *, cause: str, spawn: bool = False) -> str:
+    """Return the agent-facing recovery text for a model a locality ``cause`` refuses to bind."""
+    text = f"local_only_requires_local_model: {_held_clause(selector, cause)}. "
     text += f"{_USE_READY_LOCAL}: {', '.join(ready_local)}." if ready_local else NO_LOCAL_READY_TEXT
     return f"{text} Local workers run one at a time." if spawn else text
 

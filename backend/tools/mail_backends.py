@@ -19,6 +19,7 @@ from connections.calendar_document import Invite
 from connections.connected_accounts import GOOGLE_PROVIDER, MAILHOST_PROVIDER
 from connections.mail.conversation import ConversationEmail
 from connections.mail.received_attachments import Attachment
+from tools.action_gate import Approved
 from tools.mail_guard import Message
 from tools.gmail_backend import GMAIL
 from tools.mailhost_backend import MAIL_HOST
@@ -77,10 +78,10 @@ class MailBackend(Protocol):
     async def keep_draft_copy(self, account: dict, text: str, target: dict, previous: dict) -> str | None:
         """Mirror the saved draft on the host; a note when the copy fell short, never an error."""
 
-    async def send_email(self, draft_id: str, account: dict, message: EmailMessage, target: dict, gate: Gate) -> str:
+    async def send_email(self, approved: Approved, account: dict, message: EmailMessage, target: dict, gate: Gate) -> str:
         """Deliver an approved email once; the tool result."""
 
-    async def send_invite(self, draft_id: str, account: dict, invite: Invite, gate: Gate) -> str:
+    async def send_invite(self, approved: Approved, account: dict, invite: Invite, gate: Gate) -> str:
         """Deliver an approved invite once; the tool result."""
 
     async def list_events(

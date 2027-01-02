@@ -1,5 +1,5 @@
-import type { Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import { storedText, toShown } from '$lib/cm/stored-text';
 import { endPreview, previewSlot, type PreviewMode } from '$lib/cm/typed-reveal-preview';
 import { textDigest, type DocumentFrame } from './documentWire';
 
@@ -45,12 +45,12 @@ export function attachPreviewFeed(view: EditorView, source: PreviewFrameSource):
 	const cancelled = new Set<string>();
 	const modes = new Map<string, PreviewMode>();
 	const graces = new Set<ReturnType<typeof setTimeout>>();
-	let digested: { doc: Text; digest: Promise<string> } | null = null;
+	let digested: { text: string; digest: Promise<string> } | null = null;
 	let queue: Promise<void> = Promise.resolve();
 	let stopped = false;
 
-	const digestOf = (doc: Text) => {
-		if (digested?.doc !== doc) digested = { doc, digest: textDigest(doc.toString()) };
+	const digestOf = (text: string) => {
+		if (digested?.text !== text) digested = { text, digest: textDigest(text) };
 		return digested.digest;
 	};
 
@@ -84,14 +84,14 @@ export function attachPreviewFeed(view: EditorView, source: PreviewFrameSource):
 
 	const place = async (callId: string, threadId: string, name: string, digest: string, slots: PreviewPart[]) => {
 		const doc = view.state.doc;
-		const matches = (await digestOf(doc)) === digest && view.state.doc === doc;
+		const matches = (await digestOf(storedText(view.state))) === digest && view.state.doc === doc;
 		if (stopped || cancelled.has(callId)) return;
 		const effects = slots.flatMap((part) => {
 			const text = texts.get(`${callId}\n${part.slot}`);
 			if (text === undefined) return [];
 			const placed = matches && part.from !== null && part.to !== null;
-			return [previewSlot.of({ callId, threadId, name, slot: part.slot, text, mode: modes.get(callId),
-				from: placed ? part.from : null, to: placed ? part.to : null })];
+			return [previewSlot.of({ callId, threadId, name, slot: part.slot, text: text.replace(/\r\n?/g, '\n'), mode: modes.get(callId),
+				from: placed ? toShown(view.state, part.from!) : null, to: placed ? toShown(view.state, part.to!) : null })];
 		});
 		if (effects.length) view.dispatch({ effects });
 	};

@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from plans import ask_place_read, decisions, operator_projection, service
+from plans import ask_place, ask_place_read, decisions, operator_projection, service
 from plans.boundary import PlanActor, mutate
 from registry import attention
 from tests.test_ask_pile_journeys import _ask, _asked, _document, _pile, _plan_op
@@ -71,13 +71,15 @@ def _review(db, plan_id, node_id, artifact_id, hold) -> dict:
     return {"plan": plan_id, "node": node_id, "parks": node_id, "key": f"review:{artifact_id}", "answer": answer}
 
 
-def _decision_ask(db) -> dict:
+def _decision_ask(db, item_parked: bool = False) -> dict:
     """A decision's step sits beside the work it came from, so parking that item parks it too."""
     plan_id = service.ensure_plan("thread", "owner", db=db).id
     item = service.add_node(plan_id, kind="phase", title="Storage", acceptance_criteria="Chosen", db=db).id
     source = service.add_node(plan_id, kind="task", title="Pick a store", acceptance_criteria="Picked",
                               parent_id=item, db=db).id
     db.commit()
+    if item_parked:
+        _node_op(db, plan_id, item, "edit", later=True, reason="Waits behind the release")
     common = dict(actor=AGENT, provenance="test.agent_later", db=db)
     decision = decisions.draft(plan_id, source_node_id=source, mutation_id=_id(), **common,
                                **_draft_kwargs(title="Which store?")).result["decision"]
@@ -121,6 +123,31 @@ def test_an_ask_its_agent_set_aside_waits_in_later_and_comes_back(db, ask, monke
     _park(db, ask, later=False)
     row, today, later = _listed(client, ask["key"])
     assert (row["place"], row["place_reason"], today, later) == ("today", None, 1, 0)
+
+
+def test_a_decision_raised_under_an_item_already_in_later_is_listed_there(db, person, monkeypatch):  # noqa: F811
+    client = _client(db, monkeypatch)
+    ask = _decision_ask(db, item_parked=True)
+    assert service._node_row(db, ask["node"])["later"]
+    row, today, later = _listed(client, ask["key"])
+    assert row is not None, "the decision never reached Activity"
+    assert (row["place"], row["place_reason"], today, later) == ("later", SET_ASIDE, 0, 1)
+    ask["answer"]()
+    assert _listed(client, ask["key"]) == (None, 0, 0)
+
+
+def test_the_plan_rows_menu_reads_an_ask_its_agent_set_aside_as_activity_lists_it(db, ask, monkeypatch):  # noqa: F811
+    """The menu's own read (``ask_place_node``) keeps the ask, says Later and why, and follows Back to Today."""
+    client = _client(db, monkeypatch)
+    for later, place in ((False, None), (True, None), (True, "today"), (False, None)):
+        if later is not bool(service._node_row(db, ask["node"])["later"]):
+            _park(db, ask, later)
+        if place:
+            assert client.post("/api/attention/places", json={"key": ask["key"], "place": place}).status_code == 200
+        listed = _listed(client, ask["key"])[0]
+        read = client.get(f"/api/attention/places/nodes/{ask['node']}").json()["ask"]
+        assert read == {field: listed[field] for field in ("key", "place", "place_reason")}
+        assert read["place"] == ("later" if later and not place else "today")
 
 
 def test_an_ask_its_agent_set_aside_can_be_answered(db, ask, monkeypatch):  # noqa: F811
@@ -175,7 +202,7 @@ def test_a_draft_whose_review_its_agent_set_aside_waits_in_later(db, person):  #
 
     def placed(artifact):
         row = {"key": "draft:d1", "kind": "draft", "detail": {"artifact_id": artifact}}
-        ask_place_read.annotate(db, "user", [row], None)
+        ask_place_read.annotate(db, "user", [row])
         return row["place"], row["place_reason"]
 
     assert placed(artifact_id) == ("today", None)
@@ -194,6 +221,10 @@ def test_the_ranking_agent_sees_no_ask_its_agent_set_aside(db, ask):  # noqa: F8
     assert ask["key"] in keys()
     _park(db, ask)
     assert ask["key"] not in keys()
+    ask_place.person_move(db, "user", ask["key"], "today")  # brought back, it needs an order again
+    assert ask["key"] in keys()
+    ask_place.person_move(db, "user", ask["key"], "later")
+    assert ask["key"] in keys()  # his own Later is still the lead's to order
     _park(db, ask, later=False)
     assert ask["key"] in keys()
 

@@ -11,13 +11,13 @@ import { localSetupFix } from '../support/localSetupFix';
 import { WELCOME_LINES, WELCOME_ROWS, WELCOME_TITLE } from '../../src/lib/setupWelcome';
 
 type LocalFixture = 'downloading' | 'paused' | 'starting' | 'ready' | 'stopped' | 'disk-space' | 'pick-failed' | 'connection' | 'disk-full' | 'memory' | 'other-ref' | 'other-no-ref' | 'setup-failed' | 'start-failed';
-type Fixture = { name: string; element: string; screen?: 'checking' | 'error' | 'old-macos' | 'account' | 'invalid' | 'mismatch' | 'short-password' | 'protected' | 'unwritable' | 'creating' | 'create-failed' | 'account-exists' | 'welcome' | 'account-form' | 'subscriptions'; only?: 'narrow' | 'short'; cli?: string; local?: LocalFixture; finish?: 'progress-save'; api?: 'ready' | 'failed' | 'menu' | 'address'; classifier?: 'downloading' | 'failed'; requiredUsername?: string };
+type Fixture = { name: string; element: string; screen?: 'checking' | 'error' | 'old-macos' | 'account' | 'invalid' | 'mismatch' | 'short-password' | 'protected' | 'unwritable' | 'creating' | 'create-failed' | 'account-exists' | 'welcome' | 'account-form' | 'subscriptions'; only?: 'narrow' | 'short'; cli?: string; local?: LocalFixture; stop?: 'failed'; finish?: 'progress-save'; api?: 'ready' | 'failed' | 'menu' | 'address'; classifier?: 'downloading' | 'failed'; requiredUsername?: string };
 const fixtures: Fixture[] = [
 	{ name: 'checking', screen: 'checking', element: 'Checking this computer' },
 	{ name: 'status-error', screen: 'error', element: 'CORSIA couldn’t start; Retry and Save a report' },
 	{ name: 'old-macos', screen: 'old-macos', element: 'Update macOS to open CORSIA' },
 	{ name: 'account-empty', screen: 'account', element: 'Create your account: the five account fields and the work folder row, with the living mark beside them' },
-	{ name: 'account-short', screen: 'account', only: 'short', element: 'The account form and the work folder row in a 1280×600 window with no scrolling, the living mark beside them' },
+	{ name: 'account-short', screen: 'account', only: 'short', element: 'The account form in a 1280×600 window: the fields and Continue in view, the rest a scroll away, the living mark beside them' },
 	{ name: 'subscriptions', screen: 'subscriptions', cli: 'ready', element: 'Your subscriptions: Claude Code signed in, the ChatGPT question, Back and Continue' },
 	{ name: 'welcome', screen: 'welcome', element: 'Getting started: the Welcome copy and Continue, with the living mark beside it from 1280 wide' },
 	{ name: 'account-early-download-failed', screen: 'account', local: 'connection', element: 'Local model rail job: Couldn’t download' },
@@ -33,9 +33,10 @@ const fixtures: Fixture[] = [
 	{ name: 'folder-unwritable', screen: 'unwritable', element: 'CORSIA can’t write to this folder. Choose another one.' },
 	{ name: 'creating', screen: 'creating', element: 'Starting CORSIA; Continue spinner' },
 	{ name: 'create-failed', screen: 'create-failed', element: 'Couldn’t create your account. Try again.' },
-	...['ready', 'signed-out', 'not-installed', 'installing', 'signing-in', 'install-connection', 'install-failed', 'signin-failed', 'unusable', 'shadow', 'limited', 'both-ready', 'codex-ready', 'claude-ready-codex-signed-out'].map((cli): Fixture => ({ name: `cli-${cli}`, cli, element: `Claude Code ${cli} row` })),
+	...['ready', 'signed-out', 'installing', 'signing-in', 'install-connection', 'install-failed', 'signin-failed', 'unusable', 'shadow', 'limited', 'both-ready', 'codex-ready', 'claude-ready-codex-signed-out'].map((cli): Fixture => ({ name: `cli-${cli}`, cli, element: `Claude Code ${cli} row` })),
 	{ name: 'cli-ready-background-download', cli: 'ready', local: 'downloading', element: 'Claude Code Ready; Local model Downloading 42%' },
 	...['downloading', 'paused', 'starting', 'ready', 'stopped', 'disk-space', 'pick-failed', 'connection', 'disk-full', 'memory', 'other-ref', 'other-no-ref', 'setup-failed', 'start-failed'].map((local): Fixture => ({ name: `local-${local}`, local, element: `Local model ${local} row` })),
+	{ name: 'local-stop-failed', cli: 'ready', local: 'downloading', stop: 'failed', element: 'Local model still downloading: Couldn’t cancel the local model download, its reference and Save a report' },
 	{ name: 'finish-progress-save', cli: 'ready', finish: 'progress-save', element: 'CORSIA couldn’t save setup progress; Retry' },
 	{ name: 'api-add-menu', api: 'menu', element: 'Add provider: Cloud providers before other ways to connect' },
 	{ name: 'api-address-sheet', api: 'address', element: 'Other provider by address: web address and API key, with more options hidden' },
@@ -61,8 +62,8 @@ function localFlight(state: LocalFixture | undefined) {
 	if (state === 'memory') return { state: 'failed', cause: 'memory', fix: localSetupFix('memory') };
 	if (state === 'other-ref') return { state: 'failed', cause: 'other', ref: 'setup-report-123', fix: localSetupFix('other') };
 	if (state === 'other-no-ref') return { state: 'failed', cause: 'other', fix: localSetupFix('other') };
-	if (state === 'setup-failed') return { state: 'setup_failed', cause: 'other', fix: localSetupFix('other') };
-	if (state === 'start-failed') return { state: 'start_failed', cause: 'connection', fix: localSetupFix('connection') };
+	if (state === 'setup-failed') return { state: 'setup_failed', cause: 'other', ref: 'setup-report-456', fix: localSetupFix('other') };
+	if (state === 'start-failed') return { state: 'start_failed', cause: 'connection', ref: 'setup-report-789', fix: localSetupFix('connection') };
 	return { state: state ?? 'stopped' };
 }
 function localSource(state?: LocalFixture) {
@@ -107,10 +108,14 @@ async function serve(page: Page, fixture: Fixture) {
 	});
 	await page.addInitScript(({ screen }) => {
 		if (screen === 'protected' || screen === 'unwritable') {
+			// The desktop shell names its default work folder; the warning's "Use ~/CORSIA" button reads it.
+			(window as unknown as { __CORSIA_SHELL__: unknown }).__CORSIA_SHELL__ = { mode: 'local', default_workspace: { path: '/fixture/CORSIA', display: '~/CORSIA' } };
 			(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke: async () => screen === 'protected' ? { state: 'ready', path: '~/Documents', folder_warning: { kind: 'personal_folder', folder: 'Documents' } } : { state: 'unwritable', path: '/Volumes/Archive/CORSIA', reason: 'read-only' } };
 		}
 	}, { screen: fixture.screen });
-	await page.route((url) => url.pathname.startsWith('/api/'), async (route: Route) => {
+	// A pattern, not a function: with a function, every one of a page's 1,500 or so file requests goes through this process,
+	// and each page in the run loads slower than the last.
+	await page.route(/^https?:\/\/[^/]+\/api\//, async (route: Route) => {
 		const url = new URL(route.request().url()), path = url.pathname, method = route.request().method();
 		let json: unknown = {};
 		if (path === '/api/auth/status') json = { has_users: false };
@@ -129,6 +134,7 @@ async function serve(page: Page, fixture: Fixture) {
 			if (method === 'GET') json = { ...flight, model: 'Qwen 3.8', percent: 42, eta_seconds: 720 };
 			else json = { ok: true };
 		}
+		else if (path === '/api/providers/local/cancel' && fixture.stop === 'failed') { await route.fulfill({ status: 500, json: { detail: 'Internal Server Error', reference: '7K3M9Q' } }); return; }
 		else if (path === '/api/setup/classifier') json = fixture.classifier === 'downloading' ? { state: 'downloading', bytes_done: 60, bytes_total: 100 } : fixture.classifier === 'failed' ? { state: 'failed', reason: 'Couldn’t download' } : { state: 'ready' };
 		else if (path === '/api/setup/first-account') {
 			if (fixture.screen === 'creating') {
@@ -153,9 +159,9 @@ async function serve(page: Page, fixture: Fixture) {
 		else if (path.endsWith('/anthropic/test')) { apiTested = fixture.api === 'ready'; json = fixture.api === 'ready' ? { ok: true, message: 'Key is valid' } : { ok: false, error: 'Couldn’t test this key. Check it and try again.' }; }
 		else if (path.includes('/install')) {
 			installed = true;
-			json = fixture.cli === 'installing' ? { state: 'running' } : fixture.cli === 'shadow' ? { state: 'done', path_shadowed_by: '/usr/local/bin/claude' } : fixture.cli === 'install-connection' ? { state: 'failed', cause: 'connection' } : fixture.cli === 'install-failed' ? { state: 'failed', cause: 'download_unverified', ref: 'cli-fixture-123' } : { state: 'done' };
+			json = fixture.cli === 'installing' ? { state: 'running' } : fixture.cli === 'shadow' ? { state: 'done', path_shadowed_by: '/usr/local/bin/claude' } : fixture.cli === 'install-connection' ? { state: 'failed', cause: 'connection', ref: 'cli-fixture-456' } : fixture.cli === 'install-failed' ? { state: 'failed', cause: 'download_unverified', ref: 'cli-fixture-123' } : { state: 'done' };
 		} else if (path.includes('/signin') || path.includes('/sign-in')) json = fixture.cli === 'signin-failed' ? { status: 'failed' } : { status: 'waiting', account_id: 'frame-account' };
-		else if (path.includes('/accounts')) json = { accounts: [], id: 'frame-account', account_id: 'frame-account' };
+		else if (path === '/api/vendor-accounts') json = { accounts: [], id: 'frame-account', account_id: 'frame-account' };
 		else if (path === '/api/threads') json = { threads: [] };
 		else if (path === '/api/projects') json = { projects: [] };
 		await route.fulfill({ json });
@@ -210,12 +216,12 @@ async function navigate(page: Page, fixture: Fixture) {
 		await expect(page.getByLabel('Full name', { exact: true })).toBeVisible();
 		return;
 	}
-	// With a tool signed in or not, the subscriptions question can come first: answer it without picking a plan.
-	await expect(page.getByRole('heading', { name: /^(Your subscriptions|Providers & models)$/ })).toBeVisible();
+	// The subscriptions question always comes first. Its answer decides which tool rows show, and picking a tool that isn't installed starts its install.
+	await expect(page.getByRole('heading', { name: 'Your subscriptions', exact: true })).toBeVisible();
 	if (fixture.screen === 'subscriptions') return;
-	if (await page.getByRole('heading', { name: 'Your subscriptions', exact: true }).isVisible()) await page.getByRole('button', { name: /^(No|Neither)$/ }).click();
+	const answer = !fixture.cli ? 'Neither' : fixture.cli === 'codex-ready' ? 'ChatGPT' : ['both-ready', 'claude-ready-codex-signed-out'].includes(fixture.cli) ? 'Both' : 'Claude';
+	await page.getByRole('button', { name: answer, exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Providers & models', exact: true })).toBeVisible();
-	if (['installing', 'install-connection', 'install-failed', 'shadow'].includes(fixture.cli ?? '')) await page.getByRole('region', { name: 'Claude Code' }).getByRole('button', { name: 'Set up' }).click();
 	if (['signing-in', 'signin-failed'].includes(fixture.cli ?? '')) await page.getByRole('region', { name: 'Claude Code' }).getByRole('button', { name: 'Sign in', exact: true }).click();
 	if (fixture.api) {
 		await page.getByRole('button', { name: 'Add provider', exact: true }).click();
@@ -229,6 +235,11 @@ async function navigate(page: Page, fixture: Fixture) {
 			await page.getByRole('button', { name: 'Test connection', exact: true }).click();
 			if (fixture.api === 'ready') await page.getByRole('button', { name: 'Close', exact: true }).last().click();
 		}
+	}
+	if (fixture.stop) {
+		const row = page.getByRole('region', { name: 'Local model' });
+		await row.getByRole('button', { name: 'Local model', exact: true }).click();
+		await row.getByRole('button', { name: 'Stop download', exact: true }).click();
 	}
 	if (fixture.finish) await page.getByRole('button', { name: 'Start using CORSIA', exact: true }).click();
 }
@@ -247,9 +258,13 @@ async function assertState(page: Page, fixture: Fixture) {
 		await expect(page.getByLabel('Full name', { exact: true })).toBeVisible();
 		await expect(page.locator('.welcome')).toHaveCount(0);
 		if (fixture.only === 'short') {
-			// Nothing is cut or hidden behind a scroll in the shortest window.
-			expect(await page.locator('.pane-scene .body').evaluate((node) => node.scrollHeight <= node.clientHeight), 'the account form fits without scrolling').toBe(true);
+			// The shortest window scrolls the form under its footer: every field and Continue show at once, and the last row is reachable.
 			await expect(page.getByLabel('Email (optional)', { exact: true })).toBeInViewport({ ratio: 1 });
+			await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeInViewport({ ratio: 1 });
+			const body = page.locator('.pane-scene .body');
+			await body.evaluate((node) => node.scrollTo(0, node.scrollHeight));
+			await expect(page.getByRole('button', { name: 'Change', exact: true })).toBeInViewport({ ratio: 1 });
+			await body.evaluate((node) => node.scrollTo(0, 0));
 		}
 	}
 	if (fixture.screen === 'subscriptions') { await expect(page.getByRole('heading', { name: 'Your subscriptions', exact: true })).toBeVisible(); await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeVisible(); return; }
@@ -283,7 +298,7 @@ async function assertState(page: Page, fixture: Fixture) {
 	if (fixture.cli === 'claude-ready-codex-signed-out') { await expect(page.getByRole('region', { name: 'Codex' }).getByRole('button', { name: 'Sign in', exact: true })).toBeVisible(); return; }
 	if (fixture.cli === 'install-connection') { const row = page.getByRole('region', { name: 'Claude Code' }); await expect(row).toContainText('Couldn’t download Claude Code. Check your internet connection, then Retry.'); await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible(); }
 	if (fixture.cli === 'install-failed') { const row = page.getByRole('region', { name: 'Claude Code' }); await expect(row).toContainText('Couldn’t install Claude Code. Retry, or save a report.'); await expect(row).toContainText('Reference: cli-fixture-123'); await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible(); }
-	if (fixture.cli && !['install-connection', 'install-failed'].includes(fixture.cli)) { await expect(page.getByRole('region', { name: 'Claude Code' })).toContainText(fixture.cli === 'ready' || fixture.cli === 'both-ready' ? 'Ready' : fixture.cli === 'signed-out' ? 'Sign in' : fixture.cli === 'not-installed' ? 'Set up' : fixture.cli === 'installing' ? 'Installing Claude Code…' : fixture.cli === 'signing-in' ? 'Finish signing in from your browser.' : fixture.cli === 'limited' ? 'usage limit' : fixture.cli === 'unusable' ? 'can’t use' : fixture.cli === 'shadow' ? 'older Claude Code' : 'Couldn’t'); }
+	if (fixture.cli && !['install-connection', 'install-failed'].includes(fixture.cli)) { await expect(page.getByRole('region', { name: 'Claude Code' })).toContainText(fixture.cli === 'ready' || fixture.cli === 'both-ready' ? 'Ready' : fixture.cli === 'signed-out' ? 'Sign in' : fixture.cli === 'installing' ? 'Installing Claude Code…' : fixture.cli === 'signing-in' ? 'Finish signing in in your browser.' : fixture.cli === 'limited' ? 'usage limit' : fixture.cli === 'unusable' ? 'can’t use' : fixture.cli === 'shadow' ? 'older Claude Code' : 'Sign-in didn’t finish.'); }
 	if (fixture.local) {
 		const row = page.getByRole('region', { name: 'Local model' });
 		const expected = fixture.local === 'ready' ? 'Ready'
@@ -303,8 +318,15 @@ async function assertState(page: Page, fixture: Fixture) {
 			: 'Free and private. Runs on this computer, even offline. 30 GB download.';
 		await expect(row).toContainText(expected);
 		if (['downloading', 'paused', 'starting', 'ready'].includes(fixture.local ?? '') && !fixture.cli && !fixture.api) await expect(row).toContainText('Good for private work. To run many agents at once, add a cloud model.');
-		if (fixture.local === 'other-no-ref' || fixture.local === 'start-failed') await expect(row.getByText(/Reference:/)).toHaveCount(0);
-		if (fixture.local === 'setup-failed' || fixture.local === 'start-failed') await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible();
+		if (fixture.stop) {
+			await expect(row.getByText('Couldn’t cancel the local model download. Try again, or save a report.', { exact: true })).toBeVisible();
+			await expect(row.getByText('Reference: 7K3M9Q', { exact: true })).toBeVisible();
+			await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible();
+		}
+		// The report is offered only with a reference it can look up.
+		if (fixture.local === 'other-no-ref') { await expect(row.getByText(/Reference:/)).toHaveCount(0); await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toHaveCount(0); }
+		const reference = localFlight(fixture.local).ref;
+		if (reference) { await expect(row.getByText(`Reference: ${reference}`, { exact: true })).toBeVisible(); await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible(); }
 	}
 }
 async function writeManifest() {

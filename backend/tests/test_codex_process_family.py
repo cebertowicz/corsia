@@ -165,14 +165,14 @@ async def test_teardown_is_unaffected_by_a_clock_change(tmp_path, monkeypatch, s
 @pytest.mark.parametrize("bound", [True, False])
 @pytest.mark.parametrize("ask", ["send", "_alive"])
 def test_reused_group_leader_is_never_signalled(monkeypatch, other_process, bound, ask):
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
     gone = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, start_new_session=True)
     if bound:
-        owned = CodexProcessGroup(gone.pid)
+        owned = OwnedProcessGroup(gone.pid)
     gone.communicate(b"\n")
     if not bound:  # It exited before the group could record it.
-        owned = CodexProcessGroup(gone.pid)
+        owned = OwnedProcessGroup(gone.pid)
     owned.pid = other_process.pid  # The system gave its ID to another process.
     signals = []
     monkeypatch.setattr(os, "killpg", lambda *args: signals.append(args))
@@ -185,9 +185,9 @@ def test_reused_group_leader_is_never_signalled(monkeypatch, other_process, boun
 
 
 def test_unreadable_leader_is_not_taken_for_a_reused_id(monkeypatch):
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
-    owned = CodexProcessGroup(os.getpid())
+    owned = OwnedProcessGroup(os.getpid())
     signals = []
     monkeypatch.setattr(os, "killpg", lambda *args: signals.append(args))
 
@@ -202,13 +202,13 @@ def test_unreadable_leader_is_not_taken_for_a_reused_id(monkeypatch):
 
 
 def test_process_that_does_not_lead_its_group_is_refused(monkeypatch):
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
     follower = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
     signals = []
     monkeypatch.setattr(os, "killpg", lambda *args: signals.append(args))
     try:
-        owned = CodexProcessGroup(follower.pid)
+        owned = OwnedProcessGroup(follower.pid)
         with pytest.raises(RuntimeError, match="ownership changed"):
             owned.send(signal.SIGKILL)
         assert not owned.released
@@ -282,9 +282,9 @@ async def test_exited_app_server_is_kept_only_while_its_children_run(
 @pytest.mark.parametrize("refused", ["getsid", "create_time"])
 def test_app_server_whose_group_cannot_be_checked_stays_tracked(monkeypatch, stored, other_process, refused):
     from subagents import codex_runtime, codex_runtime_support
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
-    session = SimpleNamespace(closing=True, returncode=0, _process_group=CodexProcessGroup(other_process.pid))
+    session = SimpleNamespace(closing=True, returncode=0, _process_group=OwnedProcessGroup(other_process.pid))
     stored(session)
 
     def refuse(*_args, **_kwargs):
@@ -298,9 +298,9 @@ def test_app_server_whose_group_cannot_be_checked_stays_tracked(monkeypatch, sto
 
 @pytest.mark.asyncio
 async def test_group_permission_failure_is_not_cleanup_success(monkeypatch):
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
-    owned = CodexProcessGroup(os.getpid())
+    owned = OwnedProcessGroup(os.getpid())
     monkeypatch.setattr(owned, "_assert_binding", lambda: None)
     def denied(*_args):
         raise PermissionError("signal denied")
@@ -311,9 +311,9 @@ async def test_group_permission_failure_is_not_cleanup_success(monkeypatch):
 
 
 def test_killed_group_is_not_signalled_again(monkeypatch):
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
-    owned = CodexProcessGroup(os.getpid())
+    owned = OwnedProcessGroup(os.getpid())
     monkeypatch.setattr(owned, "_assert_binding", lambda: None)
     signals = []
 

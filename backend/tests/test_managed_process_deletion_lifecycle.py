@@ -294,6 +294,72 @@ async def test_spawned_persistence_failure_never_executes_or_returns_handle(
         ).fetchone()[0] == 0
     finally:
         db.close()
+    await owner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_launch_cancelled_while_its_save_fails_leaves_nothing_behind(
+    isolated_db, monkeypatch, tmp_path,
+) -> None:
+    from host_access import managed_lifecycle, processes
+
+    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fail_persistence(_record, _kind):
+        entered.set()
+        await release.wait()
+        raise RuntimeError("persistence unavailable")
+
+    monkeypatch.setattr(managed_lifecycle, "TRANSITION_RETRY_DELAYS", ())
+    owner.configure_transition_callback(fail_persistence)
+    launching = asyncio.create_task(
+        owner.spawn(
+            [sys.executable, "-c", "pass"],
+            thread_id="thread",
+            turn_id="turn",
+            cwd=Path.cwd(),
+            env=os.environ,
+            timeout_seconds=30,
+            background=True,
+        )
+    )
+    await entered.wait()
+    launching.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await launching
+
+    assert owner._runtimes == {}
+    await owner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_still_raises_a_failed_save_that_nothing_made_good(
+    isolated_db, monkeypatch, tmp_path,
+) -> None:
+    from host_access import managed_lifecycle, processes
+
+    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
+
+    async def only_the_start_is_saved(_record, kind):
+        if kind != "spawned":
+            raise RuntimeError("persistence unavailable")
+
+    monkeypatch.setattr(managed_lifecycle, "TRANSITION_RETRY_DELAYS", ())
+    owner.configure_transition_callback(only_the_start_is_saved)
+    started = await owner.spawn(
+        [sys.executable, "-c", "pass"],
+        thread_id="thread",
+        turn_id="turn",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=30,
+        background=True,
+    )
+    await _wait_until(lambda: owner.record(started.handle).ended_at is not None)
+    with pytest.raises(processes.ProcessCleanupError, match="retained an unverified lifecycle failure"):
+        await owner.shutdown()
 
 
 @pytest.mark.asyncio

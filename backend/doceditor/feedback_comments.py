@@ -36,7 +36,7 @@ def _recipient_for_author(comment: dict[str, Any]) -> str:
     return (
         str(comment["author_thread_id"])
         if comment["author_kind"] == "agent"
-        else "ui"
+        else USER_AUTHOR_ID
     )
 
 

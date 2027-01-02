@@ -173,16 +173,16 @@ no key.
 
 ## Flow inventory
 
-| File                                                         | Surface         | Live LLM? | Wave 2 gate |
-|--------------------------------------------------------------|-----------------|-----------|-------------|
-| `flows/chat-send-receive.spec.ts`                            | chat            | yes       | no          |
-| `flows/mid-turn-cancel-and-replace.spec.ts`                  | chat            | yes       | no          |
-| `flows/history-persists-across-reload.spec.ts`               | chat / history  | yes       | **yes**     |
-| `flows/sidebar-renders.spec.ts`                              | navigation      | no        | no          |
-| `flows/settings-panel-opens.spec.ts`                         | settings        | no        | no          |
+| File                                                         | Surface         | Live LLM? |
+|--------------------------------------------------------------|-----------------|-----------|
+| `flows/chat-send-receive.spec.ts`                            | chat            | yes       |
+| `flows/mid-turn-cancel-and-replace.spec.ts`                  | chat            | yes       |
+| `flows/history-persists-across-reload.spec.ts`               | chat / history  | yes       |
+| `flows/sidebar-renders.spec.ts`                              | navigation      | no        |
+| `flows/settings-panel-opens.spec.ts`                         | settings        | no        |
 
-Wave-2-gated flows skip when `CORSIA_E2E_TRIM_FIX` is unset or `0`. CI
-flips the flag once Slice 5's `_trim_to_window` fix lands on `main`.
+`flows/history-persists-across-reload.spec.ts` is skipped for now; the
+reason is in the file.
 
 ---
 

@@ -22,6 +22,7 @@ from automation.script_sandbox import ScriptRun
 from host_access.review_models import ReviewerIdentity, ScriptApplicationReview
 from infra import key_store, state
 from infra.database import get_db
+from infra.settings import set_devices_outside_address
 
 OWNER = "items-owner"
 OTHER = "items-other"
@@ -75,6 +76,16 @@ def test_a_login_goes_only_to_its_own_site(world):
                                        saved_by=PERSON)
     with pytest.raises(ValueError, match="port other than 443"):
         _declared([{"login": odd_port}])
+
+
+def test_a_login_for_corsia_itself_is_not_used_by_a_script(world):
+    entries = _declared([{"login": world.login}])
+    [use] = script_items.for_run(OWNER, "schedule-1", {"saved_items": entries}, None).uses
+    set_devices_outside_address("portal.example.org")
+    with pytest.raises(ValueError, match="the person signs in to CORSIA themselves"):
+        _declared([{"login": world.login}])
+    with pytest.raises(script_items.ItemsUnavailable):
+        script_items.check_use(OWNER, use)
 
 
 @pytest.mark.parametrize("place", ["https://api.example.com", "api.example.com:443", "api.example.com/v1",
@@ -144,6 +155,17 @@ def test_setting_a_value_again_keeps_the_approval_and_clearing_or_removing_ends_
     key_store.remove_entry(NAME)
     with pytest.raises(script_items.ItemsUnavailable):
         script_items.for_run(OWNER, "schedule-1", auth, None)
+
+
+def test_an_out_of_date_login_is_refused_at_registration_with_its_username_on_the_second_line(world):
+    saved_logins.mark_out_of_date(world.login)
+    login = saved_logins.get_login(world.login)
+    with pytest.raises(ValueError) as refused:
+        _declared([{"login": world.login}])
+    assert str(refused.value) == (
+        f"The saved login for {login.site} is out of date, so a script can't use it.\n"
+        f"Username: {login.username}. Ask the person to sign in to {login.site} in the browser and save the login "
+        "when it's offered.")
 
 
 def test_a_login_deleted_or_out_of_date_ends_it(world):

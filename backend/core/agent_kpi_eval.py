@@ -4,7 +4,7 @@
 reads from those buckets instead of re-scanning the facts per call the way ``evaluate`` does.
 ``ActivityIndex`` answers the per-period activity check by lookup over sorted times. Each result
 equals the ``evaluate`` call it replaces, on the same selected rows, because both finish in
-``agent_kpi_formula.assemble``; ``evaluate`` stays the unfit-KPI fallback.
+``agent_kpi_formula.assemble``. Only tests call ``evaluate``, to check these reads against it.
 """
 from __future__ import annotations
 
@@ -102,6 +102,11 @@ class KpiRead:
         if version is None:
             return table.get((index, "*"), [])
         return table.get((index, version or ""), [])
+
+    def counted_rows(self) -> list[Event]:
+        """The numerator rows whose time falls in some period of this read."""
+        table = self._buckets.get(id(self.selected["num"]), {})
+        return [row for (_, rule), found in table.items() if rule == "*" for row in found]
 
     def _members_for(self, version: str | None) -> Mapping[tuple[Any, ...], list[Event]]:
         if version not in self._members:

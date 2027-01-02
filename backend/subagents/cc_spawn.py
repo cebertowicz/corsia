@@ -36,6 +36,7 @@ from subagents.cc_runtime_quiescence import cleanup_ephemeral_live
 from subagents.cc_runtime_state import Broadcast, _LIVE
 from subagents.cc_spawn_prepare import CCSpawnRequest, PreparedCCSpawn, prepare_spawn
 from subagents.cc_git_snapshot import prepare_session_git_snapshot
+from subagents.cc_shutdown import shutdown_one_live
 from subagents.cc_stream import CCStreamSession
 
 log = logging.getLogger("subagents.cc_runtime")
@@ -44,7 +45,10 @@ RuleStart = Callable[[str], Awaitable[None]]
 
 
 def _admit_initial_task(prepared: PreparedCCSpawn) -> InputAdmission:
-    """Place a spawned child's initial task in the canonical FIFO and Turn."""
+    """Place a spawned child's initial task in the canonical FIFO and Turn.
+
+    A stop or a restart hold claims no Turn: the task stays queued until the hold ends.
+    """
     request = prepared.request
     admitted_at = utc_now_iso()
     admission = admit_input(
@@ -63,7 +67,7 @@ def _admit_initial_task(prepared: PreparedCCSpawn) -> InputAdmission:
             "reasoning_effort": request.effort,
         },
     )
-    if admission.batch is None:
+    if admission.batch is None and not admission.held_for_restart:
         raise RuntimeError("fresh Claude Code child did not admit its initial task")
     return admission
 
@@ -90,6 +94,35 @@ async def _deliver_initial_task(
         admission.batch,
         thread_row=dict(row),
         target=prepared.request.target,
+    )
+
+
+async def _mark_in_parent(prepared: PreparedCCSpawn, admission: InputAdmission) -> None:
+    """Show the started child in its parent's chat."""
+    parent_id = prepared.request.parent_thread_id
+    try:
+        marker_id = await run_in_db(
+            persist_subagent_marker,
+            parent_id,
+            prepared.child_id,
+            prepared.name,
+            None,
+        )
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        raise
+    except BaseException as error:  # the process does not own the Turn yet: end it here
+        if isinstance(admission.batch, ClaimedBatch):
+            from infra.failed_child_admission import settle_failed_batch
+
+            await settle_failed_batch(admission.batch, error)
+        raise
+    broadcast_subagent_marker(
+        parent_id,
+        prepared.child_id,
+        prepared.name,
+        prepared.bcast,
+        marker_id,
+        None,
     )
 
 
@@ -147,30 +180,11 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
         admission = await run_claiming(
             _admit_initial_task, prepared, claim_of=lambda committed: committed.batch,
         )
-        try:
-            marker_id = await run_in_db(
-                persist_subagent_marker,
-                request.parent_thread_id,
-                prepared.child_id,
-                prepared.name,
-                None,
-            )
-        except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
-            raise
-        except BaseException as error:  # the process does not own the Turn yet: end it here
-            if isinstance(admission.batch, ClaimedBatch):
-                from infra.failed_child_admission import settle_failed_batch
-
-                await settle_failed_batch(admission.batch, error)
-            raise
-        broadcast_subagent_marker(
-            request.parent_thread_id,
-            prepared.child_id,
-            prepared.name,
-            prepared.bcast,
-            marker_id,
-            None,
-        )
+        await _mark_in_parent(prepared, admission)
+        if admission.held_for_restart:
+            # The stop may already have ended the processes it knew of; the queued task starts its own.
+            await shutdown_one_live(prepared.child_id, live)
+            return
     await _deliver_initial_task(prepared, admission)
 
 

@@ -71,6 +71,30 @@ describe('SettingsContext', () => {
 		expect(get(showArtifactThreadRequest)).toEqual({ threadId: 'home-thread' });
 	});
 
+	it('Remove names the chosen row’s saved entry, not the list or the file it leads to', async () => {
+		// CLAUDE.md is a link to AGENTS.md: two rows, one path.
+		coreSettings.update((settings) => {
+			const [agents] = settings!.workspace_context_files!;
+			const link = { ...agents, source_id: 'workspace-context:CLAUDE.md', name: 'CLAUDE.md', label: 'CLAUDE.md' };
+			return { ...settings!, workspace_context_files: [agents, link] };
+		});
+		component = mount(SettingsContext, { target: host, props: {} });
+		flushSync();
+
+		row('CLAUDE.md')!.dispatchEvent(
+			new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 8, clientY: 8 }),
+		);
+		flushSync();
+		[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+			.find((item) => item.textContent?.includes('Remove from context'))!.click();
+
+		await vi.waitFor(() => {
+			const call = vi.mocked(fetch).mock.calls.find((c) => String(c[0]) === '/api/context/bootloader');
+			expect(call?.[1]?.method).toBe('PATCH');
+			expect(JSON.parse(String(call?.[1]?.body))).toEqual({ scope: 'workspace', remove: 'CLAUDE.md' });
+		});
+	});
+
 	it('leaves the row unopenable when no thread can own the tab', () => {
 		component = mount(SettingsContext, { target: host, props: {} });
 		flushSync();

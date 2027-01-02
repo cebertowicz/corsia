@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from host_access import browser_login_frames
+from host_access import browser_cdp_frames, browser_login_frames
 from host_access.browser_cdp import CdpClient
 from host_access.browser_cdp_input import input_call
 from host_access.browser_domain import registrable_domain
@@ -209,6 +209,7 @@ async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Fram
         reached.add(frame.id)
         if isinstance(answer, dict) and isinstance(answer.get("passwords"), int) and isinstance(context, int):
             found.append((frame, context, answer))
+    await browser_cdp_frames.hear_crash(cdp)  # Fails if a frame skipped above had crashed.
     return found
 
 

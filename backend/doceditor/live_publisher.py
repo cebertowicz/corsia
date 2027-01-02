@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from dataclasses import replace
 import logging
 
-from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor
+from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor, typed_places
 from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
@@ -27,11 +27,18 @@ _STAMP = "live_publication"
 PUBLICATION_ATTEMPTS = 3
 
 
-def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[dict[str, tuple], set[str]]:
-    """Capture anchor state and find sources whose text does not survive publication."""
+def _unplaced_sources(db, artifact_id: str, before: str, after: str, publication: Publication,
+                      state: bytes | None) -> tuple[dict[str, tuple], set[str], dict[str, dict], set[str]]:
+    """Capture anchor state and find sources whose text does not survive publication.
+
+    Also the typed places to keep for those, and the comments whose typed place is over because their own words are
+    placed again (``doceditor.typed_places``).
+    """
     rows = [dict(row) for row in db.execute(
         'SELECT * FROM doc_comments WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,))]
-    versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in rows if row.get('snapshot_id') is not None))
+    places = typed_places.read(db, artifact_id)
+    versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*rows, *places.values()]
+                                                if row.get('snapshot_id') is not None))
     versions[-1] = before
     candidates = []
     expected = {row['id']: (row.get('snapshot_id'), *(row.get(field) for field in snapshot_reanchor._ANCHOR_FIELDS))
@@ -48,8 +55,12 @@ def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[di
                 continue
             candidate = dict(row)
         candidates.append(candidate)
+    stored = {row['id']: dict(row) for row in candidates}
     snapshot_reanchor.resolve_versioned(candidates, after, versions=versions)
-    return expected, {row['id'] for row in candidates if row.get('orphaned')}
+    unplaced = {row['id'] for row in candidates if row.get('orphaned')}
+    typed = typed_places.after_save(publication, state, [stored[identifier] for identifier in unplaced], places,
+                                    before, after, versions)
+    return expected, unplaced, typed, (stored.keys() & places.keys()) - unplaced
 
 
 #: The columns of the root read ``register_publication`` holds for its eligibility check, after the id.
@@ -79,7 +90,8 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
     try:
         after = str(clone(row.mirror_state)["text"])
         register_publication(row.publication, after, row.result_hash,
-                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection)
+                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection,
+                             state=row.mirror_state)
         if not stopped():
             store.delete_publication(row.seq)
     finally:
@@ -87,9 +99,39 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
             connection.close()
 
 
+def _roots_not_moved_since(db, artifact_id: str, publication: Publication) -> dict[str, tuple]:
+    """The document's own comments this save may still place, each with its stored place.
+
+    A comment moved after the save took its places keeps the place the move gave it, and the next save places it.
+    Called under the registration's write lock, so no move can land between this read and the writes.
+    """
+    shown = publication.moves or {}
+    return {row[0]: tuple(row[2:]) for row in db.execute(
+        f"SELECT id, anchor_moves, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
+        'WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,),
+    ) if row[1] <= shown.get(row[0], 0)}
+
+
+def _reanchor_outcomes(current_rows: dict, applied: list[dict], gone: list[tuple],
+                       typed: Set[str], lost_place: set[str]) -> list[tuple]:
+    """What this save did to each root's words, for the health record.
+
+    A root whose offsets changed kept its words at a new place; one left where it was is no evidence either
+    way. A root whose words are ``gone`` is text gone, not kept. A root in ``lost_place``, which the re-anchor
+    pass could not place at all, is also text gone: the pairing check left it alone, so it is recorded here from
+    the version it already holds. One sitting on the words ``typed`` over its own kept its place.
+    """
+    placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
+    return [*gone,
+            *((identifier, current_rows[identifier][0], "text_gone", "unplaced") for identifier in sorted(lost_place)),
+            *((identifier, current_rows[identifier][0], "kept", None) for identifier in sorted(placed | typed))]
+
+
 def register_publication(publication: Publication, text: str, result_hash: str, *,
-                         stamp: dict | None, db) -> None:
+                         stamp: dict | None, db, state: bytes | None = None) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
+
+    ``state`` is the document state ``text`` came from, when the store still has it.
 
     With a store stamp, a row this store already published is skipped. With
     none (a damaged store's one save), the registration always runs.
@@ -106,9 +148,10 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     before = str(clone(publication.prior_mirror)["text"]).encode("utf-8")
     after = text.encode("utf-8")
     artifact = service.find_file_identity(prepared.identity, db=db)
-    expected, unplaced = _unplaced_sources(db, artifact['id'], before.decode('utf-8'), text) if artifact else ({}, set())
-    positions = comment_anchoring.prepare_positions(artifact["id"], text, db,
-                                                    ranges=publication.ranges) if artifact else []
+    expected, unplaced, typed, own_again = _unplaced_sources(
+        db, artifact['id'], before.decode('utf-8'), text, publication, state) if artifact else ({}, set(), {}, set())
+    positions, orphaned = comment_anchoring.prepare_positions(
+        artifact["id"], text, db, ranges=publication.ranges) if artifact else ([], set())
     authority = publication.authority()
     payload = prepare_owner_report(authority, artifact, path=path, before=before, after=after, db=db,
                                    classification=shared.classification if shared else None)
@@ -124,30 +167,22 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
                 actor_thread_id=publication.actor,
                 metadata={"last_written_sha256": result_hash, **({_STAMP: stamp} if stamp else {})},
             )
-            current_rows = {row[0]: tuple(row[1:]) for row in db.execute(
-                f"SELECT id, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
-                'WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact['id'],),
-            )}
+            current_rows = _roots_not_moved_since(db, artifact['id'], publication)
             eligible = {identifier for identifier, state in expected.items() if current_rows.get(identifier) == state}
             preserved = unplaced & eligible
             comment_snapshots.adopt_legacy(db, artifact["id"], before.decode("utf-8"), eligible=eligible)
             applied = [p for p in positions if p['id'] in eligible - preserved]
             if applied:
                 comments.update_positions(artifact["id"], applied, db=db)
-            gone = comment_snapshots.pair_published_positions(
-                db, artifact["id"], text, preserve=preserved, eligible=eligible)
-            # A root whose offsets changed here kept its words at a new place; one left where it was is no
-            # evidence either way. A root whose words are gone is text gone, not kept. A root the re-anchor
-            # pass could not place at all is also text gone: the pairing check is handed it as one to leave
-            # alone, so it is recorded here from the version it already holds. No extra read: every id here
-            # came from ``eligible``, which is ``current_rows``.
-            placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
-            health_records.reanchored(db, artifact["id"], "live_edit",
-                                      list(gone)
-                                      + [(identifier, current_rows[identifier][0], "text_gone", "unplaced")
-                                         for identifier in sorted(preserved)]
-                                      + [(identifier, current_rows[identifier][0], "kept", None)
-                                         for identifier in sorted(placed)])
+            # A quote can stop matching while its comment keeps its place. Only a comment with no place left has
+            # lost its words.
+            gone = [row for row in comment_snapshots.pair_published_positions(
+                db, artifact["id"], text, preserve=preserved, eligible=eligible) if row[0] in orphaned]
+            typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
+            typed_places.save(db, typed, text)
+            typed_places.drop(db, own_again & eligible)
+            health_records.reanchored(db, artifact["id"], "live_edit", _reanchor_outcomes(
+                current_rows, applied, gone, typed.keys(), preserved - typed.keys()))
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)

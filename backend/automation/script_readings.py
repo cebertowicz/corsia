@@ -28,6 +28,7 @@ from automation import script_schedules as store
 from automation.schedules import Schedule, _parse
 from automation.script_lines import LineRefusal, Reading, parse_output
 from automation.script_measures import settle_measures
+from automation.script_rule_binding import rules_left_behind
 from automation.script_sandbox import STDOUT_CAP_BYTES, ScriptRun
 from host_access.credential_sanitizer import sanitize_credential_text
 
@@ -39,6 +40,12 @@ _WAKE_NEXT = (
     "the script, and read the next run's status there. A script that changed "
     "on disk stays stopped: cancel it with automation_cancel and register the "
     "new file with automation_schedule."
+)
+_RULES_NEXT = (
+    " Event rules that start this script by its id: {}. If you register the script "
+    "again it gets a new id, so they won't start it. Right after you register, create "
+    "each rule again with event_rules, giving the new id as script_id (its list shows "
+    "each rule's fields), then disable the old one."
 )
 
 
@@ -267,6 +274,16 @@ def wake_owner(
     return True
 
 
+def _next_step(db: sqlite3.Connection, schedule: Schedule, signal: Signal) -> str:
+    """The general next step; for a whole run's signal, with the rules a new registration leaves behind.
+
+    Every such signal says it, not only a changed file: the day's later ones are notes with no next
+    step. One about a series is not: a file changed after it still sends its own wake.
+    """
+    rules = rules_left_behind(schedule, db) if signal.series is None else []
+    return _WAKE_NEXT + (_RULES_NEXT.format(", ".join(rules)) if rules else "")
+
+
 def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) -> bool:
     """Wake the owner once for this series today; a repeat becomes a note. True if woken."""
     message_id = wake_message_id(schedule.id, signal.series, local_day(now))
@@ -274,7 +291,8 @@ def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) 
         _note(db, schedule, signal.series or "run", signal.summary)
         return False
     # A signal whose cause is not the script carries its own next step; the general one says to fix it.
-    payload = {**signal.details, "schedule_id": schedule.id, "next": signal.details.get("next", _WAKE_NEXT)}
+    payload = {**signal.details, "schedule_id": schedule.id,
+               "next": signal.details.get("next") or _next_step(db, schedule, signal)}
     sent = wake_owner(
         db, schedule.thread_id, f"script.{signal.kind}", signal.summary, payload, message_id=message_id,
         chip=f"Script {signal.kind.replace('_', ' ')}: {_script_name(schedule)}", park_key=schedule.id,

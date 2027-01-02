@@ -44,7 +44,7 @@ def test_existing_producer_finds_and_delivers_pack_update(isolated_db, tmp_path,
     item = {"kind": "pack", "pack_kind": "blueprint", "withdrawn": False,
             "name": "demo", "version": "2.0.0", "digest": "a" * 64}
     monkeypatch.setattr(library_package, "load_index", lambda: SimpleNamespace(items=(item,), generations={"demo": 1}))
-    assert produce_once() == 1
+    assert produce_once(library_package.load_index()) == 1
     assert manifest.read_text() == "original"
 
 
@@ -68,8 +68,8 @@ def test_newest_pack_only_and_withdrawal_when_community_off(isolated_db, tmp_pat
     item = {"kind": "pack", "pack_kind": "blueprint", "withdrawn": False,
             "withdrawn_reason": None, "name": "demo", "version": "3.0.0", "digest": "a" * 64}
     monkeypatch.setattr(library_package, "load_index", lambda: SimpleNamespace(items=(item,), generations={"demo": 1}))
-    assert produce_once() == 1
-    assert produce_once() == 0
+    assert produce_once(library_package.load_index()) == 1
+    assert produce_once(library_package.load_index()) == 0
     db = get_db()
     try:
         notes = db.execute("SELECT summary FROM context_change_journal WHERE object_kind='thread_context' AND object_id=?", (owner,)).fetchall()
@@ -81,8 +81,8 @@ def test_newest_pack_only_and_withdrawal_when_community_off(isolated_db, tmp_pat
     assert payload["installed_at"] == installed
     profile.write_text(f"{USE_COMMUNITY_LABEL} No\n")
     item.update(withdrawn=True, withdrawn_reason="unsafe")
-    assert produce_once() == 1
-    assert produce_once() == 0
+    assert produce_once(library_package.load_index()) == 1
+    assert produce_once(library_package.load_index()) == 0
     db = get_db()
     try:
         messages = db.execute("SELECT content FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", (owner,)).fetchall()
@@ -90,5 +90,5 @@ def test_newest_pack_only_and_withdrawal_when_community_off(isolated_db, tmp_pat
     finally:
         db.close()
     monkeypatch.setattr(library_package, "load_index", lambda: SimpleNamespace(items=(), generations={}))
-    assert produce_once() == 0
+    assert produce_once(library_package.load_index()) == 0
     assert manifest.read_text() == "original"

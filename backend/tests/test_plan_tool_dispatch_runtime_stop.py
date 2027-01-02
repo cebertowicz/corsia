@@ -164,7 +164,7 @@ async def test_stop_during_a_recorded_call_settles_it_unknown_and_keeps_the_sele
         ]
 
         receipt = await do_stop(
-            _USER, thread_id, None, None, identity.turn_id, owns_thread_fn=_owns_thread,
+            _USER, thread_id, identity.turn_id, owns_thread_fn=_owns_thread,
         )
     finally:
         await abandon_blocking_call(blocking, call)

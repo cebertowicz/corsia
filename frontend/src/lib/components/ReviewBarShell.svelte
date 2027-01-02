@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-	import { getContext, tick, type Snippet } from 'svelte';
+	import { getContext, tick, untrack, type Snippet } from 'svelte';
 	import { get } from 'svelte/store';
 	import { cubicIn } from 'svelte/easing';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
@@ -17,25 +17,27 @@
 	import { agentColor } from '$lib/docPresence';
 	import { TypingFold } from './reviewBarTyping';
 	import { isCut, watchSize } from './reviewBarSize';
+	import { swap } from './reviewBarSwap';
 
 	/**
-	 * The ask shell every in-view ask renders through (the review ask and the person step): who asks on line 1,
-	 * the ask below it, then a status and the answer, and the receipt that replaces it in place. The owner keeps
-	 * what the ask says and how an answer is sent; `actions` is its answer controls (a note field may precede them).
+	 * The ask shell every in-view ask renders through (the review ask and the person step): who asks on line 1, the ask below it, then a status and the answer,
+	 * and the receipt that replaces it in place. The owner keeps what the ask says and how an answer is sent; `actions` is its answer controls (a note field may precede them).
 	 */
 	type Receipt = { icon: 'check' | 'changes' | 'dash'; label: string; segments: string[] };
 	let {
 		view, who, plus = 0, ask = '', lineLabel = '', full = '', others = [], askLabel, noting = false, busy = false,
-		status = '', suppressed = false, docked = false, detailsLabel = 'details', placement = 'dock', emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
+		status = '', suppressed = false, docked = false, grows = true, detailsLabel = 'details', placement = 'dock', shortStatus = false, emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
 	}: {
 		/** Docked only: longer text the question line collapses and opens above the bar (hidden until pressed; Escape closes it). */
 		details?: Snippet;
 		/** What `details` holds, read after the ask's label (default 'details'). */ detailsLabel?: string;
+		/** Activity: `full` is the app's own few-word status, so at rest it may take the line under a long name. Never for words an agent wrote: those rest on one line. */ shortStatus?: boolean;
 		/** Docked only. 'dock' (default): against the canvas's bottom edge, over its content. 'inline': in the flow of the host's own bottom row, covering nothing. */
 		placement?: 'dock' | 'inline';
 		/** The ask answers from a card docked to the document canvas's bottom edge: at rest the question on one line above the answers; a tap opens it to the asker and the full question. The caller docks only on a phone or a short touch screen; elsewhere the ask keeps its row. */
 		docked?: boolean;
 		emailReview?: boolean;
+		/** False when nothing under the bar is being read yet: it takes its room at once. Read as it is drawn. */ grows?: boolean;
 		view: 'ask' | 'receipt' | 'stale';
 		who?: { name: string; id: string };
 		/** How many others also asked. */
@@ -46,8 +48,7 @@
 		full?: string;
 		others?: readonly { name: string; reason: string }[];
 		askLabel: string;
-		noting?: boolean;
-		busy?: boolean;
+		noting?: boolean; busy?: boolean;
 		status?: string;
 		suppressed?: boolean;
 		/** Out: px the bar's container leaves at its bottom so the floating capsule never covers it; 0 while it does not float. */
@@ -58,6 +59,7 @@
 	} = $props();
 
 	const detailsId = $props.id();
+	const placed = untrack(() => !grows);
 	const askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
 	const expandable = $derived(ask !== '');
 	let expanded = $state(false);
@@ -90,12 +92,6 @@
 		else if (view === 'receipt' && askedHere) void tick().then(() => receiptEl?.focus());
 	});
 
-	/** A new state replaces the old in place: the old row fades out as the new fades in, stacked in one grid cell, so the slot keeps its height (motion.md, content swaps in place). `content` fades only the ask's in-flow text, never the floating capsule, which has its own slide. */
-	function swap(node: Element, { leaving, content = false }: { leaving: boolean; content?: boolean }) {
-		const duration = ms('--dur-tight') * (leaving ? 0.7 : 1);
-		if (content) return { duration, tick: (t: number) => (node as HTMLElement).style.setProperty('--rb-fade', String(t)) };
-		return { duration, css: (t: number) => `opacity: ${t}` };
-	}
 	/** The capsule leaves by sliding back below the screen edge, opaque all the way; its entrance is the CSS keyframes below. It slides only when an answer ends the ask: a global transition keeps the whole viewer in the DOM until it ends, so a bar torn down with its viewer leaves at once. */
 	function capsuleOut(node: Element) {
 		const capsule = node as HTMLElement;
@@ -112,7 +108,7 @@
 <div class="rb-dock-slot" bind:this={slotEl}>
 {#if view === 'ask' && who}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
+	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:short-status={shortStatus} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
 		<button type="button" class="rb-dock-ask press-tint" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
 			<span class="rb-dock-text" bind:this={lineTextEl}><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
@@ -145,7 +141,7 @@
 </div>
 {:else}
 <!-- The slot outlives the phase: it grows once when the first ask arrives, and an answer or a replaced notice swaps inside it at the same height. -->
-<div class="rb-slot" bind:this={slotEl}>
+<div class="rb-slot" class:placed bind:this={slotEl}>
 {#if view === 'receipt' && receipt}
 	<section class="review-bar receipt" class:changes={receipt.icon === 'changes'} aria-label={receipt.label} in:swap={{ leaving: false }} out:swap={{ leaving: true }}>
 		<svg class="rb-icon" aria-hidden="true" viewBox="0 0 16 16">
@@ -216,12 +212,13 @@
 	.rb-dock-who { display: inline-grid; max-width: 60%; vertical-align: bottom; font-weight: var(--fw-semibold); }
 	.rb-dock-sep { margin-inline: var(--space-1); color: var(--text-tertiary); }
 	.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by { display: none; }
+	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open):not(.short-status) .rb-dock-sep { display: inline; }
 	.rb-dock.open .rb-dock-by { display: flex; min-width: 0; white-space: normal; }
-	/* Activity: at rest the asker leads the question. They share a line while both fit whole; otherwise the question takes the next line and the name has the first to itself, cut in the middle only if it alone is too long. The dot between them belongs to the question and sits in the --sep of room before it: the line is clipped that far in at its start, so the dot shows only when the question follows the name on one line. */
-	.rb-dock.asker:not(.open) .rb-dock-text { --sep: calc(2 * var(--space-1) + 0.5em); display: flex; flex-wrap: wrap; align-items: baseline; margin-left: calc(-1 * var(--sep)); overflow: visible; clip-path: inset(0 0 0 var(--sep)); -webkit-line-clamp: none; line-clamp: none; }
-	.rb-dock.asker:not(.open) .rb-dock-by { display: flex; flex: 0 1 auto; min-width: 0; max-width: calc(100% - var(--sep)); margin-left: var(--sep); } .rb-dock.asker:not(.open) .rb-dock-who { max-width: 100%; min-width: 0; }
-	.rb-dock.asker:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: 0; max-width: 100%; box-sizing: border-box; padding-left: var(--sep); }
-	.rb-dock.asker:not(.open) .rb-dock-q::before { content: '·'; display: inline-block; width: var(--sep); margin-left: calc(-1 * var(--sep)); text-align: center; color: var(--text-tertiary); }
+	/* Activity: at rest the asker leads the question, on the one line every ask rests on. Only the app's own short status is never cut: the asker and it share a line while both fit whole; otherwise the question takes the next line and the name has the first to itself, cut in the middle only if it alone is too long. The dot between them belongs to the question and sits in the --sep of room before it: the line is clipped that far in at its start, so the dot shows only when the question follows the name on one line. */
+	.rb-dock.asker.short-status:not(.open) .rb-dock-text { --sep: calc(2 * var(--space-1) + 0.5em); display: flex; flex-wrap: wrap; align-items: baseline; margin-left: calc(-1 * var(--sep)); overflow: visible; clip-path: inset(0 0 0 var(--sep)); -webkit-line-clamp: none; line-clamp: none; }
+	.rb-dock.asker.short-status:not(.open) .rb-dock-by { display: flex; flex: 0 1 auto; min-width: 0; max-width: calc(100% - var(--sep)); margin-left: var(--sep); } .rb-dock.asker.short-status:not(.open) .rb-dock-who { max-width: 100%; min-width: 0; }
+	.rb-dock.asker.short-status:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: 0; max-width: 100%; box-sizing: border-box; padding-left: var(--sep); }
+	.rb-dock.asker.short-status:not(.open) .rb-dock-q::before { content: '·'; display: inline-block; width: var(--sep); margin-left: calc(-1 * var(--sep)); text-align: center; color: var(--text-tertiary); }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
 	.rb-dock.inline { position: relative; inset: auto; }
@@ -263,6 +260,7 @@
 	/* `--rb-fade` rests at 1; the swap transition's tick overrides it inline on this same element while the ask's text crossfades. */
 	.rb-slot > .review-bar { grid-area: 1 / 1; min-height: 0; --rb-fade: 1; }
 	.rb-head, .rb-row2 { opacity: var(--rb-fade); }
+	.rb-slot.placed { animation: none; }
 	@keyframes rb-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
 	@keyframes rb-grow-solid { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); } }
 	@keyframes rb-clip { from, to { overflow: hidden; } }

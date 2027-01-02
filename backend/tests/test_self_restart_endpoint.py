@@ -1019,7 +1019,7 @@ def test_packaged_update_waits_for_the_post_swap_shell_to_confirm_health(
 
     restart_startup.close_out_prior_self_restart()
 
-    assert restart_startup._complete_restart_operation() is None
+    assert restart_startup._complete_restart_operation() == ((), None)
     assert sr.operation_by_id(rid)["status"] == "in_flight"
     assert sr.operation_by_id(rid)["phase"] == "verifying"
     assert sr.restart_holds_new_work() is False
@@ -1053,11 +1053,11 @@ def test_packaged_update_with_an_unverifiable_version_fails_closed(
     _advance(rid, "steering", "ready", "restarting")
 
     restart_startup.close_out_prior_self_restart()
-    assert restart_startup._complete_restart_operation() is None
+    assert restart_startup._complete_restart_operation() == ((), None)
     assert sr.operation_by_id(rid)["phase"] == "verifying"
     assert not sr.restart_holds_new_work()
     restart_startup.close_out_prior_self_restart()
-    assert restart_startup._complete_restart_operation() == rid
+    assert restart_startup._complete_restart_operation() == ((), rid)
 
     operation = sr.operation_by_id(rid)
     assert operation["status"] == "failed"

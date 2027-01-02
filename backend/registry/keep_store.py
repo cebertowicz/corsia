@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -10,6 +11,12 @@ from infra.database import TransactionOwnershipError, write_transaction
 from infra.write_effects import after_commit
 
 log = logging.getLogger(__name__)
+
+_WRITE_KEEP = """INSERT INTO file_keeps(path,kept_at,kept_by_kind,kept_by_id,source)
+                 VALUES (?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET
+                   kept_at=excluded.kept_at, kept_by_kind=excluded.kept_by_kind,
+                   kept_by_id=excluded.kept_by_id, source=excluded.source
+                 WHERE julianday(excluded.kept_at) > julianday(file_keeps.kept_at)"""
 
 
 def write_keep(path: str | Path, *, kind: str, by_id: str | None, source: str,
@@ -24,17 +31,26 @@ def write_resolved_keep(canonical: str, *, kind: str, by_id: str | None, source:
     """Write an already resolved local path without consulting the filesystem."""
     when = at or datetime.now(timezone.utc).isoformat()
     with write_transaction(db, scope="write_file_keep") as connection:
-        connection.execute(
-            """INSERT INTO file_keeps(path,kept_at,kept_by_kind,kept_by_id,source)
-               VALUES (?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET
-                 kept_at=excluded.kept_at, kept_by_kind=excluded.kept_by_kind,
-                 kept_by_id=excluded.kept_by_id, source=excluded.source
-               WHERE julianday(excluded.kept_at) > julianday(file_keeps.kept_at)""",
-            (canonical, when, kind, by_id, source),
-        )
+        connection.execute(_WRITE_KEEP, (canonical, when, kind, by_id, source))
         from registry.keep_facts import apply_keep
 
         apply_keep(connection, canonical, when, source)
+
+
+def write_entry_keeps(entries: Sequence[str], *, at: str, db) -> None:
+    """Keep many cleanup entries, each by its own path, for the platform's own one-time marking.
+
+    One statement for all, because every other write waits meanwhile. No agent made
+    these, so they name none.
+    """
+    if not entries:
+        return
+    source = "migrated_marker"
+    with write_transaction(db, scope="write_entry_keeps") as connection:
+        connection.executemany(_WRITE_KEEP, [(entry, at, "agent", None, source) for entry in entries])
+        from registry.keep_facts import apply_entry_keeps
+
+        apply_entry_keeps(connection, entries, at, source)
 
 
 def keep_person_comment(artifact_id: str, author_kind: str, now: str, db) -> None:

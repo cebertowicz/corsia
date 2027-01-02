@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import stat
 
+from loguru import logger
+
 from connections.mail.email_document import parse_document
 from infra import config
 from infra.action_drafts_schema import WAITING_DRAFT_SQL
@@ -35,6 +37,19 @@ def _identities(db, external_ids: set[str], user_id: str) -> dict[str, dict]:
         (json.dumps(sorted(external_ids)), user_id),
     )
     return {row['external_id']: dict(row) for row in rows}
+
+
+def _unchecked(draft_id: str, error: Exception) -> None:
+    logger.warning('activity draft {}: its file could not be checked ({})', draft_id, type(error).__name__)
+
+
+def _current(row) -> bytes | None:
+    """The draft's current bytes; None when they can't be read, a link that loops included."""
+    try:
+        return _read_bytes(row['path'])
+    except RuntimeError as error:  # resolving such a link, before Python 3.13
+        _unchecked(row['id'], error)
+        return None
 
 
 def _subject(raw: bytes | None, fallback: str) -> str:
@@ -100,10 +115,13 @@ def draft_rows(db, user_id: str, *, subjects: bool = True, project_id: str | Non
                     continue
             except (FileNotFoundError, NotADirectoryError):
                 continue
+            except OSError as error:  # a closed folder, a link that loops: one draft never costs the list
+                _unchecked(row['id'], error)
+                continue
         fallback = (artifact['title'] if artifact else None) or 'email draft'
         # Keep out-of-scope identities for review coalescing, but read only in-scope subjects.
         load_subject = subjects and (project_id is None or row['project_id'] == project_id)
-        raw = _read_bytes(row['path']) if load_subject else None
+        raw = _current(row) if load_subject else None
         missing = load_subject and raw is None
         if missing and not artifact_id:
             continue

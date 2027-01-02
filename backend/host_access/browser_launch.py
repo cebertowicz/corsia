@@ -45,7 +45,7 @@ def profile_dir(thread_id: str) -> Path | None:
 
 
 def forget_open_pages(profile: str) -> None:
-    """Delete the profile's record of the pages its last browser had open, before a browser starts on it.
+    """Delete the profile's record of the pages its last browser had open: when it closes, and before the next starts.
 
     Chrome launches with --restore-last-session to keep session cookies (browser_chrome.chrome_argv), and
     that flag also reopens the last browser's pages, which may be another thread's (#3834). Chrome reads

@@ -16,7 +16,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from infra.schema import SCHEMA_SQL
 from plans import service
 from plans.boundary import PlanActor
 from tests.test_plan_decisions import (  # noqa: F401 - shared red-phase fixtures
@@ -147,7 +146,7 @@ def test_an_option_answer_settles_state_attention_and_the_review_node_together(d
     assert event["actor_id"] == "user:user-1"
 
 
-def test_an_other_answer_records_bounded_free_text(db):
+def test_an_other_answer_records_trimmed_free_text(db):
     from plans import decisions
 
     _plan, _source, decision = _raised_decision(db)
@@ -170,7 +169,6 @@ def test_an_other_answer_records_bounded_free_text(db):
         (None, None),
         ("other", None),
         ("other", "   "),
-        ("other", "x" * 2001),
         ("A", "text alongside an option"),
     ],
 )
@@ -349,6 +347,9 @@ def test_concurrent_answers_produce_exactly_one_winner(tmp_path):
     from plans import decisions
 
     path = tmp_path / "answer.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(path, check_same_thread=False, timeout=10)
@@ -357,7 +358,6 @@ def test_concurrent_answers_produce_exactly_one_winner(tmp_path):
         return connection
 
     setup = connect()
-    setup.executescript(SCHEMA_SQL)
     _seed(setup)
     _plan, _source, decision = _raised_decision(setup)
     setup.commit()

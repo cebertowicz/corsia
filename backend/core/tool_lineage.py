@@ -1,7 +1,6 @@
 """Resolve which Assistant Step owns each durable tool result.
 
-Shared by the display projection (``core.message_display``, lenient) and the
-model-history projection (``core.message_history``, strict).
+Used by the display projection (``core.message_display``).
 """
 
 from __future__ import annotations
@@ -35,9 +34,9 @@ def _prefer_result(current: dict | None, candidate: dict) -> dict:
 
 def _assistant_lineage_index(
     rows: list[dict],
-) -> tuple[dict[str, tuple[int, dict]], list[tuple[int, dict]]]:
-    """Index durable Assistant Steps once for display and mutation lineage."""
-    assistant_by_id: dict[str, tuple[int, dict]] = {}
+) -> tuple[dict[str, dict], list[tuple[int, dict]]]:
+    """Index durable Assistant Steps once for display lineage."""
+    assistant_by_id: dict[str, dict] = {}
     assistants: list[tuple[int, dict]] = []
     for index, row in enumerate(rows):
         if row.get("role") != "assistant":
@@ -47,17 +46,15 @@ def _assistant_lineage_index(
         if isinstance(step_id, str):
             if step_id in assistant_by_id:
                 raise ToolLineageError(f"ambiguous assistant step id {step_id!r}")
-            assistant_by_id[step_id] = (index, row)
+            assistant_by_id[step_id] = row
     return assistant_by_id, assistants
 
 
 def _resolve_tool_owner(
     row: dict,
     result_index: int,
-    assistant_by_id: dict[str, tuple[int, dict]],
+    assistant_by_id: dict[str, dict],
     assistants: list[tuple[int, dict]],
-    *,
-    require_preceding_authoritative: bool,
 ) -> dict | None:
     """Resolve one durable tool row without collapsing duplicate results."""
     meta = parse_meta(row.get("metadata"))
@@ -73,16 +70,11 @@ def _resolve_tool_owner(
     if has_authoritative_step:
         if not isinstance(authoritative_step_id, str) or not authoritative_step_id:
             raise ToolLineageError("tool result has an invalid assistant_step_id")
-        target_entry = assistant_by_id.get(authoritative_step_id)
-        if target_entry is None:
+        target = assistant_by_id.get(authoritative_step_id)
+        if target is None:
             raise ToolLineageError(
                 f"tool result names missing assistant step {authoritative_step_id!r}"
             )
-        if require_preceding_authoritative and target_entry[0] >= result_index:
-            raise ToolLineageError(
-                f"tool result precedes assistant step {authoritative_step_id!r}"
-            )
-        target = target_entry[1]
         target_thread_id = target.get("thread_id")
         result_thread_id = row.get("thread_id")
         if (
@@ -129,19 +121,13 @@ def _resolve_tool_owner(
     return target
 
 
-def resolve_tool_lineage(
-    rows: list[dict], *, lenient: bool = False,
-) -> dict[str, dict[str, dict]]:
+def resolve_tool_lineage(rows: list[dict]) -> dict[str, dict[str, dict]]:
     """Resolve display winners for each emitting Assistant Step and tool call.
 
-    ``lenient`` is the display projection's mode: display never fails a
-    thread over one row, so a tool result the lineage rules reject — a
-    provisional result awaiting its provider call id, a quarantined unbound
-    result, a malformed legacy row — renders unattached rather than raising.
-    Model replay (``db_to_llm_history``) stays strict: silently dropping a
-    real result from the model's context would replace durable truth with a
-    fabricated interruption stub, so replay keeps the loud failure. The
-    strict replay path keeps its fail-closed resolution.
+    Display never fails a thread over one row, so a tool result the lineage
+    rules reject — a provisional result awaiting its provider call id, a
+    quarantined unbound result, a malformed legacy row — renders unattached
+    rather than raising.
     """
     assistant_by_id, assistants = _assistant_lineage_index(rows)
 
@@ -153,15 +139,9 @@ def resolve_tool_lineage(
         tool_call_id = row.get("tool_call_id") or meta.get("tool_call_id")
         try:
             target = _resolve_tool_owner(
-                row,
-                result_index,
-                assistant_by_id,
-                assistants,
-                require_preceding_authoritative=False,
+                row, result_index, assistant_by_id, assistants,
             )
         except ToolLineageError as error:
-            if not lenient:
-                raise
             logger.warning(
                 "display lineage skipped tool result {} in thread {}: {}",
                 row.get("id"),

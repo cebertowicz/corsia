@@ -24,7 +24,7 @@ from delegation_fixtures import deleg_db  # noqa: F401
 from infra.tool_result_errors import is_error_result, reported_failure
 from tests.test_agent_import_tool import _consent, _execute, wired  # noqa: F401
 from tests.test_history_reads_project_fence import (  # noqa: F401
-    CALLER_ALPHA, CALLER_BETA, P_ALPHA, T_ALPHA, T_BETA, T_OPEN, USER,
+    CALLER_ALPHA, CALLER_BETA, CORSIA_AGENT, P_ALPHA, T_ALPHA, T_BETA, T_OPEN, USER,
     _checkpoint, _checkpoints, _history, _message, _search, world,
 )
 from tests.test_lesson_report_adapters import report_target  # noqa: F401
@@ -238,16 +238,17 @@ async def test_reads_of_an_untrusted_agents_thread_are_failed(deleg_db):  # noqa
 
 @pytest.mark.asyncio
 async def test_set_project_on_a_missing_conversation_or_project_is_failed(world):
-    from tools.query_projects import SetConversationProjectTool
+    from tools.conversation_project import SetConversationProjectTool
 
     tool = SetConversationProjectTool()
-    no_conversation = await tool.execute("no-such-thread", project_id=P_ALPHA)
+    no_conversation = await tool.execute("no-such-thread", project_id=P_ALPHA, _thread_id=CORSIA_AGENT)
     assert no_conversation == "Conversation 'no-such-thread' not found"
     _failed(no_conversation)
-    no_project = await tool.execute(T_OPEN, project_id="no-such-project")
+    no_project = await tool.execute(T_OPEN, project_id="no-such-project", _thread_id=CORSIA_AGENT)
     assert no_project == "Project 'no-such-project' not found"
     _failed(no_project)
-    _done(await tool.execute(T_OPEN, project_id=P_ALPHA))
+    _done(await tool.execute(T_OPEN, project_id=P_ALPHA, _thread_id=CORSIA_AGENT))
+    _failed(await tool.execute(T_OPEN, project_id=P_ALPHA, _thread_id=CALLER_ALPHA))
 
 
 # lesson_report: every error it writes is failed and carries its own next step.

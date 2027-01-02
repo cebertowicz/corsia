@@ -2082,6 +2082,22 @@ class TestFsBrowse:
         assert links["real"] is False
         assert links["linked"] is True
 
+    def test_browse_lists_every_entry_of_a_big_folder(
+        self,
+        integration_client,
+        tmp_path,
+        home_is_tmp,
+    ):
+        big = tmp_path / "big"
+        big.mkdir()
+        for number in range(600):
+            (big / f"d{number:04}").mkdir()
+            (big / f"f{number:04}.md").touch()
+        r = integration_client.get(f"/api/fs/browse?token={_TOKEN}&path={big}&files=1&ext=.md")
+        assert r.status_code == 200, r.text
+        assert [d["name"] for d in r.json()["dirs"]] == [f"d{n:04}" for n in range(600)]
+        assert [f["name"] for f in r.json()["files"]] == [f"f{n:04}.md" for n in range(600)]
+
     def test_browse_files_mode_with_ext_filter(
         self,
         integration_client,

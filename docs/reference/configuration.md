@@ -95,7 +95,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 |---|---|---|---|
 | `CI` | — | Identifies a CI environment for workspace checks. | `backend/infra/config.py` |
 | `CORSIA_ALLOW_HOME_WORKSPACE_IN_CI` | — | Allows a home workspace in CI or tests. | `backend/infra/config.py` |
-| `CORSIA_TEST_MODE` | — | Enables test-specific behavior when set to 1. | `backend/app_lifecycle.py`, `backend/app_startup_runtime.py`, `backend/connections/github_agent_home.py`, `backend/core/devices_runtime.py`, `backend/eval/harbor_tools.py`, `backend/eval/host_access_action_review.py`, `backend/eval/tool_allowlist.py`, `backend/events/connectors/github_head_checks.py`, `backend/events/connectors/github_notifications.py`, `backend/events/connectors/github_pr_quiet_watch.py`, `backend/events/connectors/github_repo_activity.py`, `backend/events/connectors/mail_poller.py`, `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_search.py`, `backend/infra/agent_pool_worker.py`, `backend/infra/config.py`, `backend/infra/otel_logs/lifecycle.py`, `backend/infra/startup_prerequisites.py`, `backend/infra/update_status.py`, `backend/tools/private_runtime_files.py` |
+| `CORSIA_TEST_MODE` | — | Enables test-specific behavior when set to 1. | `backend/app_lifecycle.py`, `backend/app_startup_runtime.py`, `backend/connections/github_agent_home.py`, `backend/core/devices_runtime.py`, `backend/eval/harbor_tools.py`, `backend/eval/host_access_action_review.py`, `backend/eval/tool_allowlist.py`, `backend/events/connectors/github_head_checks.py`, `backend/events/connectors/github_notifications.py`, `backend/events/connectors/github_pr_quiet_watch.py`, `backend/events/connectors/github_repo_activity.py`, `backend/events/connectors/mail_poller.py`, `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_search.py`, `backend/infra/agent_pool_worker.py`, `backend/infra/config.py`, `backend/infra/otel_logs/lifecycle.py`, `backend/infra/startup_prerequisites.py`, `backend/infra/update_status.py`, `backend/main.py`, `backend/tools/private_runtime_files.py` |
 | `GITHUB_ACTIONS` | — | Identifies GitHub Actions for workspace checks. | `backend/infra/config.py` |
 
 ## Standard variables CORSIA reads
@@ -112,6 +112,8 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `PATH` | — | Provides executable search paths. | `backend/cli_github.py`, `backend/tools/mcp_local_transport.py`, `backend/tools/shell_sandbox.py` |
 | `PYTHONPATH` | — | Provides Python import paths; helper processes keep it after the backend directory. | `backend/infra/agent_pool_worker.py` |
 | `SHELL` | — | Selects the user's shell. | `backend/cli_location.py` |
+| `SSL_CERT_DIR` | — | Selects a folder of certificate authorities to trust in place of the default folder, which is `/etc/ssl/certs` on a Mac. Some connections, such as those to Microsoft, then trust only this folder, unless `SSL_CERT_FILE` is set too. | `backend/infra/https_context.py` |
+| `SSL_CERT_FILE` | — | Selects a file of certificate authorities to trust in place of the default list. | `backend/infra/https_context.py` |
 | `TIKTOKEN_CACHE_DIR` | — | Selects the tokenization cache directory. | `backend/core/token_estimation.py` |
 | `TZ` | — | Provides the timezone for provider usage limits. | `backend/subagents/provider_usage_limits.py` |
 | `XDG_CONFIG_HOME` | — | Selects the XDG configuration directory. | `backend/automation/script_sandbox.py`, `backend/infra/git_state_cache.py` |

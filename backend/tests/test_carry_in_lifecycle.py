@@ -843,6 +843,7 @@ def _status(active=0, waiting=0, total=7):
     ([{"status": "ok"}, _status()], "unreadable", 1),  # no activity fields: unproven
     ([None, _status()], "unreadable", 1),  # unauthenticated or unreachable
     ([_status(), {"active_requests": 0, "waiting_requests": 0}], "unreadable", 2),  # no total to compare
+    ([_status(total="7"), _status(total="7")], "unreadable", 1),  # a total that is no number can't show a new request
 ])
 async def test_omlx_state_needs_two_authenticated_idle_reads_with_no_new_request(monkeypatch, readings, state, reads):
     from infra import carry_in_capacity

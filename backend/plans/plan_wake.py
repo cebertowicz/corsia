@@ -19,8 +19,7 @@ What it will not do:
 The identity of the input is ``plan-wake:{kind}:{subject}:{revision}``, with
 ``:{about}`` when the result concerns a second node the subject alone does not
 name: the same result appended twice is the same input, and a later result
-about the same subject is a new one. The words come from ``prompts.plan_wakes``; the facts come
-from Plans.
+about the same subject is a new one. The words come from ``prompts.plan_wakes``.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ REVISION_REQUESTED = "revision_requested"
 #: A reviewer's verdict settled a review step this thread authored (``plans.review_settle``).
 REVIEW_PASSED = "review_passed"
 REVIEW_FAILED = "review_failed"
+REVIEW_MOVED_ON = "review_moved_on"  # sent back uncounted: the work changed after it was read
 #: A canonical task's requirements changed while this thread has live work under it.
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).
@@ -54,9 +54,10 @@ PREREQUISITE_SETTLED = "prerequisite_settled"
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
 #: The weekly review of this thread's plan's Later pile (``plans.later_review``).
 LATER_REVIEW = "later_review"
-#: A question this thread asked was withdrawn when the task it came from closed
-#: (``plans.decision_lifecycle.withdraw_for_closed_source``).
+#: A question this thread asked was withdrawn as its source task closed (``decision_lifecycle.withdraw_for_closed_source``).
 DECISION_WITHDRAWN = "decision_withdrawn"
+#: The review of the person's Activity this thread leads (``plans.ask_review``); its subject is the scope.
+ACTIVITY_REVIEW = "activity_review"
 
 def wake_id(kind: str, subject_id: str, revision: int | str, about: str | None = None) -> str:
     """The durable identity of one wake, so a reader can ask whether it was sent."""
@@ -77,11 +78,10 @@ def append_input(
 
     The single place this domain turns a plan result into an input: one
     admission guard, one digest boundary, one role/intent/delivery shape (a
-    system context-event wake, like every routed event). What
-    genuinely differs between results is passed in -- identity, words,
-    metadata, whether a currency condition travels with it, and whether a
-    model-less recipient is a skip or takes the input to hold for a model --
-    so the kinds cannot drift apart into two writers again.
+    system context-event wake, like every routed event). What genuinely differs
+    between results is passed in -- identity, words, metadata, whether a currency
+    condition travels with it, and whether a model-less recipient is a skip or takes
+    the input to hold for a model -- so the kinds cannot drift into two writers again.
 
     Returns the accepted input, or None when the recipient cannot take input.
     """
@@ -155,7 +155,7 @@ def append(
     delegated step's worker names that step and worker (``delegated_step_id``,
     ``delegated_worker``): it stays worth a Turn while the step is open, free
     of holds, and still delegated to that worker (``wake_currency``). A wake
-    naming ``open_node_id`` stays worth one while that task is open.
+    naming ``open_node_id`` stays worth one while that task is open; its delegated step, through a hold too.
     The duplicate check before the insert guarantees one input per identity,
     whatever text a repeat carries: an existing identity returns that input.
     Repeated observations cannot re-send even when their text changes. ``chip``
@@ -233,7 +233,7 @@ def with_next(db, plan_id: str, executor: str, line: str, **facts) -> str:
     from plans.withheld_projection import wake_next
 
     block = close_next.executor_next(db, plan_id, executor)
-    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db)
+    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db, sent=True)
     return f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
 
 

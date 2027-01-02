@@ -33,7 +33,7 @@ async def test_cdp_error_logs_method_id_and_code_but_never_its_message(caplog):
 
 @pytest.mark.asyncio
 async def test_a_batched_cdp_error_logs_method_id_and_code_but_never_its_message(caplog):
-    from host_access import browser_cdp_batch
+    from host_access import browser_cdp
 
     class Socket:
         async def send(self, _message):
@@ -43,7 +43,7 @@ async def test_a_batched_cdp_error_logs_method_id_and_code_but_never_its_message
             return json.dumps({'id': 1, 'error': {'code': -32000, 'message': f'no node: {QUOTED_PARAM}'}})
 
     caplog.set_level(logging.DEBUG)
-    client = browser_cdp_batch.BatchingCdpClient('ws://page')
+    client = browser_cdp.CdpClient('ws://page')
     client.socket = Socket()
     assert await client.call_many(None, 'DOM.describeNode', [{'backendNodeId': 1}]) == [None]
     assert 'DOM.describeNode (id 1) failed with code -32000' in caplog.text and QUOTED_PARAM not in caplog.text
@@ -121,24 +121,6 @@ async def test_cdp_records_parent_links_from_pushed_search_paths():
 
 
 @pytest.mark.asyncio
-async def test_page_endpoint_resolves_the_browser_url_to_the_page_the_session_shows(monkeypatch):
-    resolved = []
-    monkeypatch.setattr(browser_cdp, "_page_endpoint",
-                        lambda browser, url, title: resolved.append((browser, url, title)) or "ws://page.test/devtools/page/1")
-    outputs = {
-        ("get", "cdp-url"): '{"data":{"cdpUrl":"ws://browser.test/devtools/browser/1"}}',
-        ("get", "url"): '{"data":{"url":"https://example.test/current"}}',
-        ("get", "title"): '{"data":{"title":"Current"}}',
-    }
-
-    async def run(args, _timeout):
-        return CommandResult(0, outputs[tuple(args)], "")
-
-    assert await browser_cdp.page_endpoint(run) == "ws://page.test/devtools/page/1"
-    assert resolved == [("ws://browser.test/devtools/browser/1", "https://example.test/current", "Current")]
-
-
-@pytest.mark.asyncio
 async def test_page_endpoint_fails_closed_without_a_browser_url():
     async def run(_args, _timeout):
         return CommandResult(1, "", "no browser")
@@ -158,24 +140,6 @@ async def test_page_endpoint_fails_closed_without_a_browser_url():
 ])
 def test_only_a_password_input_counts_as_a_password_field(node, password):
     assert browser_cdp._is_password_input(node) is password
-
-
-def test_page_endpoint_prefers_the_sessions_current_page(monkeypatch):
-    targets = [
-        {"type": "page", "url": "about:blank", "webSocketDebuggerUrl": "ws://page.test/devtools/page/blank"},
-        {"type": "page", "url": "https://example.test/current", "title": "Other", "webSocketDebuggerUrl": "ws://page.test/devtools/page/other"},
-        {"type": "page", "url": "https://example.test/current", "title": "Current", "webSocketDebuggerUrl": "ws://page.test/devtools/page/current"},
-    ]
-
-    class Response:
-        def __enter__(self):
-            return io.BytesIO(json.dumps(targets).encode())
-
-        def __exit__(self, *_args):
-            pass
-
-    monkeypatch.setattr(browser_cdp_targets, "urlopen", lambda *_args, **_kwargs: Response())
-    assert browser_cdp._page_endpoint("ws://browser.test/devtools/browser/1", "https://example.test/current", "Current") == "ws://page.test/devtools/page/current"
 
 
 @pytest.mark.asyncio

@@ -3,9 +3,8 @@
 A timed-out wait and a saved login or item that wasn't filled are plain sentences, so the prefix rule read
 them as done (corsia#4149). The pages, browser sessions and approvals are the fill executor tests' own.
 
-Some lines of a fill that failed aren't converted yet: those that name a username, or list usernames or items. A
-failed call's first line shows in the chat, so they need new wording first. The tests named "not_converted_yet" pin
-them as they are until then; they are not a rule that such a line reads done.
+A failed call's first line shows in the chat, so it names no username and lists no usernames or items: those are on the
+second line. A sign-in the person was given keeps its one line, username included, and reads done.
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ pytestmark = pytest.mark.asyncio
 
 _HINT = "Analyze the error above"
 _HANDED = {"not_clean", "get_form", "rejected"}  # the person gets the sign-in, so the call isn't a failure
-_NAMES_USER = {"no_field", "uncertain"}  # these lines name the username
 _LOGIN = {"site": logins.SITE, "username": logins.USER}
 FILLS = fill.saved_login_fills
 _OUT_OF_DATE = saved_fill_identity._OUT_OF_DATE.format(site=logins.SITE, username=logins.USER)
@@ -49,6 +47,13 @@ _REFUSALS = [
 def _failed(text: str) -> str:
     assert reported_failure(text) is True and is_error_result(text)
     return str(text)
+
+
+def _failed_lines(text: str) -> list[str]:
+    """A failed call's two lines; the first, which the chat shows, names no username, and neither adds the hint."""
+    lines = _failed(text).split("\n")
+    assert len(lines) == 2 and logins.USER not in lines[0] and _HINT not in text
+    return lines
 
 
 def _done(text: str) -> str:
@@ -124,7 +129,7 @@ async def test_a_finished_wait_is_done(waits):
     _done(await waits('{"waited": "selector", "selector": "#ready"}'))
 
 
-@pytest.mark.parametrize("status", sorted(set(fill.REFUSED) - _HANDED - _NAMES_USER))
+@pytest.mark.parametrize("status", sorted(set(fill.REFUSED) - _HANDED))
 async def test_a_saved_login_that_wasnt_filled_and_sent_is_failed(login_world, monkeypatch, status):  # noqa: F811
     text = _failed(await _login(login_world, monkeypatch, status))
     assert text == fill.REFUSED[status].format(site=logins.SITE, username=logins.USER)
@@ -135,10 +140,20 @@ async def test_a_saved_login_that_was_filled_and_sent_is_done(login_world, monke
     _done(await _login(login_world, monkeypatch, status))
 
 
-@pytest.mark.parametrize("status", sorted(_NAMES_USER))
-async def test_a_login_line_that_names_the_username_is_not_converted_yet(left_login, status):
-    text = _done(await left_login(status))
-    assert text == fill.REFUSED[status].format(site=logins.SITE, username=logins.USER) and logins.USER in text
+@pytest.mark.parametrize(("status", "first", "second"), [
+    ("no_field", "The saved login for {site} wasn't filled: this page doesn't show exactly one password field.",
+     "If it asks for the username first, enter {username}, go on to the password page and try again."),
+    ("uncertain", "The saved login for {site} may have been typed into the page, and its form may have been sent: "
+     "the page didn't respond as expected.", "Username: {username}. Take a snapshot to see where the page is."),
+])
+async def test_a_login_line_that_needs_the_username_fails_with_it_on_the_second_line(left_login, status, first, second):
+    assert _failed_lines(await left_login(status)) == [
+        first.format(site=logins.SITE), second.format(username=logins.USER)]
+
+
+@pytest.mark.parametrize("status", sorted(fill.REFUSED))
+async def test_no_failed_login_line_names_the_username_first(status):
+    assert "{username}" not in fill.REFUSED[status].split("\n")[0]
 
 
 @pytest.mark.parametrize("status", sorted(_HANDED))
@@ -156,10 +171,11 @@ async def test_a_sign_in_the_person_declined_is_failed_and_names_no_username(log
 
 
 @pytest.mark.parametrize("declined", [browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED])
-async def test_a_declined_sign_in_whose_line_names_the_username_is_not_converted_yet(login_world, left_login, declined):  # noqa: F811
+async def test_a_rejected_login_whose_sign_in_the_person_declined_is_failed(login_world, left_login, declined):  # noqa: F811
     login_world.owner.declare = BrowserSessionError(declined)
-    text = _done(await left_login("rejected"))
-    assert text.endswith(declined) and logins.USER in text
+    assert _failed_lines(await left_login("rejected")) == [
+        f"The saved login for {logins.SITE} didn't work, so it's now marked out of date.",
+        f"Username: {logins.USER}. {declined}"]
 
 
 @pytest.mark.parametrize("status", sorted(_HANDED))
@@ -183,17 +199,19 @@ def asks(login_world, monkeypatch, agent_gets):  # noqa: F811
     return ask
 
 
-async def test_an_out_of_date_login_is_not_converted_yet_unless_its_step_wasnt_recorded(login_world, asks):  # noqa: F811
+@pytest.mark.parametrize("declined", [browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED])
+async def test_an_out_of_date_login_is_done_only_when_the_person_has_the_sign_in(login_world, asks, declined):  # noqa: F811
     fill.saved_logins.mark_out_of_date(login_world.login_id)
-    assert browser_control.PERSON_STEP in _done(await asks())
-    login_world.owner.declare = BrowserSessionError(browser_control.PERSON_STEP_DECLINED)
-    assert _done(await asks()) == f"{_OUT_OF_DATE} {browser_control.PERSON_STEP_DECLINED}"
+    assert _done(await asks()).startswith(f"{_OUT_OF_DATE} {browser_control.PERSON_STEP}")
+    login_world.owner.declare = BrowserSessionError(declined)
+    assert _failed_lines(await asks()) == [
+        f"The saved login for {logins.SITE} is out of date.", f"Username: {logins.USER}. {declined}"]
     login_world.owner.declare = RuntimeError("down")
     assert _failed(await asks()) == browser_control.DECLARATION_NOT_RECORDED
 
 
 @pytest.mark.parametrize("since", ["deleted", "updated"])
-async def test_an_out_of_date_refusal_never_fails_with_the_username_when_the_login_changes_after_it(
+async def test_a_login_that_changes_after_its_out_of_date_refusal_is_failed_and_says_so(
         login_world, asks, since):  # noqa: F811
     fill.saved_logins.mark_out_of_date(login_world.login_id)
     real = FILLS.request_fill
@@ -210,7 +228,9 @@ async def test_an_out_of_date_refusal_never_fails_with_the_username_when_the_log
                                (fill.saved_logins.STATUS_OK, login_world.login_id))
             raise
 
-    assert _done(await asks(request)) == _OUT_OF_DATE
+    assert _failed_lines(await asks(request)) == [
+        f"The saved login for {logins.SITE} was out of date when you asked, and has changed since.",
+        f"Username: {logins.USER}. Try again."]
     assert not login_world.owner.declared
 
 
@@ -237,16 +257,18 @@ async def test_a_refused_request_whose_login_went_out_of_date_still_gives_the_pe
     assert text == f"{FILLS._NOT_CURRENT} {browser_control.PERSON_STEP_DECLINED}" and logins.USER not in text
 
 
-async def test_a_no_match_that_lists_usernames_or_items_is_not_converted_yet(item_world, monkeypatch, agent_gets):  # noqa: F811
+async def test_a_no_match_is_failed_with_what_the_agent_may_use_on_the_second_line(item_world, monkeypatch, agent_gets):  # noqa: F811
     async def on_page(_thread_id):
         return logins.SITE
 
     monkeypatch.setattr(browser_saved_login, "_page_url", on_page)
     monkeypatch.setattr(fill, "usable_usernames", lambda *_args: ["one", "two"])
-    text = _done(await agent_gets(items.THREAD, saved_login={"site": logins.SITE, "username": "nobody"}))
-    assert text == browser_saved_login.NO_MATCH + browser_saved_login.ON_PAGE.format(site=logins.SITE, usernames="one, two")
-    text = _done(await agent_gets(items.THREAD, selector="@e5", saved_item="nothing"))
-    assert text.startswith("No saved item has that name.") and f'{items.NAME} ("{items.LABEL}")' in text
+    assert _failed_lines(await agent_gets(items.THREAD, saved_login={"site": logins.SITE, "username": "nobody"})) == [
+        "No saved login you may use matches that site and username.",
+        f"Saved logins you may use on this page, with site {logins.SITE}: one, two."]
+    first, second = _failed_lines(await agent_gets(items.THREAD, selector="@e5", saved_item="nothing"))
+    assert first == "No saved item has that name." and second.startswith("Saved items you may ask for: ")
+    assert f'{items.NAME} ("{items.LABEL}")' in second
 
 
 async def test_asking_the_person_is_done_and_a_request_that_cant_be_made_is_failed(
@@ -306,7 +328,7 @@ async def test_a_failure_after_the_saved_password_was_typed_never_shows_it(login
     monkeypatch.setattr(fill.page, "type_values", typing)
     monkeypatch.setattr(fill.page, "submit", not_sent)
     text = await fill.fill_saved_login(logins.THREAD, login_world.login_id)
-    (_done if status == "uncertain" else _failed)(text)
+    _failed(text)
     assert login_world.typed == [login_world.sentinel] and login_world.sentinel not in text
     assert text == fill.REFUSED[status].format(site=logins.SITE, username=logins.USER)
 

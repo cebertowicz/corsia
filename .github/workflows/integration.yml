@@ -3,6 +3,9 @@ name: Integration tests (L3)
 on:
   pull_request:
     branches: [main, dev]
+    # Starts only when the pull request is marked ready: a skipped job counts
+    # as passed for a required check, so the job must not be created on a push.
+    types: [ready_for_review]
   workflow_dispatch:
     inputs:
       live_reviewer:
@@ -10,6 +13,9 @@ on:
         type: boolean
         required: false
         default: false
+
+permissions:
+  contents: read
 
 concurrency:
   group: integration-${{ github.ref }}
@@ -32,7 +38,7 @@ jobs:
         with:
           event_name: ${{ github.event_name }}
           base_ref: ${{ github.base_ref }}
-          patterns: '^backend/|^requirements[^/]*\.txt$|^\.github/workflows/integration\.yml$|^\.github/actions/relevance/action\.yml$'
+          patterns: '^backend/|^\.github/workflows/integration\.yml$|^\.github/actions/relevance/action\.yml$'
 
   integration:
     needs: relevance
@@ -40,7 +46,8 @@ jobs:
     name: Integration tests (L3)
     # macOS: the L3 contract suite runs agent shells under Seatbelt
     # (sandbox-exec) and requires Safehouse, neither of which exists on Linux.
-    runs-on: macos-15
+    # A failed preflight only has to report itself, so it does not wait for a Mac.
+    runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}
     # A hang guard sized to slow runners. On 2026-11-04 most green jobs took 11
     # to 19 minutes (median 15), but on slow runners the tests alone took up to
     # 23.5 minutes after about 5 minutes of setup, and passing runs were
@@ -76,13 +83,11 @@ jobs:
           echo "CORSIA_STATE_DIR=$RUNNER_TEMP/corsia-ci-state" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/corsia-ci-workspace/.corsia" "$RUNNER_TEMP/corsia-ci-state"
 
+      # No pip cache here: this workflow never runs on dev, so each pull request
+      # would save its own copy (about 250 MB) and crowd the shared cache store.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-test.txt
 
       - name: Install Safehouse
         run: scripts/install-ci-safehouse
@@ -166,7 +171,8 @@ jobs:
     needs: relevance
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || (needs.relevance.outputs.relevant == 'true' && github.event_name == 'workflow_dispatch' && inputs.live_reviewer)) }}
     name: Live host reviewer proof (Haiku)
-    runs-on: macos-15
+    # A failed preflight only has to report itself, so it does not wait for a Mac.
+    runs-on: ${{ needs.relevance.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 30
 
     env:
@@ -197,10 +203,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-test.txt
 
       - name: Install Safehouse
         run: scripts/install-ci-safehouse

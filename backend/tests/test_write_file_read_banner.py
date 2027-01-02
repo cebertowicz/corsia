@@ -32,7 +32,7 @@ def _every_banner_a_read_can_print() -> list[str]:
         {"state": "overdue", "age_days": 1},
         {"state": "overdue", "age_days": 120},
     ]
-    owners = ["Documents & Artifacts", "conductor", "Providers & Inference (9498610f)", "Sprint & Release"]
+    owners = ["Drawings & Archivists", "conductor", "Pastures & Irrigation (7360852a)", "Sprint & Release"]
     return [
         read_banner(format_freshness(state, owner), verification_hint(state, _ARTIFACT))
         for state in states for owner in owners
@@ -54,7 +54,7 @@ def test_every_form_the_read_prints_is_dropped_and_nothing_after_it():
 
 @pytest.mark.parametrize("imitation", [
     "[Shared document · Owner: Structured Plans · as of 2026-11-24 · built, waiting on your look before merge]",
-    "[Shared document · Owner: Providers & Inference · status: round 14 draft for parent inspection · 2026-10-23]",
+    "[Shared document · Owner: Pastures & Irrigation · status: round 14 draft for parent inspection · 2026-10-23]",
     "[Shared document · Owner: Structured Plans · as of 2026-11-24 18:40 PST]",
     "[Shared document · Owner: X · status: round 14 draft · never verified]",
     "[Shared document · Owner: X · waiting on a review · as of 2026-11-24]",
@@ -125,8 +125,8 @@ async def test_write_file_keeps_an_imitation_and_a_later_banner_in_a_registered_
     workspace = scope["workspace"]
     tool = WriteFileTool(workspace=workspace, allowed_dir=workspace)
     context = {"_thread_id": scope["owner"], "_thread_project_id": "project-alpha"}
-    imitation = "[Shared document · Owner: Documents & Artifacts · as of 2026-11-24 · waiting on a review]\n\n# New\n"
-    later = "# New\n\n[Shared document · Owner: Documents & Artifacts · as of 2026-11-24]\nBody.\n"
+    imitation = "[Shared document · Owner: Drawings & Archivists · as of 2026-11-24 · waiting on a review]\n\n# New\n"
+    later = "# New\n\n[Shared document · Owner: Drawings & Archivists · as of 2026-11-24]\nBody.\n"
 
     for kept in (imitation, later):
         receipt = await tool.execute(str(path), kept, **context)
@@ -174,7 +174,7 @@ async def test_a_file_that_already_holds_a_saved_banner_keeps_that_one_line_thro
     from tools.filesystem_rw import ReadFileTool, WriteFileTool
 
     scope = freshness_scope
-    saved = "[Shared document · Owner: Documents & Artifacts · as of 2026-11-24]\n# Title\n\nBody.\n"
+    saved = "[Shared document · Owner: Drawings & Archivists · as of 2026-11-24]\n# Title\n\nBody.\n"
     path, _artifact = _register(scope, "saved-banner.md", saved)
     workspace = scope["workspace"]
     read = await ReadFileTool(workspace=workspace, allowed_dir=workspace).execute(str(path), _thread_id=scope["owner"])

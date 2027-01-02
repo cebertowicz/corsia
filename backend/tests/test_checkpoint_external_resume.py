@@ -54,6 +54,7 @@ def _cc_launch_context(snapshot_id: str):
         resume_session_id="provider-session",
         cc_session_id="provider-session",
         prior_invocation=None,
+        reconstructed_transcript=None,
         reconstruction=SimpleNamespace(
             snapshot_id=snapshot_id,
             snapshot=SimpleNamespace(to_dict=lambda: {}),

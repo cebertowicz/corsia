@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 
 from core.message_history import NON_HUMAN_MARKERS, REPLY_VIA_POST_UPDATE_KEY
@@ -11,6 +12,7 @@ from core.reply_context import REPLY_CONTEXT_KEY
 from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_KEY
 from infra.chat_comment_index import place_comments
 from infra.database import get_db, write_transaction
+from infra.delivery_retry import require_ended_original
 from infra.document_viewing import PreparedViewingDocument
 from infra.model_switch_inputs import switch_takes_new_input
 from infra.reply_context import require_every_comment, validate_reply_context
@@ -178,6 +180,15 @@ def input_delivery(message_id: str, *, db: sqlite3.Connection | None = None) -> 
             connection.close()
 
 
+def stopped_with_its_turn(message_id: str) -> bool:
+    """Whether this input was cancelled with a Turn; one taken back while queued never had a Turn."""
+    with closing(get_db()) as connection:
+        return connection.execute(
+            "SELECT 1 FROM messages WHERE id=? AND delivery_state='cancelled' AND active_turn_id IS NOT NULL",
+            (message_id,),
+        ).fetchone() is not None
+
+
 def _accepted_duplicate(
     connection: sqlite3.Connection,
     *,
@@ -282,6 +293,7 @@ def accept_thread_input(
         )
         if duplicate is not None:
             return duplicate
+        require_ended_original(connection, thread_id, metadata)
         _require_current_continuation(thread_id, continuation, connection)
         input_order = int(state["next_input_order"])
         epoch, model = _input_destination(state, input_order)

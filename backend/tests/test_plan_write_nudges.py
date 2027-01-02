@@ -8,6 +8,7 @@ another plan) would leave them stale until a reconnect.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -97,6 +98,20 @@ def test_a_caller_that_delivers_its_own_nudge_collects_the_ids_instead(isolated_
     assert sent.flush() == []
 
 
+def test_work_started_inside_a_collecting_block_still_nudges_after_it(isolated_db, sent):
+    """A task takes a copy of the context it starts in, and its jobs run in copies of that one."""
+    db = get_db()
+    _owner, plan = _plan(db)
+    sent.flush()
+
+    with notifications.collect_touched() as touched:
+        started_inside = contextvars.copy_context()
+    started_inside.run(_add_step, db, plan.id)
+
+    assert touched == []
+    assert sent.flush() == [("steve", [plan.id])]
+
+
 def test_a_watch_deadline_passing_nudges_its_plan(isolated_db, sent):
     db = get_db()
     owner, plan = _plan(db)
@@ -175,12 +190,14 @@ def test_the_attaching_walk_climbs_every_level_and_stops_at_a_cycle(isolated_db)
     assert hierarchy.with_attaching_plans([grand.id], db=db) == (grand.id, child.id, parent.id)
 
 
-def test_the_attaching_walk_is_depth_bounded(isolated_db, monkeypatch):
+def test_the_attaching_walk_reaches_the_top_of_a_deep_chain(isolated_db):
     db = get_db()
-    parent, _child_owner, child = _parent_and_child(db)
-    monkeypatch.setattr(hierarchy, "_MAX_ANCESTOR_DEPTH", 0)
+    chain = [service.ensure_plan("thread", make_thread(db), db=db).id for _ in range(12)]
+    for plan_id, above in zip(chain, chain[1:]):
+        db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (above, plan_id))
+    db.commit()
 
-    assert hierarchy.with_attaching_plans([child.id], db=db) == (child.id,)
+    assert hierarchy.with_attaching_plans([chain[0]], db=db) == tuple(chain)
 
 
 @pytest.mark.parametrize("outcome", ["completed", "error", "cancelled"])

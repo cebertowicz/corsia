@@ -1,16 +1,18 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { createRowAside, type RowAside } from './activityRowAside.svelte';
+	import { createSwipe } from './activitySwipe.svelte';
 	import type { ActivityQueueItem, ActivityRanker } from '$lib/api/activityQueue';
 	import { formatTime } from '$lib/time';
 	import {
 		EMPTY_LINE, EMPTY_TODAY, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, titleBreaks,
 		unreadRepliesLabel, type ActivityTab,
 	} from './activityItems';
-	import { dueMark, isLater, reasonLine, type SetAsideChoice } from './activityPlace';
+	import { dueMark, isLater, reasonLine, whyHere, type SetAsideChoice } from './activityPlace';
 	import ActivityLaterFold, { LATER_MOVING } from './ActivityLaterFold.svelte';
 	import { blockSlot } from '$lib/slotMotion';
 	import SetAsideButton from './SetAsideButton.svelte';
+	import { finishOf, type FinishAction } from './activityFinish';
 
 	/**
 	 * Activity's two lists under one tab row. Your tasks: one line per item in the ranker's order; the open item shows
@@ -35,6 +37,7 @@
 		stale = false,
 		today = () => '',
 		onSetAside = () => {},
+		onFinish = () => {},
 		onTab,
 		onOpen,
 		onDismiss,
@@ -64,6 +67,7 @@
 		today?: () => string;
 		/** Sends a move; settles once the list has been read again. */
 		onSetAside?: (item: ActivityQueueItem, choice: SetAsideChoice) => void | Promise<void>;
+		onFinish?: (item: ActivityQueueItem, action: FinishAction) => void | Promise<void>;
 		onTab: (tab: ActivityTab) => void;
 		onOpen: (key: string) => void;
 		onDismiss: (key: string) => void;
@@ -121,40 +125,22 @@
 		rows[to]?.focus();
 	}
 
-	/** After an act, focuses the row now open, or the list itself when none is, so focus never falls to the page. */
+	/**
+	 * After an act, focuses the row now open, or the list itself when none is, so focus never falls to the page. A row
+	 * still playing its exit is inert, and the list goes with its last row: neither can hold focus.
+	 */
 	export function focusOpen() {
-		const row = listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
-		(row ?? listEl ?? panelEl)?.focus();
+		const rows = items.length ? listEl : undefined;
+		(rows?.querySelector<HTMLElement>('li:not([inert]) > [data-activity-row][aria-current="true"]') ?? rows ?? panelEl)?.focus();
 	}
 
 	const asides = $state<Record<string, RowAside | undefined>>({});
-	const { rowMenu, chose } = createRowAside({
-		asides, canAct: (item) => tab === 'tasks' && !documentDetailOf(item), list: () => listEl, tasks: () => tasks,
-		openKey: () => openKey, idOf, onSetAside: (item, choice) => onSetAside(item, choice), onMotion: () => { motion = true; },
+	const { rowMenu, chose, finished } = createRowAside({
+		asides, canAct: (item) => tab === 'tasks' && !documentDetailOf(item), list: () => listEl, tasks: () => tasks, focusList: focusOpen,
+		openKey: () => openKey, idOf, onSetAside: (item, choice) => onSetAside(item, choice), onFinish: (item, action) => onFinish(item, action), onMotion: () => { motion = true; },
 	});
 
-	// A phone's swipe: a row follows the finger left, and a full swipe dismisses it at once.
-	let swipe = $state<{ key: string; startX: number; startY: number; dx: number; pointer: number } | null>(null);
-	const SWIPE_DISMISS = 0.5;
-	function swipeStart(event: PointerEvent, key: string) {
-		if (event.pointerType !== 'touch') return;
-		swipe = { key, startX: event.clientX, startY: event.clientY, dx: 0, pointer: event.pointerId };
-	}
-	function swipeMove(event: PointerEvent) {
-		if (!swipe || event.pointerId !== swipe.pointer) return;
-		const dx = Math.min(0, event.clientX - swipe.startX);
-		// A mostly vertical move is the list scrolling, not a swipe.
-		if (swipe.dx === 0 && Math.abs(event.clientY - swipe.startY) > Math.abs(dx)) { swipe = null; return; }
-		swipe = { ...swipe, dx };
-	}
-	function swipeEnd(event: PointerEvent) {
-		if (!swipe || event.pointerId !== swipe.pointer) return;
-		const width = (event.currentTarget as HTMLElement).offsetWidth || 1;
-		const { key, dx } = swipe;
-		swipe = null;
-		if (-dx / width >= SWIPE_DISMISS) onDismiss(key);
-	}
-	const swiped = (key: string) => (swipe?.key === key && swipe.dx < 0 ? `transform: translateX(${swipe.dx}px)` : undefined);
+	const swipe = createSwipe((key) => onDismiss(key));
 </script>
 
 <div class="activity-list" aria-busy={loading}>
@@ -236,20 +222,20 @@
 		class="row"
 		class:open
 		id={idOf(item.key)}
-		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
-		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
+		in:blockSlot|global={{ off: !motion || tab !== 'tasks', still: later && index >= LATER_MOVING }}
+		out:blockSlot|global={{ off: !motion || tab !== 'tasks', still: later && index >= LATER_MOVING }}
 		onintroend={grown}
-		onpointerdown={doc ? (event) => swipeStart(event, item.key) : undefined}
-		onpointermove={doc ? swipeMove : undefined}
-		onpointerup={doc ? swipeEnd : undefined}
-		onpointercancel={() => { swipe = null; }}
+		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
+		onpointermove={doc ? swipe.move : undefined}
+		onpointerup={doc ? swipe.end : undefined}
+		onpointercancel={swipe.cancel}
 	>
 		<button
 			type="button"
 			class="item press-tint"
 			class:sel={open}
 			class:aside={tab === 'tasks' && !doc}
-			style={swiped(item.key)}
+			style={swipe.styleOf(item.key)}
 			data-activity-row
 			aria-current={open ? 'true' : undefined}
 			onclick={() => onOpen(item.key)}
@@ -270,9 +256,9 @@
 				</span>
 				<span class="sub indent"><span class="src">{item.source.thread_label}</span><span class="tail">{' · '}{item.kind === 'draft' && 'missing' in item.detail && item.detail.missing && !item.detail.unconfirmed ? 'File missing' : KIND_LABEL[item.kind]}{#if due}{' · '}<span class="due">{due}</span>{:else if item.raised_at}{` · ${ageLabel(item.raised_at)}`}{/if}{replies ? ` · ${unreadRepliesLabel(replies)}` : ''}</span></span>
 				{#if later}
-					<span class="why" class:two={!open}>{reasonLine(item, day, rankerName)}</span>
+					<span class="why" class:two={!open}>{reasonLine(item, day)}</span>
 				{:else if open}
-					<span class="why">{item.rank ? `Why it’s here: ${item.rank.reason}` : 'Not ranked yet'}</span>
+					<span class="why">{whyHere(item)}</span>
 				{/if}
 			{/if}
 		</button>
@@ -283,7 +269,9 @@
 				title={item.title}
 				{today}
 				back={later}
+				finish={finishOf(item)}
 				onChoose={(choice) => void chose(item, choice)}
+				onFinish={(action) => void finished(item, action)}
 			/>
 		{/if}
 		{#if doc && item.key !== allReadKey}
@@ -316,9 +304,7 @@
 	.tab[aria-selected='true'] { color: var(--text-primary); border-bottom-color: var(--accent); }
 	.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 	.count { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-	.link {
-		padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer;
-	}
+	.link { padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
 	.link:disabled { color: var(--text-tertiary); cursor: default; }
 	.by {
 		display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-3) var(--edge) var(--space-2);
@@ -337,6 +323,7 @@
 	.notes .item { padding-right: calc(var(--space-6) + var(--space-2)); }
 	.item.sel { background: var(--accent-wash); }
 	@media (hover: hover) { .item:not(.sel):not(.ghost):hover { background: var(--bg-hover); } }
+	.item:global([data-menu-open]):not(.sel):not(.ghost) { background: var(--bg-active); } /* As specific as hover: the pointer is usually on it. */
 	.item:focus-visible, .link:focus-visible, .dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.itemtop { display: flex; gap: var(--space-2); align-items: baseline; min-width: 0; }
 	.rank {
@@ -348,7 +335,9 @@
 	strong.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.sub { display: block; padding: var(--space-px-3) 0 0; color: var(--text-tertiary); font-size: var(--text-caption); }
 	/* One line: only the source name shortens (the sidebar's rule: nowrap + ellipsis, SidebarThreadRow.svelte:303-307); kind, due or age and replies stay whole. */
-	.sub.indent { padding-left: var(--title-indent); display: flex; min-width: 0; white-space: nowrap; }
+	.sub.indent { display: flex; min-width: 0; white-space: nowrap; }
+	/* The indent is counted in digits (ch) of the rank's own size: measured in this line's smaller text it came out short of the title. */
+	.sub.indent::before { content: ''; flex: none; width: var(--title-indent); font-size: var(--text-footnote); }
 	.sub .src { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.sub .tail { flex: none; white-space: pre; }
 	.why { display: block; padding: var(--space-2) 0 var(--space-px-2) var(--title-indent); color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.4; }
@@ -374,7 +363,7 @@
 	.today-empty { list-style: none; }
 	.row-failed { margin-top: 0; padding-left: 0; }
 	.ghost { cursor: default; }
-	.ghost .bar { display: block; height: var(--space-2); width: 45%; margin: var(--space-2) 0 var(--space-2) var(--title-indent); border-radius: var(--radius-xs); background: var(--bg-hover); }
+	.ghost .bar { display: block; height: var(--space-2); width: 45%; margin: var(--space-2) 0 var(--space-2) var(--title-indent); font-size: var(--text-footnote); border-radius: var(--radius-xs); background: var(--bg-hover); }
 	.ghost .bar.wide { width: 80%; height: var(--space-3); }
 	.empty { padding: calc(var(--space-7) + var(--space-2)) var(--edge) var(--space-2); }
 	.empty b { font-size: var(--text-subhead); font-weight: var(--fw-semibold); }

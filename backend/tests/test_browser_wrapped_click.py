@@ -9,7 +9,7 @@ from host_access import browser_dom_write, browser_session_commands, browser_wra
 from host_access.browser_cli import CommandCancelled, CommandResult
 from host_access.browser_dom_frames import FrameWalk
 from host_access.browser_dom_hit import Located
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, PageCrashed
 
 PAGE = "ws://page.test/devtools/page/1"
 BOX = {"x": 48, "y": 34, "width": 100, "height": 40}
@@ -123,9 +123,9 @@ async def test_any_other_click_runs_natively_once(page, change):
 async def test_a_link_with_a_blank_middle_that_cant_be_pressed_is_an_error_and_not_a_native_click(page, found):
     page["found"] = found
     owner = Owner()
-    with pytest.raises(BrowserSessionError, match="Nothing was clicked"):
+    with pytest.raises(BrowserSessionError, match="Nothing was clicked") as missed:
         await _click(owner)
-    assert owner.ran == [] and page["written"] == []
+    assert owner.ran == [] and page["written"] == [] and not missed.value.may_have_run
 
 
 @pytest.mark.asyncio
@@ -144,9 +144,31 @@ async def test_other_commands_and_a_click_without_a_page_endpoint_are_not_looked
 async def test_a_click_the_page_failed_on_is_reported_and_not_pressed_again(page, failure):
     page["write"] = failure
     owner = Owner()
-    with pytest.raises(BrowserSessionError, match="may or may not have gone through"):
+    with pytest.raises(BrowserSessionError, match="may or may not have gone through") as unknown:
         await _click(owner)
-    assert owner.ran == []
+    assert owner.ran == [] and unknown.value.may_have_run
+
+
+@pytest.mark.asyncio
+async def test_a_crash_heard_during_the_look_refuses_the_click(page, monkeypatch):
+    """The middle may be blank, and a native press there would be reported as a click."""
+    async def crashed(_page, *, limited):
+        raise PageCrashed("This page couldn't be checked")
+    page["lines"] = {}  # not in the page itself, so its frames are searched
+    monkeypatch.setattr(browser_wrapped_click, "walk_frames", crashed)
+    owner = Owner()
+    with pytest.raises(BrowserSessionError, match="couldn't be checked.*close the browser") as refused:
+        await _click(owner)
+    assert owner.ran == [] and page["written"] == [] and not refused.value.may_have_run
+
+
+@pytest.mark.asyncio
+async def test_a_crash_heard_once_the_middle_is_known_to_be_blank_is_named_as_one(page):
+    page["found"] = PageCrashed("This page couldn't be checked")
+    owner = Owner()
+    with pytest.raises(BrowserSessionError, match="couldn't be checked.*close the browser") as refused:
+        await _click(owner)
+    assert owner.ran == [] and page["written"] == [] and not refused.value.may_have_run
 
 
 @pytest.mark.asyncio
@@ -165,10 +187,10 @@ async def test_a_look_that_uses_up_the_limit_is_an_error_and_starts_no_native_cl
         await asyncio.Event().wait()
     monkeypatch.setattr(browser_wrapped_click.browser_dom_hit, "read_box", held)
     owner = Owner()
-    with pytest.raises(BrowserSessionError, match="Nothing was clicked: the page took too long"):
+    with pytest.raises(BrowserSessionError, match="Nothing was clicked: the page took too long") as late:
         await browser_wrapped_click.click_or_run(
             owner, None, _no_command, PAGE, ("click", "@e2"), lease_id=None, timeout=0.05)
-    assert owner.ran == []
+    assert owner.ran == [] and not late.value.may_have_run
 
 
 def _held_click(monkeypatch, statuses):

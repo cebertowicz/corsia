@@ -9,7 +9,7 @@
 	import { setContext } from 'svelte';
 	import { canvasCompact, artifactTabSheetOpen, paneOverlay, shellCanvas, SETTLED_LEAF_WIDTH } from '$lib/stores/artifactCanvas';
 	import {
-		threadWorkspaces, splitWidth as splitWidthStore, emptyWorkspace, setActiveSurface,
+		threadWorkspaces, splitWidth as splitWidthStore, shownWorkspace, setActiveSurface,
 		setActiveTab, setLeafVisible,
 	} from '$lib/stores/artifactWorkspace';
 	import { computeSplitLayout, ARTIFACT_MIN, DIVIDER_WIDTH, PANE_DRAWER_WIDTH, isCompactCanvas, settledLeafWidth } from '$lib/artifactSplitLayout';
@@ -18,6 +18,7 @@
 	import { tabDocumentImage } from '$lib/stores/tabViewState';
 	import { returnToPlanNode } from '$lib/planLeafReturn';
 	import { releaseDisplayedDocument, updateDocumentOpenCapability } from '$lib/ws/presence';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	let {
 		threadId,
@@ -30,12 +31,12 @@
 		threadId: string | null;
 		chatPanelRef?: ChatPanel;
 		isDraggingOver: boolean;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		onAutoCreateThread: () => Promise<void>;
 		onArtifactHeaderInset?: (width: number | null) => void;
 	} = $props();
 
-	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
+	const workspace = $derived(shownWorkspace($threadWorkspaces, threadId));
 	const hasTabs = $derived(workspace.tabs.length > 0);
 	const activeTab = $derived(workspace.tabs.find((tab) => tab.instanceId === workspace.activeTabId) ?? null);
 

@@ -59,7 +59,7 @@ async def test_withdraw_draft_only_moves_an_open_draft(mail, closing):
     saved = await _draft(mail)
     draft_id = saved["draft_id"]
     if closing in ("sending", "sent"):
-        claim_for_send(draft_id)
+        claim_for_send(_row(draft_id), (mail.workspace / saved["path"]).read_bytes())
     if closing == "sent":
         mark_sent(draft_id, "ext-1")
     if closing == "person":
@@ -92,7 +92,7 @@ async def test_discard_draft_writes_person(mail):
 async def test_a_draft_that_is_not_discarded_has_no_closer(mail):
     saved = await _draft(mail)
     assert _row(saved["draft_id"])["discarded_by"] is None
-    claim_for_send(saved["draft_id"])
+    claim_for_send(_row(saved["draft_id"]), (mail.workspace / saved["path"]).read_bytes())
     mark_sent(saved["draft_id"], "ext-1")
     assert _row(saved["draft_id"])["discarded_by"] is None
 
@@ -132,7 +132,7 @@ async def test_tool_refuses_an_unknown_draft_and_another_conversation(mail):
 @pytest.mark.asyncio
 async def test_tool_refuses_a_draft_being_sent_or_unconfirmed(mail):
     saved = await _draft(mail)
-    claim_for_send(saved["draft_id"])
+    claim_for_send(_row(saved["draft_id"]), (mail.workspace / saved["path"]).read_bytes())
     assert await _withdraw(mail.thread, saved["draft_id"]) == SENDING
     assert _row(saved["draft_id"])["state"] == "sending"
 
@@ -337,7 +337,7 @@ async def test_a_withdraw_waits_for_send_now_then_refuses(mail, settles, expecte
         await asyncio.sleep(0.2)
         assert not task.done(), "withdraw must wait while Send now holds the draft's lock"
         assert _row(draft_id)["state"] == "open"
-        claim_for_send(draft_id)
+        claim_for_send(_row(draft_id), (mail.workspace / saved["path"]).read_bytes())
         if settles == "sent":
             mark_sent(draft_id, "ext-1")
     assert await asyncio.wait_for(task, 5) == expected

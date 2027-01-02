@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from connections.account_errors import AccountError
+from connections.account_state import CONSENT_CANCELLED, REQUEST_REFUSED
 from infra import key_store
 from infra.db_async import run_in_db
 
@@ -66,11 +67,15 @@ class GoogleSignInRejected(GoogleError):
 
 
 class GoogleSignInError(GoogleError):
-    """An actionable error while starting or finishing a Google sign-in."""
+    """An actionable error while starting or finishing a Google sign-in.
 
-    def __init__(self, message: str, *, browser_message: str | None = None) -> None:
+    ``cause`` is what the failure is recorded as: the person not finishing, unless the raise says otherwise.
+    """
+
+    def __init__(self, message: str, *, browser_message: str | None = None, cause: str = CONSENT_CANCELLED) -> None:
         super().__init__(message)
         self.browser_message = browser_message
+        self.cause = cause
 
 
 class GoogleRequestFailed(GoogleError):
@@ -160,6 +165,7 @@ async def token_subject(access_token: str) -> str:
         raise GoogleSignInError(
             "Google did not provide an account identity. Call google_connect and try again.",
             browser_message="Google did not provide an account identity. Go back to CORSIA and try again.",
+            cause=REQUEST_REFUSED,
         )
     return subject
 

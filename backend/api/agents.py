@@ -11,9 +11,14 @@ from core.agent_roster_mutations import RosterChangeError, change_agent
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_in_db
+from infra.project_fence import HistoryFence, withhold
 from infra.queries import thread_available_sql
+from infra.thread_confinement import Reader
 
 router = APIRouter(prefix="/api", tags=["agents"])
+
+#: What an agent of another project isn't shown in the list.
+_WORDS = ("responsibility", "responsibility_paths", "responsibility_domains", "coordination_notes")
 
 
 
@@ -55,7 +60,9 @@ async def list_agents(project_id: str | None = None, user: dict = Depends(requir
             else:
                 sql += " AND project_id IS NULL"
             sql += " ORDER BY updated_at DESC, id ASC"
-            return [_agent_row(row) for row in db.execute(sql, params).fetchall()]
+            agents = [_agent_row(row) for row in db.execute(sql, params).fetchall()]
+            line = HistoryFence.for_list(Reader.from_user(user), db=db).withheld_line(project_id or None)
+            return [withhold(agent, line, *_WORDS) for agent in agents]
         finally:
             db.close()
 

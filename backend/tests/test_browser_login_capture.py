@@ -15,11 +15,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi import WebSocketDisconnect
 
-from host_access import browser_login_capture as capture, browser_pane, browser_session_commands, browser_steps
-from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
+from host_access import browser_fill_marks, browser_login_capture as capture, browser_pane, browser_session_commands, browser_steps
+from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle, browser_tab_script
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
-from host_access.browser_shown import SHOWN
+from host_access.browser_shown import _ON_NODE, SHOWN
 from host_access.browser_control import PageAccess
 from infra import saved_login_offers
 from tests.test_browser_pane import FakePane, screencast  # noqa: F401 - autouse fixture: no real page screencast
@@ -30,6 +30,8 @@ KEY = f"{THREAD}:session-1"
 SITE = "https://accounts.example.com"
 # A unique value the person types; it must reach offer_login and nowhere else.
 MARKER = "zq-marker-7c41e0b9-only-in-the-offer"
+# The element of a frame in the top document, in the fake page.
+FRAME_ELEMENT = 900
 
 
 class Holder:
@@ -101,6 +103,7 @@ class FakeCdp:
         self.attached: list[dict] = []
         self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self.found: dict[int, object] = {}
 
     async def __aenter__(self) -> FakeCdp:
         return self
@@ -126,7 +129,7 @@ class FakeCdp:
         if method == "Page.enable":
             page.watchers.append(self.socket.queue)
             return {}
-        if method == "Target.setAutoAttach":
+        if method in {"Inspector.enable", "Target.setAutoAttach"}:
             return {}
         if method == "Page.getFrameTree":
             (top, origin), *children = page.frames
@@ -135,7 +138,9 @@ class FakeCdp:
                 "frame": {"id": top, "loaderId": page.loader, "securityOrigin": origin, "url": "https://reported.example/"},
                 "childFrames": [{"frame": {"id": frame, "securityOrigin": child_origin}} for frame, child_origin in children]}}
         if method == "Page.createIsolatedWorld":
-            assert params["worldName"] == "corsia-login-capture" and params["grantUniveralAccess"] is False
+            # A world per frame: one for the read, one for the shown test.
+            assert params["worldName"] in {f"corsia-{use}-{params['frameId']}" for use in ("login-capture", "shown")}
+            assert params["grantUniveralAccess"] is False
             context = 100 + len(self.contexts)
             self.contexts[context] = params["frameId"]
             return {"executionContextId": context}
@@ -143,10 +148,15 @@ class FakeCdp:
             node = params["backendNodeId"]
             width = 0 if node in page.hidden or node not in page.fields else 40
             return {"model": {"border": [0, 0, width, 0, width, 10, 0, 10]}}
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": FRAME_ELEMENT}  # in the top document, and shown
         if method == "DOM.resolveNode":
             return {"object": {"objectId": f"{params['backendNodeId']}:{params['executionContextId']}"}}
         if method == "Runtime.callFunctionOn":
             node, context = (int(part) for part in params["objectId"].split(":"))
+            if params["functionDeclaration"] == _ON_NODE:
+                frame = "top" if node == FRAME_ELEMENT else page.fields[node][0]
+                return {"result": {"value": True if frame == self.contexts[context] else None}}
             if node in page.hidden or node not in page.fields:
                 # The read's own shown test (browser_shown) answers for a field the person can't see.
                 assert SHOWN in params["functionDeclaration"]
@@ -696,8 +706,8 @@ async def test_rule7_a_typing_batch_that_switches_tabs_marks_every_document(monk
     assert holder.calls == []
 
 
-def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
-    """The real agent command path; the run loads `loads` in turn, as a batch's clicks or opens would.
+def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}"):
+    """The real agent command path; the run loads `loads` in turn, as a batch's clicks or opens would, and gives `answer`.
 
     `finished` records, when the held pane restarts, which documents were marked by then.
     """
@@ -709,12 +719,15 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
     async def check_page_access(*_args, **_kwargs):
         return PageAccess(None, False)
 
-    async def run_admitted(_runtime, _ran, **_kwargs):
+    async def ran(*_args):
         for loader in loads:
             page.navigate(loader)
         if run is not None:
             await run()
-        return CommandResult(0, "{}", ""), False
+        return CommandResult(0, answer, "")
+
+    async def run_admitted(*_args, **_kwargs):
+        return await ran(), False
 
     async def finished(*_args):
         marked_at_finish.append(dict(capture._state(THREAD).marks))
@@ -723,14 +736,25 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
     monkeypatch.setattr(browser_session_commands.browser_control, "check_page_access", check_page_access)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "has_pane", lambda _thread: False)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "page_command_finished", finished)
+    monkeypatch.setattr(browser_tab_script, "_evaluate", ran)
     owner = SimpleNamespace(_run_admitted=run_admitted, _model_result=lambda _result, _record: "ok",
-                            session_identity=lambda _thread: "session-1")
-    runtime = SimpleNamespace(record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
+                            session_identity=lambda _thread: "session-1", _active_commands=0,
+                            _assert_admitted=lambda _runtime, _lease_id: None)
+    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser"), command_lock=asyncio.Lock(),
+                              record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
                                                      shared=False, site_profile=None))
 
-    async def agent(args):
-        return await browser_session_commands._run_action(owner, runtime, THREAD, args, None, 10, False)
+    async def agent(args, pane=False):
+        return await browser_session_commands._run_action(owner, runtime, THREAD, args, None, 10, pane)
     return agent, marked_at_finish
+
+
+def _opens_at_the_pick(monkeypatch, page: FakePage) -> None:
+    """Another page opens while an agent command picks its own."""
+    async def page_endpoint(_command):
+        page.pages.add("page-2")
+        return "ws://page"
+    monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
 
 
 async def person_offered_on(monkeypatch, holder, page: FakePage, loader: str) -> bool:
@@ -787,6 +811,44 @@ async def test_rule7_a_batch_that_opens_a_popup_then_types_marks_every_document(
     assert await agent(("batch", "click @e1", "fill @e2 agent-value")) == "ok"
     assert capture._ANY_DOCUMENT in finish[0]
     assert not await person_offered_on(monkeypatch, holder, page, "popup-doc")
+
+
+@pytest.mark.asyncio
+async def test_rule7_a_page_that_opens_as_a_typing_command_picks_its_own_marks_every_document(monkeypatch, holder):
+    page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
+    agent, finish = _agent_path(monkeypatch, page)
+    _opens_at_the_pick(monkeypatch, page)
+    assert await agent(("fill", "@e1", "x")) == "ok"
+    assert capture._ANY_DOCUMENT in finish[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("opens", "site", "marked"), [
+    (False, "accounts.example.com", False), (True, "accounts.example.com", True), (False, "other.test", True),
+], ids=["nothing opened", "a page opened as it picked", "it ran on another site's page"])
+async def test_a_script_command_hands_the_fill_marks_its_pages_and_its_answer(monkeypatch, opens, site, marked):
+    page = use_page(monkeypatch, FakePage())
+    agent, _finish = _agent_path(monkeypatch, page, answer=json.dumps({"success": True, "data": {"origin": f"https://{site}/"}}))
+    if opens:
+        _opens_at_the_pick(monkeypatch, page)
+
+    async def marked_page(_endpoint):
+        return "doc-1", "example.com"
+    monkeypatch.setattr(browser_fill_marks, "_page", marked_page)
+    browser_fill_marks.forget(THREAD)
+    try:
+        assert await agent(("eval", "1")) == "ok"
+        assert browser_fill_marks.session_marked(THREAD, "session-1") is marked
+    finally:
+        browser_fill_marks.forget(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_command_of_the_persons_own_lists_no_pages(monkeypatch):
+    page = use_page(monkeypatch, FakePage())
+    agent, _finish = _agent_path(monkeypatch, page)
+    monkeypatch.setattr(page_watch, "_page_ids", lambda *_args: pytest.fail("a pane's command is the person's: no watch follows it"))
+    assert await agent(("press", "Enter"), pane=True) == "ok"
 
 
 @pytest.mark.asyncio

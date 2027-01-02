@@ -8,21 +8,24 @@ inventory so protected execution remains consistent across tools.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import shutil
 import sys
 from typing import Iterable
 
+from host_access.browser_ports import socket_roots
 from infra.log_files import logs_dir
 from tools.host_path_resolution import (
     canonical,
     contains,
+    containment_key,
     denied_paths_in,
     linux_denied_paths_in,
     resolution_touches,
 )
-from tools.host_sandbox_floor import hard_floor_rules, stored_credential_roots
+from tools.host_sandbox_floor import NUMBERED_PLACES, credential_ancestor_pins, hard_floor_rules, stored_credential_roots
 from tools.launch_agent_plists import corsia_plist_deny_rule, is_corsia_plist
 from tools.project_fence import Fence, fence_for_thread
 from tools.protected_path_rules import ancestor_pins
@@ -38,10 +41,13 @@ _CONTROL_FILES = (
 )
 _RAW_DEVICE_RE = re.compile(r"^/dev/(?:r?disk)[^/]*$")
 GENERATED_WORKSPACE_PROJECTIONS = (Path(".corsia/context"), Path(".corsia/skills"))
-# Hard-floor denials cannot be opened by a host-access lease.
+# Only for a place no host-access lease can open. Elsewhere it would turn an agent away from a review it may ask for.
 _NO_LEASE = " No host-access lease can open it."
-_PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode." + _NO_LEASE
+_PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode."
+_PINNED_FOLDER = " A host-access lease can read this folder but not change the folder itself."
 _CREDENTIAL_DENIAL = "Stored secrets are closed to every agent route." + _NO_LEASE
+_BROWSER_DENIAL = "This folder belongs to CORSIA's shared browser. Use the browser tools instead." + _NO_LEASE
+_NUMBERED_DENIAL = "This path is a number, not a file's name. Give the file's own path." + _NO_LEASE
 
 @dataclass(frozen=True, slots=True)
 class ProtectedHostPathPolicy:
@@ -130,8 +136,8 @@ class ProtectedHostPathPolicy:
             )
         )
 
-    def hard_floor_denial(self, path: Path) -> str | None:
-        """Return non-leaseable denials for state, credentials and workspace Git.
+    def hard_floor_denial(self, path: Path, *, for_write: bool = False) -> str | None:
+        """Return non-leaseable denials for state, credentials, the browser's folder, workspace Git and Safehouse writes.
 
         Symlinks and ``..`` are traced component-wise, so a route into a
         protected root is refused as well as the canonical path.
@@ -149,17 +155,28 @@ class ProtectedHostPathPolicy:
                 return _CREDENTIAL_DENIAL
         if (candidate is not None and contains(self.state_root, candidate)) or resolution_touches(self.state_root, path, loop_touches=False):
             return self._state_denial()
+        for root in socket_roots():
+            if (candidate is not None and contains(root, candidate)) or resolution_touches(root, path, loop_touches=False):
+                return _BROWSER_DENIAL
+        if candidate is not None and any(contains(root, candidate) for root in NUMBERED_PLACES):
+            return _NUMBERED_DENIAL
         if candidate is not None and is_workspace_git_metadata(self.workspace, candidate):
             return "Workspace Git history is blocked; use workspace_history or workspace_commit." + _NO_LEASE
+        if for_write and candidate is not None:
+            if self.generated_profile is not None and contains(self.generated_profile, candidate):
+                return "The active Safehouse profile is blocked in protected mode." + _NO_LEASE
+            if any(contains(program, candidate) for program in self.safehouse_paths):
+                return "Safehouse executable writes are blocked in protected mode." + _NO_LEASE
         return None
 
     def denial(self, path: Path, *, for_write: bool) -> str | None:
         """Return the protected-mode denial for ``path``, if any."""
-        if message := self.hard_floor_denial(path):
+        if message := self.hard_floor_denial(path, for_write=for_write):
             return message
         candidate = canonical(path)
         if any(contains(root, candidate) for root in self.private_roots):
-            return _PRIVATE_STATE_DENIAL
+            pinned = candidate in credential_ancestor_pins(self.credential_roots, self.home)
+            return _PRIVATE_STATE_DENIAL + (_PINNED_FOLDER if pinned else "")
 
         if contains(self.ssh_root, candidate):
             read_literals = {
@@ -179,10 +196,10 @@ class ProtectedHostPathPolicy:
                 or contains(self.ssh_root / "config.d", candidate)
             ):
                 return None
-            return "SSH private material is blocked in protected mode." + _NO_LEASE
+            return "SSH private material is blocked in protected mode."
 
         if _RAW_DEVICE_RE.fullmatch(str(candidate)):
-            return "Raw device access is blocked in protected mode." + _NO_LEASE
+            return "Raw device access is blocked in protected mode."
 
         if not for_write:
             return None
@@ -192,28 +209,12 @@ class ProtectedHostPathPolicy:
         if any(contains(root, candidate) for root in self.generated_roots):
             return "CORSIA manages the context and skills files under .corsia, so they cannot be changed in protected mode."
 
-        if candidate in self.control_files:
-            return (
-                "CORSIA control-file writes are blocked in protected mode."
-                + _NO_LEASE
-            )
-        if self.generated_profile is not None and contains(self.generated_profile, candidate):
-            return (
-                "The active Safehouse profile is blocked in protected mode."
-                + _NO_LEASE
-            )
-        if candidate in self.safehouse_paths:
-            return (
-                "Safehouse executable writes are blocked in protected mode."
-                + _NO_LEASE
-            )
+        if any(contains(path, candidate) for path in self.control_files):
+            return "CORSIA control-file writes are blocked in protected mode."
         launch_agents = self.home / "Library" / "LaunchAgents"
-        if candidate.parent == launch_agents and is_corsia_plist(candidate.name):
-            return (
-                "CORSIA launch-agent files are blocked in protected mode."
-                + _NO_LEASE
-            )
-        if candidate in {Path("/"), self.home}:
+        if containment_key(candidate.parent) == containment_key(launch_agents) and is_corsia_plist(candidate.name):
+            return "CORSIA launch-agent files are blocked in protected mode."
+        if containment_key(candidate) in {"/", containment_key(self.home)}:
             return (
                 "Root and home-directory writes are blocked in protected mode."
                 + _NO_LEASE
@@ -277,6 +278,7 @@ class ProtectedHostPathPolicy:
     def sandbox_rules(self) -> str:
         """Render protected Seatbelt rules from the protected path inventory."""
         ssh = self.ssh_root
+        known = [path for path in (ssh / "known_hosts", ssh / "known_hosts.old") if not os.path.isdir(path)]
         launch_agents = self.home / "Library" / "LaunchAgents"
         denied_roots = (self.state_root, *self.private_roots)
         instance_logs = logs_dir(self.state_root, home=self.home, platform="darwin")
@@ -333,11 +335,8 @@ class ProtectedHostPathPolicy:
                     f'(literal "{sandbox_literal(ssh / "allowed_signers")}") '
                     f'(subpath "{sandbox_literal(ssh / "config.d")}"))'
                 ),
-                (
-                    f"(allow file-write* "
-                    f'(literal "{sandbox_literal(ssh / "known_hosts")}") '
-                    f'(literal "{sandbox_literal(ssh / "known_hosts.old")}"))'
-                ),
+                # Files only: a folder by either name may hold a repository, whose rules come earlier and would lose.
+                *(["(allow file-write* " + " ".join(f'(literal "{sandbox_literal(path)}")' for path in known) + ")"] if known else []),
             ]
         )
         return "\n".join([*lines, *self.fence.ordinary_rules(sandbox_literal)])

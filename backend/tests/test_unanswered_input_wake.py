@@ -215,7 +215,7 @@ async def test_a_provider_reset_wake_replaces_ours(db, monkeypatch) -> None:
     from automation import plan_liveness, plan_liveness_terminal
 
     # The stub stands in for a reset wait, which only an error that keeps its wait arms.
-    monkeypatch.setattr(plan_liveness_terminal, "_ends_retries", lambda *a, **k: False)
+    monkeypatch.setattr(plan_liveness_terminal, "ends_retries", lambda *a, **k: False)
     monkeypatch.setattr(plan_liveness, "on_turn_complete",
                         lambda *a, **k: SimpleNamespace(provider_reset_at="2026-11-01T17:00:00Z"))
     _take_in(db)
@@ -364,9 +364,10 @@ async def _exit(kind: str, db, *, error: str, identity):
         return live, await cc_runtime_lifecycle.finish_process_exit(
             _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None, parent_thread_id=None, name="codex")
     live.corsia_turn = identity
     return live, await codex_turn_settlement._finish_process_exit(

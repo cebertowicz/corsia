@@ -647,7 +647,7 @@ def _missing_intent(_db, _scene):
 
 
 def _oversized_intent(_db, _scene):
-    return partial(intent_creation.validate_intent, "x" * (intent_creation.MAX_INTENT_BYTES + 1))
+    return partial(intent_creation.validate_intent, "x" * (intent_creation.MAX_INTENT_CHARS + 1))
 
 
 def _missing_task_intent(db, scene):
@@ -737,7 +737,7 @@ _CASES = {
     ),
     # --- plans/intent_creation.py ---
     ("intent_creation.py", '"intent is required"'): _missing_intent,
-    ("intent_creation.py", 'f"intent exceeds the {MAX_INTENT_BYTES}-byte limit"'): _oversized_intent,
+    ("intent_creation.py", 'f"intent exceeds the {MAX_INTENT_CHARS}-character limit"'): _oversized_intent,
     # --- plans/boundary_dispatch.py ---
     # --- plans/boundary_fields.py ---
     ("boundary_fields.py", '"task creation requires size and intent"'): _missing_task_size_and_intent,
@@ -932,7 +932,7 @@ _CASES = {
         "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
                 "deliverable": "   "},
     ),
-    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit"'): _operation(
+    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_CHARS}-character limit"'): _operation(
         "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
                 "no_workflow_reason": "x" * 601},
     ),

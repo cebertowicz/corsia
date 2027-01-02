@@ -23,6 +23,7 @@ _OTHER_THREAD = "A fill request can only be made for the agent's own thread."
 _AGENT_FALLBACK = "An agent"
 _OUT_OF_DATE = "The saved login for {site} ({username}) is out of date. The person has a step to sign in to {site} themselves."
 _NOT_THEIRS = "No saved login you may use has that id."
+_OWN_SITE = "The saved login for {site} wasn't used: that's CORSIA itself, and the person signs in to CORSIA themselves."
 
 
 class FillApprovalError(ValueError):
@@ -38,8 +39,19 @@ class FillApprovalNotTheirs(FillApprovalError):
     """The login isn't the caller's person's: answered as no such login, with nothing about the login itself."""
 
 
+class FillLoginOwnSite(FillApprovalError):
+    """The login is for CORSIA's own address (C8). The person signs in to CORSIA, so no sign-in step is given for it."""
+
+
 class FillLoginOutOfDate(FillApprovalError):
-    """The saved login is out of date. Of the refusals a fill request raises, only this one's text names the username."""
+    """The saved login is out of date. Of the refusals a fill request raises, only this one's text names the username.
+
+    That text says the person has the sign-in step, so a caller that gives them none words its own from ``site`` and
+    ``username``."""
+
+    def __init__(self, site: str, username: str) -> None:
+        super().__init__(_OUT_OF_DATE.format(site=site, username=username))
+        self.site, self.username = site, username
 
 
 class FillDurationError(FillApprovalError):
@@ -86,9 +98,21 @@ def thread_record(thread_id: str) -> tuple[str, str, str]:
     return row["user_id"], root, title or _AGENT_FALLBACK
 
 
+def for_corsia_itself(site: str) -> bool:
+    """Whether a fill on ``site`` would be into CORSIA's own address (C8); refused when that can't be told."""
+    from infra import own_sites
+    from infra.key_store_values import KeyStoreError
+
+    try:
+        return own_sites.is_own_site(site)
+    except KeyStoreError as exc:
+        raise FillApprovalError(str(exc)) from None
+
+
 def usable_login(thread_id: str, login_id: str):
     """The saved login the thread may use, and the thread's record; refused when it is missing, saved by
-    another person, or out of date; and when ``thread_id`` isn't the caller's own (:func:`own_thread`)."""
+    another person, for CORSIA's own address, or out of date; and when ``thread_id`` isn't the caller's own
+    (:func:`own_thread`)."""
     from infra import saved_logins
     from infra.key_store_values import KeyStoreError
 
@@ -100,6 +124,8 @@ def usable_login(thread_id: str, login_id: str):
     record = thread_record(clean_thread)
     if login.saved_by != record[0]:
         raise FillApprovalNotTheirs(_NOT_THEIRS)
+    if for_corsia_itself(login.site):
+        raise FillLoginOwnSite(_OWN_SITE.format(site=login.site))
     if login.status != saved_logins.STATUS_OK:
-        raise FillLoginOutOfDate(_OUT_OF_DATE.format(site=login.site, username=login.username))
+        raise FillLoginOutOfDate(login.site, login.username)
     return login, record

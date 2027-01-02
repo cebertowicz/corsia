@@ -32,6 +32,9 @@ SITE_FRAMES["/busy-worker"] = "new Worker('/worker.js')"
 SITE_FRAMES["/busy-service-worker"] = (
     "navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready)"
     ".then(found => found.active.postMessage('start'))")
+SITE_FRAMES["/saving-worker"] = "new Worker('/saving.js')"
+SITE_FRAMES["/saving-nested-worker"] = "new Worker('/starts-saving.js')"
+SITE_FRAMES["/saving-shared-worker"] = "new SharedWorker('/saving.js')"
 SITE_FRAMES["/own-close-worker"] = "new Worker('/own-close.js')"
 SITE_FRAMES["/own-close-shared-worker"] = "new SharedWorker('/own-close.js')"
 SITE_FRAMES["/stream-close-worker"] = "new Worker('/stream-close.js')"
@@ -42,6 +45,9 @@ SCRIPTS = {
     "/stream-close.js": "self.close = WritableStream.prototype.close; setInterval(() => {}, 50)",
     "/worker.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
                   "fetch('/cookie?' + Date.now()) }, 5)",
+    "/saving.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 700) {} "
+                  "fetch('/cookie?' + Date.now()) }, 5)",
+    "/starts-saving.js": "new Worker('/saving.js'); setInterval(() => {}, 50)",
     "/service.js": "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim()); "
                    "onmessage = event => { setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
                    "fetch('/cookie?' + Date.now()) }, 5); event.waitUntil(new Promise(done => setTimeout(done, 20000))) }",
@@ -103,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
 @contextlib.asynccontextmanager
 async def running_browser():
     """The endpoint of a browser the product launched, with its own settings, and `attached`: a wait for agent-browser
-    to finish attaching to every tab opened so far.
+    to finish attaching to every tab opened so far. Given a command, `attached` runs that one as the agent.
 
     Await it before anything here closes a tab, a clear included. Chrome drops the reply to a command still pending on
     a tab that closes, and agent-browser then answers nothing for about 30 s (#3776), longer than `close_thread` waits.
@@ -113,7 +119,7 @@ async def running_browser():
     try:
         await owner.run(name, ("open", "about:blank"), session="new")
         yield (await browser_session_commands.browser_endpoint(owner, name),
-               lambda: owner.run(name, ("get", "url"), session="existing"))
+               lambda *command: owner.run(name, command or ("get", "url"), session="existing"))
     finally:
         await owner.close_thread(name)
 
@@ -149,12 +155,19 @@ async def evaluate(browser, target, expression):
     return result["result"].get("value")
 
 
+# Seconds before a wait gives up, so a state that never comes fails its test instead of hanging the job. It says nothing of
+# how fast Chrome should be: a passing test goes on as soon as the state is there. The one known to have run out at 5 s, in
+# the macOS job, waits for Chrome's session file: 2.0 to 2.2 s in ten runs on another Mac; how long the job needed isn't
+# known. 30 is what test_browser_stored_sites_real gives Chrome in that job.
+HANG_GUARD = 30
+
+
 async def until(read, expected):
-    for _ in range(50):
-        if (value := await read()) == expected:
-            return
+    gives_up = time.monotonic() + HANG_GUARD
+    while (value := await read()) != expected:
+        if time.monotonic() > gives_up:
+            raise AssertionError(f"still {value!r}, not {expected!r}, after {HANG_GUARD} s")
         await asyncio.sleep(0.1)
-    raise AssertionError(value)
 
 
 async def frames_in(browser, page):
@@ -291,8 +304,11 @@ async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeyp
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["quick-leaving", "slower-leaving"])
-async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, monkeypatch):
+@pytest.mark.parametrize(("kind", "closer"), [
+    ("quick-leaving", "browser"), ("slower-leaving", "browser"), ("slower-leaving", "page"),
+    ("saving-worker", "page"), ("saving-nested-worker", "page"), ("saving-shared-worker", "page"),
+])
+async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, closer, monkeypatch):
     async with site_and_browser() as (port, endpoint, browser, attached):
         site = f"http://127.0.0.1:{port}"
         before = await open_alone(browser, f"{site}/account")  # keeps the site's process ready, as above
@@ -300,14 +316,18 @@ async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, monkeypatch
         page = await open_alone(browser, f"{site}/{kind}?in")
         await attached()
         await browser.call("Target.closeTarget", targetId=before)
-        await asyncio.sleep(1)
+        await asyncio.sleep(1)  # the worker is inside one of its busy spells
+        session = await attach(browser, page)
         deletes = note_deletes(monkeypatch)
-        await browser.call("Target.closeTarget", targetId=page)
+        if closer == "page":
+            await browser.call_in(session, "Runtime.evaluate", expression="void setTimeout(() => window.close(), 0)")
+        else:
+            await browser.call("Target.closeTarget", targetId=page)
 
         await browser_site_clear.clear(endpoint, site)
 
         assert page not in await open_pages(browser)
-        await asyncio.sleep(1.5)  # longer than the page is busy
+        await asyncio.sleep(1.5)  # longer than the page or the worker is busy
         assert [asked for asked in COOKIES_ASKED if asked > deletes[0]] == []
         cookies = (await browser.call("Storage.getCookies"))["cookies"]
         assert [row["name"] for row in cookies if row["domain"] == "127.0.0.1"] == []

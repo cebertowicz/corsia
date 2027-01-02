@@ -23,3 +23,8 @@ export async function readLocalRow(): Promise<ModelSource | undefined> {
 export function withLocalRow(sources: ModelSource[], row: ModelSource): ModelSource[] {
 	return sources.some((source) => source.source === 'omlx') ? sources.map((source) => (source.source === 'omlx' ? row : source)) : [...sources, row];
 }
+
+/** The shown sources with the local model off, as the service reports it once its server has stopped. */
+export function withLocalOff(sources: ModelSource[]): ModelSource[] {
+	return sources.map((source) => (source.source === 'omlx' ? { ...source, state: 'needs_setup', reason_code: 'not_running', local_state: 'stopped' } : source));
+}
