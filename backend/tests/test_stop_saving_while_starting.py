@@ -28,20 +28,22 @@ BEFORE_COMMIT = "the start looks before the save commits"
 DURING_LOOK = "the save commits while the start is looking"
 COMES_DURING_LOOK = "the Stop comes while the start is looking and saves after"
 ALL_DURING_LOOK = "the Stop comes and saves while the start is looking"
-ORDERS = [BEFORE_COMMIT, DURING_LOOK, COMES_DURING_LOOK, ALL_DURING_LOOK]
+START_SAVES_FIRST = "the start finds the Stop and saves the end before the Stop does"
+ORDERS = [BEFORE_COMMIT, DURING_LOOK, COMES_DURING_LOOK, ALL_DURING_LOOK, START_SAVES_FIRST]
 
 
 async def _race(monkeypatch, order: str, binder, send, stop, turn_id) -> asyncio.Task:
     """Send a message and stop its Turn, with the first start through ``binder`` and the Stop's save in one order.
 
     The Stop's return is held until the send has its answer, so nothing the Stop does after its save can help.
+    In every order this Stop is what ended the Turn, whichever side saved the end, and its receipt says so.
     """
     from core import stop_causes, turn_core
     from subagents import live_registry
     from ws import stop_control
 
     entered = asyncio.Event()
-    ended, read_running, marked, looked, saved, answered = (threading.Event() for _ in range(6))
+    ended, read_running, marked, looked, saved, answered, start_saved = (threading.Event() for _ in range(7))
     bind, read = binder.bind_preadmitted_turn, turn_core._require_open_turn
     settle, commit = turn_core.persist_turn_settlement, stop_control._commit_stop_terminal
     mark = stop_control.mark_stop
@@ -52,7 +54,7 @@ async def _race(monkeypatch, order: str, binder, send, stop, turn_id) -> asyncio
         entered.set()
         if order == BEFORE_COMMIT:
             await _until(ended.is_set)
-        elif order == DURING_LOOK:
+        elif order in (DURING_LOOK, START_SAVES_FIRST):
             await _until(lambda: stop_causes.being_stopped(identity.turn_id))
         try:
             await bind(thread_id, identity, *runtime)
@@ -71,18 +73,22 @@ async def _race(monkeypatch, order: str, binder, send, stop, turn_id) -> asyncio
             assert saved.wait(HANG_GUARD)
 
     def seen_mark(*args):
-        mark(*args)
+        stop = mark(*args)
         marked.set()
+        return stop
 
     def held_settle(*args, **kwargs):
         settlement = settle(*args, **kwargs)
         if kwargs.get("db") is not None and not ended.is_set():  # the Stop's own write, not yet committed
             ended.set()
             assert looked.wait(HANG_GUARD)
+        elif kwargs.get("db") is None:  # the start's own write, now committed
+            start_saved.set()
         return settlement
 
     def held_commit(*args, **kwargs):
         assert order == BEFORE_COMMIT or looked.wait(HANG_GUARD)
+        assert order != START_SAVES_FIRST or start_saved.wait(HANG_GUARD)
         result = commit(*args, **kwargs)
         saved.set()
         assert answered.wait(HANG_GUARD)
@@ -100,8 +106,10 @@ async def _race(monkeypatch, order: str, binder, send, stop, turn_id) -> asyncio
     await asyncio.wait_for(entered.wait(), HANG_GUARD)
     if order in (COMES_DURING_LOOK, ALL_DURING_LOOK):
         await _until(read_running.is_set)
-    await asyncio.wait({call, asyncio.create_task(stop(turn_id()))}, timeout=HANG_GUARD)
+    stopping = asyncio.create_task(stop(turn_id()))
+    await asyncio.wait({call, stopping}, timeout=HANG_GUARD)
     assert call.done() and not call.cancelled()
+    assert stopping.result().outcome == "stopped"
     return call
 
 

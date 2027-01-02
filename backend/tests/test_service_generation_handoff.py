@@ -9,6 +9,7 @@ import sys
 import time
 
 import pytest
+from held_shell import END_WITH_TEST
 from service_script_fixtures import (  # noqa: F401
     REPO_ROOT,
     isolated_launch_agents_dir,
@@ -527,11 +528,11 @@ launchctl_bootout_wait() {
 }
 drain_and_wait() { echo "drain installed=$(installed) staged=$(staged)" >> "$TRACE"; }
 """
-_WAITING_DRAIN = """
-drain_and_wait() {
+_WAITING_DRAIN = f"""
+drain_and_wait() {{
     : > "$WAITING"
-    while [ ! -e "$RELEASE" ]; do sleep 0.1; done
-}
+    while [ ! -e "$RELEASE" ]; do {END_WITH_TEST}; sleep 0.1; done
+}}
 """
 
 _needs_plutil = pytest.mark.skipif(

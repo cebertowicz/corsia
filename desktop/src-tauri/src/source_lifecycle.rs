@@ -18,7 +18,7 @@ use std::{
 use crate::{
     adoption::{self, ReadyError, RestartLook, StopProcess},
     release_proof, run_service_command,
-    service_management::service_label,
+    service_management::{job_target, service_label},
     startup_failure::StartupFailure,
     unregister_service, wait_for_service, wait_for_startup, NOT_RUNNING_WINDOW, STARTUP_CAP,
 };
@@ -742,18 +742,11 @@ impl adoption::Lifecycle for SourceLifecycle {
         let since = std::time::SystemTime::now();
         run_service_command("register")?;
         wait_for_service(port, app_dir)?;
-        release_proof::replaced_since(
-            &format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label()),
-            since,
-        )
+        release_proof::replaced_since(&job_target(service_label()), since)
     }
 
     fn stop_new(&mut self, state: &Path, port: u16) -> Result<(), String> {
-        let pid = release_proof::launchd_pid(&format!(
-            "gui/{}/{}",
-            unsafe { libc::geteuid() },
-            service_label()
-        ));
+        let pid = release_proof::launchd_pid(&job_target(service_label()));
         unregister_service()?;
         release_proof::prove_released(pid, port, &self.bundled.python, &state.join("corsia.db"))
     }

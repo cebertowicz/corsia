@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 PLAN_LIMIT_REASON = "plan_limit_overage_off"
 #: A harness Turn the vendor refused for a usage limit (the account is recorded limited).
 VENDOR_LIMIT_REFUSAL_REASON = "vendor_usage_limit_refusal"
@@ -25,14 +27,24 @@ class PlanLimitStop(Exception):
         super().__init__(PLAN_LIMIT_REASON)
 
 
-# The running Turns a Stop has been asked to end, and its cause; each matters only until its Turn ends.
-_STOPS: dict[str, PlanLimitStop | None] = {}
+@dataclass
+class StopMark:
+    """A Stop asked to end one running Turn, and whether the Turn's own side saved that end for it."""
+
+    cause: PlanLimitStop | None
+    saved_by_turn: bool = False
 
 
-def mark_stop(turn_id: str, cause: PlanLimitStop | None = None) -> None:
+# The running Turns a Stop has been asked to end; each matters only until its Turn ends.
+_STOPS: dict[str, StopMark] = {}
+
+
+def mark_stop(turn_id: str, cause: PlanLimitStop | None = None) -> StopMark:
     """Record, before any runtime is asked, that a Stop is ending this Turn; a user's Stop (no cause) wins."""
-    if cause is None or turn_id not in _STOPS:
-        _STOPS[turn_id] = cause
+    mark = _STOPS.setdefault(turn_id, StopMark(cause))
+    if cause is None:
+        mark.cause = None
+    return mark
 
 
 def clear_stop(turn_id: str) -> None:
@@ -47,7 +59,8 @@ def being_stopped(turn_id: str) -> bool:
 
 def plan_limit_stop(turn_id: str) -> PlanLimitStop | None:
     """The plan-limit Stop now ending this Turn, whose unwritten input goes back to the queue."""
-    return _STOPS.get(turn_id)
+    mark = _STOPS.get(turn_id)
+    return mark.cause if mark is not None else None
 
 
 class ContextOverflowEnd(Exception):
@@ -72,14 +85,17 @@ class CorsiaFaultEnd(Exception):
     cause = CORSIA_FAULT_REASON
 
 
-def terminal_cause(turn_id: str, outcome: str, error):
+def terminal_cause(turn_id: str, outcome: str, error, *, by_turn: bool):
     """Whether a user's Stop ended this Turn, the error left to act on, and the reason to store.
 
     A Stop's own cause wins whichever path commits the cancel, and a user's Stop wins over a
-    plan limit: the stopped Turn must not queue its input again.
+    plan limit: the stopped Turn must not queue its input again. ``by_turn`` says the Turn's own
+    side commits it, not the Stop; the mark keeps that for the Stop, which then finds nothing to end.
     """
-    if outcome == "cancelled" and turn_id in _STOPS:
-        error = _STOPS[turn_id]
+    mark = _STOPS.get(turn_id) if outcome == "cancelled" else None
+    if mark is not None:
+        mark.saved_by_turn = mark.saved_by_turn or by_turn
+        error = mark.cause
         if error is None:
             return True, None, USER_STOP_REASON
     return False, error, str(error) if error is not None else None

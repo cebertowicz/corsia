@@ -72,14 +72,20 @@ def idle_since(worktree: Path, admin: Path) -> float:
     return max(times) if times else 0.0
 
 
-def newest_tree_mtime(root: Path) -> float | None:
-    """Return the newest lstat mtime anywhere under ``root``, or None if unreadable."""
+def newest_tree_mtime(root: Path, *, moved: bool = False) -> float | None:
+    """Return the newest lstat mtime anywhere under ``root``, or None if unreadable.
+
+    ``moved`` leaves out the worktree's own ``.git`` link, which Git rewrites when it
+    moves the worktree into the quarantine.
+    """
     newest = _mtime(root)
     if newest is None:
         return None
     failed: list[OSError] = []
     for current, dirs, files in os.walk(root, onerror=failed.append):
         for name in (*dirs, *files):
+            if moved and name == ".git" and current == str(root):
+                continue
             value = _mtime(Path(current) / name)
             if value is None:
                 return None

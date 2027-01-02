@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from connections import github_agent, github_person
+from held_shell import END_WITH_TEST
 
 BOT = "corsia-agent-bot"
 BOT_ID = 4242
@@ -59,12 +60,12 @@ case "$*" in
       401) echo "HTTP 401: Bad credentials (https://api.github.com/user)" >&2; exit 1;;
       down) echo "error connecting to api.github.com" >&2; exit 1;;
     esac
-    [ -n "$API_GATE" ] && while [ ! -f "$API_GATE" ]; do sleep 0.02; done
+    [ -n "$API_GATE" ] && while [ ! -f "$API_GATE" ]; do __END_WITH_TEST__; sleep 0.02; done
     login=$(sed -n 's/^ *user: //p' "$GH_CONFIG_DIR/hosts.yml" | head -1)
     printf '{"login":"%s","id":4242}\n' "$login"; exit 0;;
 esac
 exit 3
-"""
+""".replace("__END_WITH_TEST__", END_WITH_TEST)
 
 
 @pytest.fixture

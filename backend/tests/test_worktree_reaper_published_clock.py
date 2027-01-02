@@ -79,7 +79,7 @@ def _run(repo: Path):
         project_id="p", repo_name="repo", path=repo,
         pinned_branch=None, protect_base_checkout=False,
     )
-    return reap(policy, mode="idle", probe=FakeProbe())
+    return reap(policy, probe=FakeProbe())
 
 
 def test_threshold_constants_are_literal():

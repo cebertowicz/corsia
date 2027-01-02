@@ -169,7 +169,7 @@ def _age_all(repo: Path, worktree: Path, seconds: float) -> None:
 
 
 def _run(repo: Path, probe: ProcessProbe | None = None, **kwargs) -> RepoReport:
-    return reap(_policy(repo), mode="idle", probe=probe or FakeProbe(), **kwargs)
+    return reap(_policy(repo), probe=probe or FakeProbe(), **kwargs)
 
 
 def _reasons(report: RepoReport) -> dict[str, str]:
@@ -530,35 +530,48 @@ def test_gc_rewriting_every_reflog_does_not_restart_the_idle_clock(repo):
 
 # --- PR mapping ------------------------------------------------------------
 
-def _merged(repo: Path, branch: str, sha: str, *, fork: bool = False) -> dict[str, Any]:
+def _merged(
+    repo: Path, branch: str, sha: str, *, fork: bool = False, merged_at: float | None = None,
+) -> dict[str, Any]:
     head_repo = "someone/Repo" if fork else "Owner/Repo"
+    stamp = time.time() if merged_at is None else merged_at
     return {
         "repository": {"full_name": "Owner/Repo"},
-        "pull_request": {"merged": True, "head": {
-            "ref": branch, "sha": sha, "repo": {"full_name": head_repo}}},
+        "pull_request": {
+            "merged": True, "merged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)),
+            "head": {"ref": branch, "sha": sha, "repo": {"full_name": head_repo}}},
     }
 
 
-def test_merged_pr_reaps_only_its_own_worktree(repo, monkeypatch):
+def _merged_ago(repo: Path, worktree: Path, seconds: float) -> None:
+    """Put a worktree's merge, and everything in it, ``seconds`` in the past."""
+    data = worktree_reaper_store._read()
+    data[str(worktree)] = {
+        "head": _git(worktree, "rev-parse", "HEAD"), "recorded_at": time.time() - seconds}
+    worktree_reaper_store._write(data)
+    _age_all(repo, worktree, seconds)
+
+
+def test_a_merge_records_only_its_own_worktree_and_removes_nothing(repo):
     mine = _add(repo, "mine", "feature")
     other = _add(repo, "other", "unrelated")
-    for path in (mine, other):
-        _age(repo, path, 2 * 3600)
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    _merged_ago(repo, other, 30 * DAY)
     sha = _git(mine, "rev-parse", "HEAD")
 
-    report = worktree_reaper_pr.reap_merged_pr(
+    report = worktree_reaper_pr.record_merged_pr(
         _merged(repo, "feature", sha), policies=[_policy(repo)],
     )
 
-    assert report.trigger == "pr_terminal" and report.removed == 1
-    assert not mine.exists() and other.is_dir()
+    assert report.trigger == "pr_terminal" and report.removed == 0 and report.scanned == 1
+    assert _reasons(report) == {"mine": "recent"}
+    assert mine.is_dir() and other.is_dir()
+    assert set(worktree_reaper_store.pr_terminal_records()) == {str(mine), str(other)}
 
 
 def test_fork_pr_is_ignored(repo):
     mine = _add(repo, "mine", "feature")
     sha = _git(mine, "rev-parse", "HEAD")
-    report = worktree_reaper_pr.reap_merged_pr(
+    report = worktree_reaper_pr.record_merged_pr(
         _merged(repo, "feature", sha, fork=True), policies=[_policy(repo)],
     )
     assert _reasons(report) == {"feature": "fork"} and mine.is_dir()
@@ -570,30 +583,28 @@ def test_local_commits_after_the_pr_head_are_kept(repo):
     (mine / "later.txt").write_text("x")
     _git(mine, "add", "later.txt")
     _git(mine, "commit", "-q", "-m", "after push")
-    report = worktree_reaper_pr.reap_merged_pr(
+    report = worktree_reaper_pr.record_merged_pr(
         _merged(repo, "feature", pr_sha), policies=[_policy(repo)],
     )
     assert _reasons(report) == {"mine": "ahead_of_pr"} and mine.is_dir()
 
 
-def test_merged_pr_worktree_is_removed_at_merge_despite_ignored_files(repo, monkeypatch):
-    # The owner merges seconds after its last edit, leaving tool caches and a
-    # seeded database behind: Git ignores both, so neither keeps the worktree.
+def test_merged_pr_worktree_is_removed_after_its_day_despite_ignored_files(repo, monkeypatch):
+    # The owner leaves tool caches and a seeded database behind: Git ignores both,
+    # so neither keeps the worktree.
     (repo / ".git" / "info" / "exclude").write_text("*.db\n")
     mine = _add(repo, f"{UUID}-feature", "feature")
     (mine / ".mypy_cache").mkdir()
     (mine / ".mypy_cache" / ".gitignore").write_text("*\n")  # mypy writes this itself
     (mine / ".mypy_cache" / "x.json").write_text("x")
     (mine / "seeded.db").write_text("local\n")
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
-    sha = _git(mine, "rev-parse", "HEAD")
+    _merged_ago(repo, mine, 2 * DAY)
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
 
-    report = worktree_reaper_pr.reap_merged_pr(
-        _merged(repo, "feature", sha), policies=[_policy(repo)],
-    )
+    report = _run(repo)
 
     assert report.removed == 1 and report.skips == [] and not mine.exists()
-    assert worktree_reaper_store.pr_terminal_heads() == {}
+    assert worktree_reaper_store.pr_terminal_records() == {}
 
 
 @pytest.mark.parametrize("left", ["notes.md", "new/deep/draft.py"])
@@ -603,19 +614,11 @@ def test_merged_worktree_keeps_a_file_never_added_to_git_for_seven_days(repo, mo
     mine = _add(repo, "mine", "feature")
     (mine / left).parent.mkdir(parents=True, exist_ok=True)
     (mine / left).write_text("hand written\n")
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
-    sha = _git(mine, "rev-parse", "HEAD")
-
-    report = worktree_reaper_pr.reap_merged_pr(
-        _merged(repo, "feature", sha), policies=[_policy(repo)],
-    )
-    assert _reasons(report) == {"mine": "untracked"} and (mine / left).is_file()
-
-    _age_all(repo, mine, 6 * DAY)
+    _merged_ago(repo, mine, 6 * DAY)
     assert _reasons(_run(repo)) == {"mine": "untracked"} and (mine / left).is_file()
     _age_all(repo, mine, 8 * DAY)
     assert _run(repo).removed == 1 and not mine.exists()
-    assert worktree_reaper_store.pr_terminal_heads() == {}
+    assert worktree_reaper_store.pr_terminal_records() == {}
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
@@ -625,20 +628,15 @@ def test_worktree_with_a_folder_git_cannot_read_is_kept(repo, monkeypatch):
     mine = _add(repo, "mine", "feature")
     (mine / "notes").mkdir()
     (mine / "notes" / "draft.md").write_text("hand written\n")
-    _age_all(repo, mine, 8 * DAY)
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
-    sha = _git(mine, "rev-parse", "HEAD")
+    _merged_ago(repo, mine, 8 * DAY)
     (mine / "notes").chmod(0o000)
     try:
-        at_merge = worktree_reaper_pr.reap_merged_pr(
-            _merged(repo, "feature", sha), policies=[_policy(repo)],
-        )
-        nightly = _run(repo)
+        report = _run(repo)
     finally:
         if mine.exists():
             (mine / "notes").chmod(0o755)
 
-    assert _reasons(at_merge) == _reasons(nightly) == {"mine": "status_error"}
+    assert _reasons(report) == {"mine": "status_error"}
     assert (mine / "notes" / "draft.md").is_file()
 
 
@@ -664,60 +662,59 @@ def test_merged_check_reads_one_record_for_a_new_folder(repo, monkeypatch):
     assert outputs == ["? new/\n"]
 
 
-def test_merged_worktree_blocked_at_merge_is_retried_by_the_nightly_pass(repo, monkeypatch):
+def test_merged_worktree_kept_for_an_edit_goes_once_the_edit_is_gone(repo, monkeypatch):
     mine = _add(repo, "mine", "feature")
     plain = _add(repo, "plain", "plain")
     (mine / "README").write_text("uncommitted\n")
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
     sha = _git(mine, "rev-parse", "HEAD")
 
-    report = worktree_reaper_pr.reap_merged_pr(
+    report = worktree_reaper_pr.record_merged_pr(
         _merged(repo, "feature", sha), policies=[_policy(repo)],
     )
-    assert _reasons(report) == {"mine": "dirty"} and mine.is_dir()
-    assert set(worktree_reaper_store.pr_terminal_heads()) == {str(mine)}
+    assert _reasons(report) == {"mine": "recent"} and mine.is_dir()
+    assert set(worktree_reaper_store.pr_terminal_records()) == {str(mine)}
 
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    _merged_ago(repo, mine, 2 * DAY)
+    assert _reasons(_run(repo)) == {"mine": "dirty", "plain": "recent"}
     _git(mine, "checkout", "--", "README")
-    nightly = _run(repo)  # no aging: a merged worktree has no idle clock
+    _merged_ago(repo, mine, 2 * DAY)
+    nightly = _run(repo)
     assert not mine.exists()
     assert _reasons(nightly) == {"plain": "recent"}
-    assert worktree_reaper_store.pr_terminal_heads() == {}
+    assert worktree_reaper_store.pr_terminal_records() == {}
 
 
 def test_merged_worktree_in_use_by_a_live_process_is_kept(repo, monkeypatch):
     mine = _add(repo, "mine", "feature")
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", lambda: FakeProbe({"mine": "in_use"}))
-    sha = _git(mine, "rev-parse", "HEAD")
+    _merged_ago(repo, mine, 2 * DAY)
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
 
-    report = worktree_reaper_pr.reap_merged_pr(
-        _merged(repo, "feature", sha), policies=[_policy(repo)],
-    )
+    report = _run(repo, FakeProbe({"mine": "in_use"}))
 
     assert _reasons(report) == {"mine": "in_use"} and mine.is_dir()
 
 
-def test_merged_worktree_with_a_running_owner_turn_waits_for_the_idle_pass(
-    repo, monkeypatch,
-):
+def test_merged_worktree_with_a_running_owner_turn_waits_out_its_day(repo, monkeypatch):
     # The owner merges inside its own turn and keeps verifying in that
     # worktree: removing it there loses its venv and its last verification run.
     mine = _add(repo, f"{UUID}-feature", "feature")
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
     monkeypatch.setattr(worktree_reaper_checks, "_load_active_threads", lambda: {UUID})
     sha = _git(mine, "rev-parse", "HEAD")
 
-    report = worktree_reaper_pr.reap_merged_pr(
+    report = worktree_reaper_pr.record_merged_pr(
         _merged(repo, "feature", sha), policies=[_policy(repo)],
     )
 
-    assert _reasons(report) == {f"{UUID}-feature": "thread_active"} and mine.is_dir()
-    assert set(worktree_reaper_store.pr_terminal_heads()) == {str(mine)}
+    assert _reasons(report) == {f"{UUID}-feature": "recent"} and mine.is_dir()
+    assert set(worktree_reaper_store.pr_terminal_records()) == {str(mine)}
 
-    monkeypatch.setattr(worktree_reaper_checks, "_load_active_threads", lambda: set())
-    nightly = _run(repo)  # no aging: a merged worktree has no idle clock
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    _merged_ago(repo, mine, 2 * DAY)
+    nightly = _run(repo)  # the owner's turn still runs
 
     assert nightly.removed == 1 and not mine.exists()
-    assert worktree_reaper_store.pr_terminal_heads() == {}
+    assert worktree_reaper_store.pr_terminal_records() == {}
 
 
 # --- failure paths ---------------------------------------------------------
@@ -1062,7 +1059,7 @@ def test_removals_run_in_idle_order(repo, monkeypatch):
     cheap = _add(repo, "cheaper")
     _age(repo, cheap, 8 * DAY)
 
-    report = reap(_policy(repo), mode="idle", probe=FakeProbe())
+    report = reap(_policy(repo), probe=FakeProbe())
 
     assert report.removed == 2 and not cheap.exists() and not keep.exists()
     assert removed_in_order == ["keepable", "cheaper"]
@@ -1093,19 +1090,21 @@ def test_the_sweep_runs_after_clean_removals_and_finishes_every_entry(repo):
     clean = _add(repo, "clean")
     _age(repo, clean, 8 * DAY)
 
-    report = reap(_policy(repo), mode="idle", probe=FakeProbe())
+    report = reap(_policy(repo), probe=FakeProbe())
 
     assert report.removed == 1 and not clean.exists()
     assert report.quarantine_removed == 3 and _quarantine(repo) == []
     assert not any(_record(entry).is_file() for entry in entries)
 
 
-@pytest.mark.parametrize("at_merge", [False, True])
-def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch, at_merge):
+@pytest.mark.parametrize("merged", [False, True])
+def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch, merged):
     """A plain clean removal runs its check again at the quarantine path."""
     monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
     wt = _add(repo, "racy", "feature")
-    sha = _git(wt, "rev-parse", "HEAD")
+    if merged:
+        _merged_ago(repo, wt, 8 * DAY)
+        monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     _age(repo, wt, 8 * DAY)
     real_git = worktree_reaper_remove.git
 
@@ -1118,9 +1117,7 @@ def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypat
 
     monkeypatch.setattr(worktree_reaper_remove, "git", _racing_git)
 
-    report = worktree_reaper_pr.reap_merged_pr(
-        _merged(repo, "feature", sha), policies=[_policy(repo)],
-    ) if at_merge else _run(repo)
+    report = _run(repo)
 
     assert _reasons(report) == {"racy": "raced_dirty"}
     assert (wt / "late.txt").exists()
@@ -1205,7 +1202,7 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
         release.wait(5)
         raise RuntimeError("reaper exploded")
 
-    monkeypatch.setattr(worktree_reaper_pr, "reap_merged_pr", _slow_then_broken)
+    monkeypatch.setattr(worktree_reaper_pr, "record_merged_pr", _slow_then_broken)
     monkeypatch.setattr(router, "record_pull_request_ended", lambda *a, **k: None)
 
     class _Identity:
@@ -1222,7 +1219,7 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
     assert time.monotonic() - started < 1.0
     loop = asyncio.get_running_loop()
     pending = [task for task in background_tasks
-               if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+               if task.get_name() == "worktree_reaper_pr:merged_pr_record"
                and task.get_loop() is loop]
     assert len(pending) == 1
     release.set()
@@ -1330,13 +1327,12 @@ def test_run_metric_lists_what_is_still_quarantined(repo, isolated):
     quarantine.mkdir()
     _git(repo, "worktree", "move", str(stuck), str(quarantine / "stuck-1"))
     
-    for mode in ("idle", "pr_terminal"):
-        emit_report(reap(_policy(repo), mode=mode, probe=FakeProbe()))
-        event = isolated[-1]
-        assert event["trigger"] == mode
-        assert event["quarantine_entry_count"] == 1
-        assert event["quarantine_entries"] == ["stuck-1"]
-        assert event["error"] is None
+    emit_report(_run(repo))
+    event = isolated[-1]
+    assert event["trigger"] == "idle"
+    assert event["quarantine_entry_count"] == 1
+    assert event["quarantine_entries"] == ["stuck-1"]
+    assert event["error"] is None
     assert (quarantine / "stuck-1").is_dir()
 
 
@@ -1396,23 +1392,20 @@ def test_activity_after_the_first_check_stops_removal(repo, monkeypatch):
     assert _reasons(report) == {"touched": "recent"} and wt.is_dir()
 
 
-def test_commit_after_the_pr_mapping_stops_removal(repo, monkeypatch):
+def test_commit_during_the_pass_stops_removal(repo, monkeypatch):
     mine = _add(repo, "mine", "feature")
-    _age(repo, mine, 2 * 3600)
-    pr_sha = _git(mine, "rev-parse", "HEAD")
-    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    _merged_ago(repo, mine, 2 * DAY)
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
 
     def _commit(path: Path) -> None:
         # A clean new commit; the idle clock is aged again so only the
         # ancestry recheck can catch it.
         _git(path, "commit", "-q", "--allow-empty", "-m", "after merge")
-        _age(repo, path, 2 * 3600)
+        _age_all(repo, path, 2 * DAY)
 
     _between_checks(monkeypatch, _commit)
 
-    report = worktree_reaper_pr.reap_merged_pr(
-        _merged(repo, "feature", pr_sha), policies=[_policy(repo)],
-    )
+    report = _run(repo)
 
     assert _reasons(report) == {"mine": "ahead_of_pr"} and mine.is_dir()
 
@@ -1537,8 +1530,8 @@ def test_merged_dirty_requires_long_idle(repo, monkeypatch, days, removed):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     wt = _add(repo, "merged")
     (wt / "README").write_text("edited\n")
-    _age_all(repo, wt, days * DAY)
-    report = reap(_policy(repo), mode="pr_terminal", probe=FakeProbe())
+    _merged_ago(repo, wt, days * DAY)
+    report = reap(_policy(repo), probe=FakeProbe())
     assert bool(report.removed) is removed
     if removed:
         assert not wt.exists() and not (repo.parent / "repo-salvage").exists()

@@ -214,7 +214,7 @@ def finish_turn(
         error = limits.error
         if isinstance(limits.limit, Unrecorded):
             outcome = "error"
-        user_stop, error, reason = terminal_cause(turn_id, outcome, error)
+        user_stop, error, reason = terminal_cause(turn_id, outcome, error, by_turn=usage.owns_commit)
         updated = connection.execute(
             "UPDATE active_turns SET status=?,ended_at=?,error=?,retry_at=NULL "
             "WHERE id=? AND status='running'",
