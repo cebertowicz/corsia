@@ -16,7 +16,8 @@ import pytest
 
 from automation.plan_liveness_terminal import on_thread_turn_complete
 from automation.turn_end_effects import record_turn_end
-from infra.reply_not_visible_wake import EVENT, comment_nudge_text, nudge_text
+from infra.reply_not_visible_text import comment_nudge_text, first_run_nudge_text, nudge_text
+from infra.reply_not_visible_wake import EVENT
 
 pytestmark = pytest.mark.focus_nudge
 
@@ -114,6 +115,22 @@ def test_the_text_is_the_approved_wording() -> None:
         "necessary or expected, DO NOT SEND AN UPDATE. Instead, answer with exactly NO_REPLY "
         "and nothing else."
     )
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_a_hidden_reply_of_several_lines_is_quoted_by_its_first(ending: str) -> None:
+    reply = ending.join(["Here is the plan.", "", *(f"step{n} done" for n in range(400))])
+    quote = ' Your last words, which they did not see, began: "Here is the plan." If '
+    for text in (nudge_text("1:19", reply), first_run_nudge_text(reply)):
+        assert quote in text
+        assert "step" not in text
+        assert text.endswith("answer with exactly NO_REPLY and nothing else.")
+
+
+def test_a_hidden_reply_of_one_line_is_quoted_whole() -> None:
+    line = "See https://example.com/" + "a" * 2000 + " 中文报告内容"
+    for text in (nudge_text("1:19", line), first_run_nudge_text(line)):
+        assert f' Your last words, which they did not see: "{line}" If ' in text
 
 
 def test_the_comment_wake_names_the_comments_and_asks_for_a_tagged_update() -> None:
