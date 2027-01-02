@@ -186,6 +186,33 @@ def _move_observation(source, reason: str | None, receipt, *, provider: str, pro
     return limit, observation, 'account_limit'
 
 
+def _unused_move_id(thread_id: str, source_id: str, cause: list, *, db) -> str | None:
+    """The receipt id for leaving ``source_id`` over ``cause``, or ``None`` when that move was already made.
+
+    A pick that put the chat back on the account after that move is a new binding, so it allows one more.
+    """
+    def move_id(parts: list) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, 'corsia-account-limit:' + json.dumps(parts, sort_keys=True)))
+
+    def made(identity: str):
+        return db.execute('SELECT seq FROM messages WHERE id=?', (identity,)).fetchone()
+
+    first = move_id(cause)
+    left = made(first)
+    if left is None:
+        return first
+    pick = db.execute(
+        "SELECT id FROM messages WHERE thread_id=? AND seq>? AND role='system' AND json_valid(metadata) "
+        "AND json_extract(metadata,'$.type')='account_switch' AND json_extract(metadata,'$.reason')='account_pinned' "
+        "AND json_extract(metadata,'$.to_account_id')=? ORDER BY seq DESC LIMIT 1",
+        (thread_id, left['seq'], source_id),
+    ).fetchone()
+    if pick is None:
+        return None
+    again = move_id([*cause, pick['id']])
+    return None if made(again) else again
+
+
 def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
     """Read a replay-safe rollover move plan without changing queue or binding state."""
     from infra.model_switch_inputs import switch_can_commit
@@ -232,9 +259,8 @@ def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
         return None
     limit, observation, move_reason = cause
     fence = [source['revision'], None] if receipt is None else [receipt.account_revision, receipt.login_seq]
-    anchor = json.dumps([thread_id, source_id, *fence, observation], sort_keys=True)
-    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'corsia-account-limit:' + anchor))
-    if db.execute('SELECT 1 FROM messages WHERE id=?', (message_id,)).fetchone():
+    message_id = _unused_move_id(thread_id, source_id, [thread_id, source_id, *fence, observation], db=db)
+    if message_id is None:
         return None
     return {'thread_id': thread_id, 'provider': provider, 'destination_id': destination_id, 'reason': move_reason,
             'limit': limit, 'message_id': message_id}
