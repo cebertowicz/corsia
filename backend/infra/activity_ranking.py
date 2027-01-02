@@ -11,6 +11,17 @@ import json
 REASON_MAX_CHARS = 64
 
 
+def reason_problem(key: str, reason: object) -> str | None:
+    """What is wrong with a reason the person will read beside this ask, or None."""
+    if not isinstance(reason, str) or not reason.strip():
+        return f"Give {key!r} a reason written for the person."
+    if len(reason) > REASON_MAX_CHARS:
+        return f"Reason for {key!r} exceeds {REASON_MAX_CHARS} characters; shorten it."
+    if "\n" in reason or "\r" in reason:
+        return f"Reason for {key!r} must be one line."
+    return None
+
+
 def validate_order(items: list[dict], current_keys: set[str]) -> None:
     """Refuse stale, duplicate or overlong items before replacing an order."""
     seen: set[str] = set()
@@ -20,13 +31,8 @@ def validate_order(items: list[dict], current_keys: set[str]) -> None:
             raise ValueError(f"Unknown key {key!r}; re-read the queue and try again.")
         if key in seen:
             raise ValueError(f"Key {key!r} appears twice; list each item once.")
-        reason = item.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError(f"Give {key!r} a reason written for the person.")
-        if len(reason) > REASON_MAX_CHARS:
-            raise ValueError(f"Reason for {key!r} exceeds {REASON_MAX_CHARS} characters; shorten it.")
-        if "\n" in reason or "\r" in reason:
-            raise ValueError(f"Reason for {key!r} must be one line.")
+        if problem := reason_problem(key, item.get("reason")):
+            raise ValueError(problem)
         seen.add(key)
 
 
