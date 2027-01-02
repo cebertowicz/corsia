@@ -203,6 +203,8 @@ async def _probe_external(
     declared: list[str] | None = None,
 ) -> list:
     """The model list at ``base``, or a 400 naming the URL and the failure."""
+    from llm.external_provider import NotAModelList, read_model_list
+
     probe_url = ne.models_probe_url(base, dialect=dialect)
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -227,9 +229,8 @@ async def _probe_external(
                        "version path (often /v1), or enter Model IDs if it lists none.")
         raise _refuse_endpoint(dialect, f"http_{resp.status_code}", detail, action=action)
     try:
-        payload = resp.json()
-        return list(payload.get("data") or [])
-    except (ValueError, AttributeError, TypeError):
+        return read_model_list(resp)
+    except NotAModelList:
         # Reached, but the answer is not a model list: say that, not "unreachable".
         raise _refuse_endpoint(
             dialect, "unexpected_body",

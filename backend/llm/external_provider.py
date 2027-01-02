@@ -128,17 +128,35 @@ def _capability_overrides(server: dict) -> dict:
     }
 
 
-def model_list_entries(body: object) -> list[dict]:
-    """The entries of a decoded model-list body that carry a model id.
+class NotAModelList(ValueError):
+    """An endpoint answered its model list call with something else."""
 
-    An empty body lists nothing. A body of another shape raises, so discovery
-    fails rather than reading it as an endpoint that dropped every model.
+    def __init__(self) -> None:
+        super().__init__(
+            "The endpoint answered, but not with a model list. Its saved models are kept. "
+            "Check its URL under Advanced, then use Test connection."
+        )
+
+
+def read_model_list(resp: httpx.Response) -> list[dict]:
+    """The entries with a model id in a 200 answer to the model list call.
+
+    The one reading shared by discovery, the health sweep and the endpoint
+    check. A list is an object whose ``data`` is a list; ``data: null``, or
+    ``"object": "list"`` with no ``data``, is an empty one. Anything else raises,
+    so it is never taken for an endpoint that dropped every model.
     """
-    if not body:
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise NotAModelList from exc
+    if not isinstance(body, dict) or ("data" not in body and body.get("object") != "list"):
+        raise NotAModelList
+    entries = body.get("data")
+    if entries is None:
         return []
-    entries = (body.get("data") or []) if isinstance(body, dict) else None
     if not isinstance(entries, list):
-        raise ValueError("The reply is not a model list")
+        raise NotAModelList
     return [
         m for m in entries
         if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]
@@ -157,8 +175,7 @@ async def fetch_external_models(
     async with httpx.AsyncClient(timeout=5.0) as client:
         resp = await client.get(models_probe_url(api_base, dialect=dialect), headers=headers)
         resp.raise_for_status()
-        body = resp.json()
-    return {m["id"]: reported_window(m) for m in model_list_entries(body)}
+    return {m["id"]: reported_window(m) for m in read_model_list(resp)}
 
 
 def _external_discovery_config(
@@ -313,6 +330,11 @@ def _reconcile_external_models(
     return result
 
 
+def _discovery_failure(exc: Exception) -> str:
+    """The stored error; an endpoint that answered did not fail to connect."""
+    return str(exc) if isinstance(exc, NotAModelList) else f"Connection failed: {exc}"
+
+
 async def discover_external_models(server_id: str) -> dict:
     """Discover an external provider's models and upsert catalog rows.
 
@@ -352,7 +374,7 @@ async def discover_external_models(server_id: str) -> dict:
         )
         model_ids = list(windows)
     except Exception as exc:
-        result["error"] = f"Connection failed: {exc}"
+        result["error"] = _discovery_failure(exc)
         await observe_discovery(server, None, exc)
         return await finish_external_discovery(server_id, result, target=target)
 

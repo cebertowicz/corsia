@@ -450,7 +450,7 @@
     "backend/llm/codex_rollout_boundary.py::codex_rollout_boundary_cut": 17,
     "backend/llm/delegation_model.py::eligible_delegation_row": 22,
     "backend/llm/effort_check.py::check_effort": 15,
-    "backend/llm/external_sweep.py::sweep_external": 14,
+    "backend/llm/external_sweep.py::sweep_external": 13,
     "backend/llm/harness_catalog.py::account_rows_from_accounts": 24,
     "backend/llm/harness_catalog.py::project_stored_rows": 15,
     "backend/llm/isolated_structured.py::_claude_structured_payload": 16,

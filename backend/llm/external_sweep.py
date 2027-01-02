@@ -6,6 +6,7 @@ the sweep reads and writes exactly what the rest of the sweep loop does.
 
 from __future__ import annotations
 
+import logging
 import time
 
 import httpx
@@ -16,11 +17,24 @@ from llm.external_declared_models import LIST_UNSUPPORTED, declared_model_ids
 from llm.network_endpoints import external_probe_url
 from llm.server_observation import record_reachable, record_unreachable
 
+log = logging.getLogger(__name__)
+
+
+def _listed_ids(server_id: str, resp: httpx.Response) -> set[str]:
+    """The ids in a 200 answer; none, with a warning, when it is not a model list."""
+    from llm.external_provider import NotAModelList, read_model_list
+
+    try:
+        return {m["id"] for m in read_model_list(resp)}
+    except NotAModelList:
+        log.warning("external server %s answered, but not with a model list", server_id)
+        return set()
+
 
 async def sweep_external(client: httpx.AsyncClient, server: dict) -> None:
     """Probe ``/models``; online on a list, or on no list when ids are declared."""
     from llm import network_discovery as nd
-    from llm.external_provider import auth_headers, model_list_entries
+    from llm.external_provider import auth_headers
 
     sid = server["id"]
     port = server["port"]
@@ -53,7 +67,7 @@ async def sweep_external(client: httpx.AsyncClient, server: dict) -> None:
                 if fastest_latency is None or dt < fastest_latency:
                     fastest_latency = dt
                 if not unlisted:
-                    observed.update(m["id"] for m in model_list_entries(resp.json()))
+                    observed.update(_listed_ids(sid, resp))
         except (httpx.HTTPError, OSError, ValueError):
             pass
 
