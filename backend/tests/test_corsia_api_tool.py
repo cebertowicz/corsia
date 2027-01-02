@@ -336,7 +336,7 @@ async def test_the_refusal_falls_back_to_the_role_phrase_without_a_name(isolated
     ("PUT", "/api/threads/{thread_id}/vendor-account"), ("PUT", "/api/settings/providers/{name}"),
     ("GET", "/api/security/alert"), ("GET", "/api/settings"), ("PATCH", "/api/settings"),
     ("GET", "/api/settings/providers"), ("GET", "/api/settings/network-servers/{server_id}/settings"),
-    ("POST", "/api/eval/turn"), ("POST", "/api/mcp/import"),
+    ("POST", "/api/mcp/import"),
     ("POST", "/api/system/drain"), ("POST", "/api/system/drain/hard-cap"), ("DELETE", "/api/system/drain"),
     ("PUT", "/api/vendor-accounts/{account_id}/billing"), ("POST", "/api/vendor-accounts/{account_id}/overage"),
     ("PUT", "/api/settings/network-servers/{server_id}/billing"),

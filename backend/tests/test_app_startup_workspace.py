@@ -51,29 +51,21 @@ def test_workspace_startup_logs_assignment_failure_without_blocking(tmp_path, mo
     ]
 
 
-def test_workspace_startup_runs_the_pane_row_passes_in_rule_order(tmp_path, monkeypatch):
+def test_workspace_startup_runs_every_step_in_order(tmp_path, monkeypatch):
     from app_startup_workspace import initialize_workspace
-    from registry import (
-        finished_task_row_backfill,
-        ownership_row_backfill,
-        taskless_row_backfill,
-    )
+    from memory import knowledge_header_repair
+    from plans import public
 
     calls: list = []
     _quiet_startup(monkeypatch, calls)
     monkeypatch.setattr(
-        ownership_row_backfill, "run_startup_backfill",
-        lambda: calls.append(("ownership_rows", None)),
+        knowledge_header_repair, "run_startup_repair",
+        lambda: calls.append(("header_repair", None)),
     )
     monkeypatch.setattr(
-        finished_task_row_backfill, "run_startup_backfill",
-        lambda: calls.append(("finished_task_rows", None)),
-    )
-    monkeypatch.setattr(
-        taskless_row_backfill, "run_startup_backfill",
-        lambda: calls.append(("taskless_rows", None)),
+        public, "run_plan_cap_startup_spill", lambda: calls.append(("plan_cap", None)),
     )
     initialize_workspace(tmp_path, SimpleNamespace(exception=lambda *_a: None))
-    assert [name for name, _path in calls][-4:] == [
-        "assignment", "ownership_rows", "finished_task_rows", "taskless_rows",
+    assert [name for name, _path in calls] == [
+        "projection", "sweep", "header_repair", "assignment", "plan_cap",
     ]

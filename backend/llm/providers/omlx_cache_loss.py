@@ -16,6 +16,10 @@ Two steps, so the costly read is rare:
 The walk happens inside oMLX's settings read and holds up its other answers while it runs, which is
 why step 1 comes first and nothing polls it.
 
+A server that something else is using is left running, and its ``Life`` remembers the loss until a new
+process starts. A sweep that reads that server idle asks for the restart again, so one that goes quiet
+needs no further requests. The restart itself proves that stopping is safe, the same way every time.
+
 One restart per loss needs no counter: a new process builds its list from the folder, so one that
 still can't see the folder lists nothing and is never found to have lost it again. For the same
 reason a server that could not see the folder when it started is not detected here.
@@ -24,8 +28,10 @@ reason a server that could not see the folder when it started is not detected he
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
+from datetime import UTC, datetime
 
 log = logging.getLogger("llm.providers.omlx.cache_loss")
 
@@ -53,12 +59,31 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     return prompt > 0 and cached * 2 < prompt
 
 
+# A restart erases which process was running, so a loss is logged with it, as the spawn record gives it.
+# The line draws no conclusion from it. A record that can't be read says why in its place; it never
+# holds up the restart.
+
+
+def _spawned(server_id: str) -> str:
+    """The process CORSIA last started for this server, from its spawn record."""
+    from infra.config import RUNTIME_DIR
+    from llm.providers.omlx_process import pid_path
+
+    try:
+        record = json.loads(pid_path(RUNTIME_DIR, server_id).read_text())
+        started = datetime.fromtimestamp(record["create_time"], UTC)
+        return f"{record['pid']} started {started.isoformat(timespec='seconds')}"
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        return f"unknown ({exc!r})"
+
+
 async def cache_out_of_reach(server_id: str) -> bool:
     """Whether oMLX lists cache files that it no longer finds in its folder; False when it can't be told."""
     from llm.providers.omlx_cache import get_cache_stats
     from llm.providers.omlx_settings import get_settings
 
     cfg = {"server_id": server_id}
+    before = await asyncio.to_thread(_spawned, server_id)
     stats = await get_cache_stats(cfg)
     if not stats.get("ok"):
         log.warning("oMLX %s reuses little of its cache and its cache list could not be read: %s",
@@ -89,16 +114,26 @@ async def cache_out_of_reach(server_id: str) -> bool:
     least = max(0, half * 2 - max(free_before, free_after))
     most = max(0, half * 2 - min(free_before, free_after))
     lost = least == 0 and most * 2 < listed
+    evidence = ""
+    if lost:
+        after = await asyncio.to_thread(_spawned, server_id)
+        process = before if after == before else f"{before} before this check, {after} after it"
+        evidence = f"; folder {folder}; process on record {process}"
     log.log(logging.WARNING if lost else logging.INFO,
-            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d", server_id, listed, least, most)
+            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d%s",
+            server_id, listed, least, most, evidence)
     return lost
 
 
 async def check_after_sweep(server_id: str, payload: dict | None) -> None:
-    """Restart CORSIA's own server when this sweep's reading shows that it lost its cache."""
+    """Restart CORSIA's own server when a sweep shows that it lost its cache, or that it can be asked again."""
+    from llm.providers.omlx_public_probe import status_in_use
     from llm.providers.omlx_supervisor import is_restarting, schedule_cache_restart
 
-    if payload is None or is_restarting(server_id) or not reuse_looks_lost(server_id, payload):
+    if payload is None or is_restarting(server_id):
         return
-    if await cache_out_of_reach(server_id):
-        schedule_cache_restart(server_id)
+    if reuse_looks_lost(server_id, payload):
+        if await cache_out_of_reach(server_id):
+            schedule_cache_restart(server_id)
+    elif status_in_use(payload) is False:
+        schedule_cache_restart(server_id, again=True)

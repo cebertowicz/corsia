@@ -1,7 +1,13 @@
 """Person ownership for project and agent priorities documents."""
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+import stat
+
+from loguru import logger
+
+from core.workspace_layout import ABSENT_ERRNOS
 
 
 def _at_priorities_location(path: Path, root: Path, *, project: bool) -> bool:
@@ -28,8 +34,53 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
 
     The agent's own file and, for an agent in a project, the project's file: the
     same two locations ``is_priorities_path`` recognizes. A thread whose scope
-    root cannot be resolved, or whose own destination is unsafe, has none there.
+    root cannot be resolved, or whose own destination is unsafe, has none there,
+    and a file reached through a link is not one of them, wherever the link leads.
     """
+    return [path for path, place in _priorities_places(thread_id, workspace=workspace, db=db)
+            if _in_place(path, place)]
+
+
+def priorities_file_exists(path: Path) -> bool:
+    """Whether the file is there. One that can't be checked raises; ``is_file`` hides that from Python 3.14."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except OSError as error:
+        if error.errno in ABSENT_ERRNOS:
+            return False
+        raise
+
+
+def read_priorities_files(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, str]]:
+    """Those files that exist, each with its text, read only from its own place.
+
+    A link put there after the check is refused, not followed: that raises ``OSError``, as a file
+    that can't be opened does, so no caller takes it for a missing file.
+    """
+    from tools.filesystem_effects import open_bound_text
+
+    found = []
+    for path, place in _priorities_places(thread_id, workspace=workspace, db=db):
+        if not _in_place(path, place) or not priorities_file_exists(path):
+            continue
+        try:
+            with open_bound_text(place) as (file, _stat):
+                found.append((path, file.read()))
+        except FileNotFoundError:
+            continue
+    return found
+
+
+def _in_place(path: Path, place: Path) -> bool:
+    """Whether nothing on the way to this priorities location is a link leading elsewhere."""
+    try:
+        return path.resolve(strict=False) == place
+    except RuntimeError:  # a link that loops, before Python 3.13
+        return False
+
+
+def _priorities_places(thread_id: str, *, workspace: Path, db) -> list[tuple[Path, Path]]:
+    """Each priorities location of an agent, beside the resolved path of a file that is really there."""
     from core.workspace_layout import resolve_project_root, resolve_thread_root, resolve_workspace_root
 
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (str(thread_id),)).fetchone()
@@ -38,12 +89,36 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
             else resolve_workspace_root(workspace))
     if root is None:
         return []
-    files = [root / "context" / "PRIORITIES.md"] if project_id else []
+    file, real = Path("context") / "PRIORITIES.md", root.resolve()
+    places = [(root / file, real / file)] if project_id else []
+    own = real / ".threads" / str(thread_id)
     try:
-        files.append(resolve_thread_root(root, str(thread_id)) / "context" / "PRIORITIES.md")
-    except (ValueError, OSError):
+        places.append((resolve_thread_root(root, str(thread_id)) / file, own / file))
+    except ValueError:
         pass
-    return files
+    except OSError:  # it can't be checked: kept, so a caller's own check of the file says so
+        places.append((own / file, own / file))
+    return places
+
+
+def priorities_written_after(thread_id: str, moment: datetime, *, workspace: Path, db) -> list[Path]:
+    """The priorities files ranking this agent's work that were written after ``moment``.
+
+    A missing file has not changed. One that can't be read counts as unchanged and is logged:
+    each review that asks this also runs weekly, whatever the answer.
+    """
+    written = []
+    for path in agent_priorities_files(thread_id, workspace=workspace, db=db):
+        try:
+            if path.stat().st_mtime > moment.timestamp():
+                written.append(path)
+        except OSError as error:
+            if error.errno not in ABSENT_ERRNOS:
+                logger.warning(
+                    "priorities file {} could not be read ({}); counted as unchanged, "
+                    "the weekly review stays armed", path, type(error).__name__,
+                )
+    return written
 
 
 def register_new_person_owner(identity, existing, metadata, title, description, retention, *, db) -> None:
@@ -66,22 +141,20 @@ def register_new_person_owner(identity, existing, metadata, title, description, 
 def migrate_priorities_ownership(workspace: Path, *, db) -> int:
     """Give unregistered priorities files to the person at every start; hand registered ones over once.
 
-    Registered files are rehomed only on the first run, so a file the person later gives to an
-    agent stays with that agent.
+    Registered files are rehomed only on the first run that finds every project's folder, so a file
+    the person later gives to an agent stays with that agent.
     """
-    from core.workspace_layout import resolve_project_root
     from infra.settings import get_setting, set_setting
     from registry import service
     from registry.ownership import rehome_artifact
-    from registry.shared_principals import UI_PRINCIPAL, artifact_owner
+    from registry.shared_principals import UI_PRINCIPAL, artifact_owner, project_folders
 
     marker = "priorities_person_ownership_v1"
-    handed_over = bool(get_setting(marker, db=db))
-    roots = [(workspace.resolve(), False)]
-    for row in db.execute("SELECT id FROM projects").fetchall():
-        root = resolve_project_root(workspace, row["id"], db=db)
-        if root is not None:
-            roots.append((root.resolve(), True))
+    projects, unresolved = project_folders(workspace=workspace, db=db)
+    if unresolved:
+        logger.warning("priorities ownership: projects left out until the next start: {}", unresolved)
+    hand_over = not unresolved and not get_setting(marker, db=db)
+    roots = [(workspace.resolve(), False), *((root.resolve(), True) for root, _project_id in projects)]
     count = 0
     for root, project in roots:
         paths = list((root / ".threads").glob("*/context/PRIORITIES.md"))
@@ -95,12 +168,12 @@ def migrate_priorities_ownership(workspace: Path, *, db) -> int:
             if artifact is None:
                 service.register_write_strict(UI_PRINCIPAL, str(path), db=db)
                 count += 1
-            elif not handed_over and artifact_owner(str(artifact["id"]), db=db) != UI_PRINCIPAL:
+            elif hand_over and artifact_owner(str(artifact["id"]), db=db) != UI_PRINCIPAL:
                 rehome_artifact(integration=artifact["integration"], type=artifact["type"],
                                 external_id=artifact["external_id"], new_owner_thread_id=UI_PRINCIPAL,
                                 actor_thread_id=None, authority="migration", reason="priorities belong to the person",
                                 source_path="registry.priorities_ownership", db=db, show_to_new_owner=False)
                 count += 1
-    if not handed_over:
+    if hand_over:
         set_setting(marker, {"done": True}, db=db)
     return count

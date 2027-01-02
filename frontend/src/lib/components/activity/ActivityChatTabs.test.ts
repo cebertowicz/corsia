@@ -24,6 +24,7 @@ vi.mock('$lib/stores/liveDocuments', async (original) => ({
 }));
 
 import ActivityView from './ActivityView.svelte';
+import ActivityScopeHost from './ActivityScopeHost.test.svelte';
 import { startArtifactRevisionWatch } from '$lib/artifactRevisionWatch';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import {
@@ -494,6 +495,49 @@ async function moveOnUnsaved(next: number): Promise<string> {
 	await settle();
 	return instanceId;
 }
+
+describe('a review that closes with another of its chat’s documents open', () => {
+	/** The next project's one item, waiting once the person switches to it. */
+	const waiting = () => activityItem({ key: 'task:elsewhere', kind: 'task', title: 'Waiting elsewhere' });
+	const titles = () => rows().map((row) => row.querySelector('strong')?.textContent);
+	let view: { switchProject: (next: string | null) => void };
+	let mine: string;
+
+	async function openReview() {
+		notes = [];
+		served = [review('art-review')];
+		asked = ['art-review'];
+		mine = openInChat('art-mine');
+		component = view = mount(ActivityScopeHost, { target: host });
+		await vi.waitFor(() => expect(pane().querySelector('.cm-content')?.textContent).toContain('Text of art-review'));
+		await vi.waitFor(() => expect(ask()).toContain('Is art-review right?'));
+	}
+
+	async function switchToWaiting() {
+		served = [waiting()];
+		view.switchProject('project-2');
+		await vi.waitFor(() => expect(titles()).toEqual(['Waiting elsewhere']));
+		await vi.waitFor(() => expect(pane().getAttribute('aria-label')).toBe('Waiting elsewhere'));
+	}
+
+	it('shows the next project’s items when the person switches with the review open', async () => {
+		await openReview();
+		await switchToWaiting();
+		expect(pane().querySelector('.cm-content')).toBeNull();
+		expect(inFront()?.instanceId, 'the chat is as it was').toBe(mine);
+		expect(artifacts()).toEqual(['art-mine']);
+	});
+
+	it('keeps showing what waits after the last review is approved', async () => {
+		await openReview();
+		served = [];
+		[...pane().querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve')!.click();
+		await vi.waitFor(() => expect(pane().getAttribute('aria-label')).toBe('Nothing open'));
+		await vi.waitFor(() => expect(artifacts()).toEqual(['art-mine']));
+		expect(pane().querySelector('.cm-content')).toBeNull();
+		await switchToWaiting();
+	});
+});
 
 describe('a document whose save failed as the person moved on', () => {
 	const strip = () => [...pane().querySelectorAll<HTMLElement>('.strip .tab')];

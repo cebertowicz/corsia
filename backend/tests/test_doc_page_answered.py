@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_feedback_helpers import add_comment, add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, add_person_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_answered, feedback_batch_edits, feedback_batches
 from doceditor.comment_state_updates import update_comment
 from infra.database import get_db, write_transaction
@@ -60,7 +60,7 @@ def _person_edit(db, artifact_id: str) -> str:
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 
@@ -131,7 +131,7 @@ def test_resolving_acknowledging_or_deciding_answers_the_thread(isolated_db):
         acked, _ = add_person_comment(db, artifact_id)
         suggestion, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                                     replacement="better words")
-        feedback_batches.deliver_person_comment(
+        deliver_person_comment(
             db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
         assert all(_answered(db, c["id"]) == [None] for c in (resolved, acked, suggestion))
 
@@ -166,7 +166,7 @@ def test_a_reply_after_a_decision_is_still_owed(isolated_db):
         artifact_id = seed_document(db, "owner")
         suggestion, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                                     replacement="better words")
-        feedback_batches.deliver_person_comment(
+        deliver_person_comment(
             db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
         (node,) = feedback_nodes(db, "owner")
         _reply(db, artifact_id, suggestion["id"], thread_id="other")
@@ -183,7 +183,7 @@ def test_a_reply_after_a_decision_is_still_owed(isolated_db):
 def add_person_comment_reply(db, artifact_id: str, parent_id: str) -> tuple[dict, dict]:
     row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam", parent_id=parent_id)
     if feedback["batch_ids"]:
-        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+        deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return row, feedback
 
 
@@ -312,7 +312,7 @@ def test_an_upgrade_owes_no_check_for_edits_delivered_before_it_and_makes_up_no_
         db.commit()
 
         # (b)
-        feedback_batches.deliver_person_comment(db, [waiting], artifact_id)
+        deliver_person_comment(db, [waiting], artifact_id)
         assert [e["batch_id"] for e in feedback_answered.unchecked_edits(db, node_id)] == [waiting]
         with pytest.raises(service.PlanError):
             _finish(db, node_id, actor=MAIN_T1)
@@ -366,7 +366,7 @@ def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isol
         artifact_id, comment, node_id = _page(db)
         suggestion, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                                     replacement="better words")
-        feedback_batches.deliver_person_comment(
+        deliver_person_comment(
             db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
         edit = _person_edit(db, artifact_id)
         db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))

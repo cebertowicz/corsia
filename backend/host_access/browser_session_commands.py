@@ -207,7 +207,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     agents = () if pane else args  # what the two watches below follow: a pane's command is the person's
     with nothing_sent():
         before, endpoint = await browser_login_capture.pick_page(runtime, command, agents, needed=guarded or shared_write)
-        note, filled_field_visit, saved_fill = None, False, False
+        access = browser_control.PageAccess(None, False)
         if guarded:
             access = await browser_control.check_page_access(
                 thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
@@ -215,8 +215,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 current_session=partial(owner.session_identity, thread_id), navigation_url=open_url,
                 # The saved-login lookup runs only where the guard would send this command to the person for a password.
                 login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
-            note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
-            timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if filled_field_visit else timeout
+            timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if access.filled_field_visit else timeout
             # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
             await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
@@ -226,7 +225,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
             written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id, partial(browser_pane_state.agent_acted, thread_id))
-            return _noted(written, note)
+            return _noted(written, access.note)
         saved_sign_in = runtime.record.saved_sign_in
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill
@@ -246,7 +245,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                     result, unfinished = browser_cli.CommandResult(0, await browser_upload.attach(command, endpoint, args[1], args[2:], timeout, thread_id), ""), False
                 else:
                     result, unfinished = await browser_wrapped_click.click_or_run(
-                        owner, runtime, command, endpoint, args, lease_id=lease_id, timeout=timeout)
+                        owner, runtime, command, endpoint, args, lease_id=lease_id, timeout=timeout, document=None if open_url else access.visit)
                 finished(not unfinished and not result.timed_out, result)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.
@@ -254,12 +253,12 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     if args[0] == "wait":
         error = browser_cli.json_object(result.stdout).get("error", "")
         if result.timed_out or isinstance(error, str) and "timed out" in error.lower():
-            return _noted(browser_cli.WAIT_TIMED_OUT, note)
-    if filled_field_visit and args[0] == "snapshot":
+            return _noted(browser_cli.WAIT_TIMED_OUT, access.note)
+    if access.filled_field_visit and args[0] == "snapshot":
         hidden = await asyncio.to_thread(  # a long page takes seconds
             browser_field_values.hidden_snapshot, result, interactive="-i" in args)
         if hidden is None:
-            return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, note)
+            return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if access.saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, access.note)
         result = hidden
     rendered = owner._model_result(result, runtime.record)
     if saved_sign_in and not pane:
@@ -272,7 +271,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     # the next session instead of coming back on every later open.
     if opening_unlaunched_session and runtime.record.shared and not unfinished and not rendered.startswith("Error:"):
         browser_control.announce_browser_opened(thread_id)
-    return _noted(rendered, note)
+    return _noted(rendered, access.note)
 
 
 def _noted(text: str, note: str | None) -> str:

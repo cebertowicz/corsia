@@ -7,11 +7,12 @@ from typing import Literal
 
 from loguru import logger as default_logger
 
-from core.stop_causes import PlanLimitStop, clear_user_stop, frame_cause, mark_user_stop
+from core.stop_causes import PlanLimitStop, clear_stop, frame_cause, mark_stop
 from core.turn_core import TerminalSettlement, TurnIdentity
 from core.turn_core import active_turns_for_owner
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
+from infra.write_effects import after_commit
 from infra import state
 
 
@@ -164,8 +165,8 @@ def _commit_stop_terminal(
         ambiguous_stale_writes(
             connection, turn_id, error="Stop ended the turn after provider dispatch",
         )
-        if cause is None:
-            mark_user_stop(turn_id)
+        mark_stop(turn_id, cause)
+        after_commit(connection, lambda: clear_stop(turn_id))  # a start must find the mark until this is saved
         settlement = persist_turn_settlement(turn_id, "cancelled", cause, db=connection)
         if settlement.result is not TurnTerminalResult.APPLIED:
             return _turn_status(user_id, sid, turn_id, db=connection), None
@@ -180,8 +181,6 @@ def _commit_stop_terminal(
 async def _stop_exact_turn(
     user: dict,
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     turn_id: str,
     *,
     log,
@@ -196,11 +195,10 @@ async def _stop_exact_turn(
     deadline = asyncio.get_running_loop().time() + bound
     broadcast = state.owner_broadcast(user["id"])
     # Before any runtime is asked: a runtime may commit the cancel first, and its terminal must
-    # know a user stopped this Turn. A plan limit is no user Stop.
-    if cause is None:
-        mark_user_stop(turn_id)
+    # know what stopped this Turn, and so must a start that has not bound a runtime yet.
+    mark_stop(turn_id, cause)
     runtime_stop = asyncio.create_task(stop_runtimes(
-        sid, turn_event, llm_task, turn_id, broadcast, log=log, cause=cause,
+        sid, turn_id, broadcast, log=log, cause=cause,
     ))
     track_background_task(runtime_stop)
     await asyncio.wait({runtime_stop}, timeout=bound)
@@ -211,7 +209,7 @@ async def _stop_exact_turn(
         _commit_stop_terminal, user["id"], sid, turn_id, cause=cause,
     )
     if applied is None:  # Ended first, or its runtime owner committed it; nothing more to write.
-        clear_user_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
+        clear_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
         return await _stop_receipt(user, sid, turn_id, status, runtime_stopped)
     identity, settlement, inputs = applied
     state.turn_buffers.clear(sid, identity)
@@ -258,8 +256,7 @@ async def stop_turn_for_cause(sid: str, turn_id: str, *, plan_limit: bool = True
     if user_id is None:
         return StopReceipt(sid, "no_active_turn")
     task = asyncio.create_task(_stop_exact_turn(
-        {"id": user_id}, sid, state._active_turns.get(sid),
-        state._active_llm_tasks.get(sid), turn_id,
+        {"id": user_id}, sid, turn_id,
         log=default_logger, cause=PlanLimitStop() if plan_limit else None,
     ))
     cancellation = await join_task_through_cancellation(task)
@@ -272,8 +269,6 @@ async def stop_turn_for_cause(sid: str, turn_id: str, *, plan_limit: bool = True
 async def do_stop(
     user: dict,
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     expected_turn_id: str,
     *,
     owns_thread_fn: OwnsThread,
@@ -292,7 +287,7 @@ async def do_stop(
     # against a durable snapshot here: a successor can appear after it, while a
     # just-spawned exact owner can briefly precede its durable admission.
     task = asyncio.create_task(_stop_exact_turn(
-        user, sid, turn_event, llm_task, expected_turn_id, log=log,
+        user, sid, expected_turn_id, log=log,
     ))
     cancellation = await join_task_through_cancellation(task)
     receipt = task.result()

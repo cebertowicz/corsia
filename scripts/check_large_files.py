@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,11 +33,10 @@ ALLOWLIST: dict[str, str] = {
 }
 
 
-def _git(*args: str) -> list[str]:
-    out = subprocess.run(
-        ["git", *args], check=True, capture_output=True, text=True
-    ).stdout
-    return [line for line in out.splitlines() if line]
+def _git_paths(*args: str) -> list[str]:
+    """Paths from a Git listing command given ``-z``, which keeps each name as it is on disk."""
+    out = subprocess.run(["git", *args], check=True, capture_output=True).stdout
+    return [path for path in os.fsdecode(out).split("\0") if path]
 
 
 def is_allowlisted(path: str, allowlist: dict[str, str]) -> bool:
@@ -72,9 +72,9 @@ def main(argv: list[str] | None = None, allowlist: dict[str, str] | None = None)
         parser.error("give exactly one of FILE..., --base REF, or --all")
 
     if args.all:
-        paths = _git("ls-files")
+        paths = _git_paths("ls-files", "-z")
     elif args.base:
-        paths = _git("diff", "--name-only", "--diff-filter=AM", f"{args.base}...HEAD")
+        paths = _git_paths("diff", "--name-only", "-z", "--diff-filter=AM", f"{args.base}...HEAD")
     else:
         paths = args.files
 

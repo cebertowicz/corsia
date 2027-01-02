@@ -37,6 +37,7 @@ from websockets.exceptions import WebSocketException
 
 from host_access import browser_cdp, browser_cdp_frames, browser_page_watch
 from host_access.browser_cli import CommandResult
+from host_access.browser_protocol import data_field
 from host_access.browser_saved_fills import same_session
 from host_access.browser_domain import registrable_domain, url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -152,9 +153,9 @@ async def agent_command(thread_id: str, session: str | None, endpoint: str, args
 async def _address(run: browser_cdp.RunCommand, result: CommandResult | None) -> tuple[str | None, bool]:
     """The site (registrable domain) of the address agent-browser gives for a finished script's page, None when it
     gives none; and whether its answer to the script named that address, so it wasn't asked."""
-    named = browser_cdp.data_field(result, "origin") if result is not None else None  # the page's whole address
+    named = data_field(result, "origin") if result is not None else None  # the page's whole address
     try:
-        return url_domain(named or browser_cdp.data_field(await run(("get", "url"), 10), "url")), bool(named)
+        return url_domain(named or data_field(await run(("get", "url"), 10), "url")), bool(named)
     except Exception as exc:  # noqa: BLE001 - the command itself has finished, so only the mark follows
         logger.info("the address of an agent script's page couldn't be read ({})", type(exc).__name__)
         return None, bool(named)

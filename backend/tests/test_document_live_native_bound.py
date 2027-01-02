@@ -59,7 +59,7 @@ async def test_native_stalled_write_persists_pending_receipt_then_resolves(owner
         user_id = db.execute("SELECT user_id FROM threads WHERE id=?", (sid,)).fetchone()[0]
         loop = asyncio.get_running_loop()
         before = loop.time()
-        stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, event, None, identity.turn_id))
+        stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, identity.turn_id))
         # The production budget is used, including actual event plumbing and persisted receipts.
         receipt = await asyncio.wait_for(asyncio.shield(stop), 8)
         await call
@@ -212,7 +212,7 @@ async def test_native_queued_stop_returns_not_started_receipt(ownership_scope, t
                 await asyncio.sleep(0)
         await asyncio.wait_for(queued(), 3)
         user_id = db.execute("SELECT user_id FROM threads WHERE id=?", (sid,)).fetchone()[0]
-        stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, event, None, identity.turn_id))
+        stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, identity.turn_id))
         assert (await asyncio.wait_for(asyncio.shield(stop), 2)).outcome == "stopped"
         await call
         [row] = db.execute("SELECT content,metadata FROM messages WHERE role='tool'").fetchall()

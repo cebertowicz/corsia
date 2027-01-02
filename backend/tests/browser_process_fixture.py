@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_page_watch, browser_session_launch
+from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_page_watch, browser_session_launch, browser_tab_script
 from host_access import browser_identity as identity, browser_sessions as sessions
 
 # Bounds only a child that never starts; a healthy one returns at once. Loaded CI runners took >3 s (#2679).
@@ -204,6 +204,11 @@ def synthetic_browser(monkeypatch):
     async def no_password_field(endpoint, _known):
         return browser_cdp.PasswordProbe('synthetic-visit', 'synthetic.test', frozenset(), endpoint,
                                          present_nodes=frozenset(), shown_nodes=frozenset())
+
+    async def synthetic_script(_endpoint, script, _document, _timeout):  # a script runs on its tab's own connection
+        fake.calls.append(('eval', script))
+        return fake.result
+    monkeypatch.setattr(browser_tab_script, '_evaluate', synthetic_script)
     monkeypatch.setattr(browser_cdp, 'page_endpoint', synthetic_page)
     monkeypatch.setattr(browser_page_watch, 'browser_endpoint', synthetic_browser_address)
     monkeypatch.setattr(browser_cdp, 'page_password_probe', no_password_field)

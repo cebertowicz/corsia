@@ -67,6 +67,27 @@ def test_external_harness_surface_is_direct_and_cataloged(tmp_path, monkeypatch)
     assert stale_catalog_entries(registry.tool_names) == []
 
 
+def test_every_tool_that_sends_a_reviewed_draft_proposes_serious(tmp_path):
+    """A send tool is one that must be given a draft's id and revision; the mark follows from that, not from a list."""
+    from subagents.harness_tool_bridge import build_tool_registry
+    from tools.catalog import has_serious_effect
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    registry = build_tool_registry(str(workspace))
+    sends = {
+        name for name in registry.tool_names
+        if {"draft_id", "revision"} <= set(registry.get(name).parameters.get("required", ()))
+    }
+
+    # The rule still recognises the sends there are today, so an empty set can't pass.
+    assert sends >= {
+        "email_send", "calendar_send_invite", "messages_send",
+        "microsoft_mail_send", "microsoft_calendar_create", "microsoft_calendar_update",
+    }
+    assert sorted(name for name in sends if not has_serious_effect(name)) == []
+
+
 def test_agent_roster_tool_has_no_scope_parameters_and_reaches_every_harness(tmp_path):
     from subagents.harness_tool_bridge import build_tool_registry
 

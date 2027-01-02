@@ -84,7 +84,7 @@ def draft(plan_id: str, *, source_node_id, mutation_id: str, actor, provenance,
         else:
             result = _create(db, plan, source, author, content, bound, provenance)
             result["next"] = _draft_next(author, _reviewer)
-            ask_due.on_decision(db, plan, result, asked)
+            ask_due.on_decision(db, plan, result, asked, reader=bound.thread_id)
             receipts.record(
                 db, plan_id=plan["id"], mutation_id=mutation_id,
                 actor_id=bound.audit_id, operation="decision_draft",
@@ -152,7 +152,8 @@ def update(decision_id: str, *, expected_revision, mutation_id, actor, provenanc
         authz.require_revision(decision, expected_revision)
         authz.require_state(decision, MUTABLE_STATES)
         if dated and not patch:  # only its asker's date changes: the decision stays where it is
-            return ask_due.on_decision(db, plan, {"decision": read(decision["id"], db=db)}, asked)
+            return ask_due.on_decision(
+                db, plan, {"decision": read(decision["id"], db=db)}, asked, reader=bound.thread_id)
         content = decision_fields.patched(decision, patch)
         if decision["state"] == "raised":
             attention.clear_attention(
@@ -166,7 +167,7 @@ def update(decision_id: str, *, expected_revision, mutation_id, actor, provenanc
         body = _body_from(decision, state="draft", raised_at=None, **content)
         return ask_due.on_decision(db, plan, _commit(
             db, decision, body, "decision_updated", bound, provenance, payload={"fields": sorted(patch)},
-        ), asked)
+        ), asked, reader=bound.thread_id)
 
     return _perform(decision_id, "decision_update", {"patch": sorted({**patch, **dated}.items())},
                     mutation_id=mutation_id, actor=actor, provenance=provenance,
@@ -219,7 +220,8 @@ def raise_to_user(decision_id: str, *, expected_revision, mutation_id, actor,
         authz.require_reviewer(db, plan, source, bound)
         authz.require_revision(decision, expected_revision)
         authz.require_reviewed_for_raise(decision)
-        return ask_due.on_decision(db, plan, raise_decision(db, decision, bound, provenance), None)
+        return ask_due.on_decision(
+            db, plan, raise_decision(db, decision, bound, provenance), None, reader=bound.thread_id)
 
     return _perform(decision_id, "decision_raise", {}, mutation_id=mutation_id,
                     actor=actor, provenance=provenance, db=db, apply=apply)

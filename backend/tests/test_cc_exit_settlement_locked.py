@@ -186,7 +186,7 @@ async def test_failed_tool_with_a_sibling_stuck_in_a_write_still_ends_the_turn(
         assert caplog.text.count("turn turn-1 settles when the tool ends") == 1
         if person_stops:
             receipt = await do_stop(
-                {"id": "user-1"}, "thread-1", None, None, harness.identity.turn_id,
+                {"id": "user-1"}, "thread-1", harness.identity.turn_id,
                 owns_thread_fn=owns_thread,
             )
             assert receipt.outcome == "stopped" and not sibling.done()

@@ -19,6 +19,17 @@ def document_name(artifact: Any, fallback: str = "the document") -> str:
     return Path(str(raw or "")).stem or fallback
 
 
+def note_document_name(artifact: dict[str, Any] | None, artifact_id: str) -> str:
+    """The document as a note to an agent names it: its path, else its title, else its id.
+
+    ``document_name`` takes the title's stem first; this one gives the path, because the
+    agent opens the file with it. ``artifact_id`` is the name when there is no artifact
+    row or the row names neither a path nor a title.
+    """
+    row = artifact or {}
+    return row.get("path") or row.get("title") or artifact_id
+
+
 def actor_name(db, actor_thread_id: str | None, user_name: str | None = None) -> str:
     """The agent's thread title, or the user's name when no agent made the change."""
     if actor_thread_id is None:

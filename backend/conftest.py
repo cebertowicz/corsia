@@ -381,6 +381,7 @@ def integration_client(integration_workspace):
     import llm.live_cost_map as live_cost_map
     import ws.presence_control as presence_control
     import infra.bulletin_live as bulletin_live
+    import infra.request_timing as request_timing
     import infra.service_log_writer as service_log_writer
     import plans.public as plans
     from main import app
@@ -411,12 +412,10 @@ def integration_client(integration_workspace):
         (app_startup_runtime, "loop_stall_stacks_loop"),
         (presence_control, "presence_sweep_loop"),
         (bulletin_live, "live_bulletin_loop"),
+        # One flush slot per process: a wake during a later test takes that test's pending timings.
+        (request_timing, "_flush_loop"),
     )
 
-    # The integration app shares this pytest process with tests that temporarily
-    # point infra.database at per-test files. Long-running production startup
-    # work must not later read or rewrite whichever isolated database happens to
-    # be active then. Dedicated lifecycle tests exercise the real owners.
     client = TestClient(app)
     with ExitStack() as suspended:
         suspended.enter_context(patch.object(
