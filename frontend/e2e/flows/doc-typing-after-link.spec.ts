@@ -97,6 +97,20 @@ for (const layout of LAYOUTS.filter((l) => l.width !== 900)) {
 				await expect.poll(() => savedText(page, seeded), { message: 'the saved file', timeout: 20_000 }).toBe(want);
 			});
 
+			test(`a link erased with Backspace in a ${place} leaves no address behind, and what is typed next is not linked`, async ({ page }) => {
+				test.setTimeout(120_000);
+				const seeded = await openTableDocument(page, layout, { text: DOC }), target = at(page, 2);
+				await pressBeside(page, target, layout);
+				if (place === 'table cell') await expect(target.locator(cellContent(page))).toBeFocused();
+				else await expect.poll(() => caretLine(page), { message: 'the caret is on the pressed line' }).toContain('erased');
+				for (const _letter of 'erased shop') await page.keyboard.press('Backspace', { delay: 30 });
+				await expect(target.locator('a, .cm-md-link')).toHaveCount(0);
+				await page.keyboard.type('new', { delay: 30 });
+				const marker = { line: /^Line three/, 'list item': /^- Item three/, 'table cell': /^\| Three/ }[place]!;
+				const want = DOC.split('\n').map((line) => (marker.test(line) ? line.replace(erased, 'new') : line)).join('\n');
+				await expect.poll(() => savedText(page, seeded), { message: 'the saved file', timeout: 20_000 }).toBe(want);
+			});
+
 			test(`words typed beside a picture in a ${place} are on screen, and no key leaves part of its address`, async ({ page }) => {
 				test.setTimeout(120_000);
 				await seedPicture(page);

@@ -58,13 +58,16 @@ const shown = (view: EditorView) => { forceParsing(view, view.state.doc.length, 
 const pictures = (view: EditorView) => view.contentDOM.querySelectorAll('.cm-md-image').length;
 /** Markdown that reaches the screen only when a link or picture has been broken. */
 const BROKEN = /[[\]()!]/;
+/** A link or picture with no name and no title: its address is in the file with nothing on screen to show it. */
+const UNSEEN = /\[\]\(\S+( "")?\)/;
 const PICTURE = '![tree](img/tree.png)';
 /** Drawn, but part of the address to a reader's edit: the quotes around a title with the space before them, and `<` and `>`. */
 const isMark = (text: string, at: number) => /[<>"]/.test(text[at]) || text.startsWith(' "', at);
-/** What one Backspace or Delete can take, in order: each drawn letter that is not a mark, and each drawn picture whole. */
+/** What one Backspace or Delete can take, in order: each drawn letter that is not a mark, and each drawn picture whole, with the link that holds nothing else. */
 function takeable(text: string, view: EditorView): Array<{ at: number; source: string }> {
 	const letters = onScreen(view).filter(({ at, letter }) => text[at] === letter && !isMark(text, at)).map(({ at, letter }) => ({ at, source: letter }));
-	return pictures(view) ? [...letters, { at: text.indexOf(PICTURE), source: PICTURE }].sort((a, b) => a.at - b.at) : letters;
+	const linked = `[${PICTURE}](b.md)`, picture = { at: text.indexOf(PICTURE), source: text.includes(linked) ? linked : PICTURE };
+	return pictures(view) ? [...letters, picture].sort((a, b) => a.at - b.at) : letters;
 }
 /** Presses a delete key, then types back what it should have taken: the text is as it was, or the key took something else or left the caret elsewhere. */
 function expectUndoneByRetyping(view: EditorView, name: string, label: string) {
@@ -80,6 +83,15 @@ function expectUndoneByRetyping(view: EditorView, name: string, label: string) {
 	expect(shown(view).replace(/[<>]/g, ''), label).not.toMatch(BROKEN);
 	view.dispatch({ ...view.state.replaceSelection(unit.source), userEvent: 'input.type' });
 	expect(view.state.doc.toString(), label).toBe(text);
+}
+/** Presses a delete key until all the text is gone. An `<address>` cut short is plain text, so one of its brackets can be left, in sight, on the caret's other side. */
+function expectErased(view: EditorView, name: string) {
+	for (let presses = view.state.doc.length; presses > 0; presses--) {
+		view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+		forceParsing(view, view.state.doc.length, 1_000);
+		expect(view.state.doc.toString()).not.toMatch(UNSEEN);
+	}
+	expect(view.state.doc.toString().replace(/[<>]/, '')).toBe('');
 }
 /** The places the caret can be: a drawn picture is one unit to the editor, which never puts a caret or an end of a selection in it. */
 function places(text: string) {
@@ -104,14 +116,15 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 	it.each([['deleted', ''], ['typed over', 'X']])('takes only what was selected on screen when any stretch is %s, and breaks nothing', (done, insert) => {
 		const titled = text.includes('"'), bare = text.includes('<'), letters = onScreen(mount(text));
 		for (const from of places(text)) for (const to of places(text).filter((at) => at > from)) {
-			// The quotes around a title stay with the address: they go only when the whole link does.
-			const whole = titled && from <= text.indexOf('[') && to >= text.indexOf('")');
+			// The quotes around a title stay with the address: they go only when the whole link does. Typing over the name keeps the link.
+			const whole = titled && from <= text.indexOf('[') + (insert ? 0 : 1) && to >= text.indexOf('")');
 			const stays = ({ at }: { at: number }) => (titled && isMark(text, at) ? !whole : at < from || at >= to);
 			const view = mount(text), left = read(letters.filter(stays)), label = `${done} ${from} to ${to}`;
 			expect(() => view.dispatch({ changes: { from, to, insert }, userEvent: insert ? 'input.type' : 'delete.selection' }), label).not.toThrow();
 			const after = shown(view);
 			expect(after, label).not.toMatch(BROKEN);
 			if (insert) expect(after, label).toContain(insert);
+			else expect(view.state.doc.toString(), label).not.toMatch(UNSEEN);
 			// An `<address>` cut so short that it is no address any more is plain text, brackets and all.
 			expect(after.replace(bare ? /[X<>]/g : 'X', ''), label).toBe(left);
 			view.destroy();
@@ -125,6 +138,12 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 			view.dispatch({ selection: EditorSelection.cursor(at), userEvent });
 			expectUndoneByRetyping(view, name, `${name} after ${userEvent} at ${at}`);
 		}
+	});
+
+	it.each(['Backspace', 'Delete'])('can be erased to nothing with %s alone, with no address left out of sight on the way', (name) => {
+		const view = mount(text);
+		view.dispatch({ selection: EditorSelection.cursor(name === 'Backspace' ? text.length : 0), userEvent: 'select' });
+		expectErased(view, name);
 	});
 });
 
@@ -153,6 +172,15 @@ describe('in a table cell', () => {
 			const editor = cellEditor(openAt(text, 0))!;
 			editor.dispatch({ selection: EditorSelection.cursor(at), userEvent: 'select' });
 			expectUndoneByRetyping(editor, name, `${name} at ${at}`);
+		}
+	});
+
+	it.each(Object.entries(TEXTS))('can be erased to nothing with a delete key alone beside %s', (_name, text) => {
+		for (const name of ['Backspace', 'Delete']) {
+			const rig = openAt(text, 0), editor = cellEditor(rig)!;
+			editor.dispatch({ selection: EditorSelection.cursor(name === 'Backspace' ? text.length : 0), userEvent: 'select' });
+			expectErased(editor, name);
+			expect(cellText(rig)?.replace(/[<>]/, '') ?? '', name).toBe('');
 		}
 	});
 

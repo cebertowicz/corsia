@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultKeymap } from '@codemirror/commands';
+import { defaultKeymap, history, undo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { forceParsing } from '@codemirror/language';
 import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
@@ -229,6 +229,72 @@ describe('the keyboard beside a link', () => {
 		range.dispatch({ selection: { anchor: `See ${LINK}`.length, head: range.state.doc.length } });
 		key(range, 'Backspace');
 		expect(range.state.doc.toString()).toBe(`See ${LINK}`);
+	});
+});
+
+describe('a delete that leaves nothing of a link on screen', () => {
+	const times = (count: number, name: string, init: KeyboardEventInit = {}) => (view: EditorView) => { for (let n = 0; n < count; n++) key(view, name, init); };
+
+	it.each<[string, string, (view: EditorView) => void, string]>([
+		['Backspace to the start of its name', `See ${LINK}| now`, times(4, 'Backspace'), 'See | now'],
+		['Backspace when it is alone on its line', `${LINK}|`, times(4, 'Backspace'), '|'],
+		['Backspace once more, which takes the space before it', `See ${LINK}| now`, times(5, 'Backspace'), 'See| now'],
+		['Delete from before it', `See |${LINK} now`, times(4, 'Delete'), 'See | now'],
+		['a word delete on a one-word name', `See ${LINK}| now`, times(1, 'Backspace', { ctrlKey: true }), 'See | now'],
+		['its name selected and deleted', `See ${LINK} now`, (view) => { press(view, 'See ['.length, 'See [shop'.length); key(view, 'Backspace'); }, 'See | now'],
+		['its title, then its name', 'See [shop](b.md "Our")| now', times(7, 'Backspace'), 'See | now'],
+		['its name, then its title', 'See |[shop](b.md "Our") now', times(7, 'Delete'), 'See | now'],
+		['a picture shown as a link', 'See ![tree](https://a.b)| now', times(4, 'Backspace'), 'See | now'],
+		['a phone delete, which sends no key', `See [s|](https://a.example/b) now`, (view) => view.dispatch({ changes: { from: 'See ['.length, to: 'See [s'.length }, userEvent: 'input.type' }), 'See | now'],
+	])('takes the whole link: %s', (_name, marked, erase, left) => {
+		const view = mount(marked);
+		erase(view);
+		expect(drawn(view)).toBe(left);
+		type(view, 'new');
+		expect(drawn(view), 'what is typed next is not linked').toBe(left.replace('|', 'new|'));
+	});
+
+	it('comes back whole on one undo', () => {
+		const view = mount(`See ${LINK} now`, history());
+		press(view, 'See ['.length, 'See [shop'.length);
+		key(view, 'Backspace');
+		expect(view.state.doc.toString()).toBe('See  now');
+		undo(view);
+		expect(view.state.doc.toString()).toBe(`See ${LINK} now`);
+	});
+
+	it('takes a link that was already empty, from either side or from inside it', () => {
+		for (const [marked, name, left] of [
+			['[](b.md)|', 'Backspace', '|'],
+			['See [](b.md)| now', 'Backspace', 'See | now'],
+			['See [|](b.md) now', 'Backspace', 'See | now'],
+			['See [|](b.md) now', 'Delete', 'See | now'],
+			['See |[](b.md) now', 'Delete', 'See | now'],
+			['See [](b.md "")| now', 'Backspace', 'See | now'],
+		] as const) {
+			const view = mount(marked);
+			key(view, name);
+			expect(drawn(view), `${name} in ${marked}`).toBe(left);
+		}
+	});
+
+	it('leaves an empty link alone when the text beside it is deleted', () => {
+		const view = mount('See [](b.md) now');
+		view.dispatch({ changes: { from: 3, to: 4 }, userEvent: 'delete.backward' });
+		expect(view.state.doc.toString()).toBe('See[](b.md) now');
+		view.dispatch({ changes: { from: 'See[](b.md)'.length, to: 'See[](b.md) '.length }, userEvent: 'delete.forward' });
+		expect(view.state.doc.toString()).toBe('See[](b.md)now');
+	});
+
+	it('keeps the address while its name is typed over or a word in it is composed', () => {
+		const over = mount(`See ${LINK} now`);
+		press(over, 'See ['.length, 'See [shop'.length);
+		type(over, 'new');
+		expect(drawn(over)).toBe('See [new|](https://a.example/b) now');
+		const composed = mount('See [s|](https://a.example/b) now'), at = 'See ['.length;
+		composed.dispatch({ changes: { from: at, to: at + 1 }, selection: { anchor: at }, userEvent: 'input.type.compose' });
+		composed.dispatch({ changes: { from: at, insert: 'ne' }, selection: { anchor: at + 2 }, userEvent: 'input.type.compose' });
+		expect(drawn(composed)).toBe('See [ne|](https://a.example/b) now');
 	});
 });
 

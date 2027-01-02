@@ -30,6 +30,9 @@ function heldParts(state: EditorState, link: SyntaxNode): Held[] {
 	return title ? [before, part(name, title.from + 1), part(title.to - 1, link.to)] : [before, part(name, link.to)];
 }
 
+/** Whether nothing of a link is left on screen, its name or its title, once `from` to `to` is gone. */
+const nothingDrawn = (parts: Held[], from = -1, to = -1) => parts.slice(1).every((part, n) => parts[n].to === part.from || (from <= parts[n].to && to >= part.from));
+
 /** The held stretch beside or around `at` that `test` picks. */
 function heldAt(state: EditorState, at: number, test: (part: Held) => boolean): Held | undefined {
 	for (const side of [-1, 1] as const) {
@@ -46,9 +49,11 @@ const around = (state: EditorState, at: number) => heldAt(state, at, (part) => p
 const closingFrom = (state: EditorState, at: number) => heldAt(state, at, (part) => !part.opens && part.from === at);
 const closingTo = (state: EditorState, at: number) => heldAt(state, at, (part) => !part.opens && part.to === at);
 
-/** The nearest place before or after `at` with no held stretch between it and the text drawn on that side. */
+/** The nearest place before or after `at` with no held stretch between it and the text drawn on that side, or inside a link with nothing drawn, for a delete to take. */
 function drawnFrom(state: EditorState, at: number, dir: -1 | 1): number {
-	for (let part; (part = heldAt(state, at, (p) => (dir < 0 ? p.to : p.from) === at)); ) at = dir < 0 ? part.from : part.to;
+	for (let part; (part = heldAt(state, at, (p) => (dir < 0 ? p.to : p.from) === at)); at = dir < 0 ? part.from : part.to) {
+		if (part.opens === dir < 0 && nothingDrawn(heldParts(state, part.link))) break;
+	}
 	return at;
 }
 
@@ -89,17 +94,23 @@ const caretOutsideAddress = EditorState.transactionFilter.of((tr) => {
 	return selection.eq(next) ? tr : [tr, { selection: EditorSelection.create([selection]) }];
 });
 
-/** The parts of a range a reader's delete takes: all of a link whose drawn text it covers, and nothing of its address or marks otherwise. */
-function withoutHeld(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
+/**
+ * The parts of a range a reader's edit takes: all of a link it leaves nothing of on screen, and nothing of its address or marks
+ * otherwise. With `renames`, text takes the range's place, so a link whose name alone is covered stays, for its new name.
+ */
+function withoutHeld(state: EditorState, from: number, to: number, renames: boolean): Array<{ from: number; to: number }> {
 	const kept: Held[] = [];
 	let start = from, end = to;
 	syntaxTree(state).iterate({
 		from, to,
-		enter: ({ node }) => {
+		enter: () => undefined,
+		// On the way out, so a picture taken from inside a link counts towards the link around it.
+		leave: ({ node }) => {
 			const parts = heldParts(state, node);
 			if (!parts.length) return;
 			// An `<address>` is its own name, so with all of it gone there is no name left to type a new one into.
-			if (from <= (parts[0].bare ? parts[0].to : node.from) && to >= parts[parts.length - 1].from) { start = Math.min(start, node.from); end = Math.max(end, node.to); }
+			const reached = start < node.to && end > node.from && (!renames || parts[0].bare || start <= node.from);
+			if (reached && nothingDrawn(parts, start, end)) { start = Math.min(start, node.from); end = Math.max(end, node.to); }
 			else kept.push(...parts);
 		},
 	});
@@ -113,7 +124,10 @@ function withoutHeld(state: EditorState, from: number, to: number): Array<{ from
 	return taken;
 }
 
-/** A delete, or typing over a selection, never takes part of an address: it takes the whole link or leaves the address as it is. */
+/**
+ * A delete, or typing over a selection, never takes part of an address: it takes the whole link or leaves the address as it is.
+ * A word being composed can be emptied on its way to the next letter, so that keeps the link as typing over its name does.
+ */
 const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 	const state = tr.startState, { main } = state.selection;
 	// A cell's editor has already kept its addresses whole by the time its text is written to the document.
@@ -123,7 +137,7 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 	const changes: Array<{ from: number; to: number; insert?: typeof tr.newDoc }> = [];
 	let changed = false;
 	tr.changes.iterChanges((from, to, _newFrom, _newTo, insert) => {
-		const taken = from < to ? withoutHeld(state, from, to) : [{ from, to }];
+		const taken = from < to ? withoutHeld(state, from, to, insert.length > 0 || tr.isUserEvent('input.type.compose')) : [{ from, to }];
 		if (taken.length === 1 && taken[0].from === from && taken[0].to === to) { changes.push({ from, to, insert }); return; }
 		changed = true;
 		const at = taken[0]?.from ?? around(state, from)?.to ?? heldAt(state, from, (part) => part.from === from)?.to ?? from;
