@@ -7,7 +7,7 @@
  * nothing: the shell decides on its own whether a start is allowed, and nothing in it selects an action.
  */
 
-import type { UpdateFailureCode } from './model';
+import { UPDATE_FAILURE_CODES, type UpdateFailureCode } from './model';
 import type { ProgressSnapshot, StepId } from './screenProgress';
 
 export const HANDOFF_KEY = 'corsia-update';
@@ -38,11 +38,6 @@ export interface ScreenHandoff {
 }
 
 const STEPS: readonly StepId[] = ['waiting', 'restarting', 'backing_up', 'upgrading', 'checking_data', 'starting', 'verifying'];
-const CODES: readonly UpdateFailureCode[] = [
-	'disk_space', 'fetch_failed', 'build_failed', 'launch_failed', 'rolled_back', 'version_unverified', 'wrong_version_running',
-	'drain_cancelled', 'drain_failed', 'update_timed_out', 'prepare_failed', 'index_locked', 'checkout_detached', 'checkout_dirty',
-	'restart_pending', 'checkout_no_upstream', 'checkout_diverged',
-];
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const percent = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
@@ -86,7 +81,7 @@ function parseModel(raw: unknown, now: number): ProgressSnapshot | null {
 function parseFailure(raw: unknown): ScreenHandoff['failure'] | undefined {
 	if (raw === null) return null;
 	if (!isRecord(raw) || typeof raw.verdict !== 'boolean') return undefined;
-	if (raw.code !== null && !CODES.includes(raw.code as UpdateFailureCode)) return undefined;
+	if (raw.code !== null && !UPDATE_FAILURE_CODES.includes(raw.code as UpdateFailureCode)) return undefined;
 	return { code: raw.code as UpdateFailureCode | null, verdict: raw.verdict };
 }
 
