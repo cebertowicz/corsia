@@ -306,7 +306,7 @@ async def test_a_javascript_navigation_url_still_marks(tool_path, synthetic_brow
 
     script_url = "javascript:alert(1)"
     script_navigation = f"location.href = \"{script_url}\"; 'navigating'"
-    monkeypatch.setattr(browser_navigation, "normalize_url", lambda value: value)
+    monkeypatch.setattr(browser_navigation, "normalize_url", lambda value, **_: value)
     try:
         await browser_runtime._run(["open", "about:blank"], thread_id=THREAD)
         await browser_runtime._run(["eval", script_navigation], thread_id=THREAD, navigation_url=script_url)

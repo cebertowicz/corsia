@@ -14,6 +14,7 @@ from core.devices_runtime import runtime
 from host_access import browser_chrome, browser_launch, browser_navigation, browser_own_address as own
 from host_access.browser_identity import BrowserIdentityError
 from host_access.browser_session_state import BrowserSessionError
+from infra import own_sites
 from infra.devices_listener import DEFAULT_PORT, FALLBACK_PORTS
 
 SERVING, FRONTEND = 4242, 5173
@@ -90,6 +91,13 @@ def test_only_tailscales_addresses_are_matched_at_any_port(monkeypatch):
     origins = own._serving_origins()
     assert "https://[fd7a:115c:a1e0::1234:5]" in origins
     assert f"http://[fd7a:115c:a1e0::1234:5]:{own._page_port()}" in origins
+    # Every other address of this computer that a web address can hold, as the saved-login rule lists them.
+    assert {"192.168.1.20", "[fd00::20]"} <= own._machine_hosts() and "fd00::20" in own_sites.this_computer_hosts()
+    assert f"http://[fd00::20]:{own._page_port()}" in origins
+    assert not any("fe80:" in host for host in own._machine_hosts())
+    monkeypatch.setattr(own, "serving_ports", lambda: frozenset({443}))
+    assert own.is_own_address("https://[fd00:0::20]/") and not own.is_own_address("https://[fd00::21]/")
+    assert "MAP [fd00::20]:443 ~NOTFOUND" in own.resolver_rules()
 
 
 def test_this_backends_own_ports_are_found_and_an_in_process_page_server_is_not(monkeypatch):
@@ -218,6 +226,19 @@ def test_typing_the_serving_address_gives_the_agent_one_plain_line(serving):
         browser_navigation.normalize_url(f"localhost:{SERVING}/settings")
     assert str(refused.value) == own.REFUSAL
     assert browser_navigation.normalize_url(f"localhost:{SERVING + 1}") == f"http://localhost:{SERVING + 1}"
+
+
+@pytest.mark.parametrize(("pane", "asked_by"), [(False, "agent"), (True, "person")])
+def test_a_refusal_is_recorded_with_who_asked_and_never_the_address(serving, monkeypatch, pane, asked_by):
+    events = []
+    monkeypatch.setattr(browser_navigation, "emit_product_event", lambda *args, **kwargs: events.append((args, kwargs)))
+    with pytest.raises(BrowserSessionError):
+        browser_navigation.normalize_command(("open", f"http://studio.local:{SERVING}/"), thread_id="a", pane=pane)
+    browser_navigation.normalize_command(("open", "https://example.com/"), thread_id="a", pane=pane)
+    with pytest.raises(BrowserSessionError):
+        browser_navigation.normalize_command(("open", "file:///etc/hosts"), thread_id="a", pane=pane)
+    assert events == [(("browser_pane", "own_address_refused"),
+                       {"thread_id": "a", "properties": {"asked_by": asked_by}})]
 
 
 def test_chrome_is_launched_with_the_rules_and_a_stray_override_is_refused(serving, monkeypatch, tmp_path):

@@ -7,7 +7,7 @@ host name, ``anything.localhost``, a public name that resolves to 127.0.0.1). So
 ``--host-resolver-rules`` that make every host at a serving port unresolvable, plus this machine's
 Tailscale addresses at any port, and the saved outside address (any name the person reaches CORSIA by from
 another device, such as a Tailscale name or their own domain) at its port only, 443 unless it names one.
-Chrome applies these rules to every network request of every process: navigation, redirect, frame, popup,
+Chrome applies these rules to every name it looks up itself, whatever asks: navigation, redirect, frame, popup,
 fetch, XHR, WebSocket, worker. They are read once, when Chrome starts: an outside address saved later, or a frontend
 dev server started later, is refused when typed but not behind a link until that browser starts again.
 
@@ -17,7 +17,7 @@ is touched.
 
 ``infra.own_sites`` answers a wider question, whether a login may be saved or filled for a site: there any CORSIA
 on this computer counts. Here only the instance this backend belongs to does, so that an agent can still open a
-test instance it started.
+test instance it started. The names and addresses of this computer come from that module, so both know the same ones.
 
 ``serving_ports`` scans every process on the machine, so async callers run these checks in a thread.
 """
@@ -114,12 +114,12 @@ def outside_endpoint() -> tuple[str, int] | None:
 
 
 def _machine_hosts() -> set[str]:
-    """Names for this machine, matched only at ports a wildcard would over-block."""
-    hostname = socket.gethostname().rstrip(".").lower()
-    hosts = {*_LOOPBACK_NAMES, hostname, f"{hostname.removesuffix('.local')}.local"}
-    for entries in psutil.net_if_addrs().values():
-        hosts |= {item.address for item in entries if item.family == socket.AF_INET}
-    return hosts
+    """Names for this machine as a web address spells them, matched only at ports a wildcard would over-block.
+
+    Link-local IPv6 addresses are left out: one works only with its interface's name, which a web address can't hold.
+    """
+    from infra.own_sites import this_computer_hosts
+    return {*_LOOPBACK_NAMES, *(_in_url(host) for host in this_computer_hosts() if not host.startswith("fe80:"))}
 
 
 def resolver_rules() -> str:

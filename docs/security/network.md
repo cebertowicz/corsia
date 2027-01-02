@@ -36,7 +36,7 @@ What CORSIA listens on, who can reach it, how phones and other devices connect, 
 
 ## Outbound
 
-Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, the shared browser and connected apps can connect to any address: the internet, your local network (printers, routers, other machines' admin pages) and services on the same machine. Nothing inspects or filters what is sent. `web_fetch` refuses the few ports CORSIA keeps for its shared browser (`backend/host_access/browser_ports.py`), on any address.
+Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, the shared browser and connected apps can connect to any address: the internet, your local network (printers, routers, other machines' admin pages) and services on the same machine. Nothing inspects or filters what is sent. There are two exceptions. `web_fetch` refuses the few ports CORSIA keeps for its shared browser (`backend/host_access/browser_ports.py`), on any address. The shared browser refuses addresses that could lead to CORSIA itself ([The shared browser](connected-apps.md#the-shared-browser)).
 
 On Linux the sandbox has no network namespace, so the same is true there.
 
