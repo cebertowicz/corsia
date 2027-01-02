@@ -805,6 +805,14 @@ The registry's existing credential sanitizer still applies to every tool
 result. Project binding, keyed intake, cursors and the public layer are later
 work.
 
+With `server`, the same tool reads instead the log of one local model server
+CORSIA runs (`llm/providers/omlx_server_log`), for the same callers. Only lines
+of a known shape are returned, each rebuilt from fixed words and checked values;
+every other line is counted in `left_out`, by level or as `other`. It reads
+newest first from the end of the files under the same deadline and response
+bound, returns what it has when time runs out, and says in `note` where to go
+on. `started_with` comes from the settings the spawn record keeps.
+
 ## Review authority
 
 The reviewer builds its request from the current diff and standards, plus any

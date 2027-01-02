@@ -12,6 +12,7 @@ import json
 import sqlite3
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,8 @@ from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
 from infra.otel_logs.capture import CapturedRecord
 from infra.otel_logs.store import LogStore, ReadTimeout
+from llm import managed_omlx_binary
+from llm.managed_omlx_binary import MANAGED_INSTANCE_ID
 from tests.registry_helpers import make_thread
 from tools import log_read
 from tools.catalog import TOOL_CATALOG, is_reachable
@@ -215,3 +218,70 @@ def test_log_read_is_catalogued_in_the_host_pack():
     description = LogReadTool().description
     assert description.startswith("CORSIA agent and project conductors only.")
     assert "not_conductor" in description and "backend.log" in description
+
+
+# --- server: a local model server's own log -------------------------------------
+
+#: A made-up word standing where a line carries words that are not a checked value.
+MARK = "zebrafish"
+_RUN_HERE, _CONNECTED, _REMOVED = "srv-run-here", "srv-connected", "srv-removed"
+
+
+@pytest.fixture
+def servers(threads, tmp_path, monkeypatch):
+    """One server CORSIA runs, one the person connected and one removed; returns the log file."""
+    db = get_db()
+    try:
+        for server_id, kind, source, instance, status in (
+            (_RUN_HERE, "managed", "corsia", MANAGED_INSTANCE_ID, "online"),
+            (_CONNECTED, "external", "manual", "elsewhere", "online"),
+            (_REMOVED, "managed", "corsia", "gone", "removed"),
+        ):
+            db.execute(
+                "INSERT INTO network_servers (id,provider,kind,source,instance_id,instance_name,"
+                "port,status,last_seen_at,created_at,updated_at) "
+                "VALUES (?,'omlx',?,?,?,?,8000,?,'t','t','t')",
+                (server_id, kind, source, instance, server_id, status),
+            )
+        db.commit()
+    finally:
+        db.close()
+    base = tmp_path / "managed"
+    (base / "logs").mkdir(parents=True)
+    monkeypatch.setattr(managed_omlx_binary, "managed_omlx_paths",
+                        lambda: SimpleNamespace(base_path=base))
+    monkeypatch.setattr(log_read, "RUNTIME_DIR", tmp_path)
+    return base / "logs" / "server.log"
+
+
+#: Refused requests, each written with the made-up word after the status.
+_MARKED_REQUESTS = [("/v1/chat/completions", 422), ("/v1/messages", 400), ("/v1/models", 404)]
+
+
+@pytest.mark.asyncio
+async def test_a_server_read_returns_only_the_checked_parts_of_a_request(threads, servers):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S,000", time.localtime(time.time() - 60))
+    servers.write_text("".join(
+        f"{stamp} - omlx.server - WARNING - [-] - POST {path} \u2192 {status}: {MARK}\n"
+        for path, status in _MARKED_REQUESTS
+    ), encoding="utf-8")
+    answer = await _call(threads[0], server=_RUN_HERE)
+    result = json.loads(answer)
+    assert MARK not in answer
+    assert len(result["records"]) == len(_MARKED_REQUESTS) and result["left_out"] == {}
+    assert result["started_with"] == "not recorded"
+    assert set(result["records"][0]) == {"time", "level", "logger", "message"}
+
+
+@pytest.mark.asyncio
+async def test_a_server_read_refusals(threads, servers):
+    workspace, project, ordinary = threads
+    for conductor in (workspace, project):
+        assert json.loads(await _call(conductor, server=_RUN_HERE))["note"]
+    for server_id in ("made-up", _REMOVED):
+        assert (await _call(workspace, server=server_id)).startswith(
+            f"Error: unknown_server: no local model server has the id {server_id}.")
+    assert (await _call(workspace, server=_CONNECTED)).startswith("Error: not_run_by_corsia:")
+    refused = {await _call(ordinary, server=server_id)
+               for server_id in (_RUN_HERE, _CONNECTED, _REMOVED, "made-up")}
+    assert refused == {await _call(ordinary)}

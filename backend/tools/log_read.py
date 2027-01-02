@@ -12,7 +12,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from infra.db_async import run_in_db
+from infra.config import RUNTIME_DIR
+from infra.db_async import run_in_db, run_off_db
 from infra.otel_logs.capture import SEVERITY_NUMBERS
 from infra.otel_logs.lifecycle import capture_status, default_store_path
 from infra.otel_logs import store as log_store
@@ -23,6 +24,9 @@ from infra.otel_logs.store import (
     read_records,
 )
 from infra.sqlite_deadline import interrupt_at
+from llm.providers import omlx_server_log
+from llm.providers.omlx_process import pid_path
+from llm.providers.omlx_spawn_settings import recorded_settings
 from tools.base import Tool
 
 MAX_RESPONSE_BYTES = 16 * 1024
@@ -119,6 +123,53 @@ def _require_conductor(thread_id: str) -> None:
         )
 
 
+def _find_server(thread_id: str, server_id: str) -> tuple[omlx_server_log.Known, dict | None]:
+    """The caller check, then what CORSIA has on record for one server it runs."""
+    from infra.database import get_db
+    from llm.managed_omlx_binary import is_corsia_managed_server
+    from llm.network_discovery import get_server
+    from llm.network_row_identity import served_model_id
+
+    _require_conductor(thread_id)
+    server = get_server(server_id)
+    if server is None or server.get("status") == "removed":
+        raise LogReadError(
+            f"unknown_server: no local model server has the id {server_id[:80]}. Use the <id> in "
+            "an omlx@<id>/ selector from model_catalog")
+    if not is_corsia_managed_server(server):
+        raise LogReadError(
+            "not_run_by_corsia: CORSIA doesn't run this server, so its log isn't here; "
+            "read it on the machine that runs it")
+    prefix = f"omlx@{server_id}/"
+    rows = get_db().execute(
+        "SELECT litellm_model FROM models WHERE substr(litellm_model, 1, ?) = ?",
+        (len(prefix), prefix),
+    ).fetchall()
+    started_with = recorded_settings(pid_path(RUNTIME_DIR, server_id))
+    known = omlx_server_log.Known(
+        models=frozenset(served_model_id(row["litellm_model"]) for row in rows),
+        cache_folder=(started_with or {}).get("paged_ssd_cache_dir"),
+    )
+    return known, started_with
+
+
+async def _read_server(thread_id: str, server_id: str, query: omlx_server_log.LogQuery) -> str:
+    from llm.managed_omlx_binary import managed_omlx_paths
+
+    known, started_with = await run_in_db(lambda: _find_server(thread_id, server_id))
+    # Plain file reads: off the event loop, and without holding a database worker.
+    return await run_off_db(
+        omlx_server_log.read_server_log,
+        managed_omlx_paths().base_path / "logs", query, known,
+        started_with=started_with, window=[_iso_of(query.since), _iso_of(query.until)],
+        max_bytes=MAX_RESPONSE_BYTES,
+    )
+
+
+def _iso_of(moment: datetime) -> str:
+    return _iso(int(moment.timestamp() * 1_000_000_000))
+
+
 class LogReadTool(Tool):
     """Read CORSIA's own backend log records, newest first."""
 
@@ -145,7 +196,17 @@ class LogReadTool(Tool):
             "days. Not captured: DEBUG lines, HTTP access lines, print output, "
             "and lines before capture starts or after it stops; those exist "
             "only in backend.log. capture.state other than on means this "
-            "instance is not capturing (test instances are off by design)."
+            "instance is not capturing (test instances are off by design). "
+            "With server, reads that local model server's own log instead (about 7 days; the "
+            "same callers, and capture doesn't apply). It returns five kinds of line, rewritten "
+            "in fixed words with numbers and known names: cache on disk, memory, model load, "
+            "refused or failed requests, and the speed of each answer. Speed, model load and "
+            "cache start lines are INFO: pass min_level INFO to see them. below_min_level counts "
+            "lines of these kinds that min_level hid. left_out counts, by level, all other lines; "
+            "agents can't read those here or in the log file, so report the count and don't look "
+            "for the text. When note names an until, call again with exactly that until for older "
+            "lines. started_with is what CORSIA started the running server with. logger there is "
+            "an omlx module, such as omlx.server."
         )
 
     @property
@@ -178,6 +239,12 @@ class LogReadTool(Tool):
                     "type": "integer", "minimum": 1, "maximum": MAX_LIMIT,
                     "description": f"Most records to return. Default {DEFAULT_LIMIT}.",
                 },
+                "server": {
+                    "type": "string",
+                    "description": (
+                        "Read the log of a local model server CORSIA runs instead of CORSIA's own: "
+                        "the <id> in its omlx@<id>/ model selectors (model_catalog lists them)."),
+                },
             },
         }
 
@@ -196,6 +263,12 @@ class LogReadTool(Tool):
             limit = int(kwargs.get("limit") or DEFAULT_LIMIT)
             if not 1 <= limit <= MAX_LIMIT:
                 raise LogReadError(f"limit must be 1 to {MAX_LIMIT}")
+            server_id = kwargs.get("server")
+            if server_id is not None:
+                return await _read_server(thread_id, str(server_id), omlx_server_log.LogQuery(
+                    since=since, until=until, min_level=level, limit=limit,
+                    logger=kwargs.get("logger"), contains=kwargs.get("contains"),
+                ))
             await run_in_db(lambda: _require_conductor(thread_id))
             query = ReadQuery(
                 since_ns=int(since.timestamp() * 1_000_000_000),
