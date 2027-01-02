@@ -1,0 +1,1 @@
+- A project's conductor, or a worker acting for it, can now give you a document the project owns; before, only its own agents could give you a document. Other agents are still refused, and you can hand it back to the conductor from the document's owner picker.
