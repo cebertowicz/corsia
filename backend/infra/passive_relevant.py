@@ -311,3 +311,19 @@ def relevant_changes(
     overflow = len(notes) > DETAIL_LIMIT or len(others) > room
     rows = sorted([*kept, *others[:room]], key=lambda row: row["seq"], reverse=True)
     return rows, overflow
+
+
+def latest_plan_status(db: sqlite3.Connection, thread_id: str, *, after: int, through: int) -> sqlite3.Row | None:
+    """The newest unseen status of the thread's own plan, for a digest that had to cut rows.
+
+    An unchanged status is never journaled again, so one the cut dropped would never be offered again.
+    """
+    from plans.public import STATUS_CHANGE_KIND
+
+    return db.execute(
+        "SELECT change.* FROM plans CROSS JOIN context_change_journal AS change "
+        "WHERE plans.owner_kind='thread' AND plans.owner_id=? "
+        "AND change.object_kind='plan' AND change.object_id=plans.id AND change.change_kind=? "
+        "AND change.seq>? AND change.seq<=? ORDER BY change.seq DESC LIMIT 1",
+        (thread_id, STATUS_CHANGE_KIND, after, through),
+    ).fetchone()

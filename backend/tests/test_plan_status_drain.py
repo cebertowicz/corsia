@@ -485,6 +485,57 @@ def test_a_write_that_leaves_the_projection_unchanged_appends_nothing(owner, sce
     assert _markers(owner) == []
 
 
+def _edits(db, count: int, name: str = "Edit") -> None:
+    from infra.passive_changes import append_change
+
+    for index in range(count):
+        append_change(db, object_kind="global_context", object_id=f"{name}-{index}", change_kind="updated",
+                      summary=f"{name} {index}")
+
+
+@pytest.mark.parametrize("roster_changed", (False, True), ids=("documents", "documents_and_roster"))
+def test_a_status_pushed_out_by_newer_changes_still_reaches_its_owner(owner, scene, roster_changed):
+    """An unchanged status is never journaled again, so a digest that left it out lost it for good (#3486)."""
+    from infra.passive_changes import append_change
+    from infra.passive_digest import DETAIL_LIMIT
+    from infra.passive_relevant import agent_roster_scope_id
+
+    # News about the plan that is newer than its status, and is not its status.
+    append_change(owner, object_kind="plan", object_id=scene.plan, change_kind="plan.user_task_action",
+                  summary="Older news", details={"node_id": scene.first})
+    if roster_changed:
+        append_change(owner, object_kind="agent_roster", change_kind="updated",
+                      object_id=agent_roster_scope_id("user", "project"), summary="Roster changed")
+    _edits(owner, DETAIL_LIMIT + 1)
+
+    digest = _digest(owner)
+
+    headline = digest.splitlines()[1]
+    assert headline.startswith(f"More than {DETAIL_LIMIT} context changes across ") and "plan" in headline.split(", ")
+    assert digest.count("Current plan status: ") == 1
+    assert _through_second_add(scene)[-1][1] in digest
+    # It takes no other change's place.
+    assert digest.count("- Edit ") == DETAIL_LIMIT - roster_changed
+    assert ("Agent responsibility map" in digest) is roster_changed
+    # Once shown, it isn't shown again.
+    _edits(owner, DETAIL_LIMIT + 1, "Later edit")
+    assert "Current plan status: " not in _digest(owner)
+
+
+def test_a_status_within_the_limit_is_shown_once(owner, scene):
+    from infra.passive_digest import DETAIL_LIMIT
+    from plans import service
+
+    _edits(owner, DETAIL_LIMIT + 1)
+    service.transition_node(scene.first, "active", db=owner)
+
+    digest = _digest(owner)
+
+    assert digest.count("Current plan status: ") == 1
+    assert _row(scene, _ACTIVE, 4, 2)[1] in digest
+    assert digest.count("- Edit ") == DETAIL_LIMIT - 1
+
+
 def test_the_drain_reads_no_cost(owner, scene, monkeypatch):
     """The thin status shows no cost, so a write's drain never reads the usage ledger (#2489)."""
     from plans import operator_node_facts, service

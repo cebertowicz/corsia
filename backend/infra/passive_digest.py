@@ -80,8 +80,12 @@ def build_digest(
     clock: dict | None,
     roster_change: sqlite3.Row | None = None,
     roster_content: str | None = None,
+    plan_status: sqlite3.Row | None = None,
 ) -> tuple[str, list[dict]]:
-    """Format unseen journal rows into one passive context digest."""
+    """Format unseen journal rows into one passive context digest.
+
+    ``plan_status`` is added past the limit, as the clock is, so it pushes no other row out.
+    """
     latest = {}
     detail_rows = list(rows[:DETAIL_LIMIT])
     if roster_change is not None and all(
@@ -90,6 +94,8 @@ def build_digest(
         if len(detail_rows) == DETAIL_LIMIT:
             detail_rows.remove(_oldest_spare(detail_rows))
         detail_rows = [*detail_rows, roster_change]
+    if plan_status is not None and all(row["seq"] != plan_status["seq"] for row in detail_rows):
+        detail_rows = [*detail_rows, plan_status]
     for row in reversed(detail_rows):
         latest[_collapse_key(row)] = row
     events = [_event(row) for row in sorted(latest.values(), key=lambda item: item["seq"])]
