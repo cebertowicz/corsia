@@ -1,8 +1,7 @@
 <script lang="ts" generics="T extends { id: string }">
 	import { untrack, type Snippet } from 'svelte';
 	import { get } from 'svelte/store';
-	import { focusWhenPlaced, landingShift, PICK_MS, placeCards, revealShift, type MarginItem, type MarginLanding } from '$lib/docMarginPlacement';
-	import { newestNewReply } from './comments/newMark';
+	import { focusWhenPlaced, placeCards, revealShift, type MarginItem } from '$lib/docMarginPlacement';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { codeMarginSource, type MarginAnchorSource, type MarginComposer } from '$lib/docMarginSource';
 	/**
@@ -11,11 +10,9 @@
 	 * picked card does, and the cards around it make room. A `head` (the column's Accept all) is the column's first card, at its
 	 * top, so a change in its height moves the cards with a fresh placement, never under it. No card goes above it, a pick included.
 	 */
-	let { bounds = null, source = codeMarginSource(() => bounds), pinned, selectedId, card, composer = null, head = null, focusComposer = true, landing = null }: { bounds?: HTMLElement | null; source?: MarginAnchorSource; pinned: T[]; selectedId: string | null; card: Snippet<[T]>; composer?: MarginComposer | null; head?: Snippet | null;
+	let { bounds = null, source = codeMarginSource(() => bounds), pinned, selectedId, card, composer = null, head = null, focusComposer = true }: { bounds?: HTMLElement | null; source?: MarginAnchorSource; pinned: T[]; selectedId: string | null; card: Snippet<[T]>; composer?: MarginComposer | null; head?: Snippet | null;
 		/** False for a composer the layout redrew rather than one the reader opened: it leaves focus where it is. */
-		focusComposer?: boolean;
-		/** A card a jump just brought the reader to. It need not be the one that keeps its line: a composer does. */
-		landing?: MarginLanding | null } = $props();
+		focusComposer?: boolean } = $props();
 	/** A composer opens ready to type, as its popover does, once its card is placed, unless the reader has moved on by then; the column brings it into view, so focusing it never scrolls. */
 	const takeFocus = (node: HTMLElement) => {
 		let stop = () => {}, gone = false;
@@ -37,8 +34,6 @@
 	let inputAt = -Infinity;
 	/** A card that grew this soon after the reader's own input grew from it; the field refits within a frame or two of its input. */
 	const OWN_INPUT_MS = 500;
-	/** What the reader does to move the text themselves. */
-	const READER_MOVES = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
 	/** The head's place among the cards' tops; no comment has an empty id. */
 	const HEAD = '';
 	// One scroll. The column is drawn inside the scroller's own content (marginOnCanvas, the document's and the chat's), so the
@@ -47,10 +42,10 @@
 		if (!stackEl) return;
 		const scroller = source.scroller(), column = source.column(stackEl), heading = headEl;
 		if (!scroller || !column) return;
-		const writing = composer, going = landing;
+		const writing = composer;
 		const ids = [...pinned.map((comment) => comment.id), ...(writing ? [writing.id] : [])], selected = writing?.id ?? selectedId;
 		// A card just picked grows by its reply field: for a moment after the pick, and while the reader is inside it, its lower end (the Send button) is kept in view by scrolling the text, which the cards ride with. Its view is the scroller's, where the reader sees the content.
-		const revealUntil = selected !== null && selected !== pickedBefore ? performance.now() + PICK_MS : 0;
+		const revealUntil = selected !== null && selected !== pickedBefore ? performance.now() + 800 : 0;
 		if (selected !== pickedBefore) { pickedHeight = -1; inputAt = -Infinity; }
 		pickedBefore = selected;
 		// It reads the card's place from the placement just made, not from the card's box: `tops` is drawn after this frame's read,
@@ -62,26 +57,13 @@
 		const pickedCard = () => (selected ? stack.querySelector<HTMLElement>(`[data-margin-card="${selected}"]`) : null);
 		const onInput = (event: Event) => { if (event.target instanceof Node && pickedCard()?.contains(event.target)) inputAt = performance.now(); };
 		stack.addEventListener('input', onInput);
-		// A landing goes to its card's new reply on every placement in its time, so a card that grows, or makes room for a composer,
-		// is followed until it settles. The reader's own move ends it.
-		const land = (placed: Record<string, number>, columnTop: number): boolean => {
-			const el = going && performance.now() < going.until ? stack.querySelector<HTMLElement>(`[data-margin-card="${going.id}"]`) : null;
-			if (!going || !el || placed[going.id] === undefined) return false;
-			const top = columnTop + placed[going.id], reply = newestNewReply(el);
-			const shift = landingShift({ top, bottom: top + el.offsetHeight }, source.view?.() ?? scroller.getBoundingClientRect(),
-				reply && { top: top + reply.getBoundingClientRect().top - el.getBoundingClientRect().top });
-			if (Math.abs(shift) > 0.5) scroller.scrollTop += shift;
-			return true;
-		};
-		const endLanding = () => { if (going) going.until = 0; };
-		if (going) for (const move of READER_MOVES) scroller.addEventListener(move, endLanding, { passive: true });
-		const reveal = (placed: Record<string, number>, columnTop: number, landed: boolean) => {
+		const reveal = (placed: Record<string, number>, columnTop: number) => {
 			const el = pickedCard();
 			const top = selected ? placed[selected] : undefined, typing = !!el?.contains(document.activeElement);
 			const grew = el !== null && el.offsetHeight !== pickedHeight;
 			pickedHeight = el?.offsetHeight ?? -1;
 			const ownInput = typing && performance.now() - inputAt < OWN_INPUT_MS;
-			if (landed || !el || !(performance.now() < revealUntil || (grew && ownInput))) return;
+			if (!el || !(performance.now() < revealUntil || (grew && ownInput))) return;
 			// While the reader types in it, the box follows each keystroke at once (a smooth scroll would trail the caret); a card with
 			// no placement yet is read from its box. Once placed, the placement and the box agree, except on the pick's own frame.
 			const bottom = top === undefined ? (typing ? el.getBoundingClientRect().bottom : undefined) : columnTop + top + el.offsetHeight;
@@ -110,7 +92,7 @@
 			if (heading) items.unshift({ id: HEAD, y: 0, h: heading.offsetHeight });
 			const next = placeCards(items, selected);
 			if (Object.keys(next).length !== Object.keys(tops).length || Object.entries(next).some(([id, top]) => Math.abs((tops[id] ?? 1e9) - top) > 0.5)) tops = next;
-			reveal(next, columnTop, land(next, columnTop));
+			reveal(next, columnTop);
 		};
 		// Placement is read once per frame only after something that moves a line or a card: the text or its commented lines change, or the
 		// scroller, column or a card resizes. Scrolling moves every line and card together, so it needs nothing.
@@ -131,7 +113,7 @@
 		for (const el of [scroller, column, ...(heading ? [heading] : []), ...source.resized(), ...stackEl.querySelectorAll('[data-margin-card]')]) size(el);
 		// Untracked: read() both reads and writes `tops`, which would otherwise rerun this setup on every placement it makes.
 		untrack(read);
-		return () => { cancelAnimationFrame(frame); mutations.disconnect(); sizes.disconnect(); stack.removeEventListener('input', onInput); for (const move of READER_MOVES) scroller.removeEventListener(move, endLanding); };
+		return () => { cancelAnimationFrame(frame); mutations.disconnect(); sizes.disconnect(); stack.removeEventListener('input', onInput); };
 	});
 </script>
 

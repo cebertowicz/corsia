@@ -201,8 +201,7 @@
 	const jumpToChatReply = useChatReplyJumper({
 		pager: () => pager, firstPageMissing: () => firstLoadPending || firstLoadFailed, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
-		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
-		goToCard: commentMargin.goToCard,
+		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(), pickCard: commentMargin.pickCard,
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {
@@ -336,7 +335,7 @@
 			onRetryFirstLoad={retryFirstPage}
 		/>
 		{#if commentMargin.shown && $activeThreadId}
-			<ChatMarginColumn threadId={$activeThreadId} scroller={messagesEl ?? null} selectedId={commentMargin.selectedId} onSelect={(id) => commentMargin.selectedId = id} onSendReply={(reply) => inputBarRef ? inputBarRef.sendReply(reply) : Promise.reject(new Error('Cannot send reply: no composer'))} composer={commentMargin.composer} landing={commentMargin.landing} />
+			<ChatMarginColumn threadId={$activeThreadId} scroller={messagesEl ?? null} selectedId={commentMargin.selectedId} onSelect={(id) => commentMargin.selectedId = id} onSendReply={(reply) => inputBarRef ? inputBarRef.sendReply(reply) : Promise.reject(new Error('Cannot send reply: no composer'))} composer={commentMargin.composer} />
 		{/if}
 		</div>
 		{#if isDraggingOver}

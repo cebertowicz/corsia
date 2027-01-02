@@ -4,7 +4,6 @@ import { replySending } from '$lib/chatCommentDelivery';
 // The same composition the comment cards use for a quote label: markdown marks out, whitespace flattened, then the shared snippet cut.
 import { clean, snippet } from '$lib/cm/widget-cells';
 import { plainQuote } from '$lib/plainQuote';
-import { newestMark } from './comments/newMark';
 
 /** A comment's quote as an accessible name reads it: cut like a card's quote label and set off in curly quotes, so a screen reader hears where it starts and ends. */
 export const quoteLabel = (quote: string) => `“${snippet(clean(plainQuote(quote)))}”`;
@@ -35,19 +34,7 @@ export function commentLanding(root: ParentNode, messageId: string, comment: Pic
 		?? [...root.querySelectorAll(rows)].map(messageBody).find(body => body !== null) ?? null;
 }
 
-/** The cards drawn in the transcript's margin column, by comment id. A card the column has not placed, or whose column is closed, is not on screen and is left out. */
-export const marginCards = (root: ParentNode): Map<string, HTMLElement> =>
-	new Map([...root.querySelectorAll<HTMLElement>('.chat-margin.on-canvas .margin-card.placed [data-comment-uuid]')].map(card => [card.dataset.commentUuid!, card]));
-
-/**
- * Where the reader goes for a comment's new reply: its highlight, else its card in the margin column, else what
- * `commentLanding` finds. The jump and the control that offers it both ask here, so a reply is offered by the place it lands on.
- * The column places its cards by `commentLanding`, which therefore never answers with a card.
- */
-export const replyPlace = (root: ParentNode, messageId: string, comment: Pick<ChatComment, 'id'>, cards: Map<string, HTMLElement>): HTMLElement | null =>
-	commentHighlight(root, comment.id, messageId) ?? cards.get(comment.id) ?? commentLanding(root, messageId, comment);
-
-/** Find the nearest unread reply on each side of the transcript viewport, by the place a jump to it lands on. */
+/** Find the nearest rendered unread highlight on each side of the transcript viewport. */
 export function unreadTargets(root: HTMLElement, messages: Message[], threadId: string | null) {
 	const bounds = root.getBoundingClientRect();
 	const header = document.querySelector<HTMLElement>('.shell-header')?.getBoundingClientRect();
@@ -57,7 +44,6 @@ export function unreadTargets(root: HTMLElement, messages: Message[], threadId: 
 	let above: UnreadTarget | null = null;
 	let below: UnreadTarget | null = null;
 	let count = 0;
-	const cards = marginCards(root);
 	let hidden: { quote: string; seq: number; destination: AttentionDestination } | null = null;
 	for (const message of messages) {
 		if (message.thread_id !== threadId || !message.chat_comments?.length) continue;
@@ -68,11 +54,10 @@ export function unreadTargets(root: HTMLElement, messages: Message[], threadId: 
 			// A jump needs the message's place in history, so a comment that cannot carry one is counted but not selected.
 			if (!comment.cid || typeof message.seq !== 'number') continue;
 			const destination: AttentionDestination = { pane: 'chat-replies', id: message.id, seq: message.seq, cid: comment.cid, user_message_id: comment.user_message_id };
-			const element = replyPlace(root, message.id, comment, cards);
+			const element = commentLanding(root, message.id, comment);
 			// Loaded but not drawn, inside a collapsed run: the reply jumper opens the run, so it is still a destination.
 			if (!element) { hidden ??= { quote: comment.quote, seq: message.seq, destination }; continue; }
-			// A card can be longer than the view, so what counts as seen is its New mark, not the card.
-			const rect = (element === cards.get(comment.id) ? newestMark(element) ?? element : element).getBoundingClientRect();
+			const rect = element.getBoundingClientRect();
 			if (rect.bottom < visibleTop) {
 				const target = { quote: comment.quote, distance: visibleTop - rect.bottom, destination };
 				if (!above || target.distance < above.distance) above = target;

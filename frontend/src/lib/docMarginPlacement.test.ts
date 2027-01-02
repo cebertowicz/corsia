@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GAP, landingShift, placeCards, revealShift } from './docMarginPlacement';
+import { GAP, placeCards, revealShift } from './docMarginPlacement';
 import { MARGIN_MIN, hasRoomForMargin } from './docCommentSurfaceState.svelte';
 
 const card = (id: string, y: number, h = 100) => ({ id, y, h });
@@ -101,19 +101,5 @@ describe('revealShift: the text scrolls so a grown card shows its lower end', ()
 	});
 	it('is that far even for a card taller than the view, whose top then goes above it', () => {
 		expect(revealShift({ bottom: 1900 }, view)).toBe(1900 + GAP - 700);
-	});
-});
-
-describe('landingShift: a jump goes to the new reply in the card it picked', () => {
-	const view = { top: 100, bottom: 700 };
-	it('puts a card that fits in the middle, from either side', () => {
-		expect(landingShift({ top: 1000, bottom: 1200 }, view, { top: 1100 })).toBe(700);
-		expect(landingShift({ top: -600, bottom: -400 }, view, null)).toBe(-900);
-	});
-	it('shows the end of a taller card when its new reply fits there', () => {
-		expect(landingShift({ top: -2000, bottom: -500 }, view, { top: -700 })).toBe(-500 + GAP - 700);
-	});
-	it('shows a new reply taller than the view from its first line', () => {
-		expect(landingShift({ top: -2000, bottom: 500 }, view, { top: -900 })).toBe(-900 - GAP - 100);
 	});
 });

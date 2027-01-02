@@ -2,7 +2,6 @@
 	import { messages, type ChatComment, type Message } from '$lib/stores/threads';
 	import { sendCommentReply, type SendableChatComment as ReplyDraft } from '$lib/chatCommentAnchors';
 	import type { MarginAnchorSource, MarginComposer } from '$lib/docMarginSource';
-	import type { MarginLanding } from '$lib/docMarginPlacement';
 	import { marginOnCanvas } from '$lib/docMarginCanvas';
 	import DocMarginStack from './DocMarginStack.svelte';
 	import ChatCommentThreads from './ChatCommentThreads.svelte';
@@ -16,7 +15,7 @@
 	 * scroller in the free space right of the centred transcript, so the cards scroll with their messages. Which thread is
 	 * picked belongs to the caller, because picking it on its highlight happens on the transcript.
 	 */
-	let { threadId, scroller, selectedId, onSelect, onSendReply, composer = null, landing = null }: {
+	let { threadId, scroller, selectedId, onSelect, onSendReply, composer = null }: {
 		threadId: string;
 		/** The transcript the cards ride. */
 		scroller: HTMLElement | null;
@@ -25,8 +24,6 @@
 		onSendReply: (reply: ReplyDraft) => Promise<void>;
 		/** A comment being written or edited on the transcript, drawn as a card level with its text. */
 		composer?: MarginComposer | null;
-		/** The card a jump to a new reply just picked. */
-		landing?: MarginLanding | null;
 	} = $props();
 	/**
 	 * Every comment of this thread's loaded messages, in transcript order: every one is a card. A store change that leaves
@@ -82,7 +79,7 @@
 <svelte:window onpointerup={() => release(true)} onpointercancel={() => release(false)} />
 
 <section class="chat-margin" aria-label="Chat comments" use:marginOnCanvas={{ root: scroller?.parentElement ?? null, scroller: '.messages' }}>
-	<DocMarginStack source={anchors} pinned={entries} {selectedId} {composer} {landing}>
+	<DocMarginStack source={anchors} pinned={entries} {selectedId} {composer}>
 		{#snippet card(entry)}
 			<!-- Picking the card is the same pick as its highlight; the thread inside it owns the keyboard, and moving into it picks the card, as a document card does, so the stack keeps it in view. A link in its body, or a press that ends a selection, picks nothing (`notEngaging`), since a pick reads it; a focus a press brings in waits for the press's release (`focusIn`). -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->

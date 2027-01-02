@@ -50,11 +50,6 @@ export const docComments = writable<Record<string, DocComment[]>>({});
 export const pickedComments = writable<Set<string>>(new Set());
 /** A chat comment's key in `pickedComments`, kept apart from document comment ids. */
 export const chatPickKey = (commentId: string) => `chat:${commentId}`;
-/** Picks a chat comment's margin card and reads it, for a highlight press and the jump to its reply: every pick reads, so an answer that arrived while the card stayed picked is read by the next one. */
-export function pickChatCard(commentId: string, select: (commentId: string) => void): void {
-	select(commentId);
-	pickedComments.set(new Set([chatPickKey(commentId)]));
-}
 /** `owner` is the document owner's name from the last load; null when it has no owner thread, so a re-open reaches nobody. */
 export type CommentLoad = { state: 'loading' | 'ready' | 'error'; error?: string; owner?: string | null; goesTo?: { id: string; name: string }[] };
 export const commentLoads = writable<Record<string, CommentLoad>>({});

@@ -5,7 +5,7 @@ import { chatReplyJump } from '$lib/stores/chatReplyJump';
 import type { AttentionDestination } from '$lib/api/attentionQueue';
 import type { PagerState } from '$lib/messagePager';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
-import { marginCards, replyPlace } from './chatUnreadTargets';
+import { commentLanding } from './chatUnreadTargets';
 import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
@@ -20,8 +20,8 @@ export type JumpPort = {
 	generation: () => number;
 	/** The reader chose where to be: stops this visit's own landings (last read, live edge) and any re-pin already on its way. */
 	holdLandings?: () => void;
-	/** Picks a comment's card in the margin column and has the column go to its new reply: only the column knows when a picked card has its place. */
-	goToCard?: (commentId: string) => void;
+	/** Picks a comment's card in the margin column, as a press on its highlight does. */
+	pickCard?: (commentId: string) => void;
 	/** The message asked for is not in the chat, so nothing was gone to. */
 	missed?: () => void;
 };
@@ -120,29 +120,30 @@ export function createChatReplyJumper(port: JumpPort) {
 			port.holdLandings?.();
 			return false;
 		}
-		chatReplyJump.set(null);
 		const comment = get(messages).find(message => message.id === target.messageId && message.thread_id === threadId)
 			?.chat_comments?.find(comment => comment.cid === target.cid && (!destination.user_message_id || comment.user_message_id === destination.user_message_id));
-		// The highlight when the comment's text is still in the message; otherwise its card in the margin column, or the detached thread rendered under the message.
-		if (!element || !comment) return false;
-		const cards = marginCards(element), landing = replyPlace(element, target.messageId, comment, cards);
+		// The highlight when the comment's text is still in the message; otherwise the detached thread rendered under it.
+		const landing = element && comment ? commentLanding(element, target.messageId, comment) : null;
+		const mark = landing?.hasAttribute('data-comment-ids') ? landing : null;
+		chatReplyJump.set(null);
 		if (!landing) return false;
-		const mark = landing.hasAttribute('data-comment-ids') ? landing : null;
-		if (landing === cards.get(comment.id)) {
-			// The pick marks the card, so it takes no mark of the jump's, and no focus.
-			port.goToCard?.(comment.id);
-			readerPlaced(element);
+		// With its text gone and the margin column up, the comment is its card there. Gone to first, then picked, as a highlight is: the column brings a picked card's end into view.
+		const card = mark ? null : element!.querySelector<HTMLElement>(`.chat-margin.on-canvas .margin-card.placed[data-margin-card="${CSS.escape(comment!.id)}"]`);
+		if (card) {
+			([...card.querySelectorAll('.ct-new')].at(-1) ?? card).scrollIntoView({ block: 'center' });
+			readerPlaced(element!);
+			port.pickCard?.(comment!.id);
 			return false;
 		}
 		landing.scrollIntoView({ block: 'center' });
-		readerPlaced(element);
+		if (element) readerPlaced(element);
 		landing.focus({ preventScroll: true });
 		const landedClass = mark ? 'chat-reply-mark-landed' : 'chat-reply-landed';
 		landing.classList.add(landedClass);
 		mark?.click();
 		const clear = () => landing.classList.remove(landedClass);
 		if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-			element.addEventListener('scroll', clear, { once: true });
+			element?.addEventListener('scroll', clear, { once: true });
 			landing.addEventListener('pointerdown', clear, { once: true });
 		} else window.setTimeout(clear, 2000);
 		return false;
