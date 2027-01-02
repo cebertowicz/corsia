@@ -20,6 +20,7 @@ import re
 from typing import Callable, Iterable
 from urllib.parse import quote, quote_plus
 
+from host_access.credential_terminal_codes import spans_with_codes
 from infra import saved_logins
 from infra.database import get_db
 
@@ -164,8 +165,22 @@ def _escaped_before(text: str, start: int) -> bool:
     return pos > 0 and text[pos - 1] == "%"
 
 
-def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
-    """Hide saved forms, retaining structural references in parsed snapshot lines."""
+def _number_patterns(form: str) -> set[tuple[bool, tuple[int, str]]]:
+    """Patterns for a number-shaped form in other digit groupings, each with whether it starts with a digit."""
+    digits = "".join(char for char in form if char.isdigit())
+    if not digits or not all(char.isdigit() or char in " -./" for char in form):
+        return set()
+    patterns = set()
+    for encoded in _digit_forms(digits):
+        pattern = r"(?: *|[-./]|\++|(?:%20)+|%2[fF]|\\{1,2}/)".join(map(re.escape, encoded))
+        edge = encoded[0] + encoded[-1]
+        suffix = r"(?!\d)" if edge[-1].isdigit() else ""
+        patterns.add((edge[0].isdigit(), (len(digits), pattern + suffix)))
+    return patterns
+
+
+def _finder(values: Iterable[str]) -> Callable[[str], list[tuple[int, int]]]:
+    """A search of a text for every written form of the values."""
     values = tuple(value for value in values if len(value) > 4)
     forms = {form for value in values for form in encodings(value)}
     patterns: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
@@ -174,21 +189,18 @@ def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
         if len(form) >= 8:
             patterns[False].add((len(form), _literal(form)))
         patterns[form[0].isalnum()].add((len(form), _bounded(form, _literal(form))))
-        if all(char.isdigit() or char in " -./" for char in form):
-            digits = "".join(char for char in form if char.isdigit())
-            if digits:
-                for encoded in _digit_forms(digits):
-                    pattern = r"(?: *|[-./]|\++|(?:%20)+|%2[fF]|\\{1,2}/)".join(map(re.escape, encoded))
-                    edge = encoded[0] + encoded[-1]
-                    suffix = r"(?!\d)" if edge[-1].isdigit() else ""
-                    numbers[edge[0].isdigit()].add((len(digits), pattern + suffix))
-    spans = []
+        for bounded, pattern in _number_patterns(form):
+            numbers[bounded].add(pattern)
+    searches = []
     for entries, numeric in ((patterns, False), (numbers, True)):
         for bounded, candidates in entries.items():
-            if not candidates:
-                continue
-            alternatives = "|".join(pattern for _, pattern in sorted(candidates, reverse=True))
-            compiled = re.compile(rf"(?:{alternatives})")
+            if candidates:
+                alternatives = "|".join(pattern for _, pattern in sorted(candidates, reverse=True))
+                searches.append((re.compile(rf"(?:{alternatives})"), bounded, numeric))
+
+    def find(text: str) -> list[tuple[int, int]]:
+        spans = []
+        for compiled, bounded, numeric in searches:
             position = 0
             while match := compiled.search(text, position):
                 start, end = match.span()
@@ -197,6 +209,15 @@ def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
                 if not bounded or not blocked or _escaped_before(text, start):
                     spans.append((start, end))
                 position = start + 1
+        return spans
+
+    return find
+
+
+def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
+    """Hide saved forms, also as a terminal shows them, retaining structural references in parsed snapshot lines."""
+    find = _finder(values)
+    spans = find(text) + (spans_with_codes(text, find) or [])
     if snapshot and spans:
         refs = [(line.start("attrs") + ref.start(), line.start("attrs") + ref.end())
                 for line in _SNAPSHOT_LINE.finditer(text)

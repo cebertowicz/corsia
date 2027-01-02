@@ -1,0 +1,1 @@
+- In what an agent reads, a password or key is hidden also when a command prints it in colour.
