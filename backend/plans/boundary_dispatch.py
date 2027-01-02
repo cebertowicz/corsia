@@ -347,7 +347,7 @@ def dispatch(
         result: Any = admission.result(params["node_id"], db=db)
     else:
         result = _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps)
-    return ask_due.placed(db, plan_id, operation, params, result, asked)
+    return ask_due.placed(db, plan_id, operation, params, result, asked, reader=actor.thread_id)
 
 
 def _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps):

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 
-from core.stop_causes import PlanLimitStop
+from core.stop_causes import PlanLimitStop, plan_limit_stop
 from infra.app_loop import shutting_down
 from infra.database import get_db, write_transaction
 from infra.provider_write_evidence import ProviderWriteEvidence
@@ -36,12 +36,9 @@ def shutdown_cancelled(outcome: str, error: object = None) -> bool:
     return outcome == "cancelled" and shutting_down() and not isinstance(error, PlanLimitStop)
 
 
-def shutdown_before_write(error: BaseException, evidence: ProviderWriteEvidence) -> bool:
-    """Whether a shutdown cancelled a dispatch that shows no sign of a provider write."""
-    return (
-        isinstance(error, asyncio.CancelledError) and shutting_down()
-        and not (evidence.accepted or evidence.ambiguous)
-    )
+def keeps_unwritten_input(turn_id: str) -> bool:
+    """Whether the cancel ending this Turn leaves its unwritten input to run later: a shutdown or a plan limit."""
+    return shutting_down() or plan_limit_stop(turn_id) is not None
 
 
 def stopped_before_write(error: BaseException, evidence: ProviderWriteEvidence) -> bool:

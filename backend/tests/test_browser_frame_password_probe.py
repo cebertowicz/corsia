@@ -8,12 +8,14 @@ import json
 
 import pytest
 
-from host_access import browser_cdp, browser_cdp_batch, browser_control, browser_cdp_frames, browser_steps, browser_step_lifecycle as lifecycle
+from host_access import browser_cdp, browser_control, browser_cdp_frames, browser_steps, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_pane_state import PageProbe
+from host_access.browser_session_state import BrowserSessionError, CdpCallError
 from tests.test_browser_password_guard import clean_password_guard  # noqa: F401 - autouse fixture
 
 SHOWN, HIDDEN = [0, 0, 10, 0, 10, 10, 0, 10], [0] * 8
+NODE_ID = 1000
 
 
 def key(*path) -> int:
@@ -33,12 +35,21 @@ class FramedPage:
     """One CDP connection over several documents, each a session: None is the top document.
 
     ``documents`` maps a session to its password inputs ({backendNodeId: shown}), other elements' boxes and its
-    child frames [(session, frame element backendNodeId, element shown)]. Node ids restart in every document.
+    child frames [(session, frame element backendNodeId, element shown)]. Node ids restart in every document. As in Chrome,
+    a node's nodeId is not its backendNodeId (here it is NODE_ID more), and stops naming it once the node leaves the page.
+    ``no_box`` holds the (session, backendNodeId) that render no box, and ``gone`` those that left after they were found.
+    ``reloaded`` holds those in a same-site frame that has loaded another document since: their nodeId can still be
+    described, but not resolved.
+    ``late`` holds those that left between the search and its results: their nodeId still answers, and Chrome names parent 0
+    for the topmost node that left with them, the field itself or, here for a field in a shadow root, only its host.
     """
 
-    def __init__(self, documents):
-        self.documents = documents
-        self.session_id, self.parents, self.attached = None, {}, []
+    def __init__(self, documents, *, no_box=(), gone=(), reloaded=(), late=(), late_host=()):
+        self.documents, self.no_box = documents, {*no_box, *gone, *reloaded, *late, *late_host}
+        self.gone, self.reloaded = set(gone), set(reloaded)
+        self.late = [(session, node + NODE_ID) for session, node in late] + [(session, 1) for session, _ in late_host]
+        self.session_id, self.parents, self.attached, self.found = None, {}, [], {}
+        self.boxes_read = set()
         self._session_parents = {}
         self.calls = []
 
@@ -66,13 +77,27 @@ class FramedPage:
                                "parentSessionId": session_id} for child, _, _ in frames]
             return {}
         if method == "DOM.getFrameOwner":
-            return {"backendNodeId": next(owner for child, owner, _ in frames if params["frameId"] == f"target-{child}")}
+            owner = next(owner for child, owner, _ in frames if params["frameId"] == f"target-{child}")
+            return {"backendNodeId": owner, "nodeId": owner + NODE_ID if type(owner) is int else owner}
         if method == "DOM.getSearchResults":
-            return {"nodeIds": list(doc.get("passwords", {}))}
-        if method == "DOM.describeNode":
-            return {"node": {"nodeName": "INPUT", "nodeId": params["nodeId"], "backendNodeId": params["nodeId"],
+            for session, node_id in self.late:
+                if session == session_id:
+                    (self.parents if session is None else self.session_parents(session))[node_id] = 0
+            return {"nodeIds": [node + NODE_ID for node in doc.get("passwords", {})]}
+        if method in {"DOM.describeNode", "DOM.resolveNode"}:
+            node = params["nodeId"] - NODE_ID
+            if params["nodeId"] == 0 or (session_id, node) in self.gone & self.boxes_read:
+                raise CdpCallError(browser_cdp_frames.PAGE_CHECK_FAILED, "Could not find node with given id")
+            if method == "DOM.resolveNode":
+                if (session_id, node) in self.reloaded:
+                    raise CdpCallError(browser_cdp_frames.PAGE_CHECK_FAILED, "Node with given id does not belong to the document")
+                return {"object": {"type": "object", "subtype": "node"}}
+            return {"node": {"nodeName": "INPUT", "nodeId": params["nodeId"], "backendNodeId": node,
                              "attributes": ["type", "password"]}}
         if method == "DOM.getBoxModel":
+            self.boxes_read.add((session_id, params["backendNodeId"]))
+            if (session_id, params["backendNodeId"]) in self.no_box:
+                raise CdpCallError(browser_cdp_frames.PAGE_CHECK_FAILED, "Could not compute box model.")
             shown = {**doc.get("passwords", {}), **doc.get("boxes", {}), **{owner: up for _, owner, up in frames}}
             return {"model": {"border": SHOWN if shown.get(params["backendNodeId"]) else HIDDEN}}
         if method == "Page.getFrameTree":
@@ -86,8 +111,8 @@ class FramedPage:
         }[method]
 
 
-async def _probe(monkeypatch, documents, known=None):
-    page = FramedPage(documents)
+async def _probe(monkeypatch, documents, known=None, **boxes):
+    page = FramedPage(documents, **boxes)
     monkeypatch.setattr(browser_cdp, "CdpClient", page)
     return await browser_cdp.page_password_probe("ws://page.test", known or {}), page
 
@@ -125,6 +150,92 @@ async def test_a_known_frame_field_stays_guarded_on_its_visit_after_it_stops_mat
     probe, _ = await _probe(monkeypatch, {None: {"frames": [("outer", 10, True)]}, "outer": {"boxes": {5: True}}},
                             known={"visit": frozenset({key((10, "outer"), 5)}), "other-visit": frozenset({key((10, "outer"), 6)})})
     assert probe.visible_nodes == frozenset({key((10, "outer"), 5)}) and probe.present_nodes == frozenset()
+
+
+IN_FRAME = {None: {"passwords": {5: True}, "frames": [("outer", 10, True)]}, "outer": {"passwords": {6: True}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", [(None, 5), ("outer", 6), (None, 10)], ids=["field", "field in a frame", "frame element"])
+async def test_a_node_that_leaves_the_page_during_the_check_fails_it(monkeypatch, left):
+    """It has no box because it isn't in the page, which isn't the same as hidden."""
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await _probe(monkeypatch, IN_FRAME, gone=[left])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", [(None, 5), ("outer", 6)], ids=["field", "field in a frame"])
+async def test_a_field_whose_same_site_frame_loads_another_document_during_the_check_fails_it(monkeypatch, left):
+    """The frame has no session of its own, and Chrome goes on describing the field of the document it showed before."""
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await _probe(monkeypatch, IN_FRAME, reloaded=[left])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", [{"late": [(None, 5)]}, {"late": [("outer", 6)]}, {"late_host": [(None, 5)]}],
+                         ids=["field", "field in a frame", "field with its shadow host"])
+async def test_a_field_that_left_before_the_search_handed_it_back_fails_the_check(monkeypatch, left):
+    """Chrome still answers for its nodeId, so the check goes by the parent 0 it names."""
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await _probe(monkeypatch, IN_FRAME, **left)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hidden, visible", [
+    ((None, 5), {key((10, "outer"), 6)}), (("outer", 6), {5}), ((None, 10), {5}),
+], ids=["field", "field in a frame", "frame element"])
+async def test_a_node_still_in_the_page_that_renders_no_box_is_hidden(monkeypatch, hidden, visible):
+    probe, _ = await _probe(monkeypatch, IN_FRAME, no_box=[hidden])
+    assert probe.visible_nodes == frozenset(visible)
+    assert probe.present_nodes == frozenset({5, key((10, "outer"), 6)})
+
+
+@pytest.mark.asyncio
+async def test_a_form_the_page_removes_after_sign_in_fails_at_most_the_check_it_leaves_in(monkeypatch):
+    known = {"visit": frozenset({5})}
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await _probe(monkeypatch, {None: {"passwords": {5: True}}}, known, gone=[(None, 5)])
+    # The next check's own search doesn't find it, so it is known only from before: gone means not visible.
+    probe, _ = await _probe(monkeypatch, {None: {}}, known, gone=[(None, 5)])
+    assert probe.visible_nodes == probe.present_nodes == frozenset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("node", [5, 10], ids=["field", "frame element"])
+async def test_any_other_failed_box_read_of_a_node_this_check_found_fails_it(monkeypatch, node):
+    class Refusing(FramedPage):
+        async def call_in(self, session_id, method, **params):
+            if method == "DOM.getBoxModel" and (session_id, params["backendNodeId"]) == (None, node):
+                raise CdpCallError(browser_cdp_frames.PAGE_CHECK_FAILED, "Internal error")
+            return await super().call_in(session_id, method, **params)
+
+    monkeypatch.setattr(browser_cdp, "CdpClient", Refusing(IN_FRAME))
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await browser_cdp.page_password_probe("ws://page.test", {})
+
+
+@pytest.mark.asyncio
+async def test_a_held_step_outlives_a_check_its_field_left_in_and_ends_at_the_next(monkeypatch):
+    settled = []
+
+    async def settle_step(_thread_id, ended):
+        settled.append(ended)
+
+    monkeypatch.setattr(lifecycle, "_settle_step", settle_step)
+    monkeypatch.setattr(browser_steps, "publish_password_page", lambda *_args: None)
+    target = "ws://page.test"
+    source = PageProbe(lambda known: browser_cdp.page_password_probe(target, known))
+    step = browser_steps.PasswordStep("visit", "shop.example", target, node_id="password-step", page=source)
+    lifecycle._steps["thread"] = step
+    monkeypatch.setattr(browser_cdp, "CdpClient", FramedPage({None: {"passwords": {5: True}}}, gone=[(None, 5)]))
+    with pytest.raises(BrowserSessionError, match="couldn't be checked"):
+        await source.probe({})
+    monkeypatch.setattr(browser_cdp, "CdpClient", FramedPage({None: {"passwords": {5: True}}}, gone=[(None, 5)]))
+    await lifecycle._reprobe("thread", step)
+    assert lifecycle._steps.get("thread") is step and settled == []
+    monkeypatch.setattr(browser_cdp, "CdpClient", FramedPage({None: {}}))
+    await lifecycle._reprobe("thread", step)
+    assert "thread" not in lifecycle._steps and settled == [step]
 
 
 @pytest.mark.asyncio
@@ -285,7 +396,7 @@ async def test_a_frame_that_goes_while_it_is_asked_fails_the_check():
 
 @pytest.mark.asyncio
 async def test_a_batch_asked_of_a_frame_that_goes_fails_too():
-    client = await _going(browser_cdp_batch.BatchingCdpClient, {"id": 2, "result": {}}, _detached("one"))
+    client = await _going(browser_cdp.CdpClient, {"id": 2, "result": {}}, _detached("one"))
     frame = browser_cdp_frames.FrameSession(client, "one")
     with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
         await asyncio.wait_for(client.call_many(frame.session_id, "DOM.getBoxModel", [{"nodeId": 1}, {"nodeId": 2}]), 1)

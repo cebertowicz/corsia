@@ -70,10 +70,10 @@ def schedule_startup_upgrade(server_id: str, recorded: str | None = None) -> asy
                                     _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
 
 
-def schedule_cache_restart(server_id: str) -> asyncio.Task | None:
-    """Replace a running server that lost its disk cache, once its calls finish."""
+def schedule_cache_restart(server_id: str, *, again: bool = False) -> asyncio.Task | None:
+    """Replace a running server that lost its disk cache, once its calls finish; ``again`` if it was left running."""
     return upgrade.schedule_cache_restart(server_id, _life.get(server_id), _stop_server,
-                                          _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S)
+                                          _start_recovery, _tail_log, MANAGED_HEALTH_STARTUP_CAP_S, again=again)
 
 
 def is_restarting(server_id: str) -> bool:
@@ -115,10 +115,7 @@ async def _wait_for_healthy(
     require_preload: bool = False,
 ) -> str:
     """Return whether oMLX became healthy, its child exited, or the timeout elapsed."""
-    if require_preload:
-        url = health_url(host, port)
-    else:
-        url = models_probe_url(lan_base(host, port))
+    url = health_url(host, port) if require_preload else models_probe_url(lan_base(host, port))
     started = time.monotonic()
     async with httpx.AsyncClient(timeout=2.0) as client:
         while time.monotonic() - started < timeout_s:
@@ -286,14 +283,12 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
     log_path = process.log_path(RUNTIME_DIR, sid)
     if await run_in_db(_is_removed_server, sid):  # last, so a removal while this start was getting ready is seen
         return {"ok": False, "message": "Server not found"}
-    spawned = _spawn_process(argv, log_path, settings.get("api_key"))
-    if isinstance(spawned, dict):
-        return spawned
-    proc = spawned
+    proc = _spawn_process(argv, log_path, settings.get("api_key"))
+    if isinstance(proc, dict):
+        return proc
 
     _write_pid(sid, proc.pid, omlx_version=OMLX_VERSION if managed else None)
-    log.info("start_server: spawned omlx pid=%s for server_id=%s on %s:%s",
-             proc.pid, sid, host, port)
+    log.info("start_server: spawned omlx pid=%s for server_id=%s on %s:%s", proc.pid, sid, host, port)
 
     timeout_s = MANAGED_HEALTH_STARTUP_CAP_S if managed else DEFAULT_HEALTH_TIMEOUT_S
     failure = await _confirm_ready(
@@ -327,7 +322,8 @@ async def stop_confirmed(server_id: str) -> bool:
     return not _pid_path(server_id).exists()
 
 
-async def _stop_server(cfg: dict) -> dict[str, Any]:
+async def _stop_server(cfg: dict, keep_reason: upgrade.KeepReason | None = None) -> dict[str, Any]:
+    """End the recorded process, unless ``keep_reason``, awaited last before the signal, gives a reason (``kept``)."""
     sid = cfg["server_id"]
     host, port = await run_in_db(_resolve_endpoint, cfg)
     managed = await run_in_db(_is_managed_omlx_server, sid)
@@ -341,6 +337,10 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
         _clear_pid(sid)
         return {"ok": True, "already_stopped": True, "message": "Already stopped (stale pid cleared)"}
 
+    if keep_reason and (kept := await keep_reason()):
+        return {"ok": False, "kept": kept, "message": "Left running"}
+    if keep_reason and _read_pid(sid) != pid:  # it ended meanwhile; its number may be another program's by now
+        return {"ok": True, "already_stopped": True, "message": "Already stopped"}
     try:
         process.ask_to_end(pid)
     except ProcessLookupError:

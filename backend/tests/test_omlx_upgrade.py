@@ -19,7 +19,9 @@ def _seat(monkeypatch, *, recorded: str | None, quiet: bool = True, start_ok: bo
         calls.append(("loaded", None))
         return [{"identifier": "B/second-mtp"}, {"identifier": "A/first-oQ4e-mtp"}]
 
-    async def stop_server(cfg):
+    async def stop_server(cfg, keep_reason=None):
+        if keep_reason and (kept := await keep_reason()):
+            return {"ok": False, "kept": kept}
         calls.append(("stop", cfg["server_id"]))
         return {"ok": True}
 

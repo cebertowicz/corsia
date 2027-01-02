@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import plistlib
+import signal
 import subprocess
 import sys
-from pathlib import Path
+import time
 
 import pytest
 from service_script_fixtures import (  # noqa: F401
+    REPO_ROOT,
     isolated_launch_agents_dir,
     run_bash as _run_bash,
 )
@@ -25,7 +29,10 @@ SERVICE_PLIST="${LAUNCHCTL_TRACE}.plist"
 printf 'old plist\\n' > "$SERVICE_PLIST"
 service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
-service_install() { printf 'new plist\\n' > "$SERVICE_PLIST"; }
+stage_service_definition() {
+    _corsia_staged_definition="$SERVICE_PLIST.staged"
+    printf 'new plist\\n' > "$_corsia_staged_definition"
+}
 service_loaded_definition_matches() { return 1; }
 service_loaded_pid() { printf '4242\n'; }
 backend_pids() { printf '4242\n'; }
@@ -478,3 +485,255 @@ service_restart
     assert "did not confirm teardown completed" in result.stderr
     assert "ingress remains held" in result.stderr
     assert "Manual recovery: launchctl bootstrap" not in result.stderr
+
+
+# An interrupted restart: the real restart, stop, staging and ownership check.
+# Stand-ins: launchd (one loaded job, printed as launchd prints it), the drain,
+# and the listener.
+_LAUNCHD_JOB = """
+warn() { printf 'warn %s\\n' "$*"; }
+ok() { :; }
+fail() { printf 'fail %s\\n' "$*"; }
+BACKEND_PORT=9999
+CORSIA_TOKEN=dummy
+FORCE=false
+source scripts/corsia.d/runtime.sh
+source scripts/corsia.d/service.sh
+resolve_bind_host() { echo 127.0.0.1; }
+is_backend_running() { return 0; }
+backend_listener_state() { if [ -e "$LOADED" ]; then echo healthy; else echo down; fi; }
+backend_pids() { echo 4242; }
+wait_for_backend_health() { return 0; }
+cancel_failed_drain() { echo cancel >> "$TRACE"; }
+generation_of() { plutil -extract EnvironmentVariables.CORSIA_SERVICE_GENERATION raw "$1"; }
+installed() { generation_of "$(service_definition_path)"; }
+staged() { ls "$LAUNCH_AGENTS_DIR" | grep -c '[.]tmp[.]'; }
+launchctl() {
+    case "$1" in
+        print)
+            [ -e "$LOADED" ] || return 113
+            printf '\\tpid = 4242\\n\\t\\tCORSIA_SERVICE_GENERATION => %s\\n' "$(cat "$LOADED")"
+            ;;
+        bootstrap)
+            echo "bootstrap $(generation_of "$3")" >> "$TRACE"
+            generation_of "$3" > "$LOADED"
+            ;;
+    esac
+}
+launchctl_bootout_wait() {
+    echo "bootout installed=$(installed) staged=$(staged)" >> "$TRACE"
+    [ "${BOOTOUT_RC:-0}" -eq 0 ] || return "$BOOTOUT_RC"
+    rm -f "$LOADED"
+}
+drain_and_wait() { echo "drain installed=$(installed) staged=$(staged)" >> "$TRACE"; }
+"""
+_WAITING_DRAIN = """
+drain_and_wait() {
+    : > "$WAITING"
+    while [ ! -e "$RELEASE" ]; do sleep 0.1; done
+}
+"""
+
+_needs_plutil = pytest.mark.skipif(
+    not Path("/usr/bin/plutil").exists(), reason="plutil not available"
+)
+
+
+class _Job:
+    """One checkout's installed definition and launchd's loaded copy of it."""
+
+    def __init__(self, root: Path, agents: Path) -> None:
+        self.root, self.agents = root, agents
+        self.plist = agents / "com.corsia.prod.plist"
+        self.loaded, self.trace = root / "loaded", root / "trace"
+        self.env = {
+            **os.environ,
+            "PYTHON": sys.executable,
+            "ENV_FILE": str(root / "missing.env"),
+            "BACKEND_DIR": str(root / "backend"),
+            "BACKEND_LOG": str(root / "backend.log"),
+            "CORSIA_WORKSPACE": str(root / "workspace"),
+            "CORSIA_STATE_DIR": str(root / "state"),
+            "CORSIA_RESTART_OPERATION_ID": "operation",
+            "LOADED": str(self.loaded),
+            "TRACE": str(self.trace),
+            "WAITING": str(root / "waiting"),
+            "RELEASE": str(root / "release"),
+        }
+        installed = self.run("service_install && service_start")
+        assert installed.returncode == 0, installed.stdout
+        self.first = self.installed_generation()
+        assert self.loaded.read_text().strip() == self.first
+        self.trace.unlink()
+
+    def run(self, body: str, **env: str):
+        return _run_bash(_LAUNCHD_JOB + body, env={**self.env, **env})
+
+    def start_waiting_restart(self, name: str = "waiting") -> subprocess.Popen:
+        marker = self.root / name
+        process = subprocess.Popen(
+            ["/bin/bash", "-c", _LAUNCHD_JOB + _WAITING_DRAIN + "service_restart"],
+            cwd=REPO_ROOT,
+            env={**self.env, "WAITING": str(marker)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 20
+        while not marker.exists():
+            assert process.poll() is None, process.communicate()[0]
+            assert time.monotonic() < deadline, "the restart never reached its drain"
+            time.sleep(0.02)
+        return process
+
+    def installed_generation(self) -> str:
+        definition = plistlib.loads(self.plist.read_bytes())
+        return definition["EnvironmentVariables"]["CORSIA_SERVICE_GENERATION"]
+
+    def beside(self) -> list[Path]:
+        return sorted(path for path in self.agents.iterdir() if path != self.plist)
+
+    def lines(self) -> list[str]:
+        return self.trace.read_text().splitlines() if self.trace.exists() else []
+
+
+@pytest.fixture
+def job(tmp_path: Path, isolated_launch_agents_dir: Path) -> _Job:
+    return _Job(tmp_path, isolated_launch_agents_dir)
+
+
+@_needs_plutil
+@pytest.mark.parametrize("signum", [signal.SIGKILL, signal.SIGINT], ids=["kill", "ctrl-c"])
+@pytest.mark.parametrize("following", ["service_restart", "service_stop"])
+def test_interrupted_restart_leaves_the_next_command_working(
+    job: _Job, signum: int, following: str
+) -> None:
+    restart = job.start_waiting_restart()
+    os.killpg(restart.pid, signum)
+    restart.communicate(timeout=20)
+    assert restart.returncode in {-signum, 128 + signum}
+
+    left = (job.installed_generation(), job.loaded.read_text().strip())
+    after = job.run(following)
+    assert after.returncode == 0, after.stdout
+    assert left == (job.first, job.first)
+    if following == "service_restart":
+        assert job.installed_generation() == job.loaded.read_text().strip() != job.first
+        assert job.beside() == []
+    else:
+        assert not job.loaded.exists()
+
+
+@_needs_plutil
+def test_restart_moves_its_definition_only_after_the_old_job_is_gone(job: _Job) -> None:
+    result = job.run("service_restart")
+
+    assert result.returncode == 0, result.stdout
+    replacement = job.installed_generation()
+    assert replacement != job.first
+    assert job.lines() == [
+        f"drain installed={job.first} staged=1",
+        f"bootout installed={job.first} staged=1",
+        f"bootstrap {replacement}",
+    ]
+    assert job.beside() == []
+
+
+@_needs_plutil
+@pytest.mark.parametrize(
+    "broken", ["render_service_plist() { return 1; }", "resolve_bind_host() { return 1; }"]
+)
+def test_restart_refuses_an_unrenderable_definition_before_the_drain(
+    job: _Job, broken: str
+) -> None:
+    before = job.plist.read_bytes()
+    result = job.run(f"{broken}\nservice_restart")
+
+    assert result.returncode != 0
+    assert "does not match" not in result.stdout
+    assert job.lines() == []
+    assert job.plist.read_bytes() == before
+    assert job.beside() == []
+
+
+@_needs_plutil
+@pytest.mark.parametrize(
+    ("status", "released", "message"),
+    [
+        ("1", ["cancel"], "failed before the old service could be quiesced"),
+        ("124", [], "ingress remains held"),
+    ],
+    ids=["still-loaded", "unconfirmed"],
+)
+def test_restart_teardown_failure_leaves_the_installed_definition_alone(
+    job: _Job, status: str, released: list[str], message: str
+) -> None:
+    before = job.plist.read_bytes()
+    result = job.run("service_restart", BOOTOUT_RC=status)
+
+    assert result.returncode != 0
+    assert message in result.stdout
+    assert job.lines()[2:] == released
+    assert job.plist.read_bytes() == before
+    assert job.beside() == []
+
+
+@_needs_plutil
+def test_failed_release_activation_leaves_the_prior_definition_startable(job: _Job) -> None:
+    result = job.run("activate() { return 1; }\nservice_restart activate")
+
+    assert result.returncode != 0
+    assert f"The prior definition is still installed: {job.plist}" in result.stdout
+    assert not job.loaded.exists()
+    assert job.beside() == []
+    assert job.run("service_start").returncode == 0
+    assert job.installed_generation() == job.loaded.read_text().strip() == job.first
+
+
+@_needs_plutil
+@pytest.mark.parametrize("command", ["cp", "mv"])
+def test_restart_starts_the_prior_definition_when_the_replacement_cannot_be_installed(
+    job: _Job, command: str
+) -> None:
+    """Every later copy fails too, as on a full disk, so nothing may need one."""
+    result = job.run(f"{command}() {{ return 1; }}\nservice_restart")
+
+    assert result.returncode != 0
+    assert "so the prior one was started again" in result.stdout
+    assert job.lines()[2:] == [f"bootstrap {job.first}"]
+    assert job.installed_generation() == job.loaded.read_text().strip() == job.first
+    assert job.beside() == []
+
+
+@_needs_plutil
+def test_two_waiting_restarts_keep_their_own_staged_definitions(job: _Job) -> None:
+    first = job.start_waiting_restart("first")
+    first_staged = job.beside()
+    second = job.start_waiting_restart("second")
+    both_staged = job.beside()
+    (job.root / "release").touch()
+    outputs = [first.communicate(timeout=20)[0], second.communicate(timeout=20)[0]]
+
+    assert len(first_staged) == 1 and len(both_staged) == 2
+    assert first_staged[0] in both_staged
+    assert "could not be installed" not in "".join(outputs)
+    assert job.installed_generation() == job.loaded.read_text().strip() != job.first
+    assert not [path for path in job.beside() if ".tmp." in path.name]
+
+
+@_needs_plutil
+def test_next_restart_removes_only_a_dead_restarts_staged_definition(job: _Job) -> None:
+    killed = job.start_waiting_restart("killed")
+    dead = job.beside()
+    os.killpg(killed.pid, signal.SIGKILL)
+    killed.communicate(timeout=20)
+    preserved = job.agents / "com.corsia.prod.plist.previous.AbCdEf"
+    preserved.write_text("recovery copy a message pointed at\n")
+    waiting = job.start_waiting_restart("waiting")
+    beside = job.beside()
+    os.killpg(waiting.pid, signal.SIGKILL)
+    waiting.communicate(timeout=20)
+
+    assert len(dead) == 1 and dead[0] not in beside
+    assert preserved in beside and len(beside) == 2

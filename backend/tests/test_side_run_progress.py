@@ -7,7 +7,7 @@ import logging
 
 import pytest
 
-from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_person_comment, deliver_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import page_claims, side_run_progress
 from infra.database import get_db, write_transaction
 from page_claim_helpers import side_run_page
@@ -227,7 +227,7 @@ def test_a_failure_while_main_works_the_page_task_gives_main_the_page_and_its_ed
                 author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
                 path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
             )
-        feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+        deliver_person_comment(db, [edit], artifact_id)
         with write_transaction(db, scope="test_give") as connection:
             feedback_answered.give(connection, [edit], run=FORK)
         with write_transaction(db, scope="test_fail") as connection:

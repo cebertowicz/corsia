@@ -9,8 +9,8 @@ import pytest
 
 from host_access import (
     browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity, browser_output_blanking,
-    browser_pane_state, browser_saved_fills, browser_session_commands as commands, browser_step_lifecycle as lifecycle,
-    browser_upload,
+    browser_page_watch, browser_pane_state, browser_saved_fills, browser_session_commands as commands, browser_step_lifecycle as lifecycle,
+    browser_tab_script, browser_upload,
 )
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord, BrowserSetupError
@@ -160,12 +160,13 @@ class Driver:
                  output="ok", pane_open=False, model_prefix=""):
         self.monkeypatch = monkeypatch
         self.ran: list[tuple[str, ...]] = []
+        self.documents: list[str | None] = []  # the document each script was held to
         self.runtime = BrowserRuntime(BrowserSessionRecord(THREAD, session, binding=binding, profile=profile,
                                                            profile_notice=notice))
         runtime, ran = self.runtime, self.ran
 
         class Owner:
-            _queued_actions = 0
+            _queued_actions = _active_commands = 0
             _native = SimpleNamespace(version="0.31.3")
 
             async def _pin_native(self):
@@ -173,6 +174,9 @@ class Driver:
 
             async def _admit(self, *_args, **_kwargs):
                 return runtime
+
+            def _assert_admitted(self, _runtime, _lease_id):
+                pass
 
             async def _run_admitted(self, _runtime, command_args, **_kwargs):
                 ran.append(tuple(command_args))
@@ -195,7 +199,18 @@ class Driver:
             pass
 
         monkeypatch.setattr(browser_cli, "check_local_mode", lambda _args: {})
+        async def no_pages(_runtime, _run):
+            return frozenset()
+
+        async def script(on_tab, text, document, _timeout):
+            assert on_tab == "ws://page"
+            ran.append(("eval", text))
+            self.documents.append(document)
+            return browser_cli.CommandResult(0, output, "")
+
+        monkeypatch.setattr(browser_tab_script, "_evaluate", script)
         monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)
+        monkeypatch.setattr(browser_page_watch, "pages_open", no_pages)
         monkeypatch.setattr(browser_cdp, "page_password_probe", lambda _endpoint, known: _page(VISIT)(known))
         monkeypatch.setattr(browser_pane_state, "has_pane", lambda _thread: pane_open)
         monkeypatch.setattr(browser_pane_state, "agent_acted", lambda _thread: None)
@@ -326,6 +341,14 @@ async def test_the_trusted_navigation_command_is_rewritten_to_the_normalised_add
     driver = Driver(monkeypatch)
     await driver.go(("eval", f"location.href = {json.dumps('example.com/x')}; 'navigating'"), navigation_url="example.com/x")
     assert driver.ran == [("eval", f"location.href = {json.dumps('https://example.com/x')}; 'navigating'")]
+    assert driver.documents == [None]
+
+
+@pytest.mark.asyncio
+async def test_an_agents_script_is_held_to_the_document_that_was_checked(monkeypatch):
+    driver = Driver(monkeypatch)
+    await driver.go(("eval", "document.title"))
+    assert (driver.ran, driver.documents) == ([("eval", "document.title")], [VISIT])
 
 
 @pytest.mark.asyncio

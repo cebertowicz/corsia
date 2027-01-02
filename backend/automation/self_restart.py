@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from automation.restart_queries import latest_update_operation as latest_update_operation
 from automation.restart_queries import usual_update_seconds as usual_update_seconds
 import uuid
 import json
@@ -100,20 +101,6 @@ def record_drain_total(operation_id: str, total: int, *, db=None) -> bool:
             (total, _now_iso(), operation_id),
         )
         return cur.rowcount == 1
-
-
-def latest_update_operation(*, db=None) -> dict | None:
-    """Return the latest non-superseded durable Update operation."""
-    connection = db or get_db()
-    try:
-        row = connection.execute(
-            "SELECT * FROM self_restart_requests WHERE kind='update' "
-            "AND status != 'superseded' ORDER BY requested_at DESC,id DESC LIMIT 1"
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        if db is None:
-            connection.close()
 
 
 def mark_conductor_told(operation_id: str, *, db=None) -> bool:
@@ -380,6 +367,15 @@ def abort_operation(
         settled = cur.rowcount == 1
         if settled:
             revoke_lifecycle_token_for_terminal_operation(connection, operation_id)
+        elif cancelled:
+            # A cancel can be handled before the start it follows. try_acquire refuses an
+            # id already recorded, so that start can't take a hold nobody is left to release.
+            now = _now_iso()
+            connection.execute(
+                "INSERT INTO self_restart_requests (id,status,requested_at,settled_at,updated_at,error) "
+                "VALUES (?,'cancelled',?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                (operation_id, now, now, now, error[:500]),
+            )
         return settled
 
 

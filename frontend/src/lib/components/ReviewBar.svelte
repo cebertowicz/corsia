@@ -5,7 +5,7 @@
 	import { on } from '$lib/ws';
 	import PersonStepReviewBar from './PersonStepReviewBar.svelte';
 	import ReviewBarShell from './ReviewBarShell.svelte';
-	import { forgetReviewRead } from '$lib/keptReviewRead';
+	import { forgetReviewRead, reviewBarShown } from '$lib/keptReviewRead';
 	import { createReviewBarState, DRAFT_OPEN, REVIEW_ANSWERED, REVIEW_REPLIES, type ReviewBarState } from '$lib/reviewBarState.svelte';
 	import { answerSubmissionFailed, answerSubmitted } from '$lib/stores/cardAnswers';
 	import { ACTIVITY_EMAIL_REVIEW, type ActivityEmailReview } from '$lib/activityEmailReview';
@@ -81,6 +81,7 @@
 	$effect(() => {
 		if (bar.setTarget(artifactId)) void bar.load();
 	});
+	$effect(() => artifactId ? reviewBarShown(artifactId) : undefined);
 	/** The review ask is drawn: a document whose ask can't be read, or that has none, shows no bar. */
 	const drawn = $derived(!personStep && !personReceipt && !commentTaskAlone && bar.visible);
 	// Said only where its status line can be read; until then the page keeps it.

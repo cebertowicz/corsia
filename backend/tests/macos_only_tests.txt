@@ -14,6 +14,7 @@ backend/tests/test_foreground_invocation_handoff.py
 backend/tests/test_host_path_system_names.py
 backend/tests/test_install_script.py
 backend/tests/test_launchd_services.py
+backend/tests/test_local_app_state_folders_macos.py
 backend/tests/test_log_sandbox_access.py
 backend/tests/test_matrix_environment.py
 backend/tests/test_mcp_safehouse.py

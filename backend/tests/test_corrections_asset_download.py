@@ -396,8 +396,8 @@ def test_a_full_disk_resumes_by_itself_once_there_is_room(tmp_path, server, pinn
     assert flight.status()["code"] == "disk_full" and [name for name, _ in server.requests] == ["manifest.json"]
 
     free["bytes"] = 10**12
-    _wait_for(lambda: flight.status() == {"state": "ready"})
-    assert woken == [None]
+    _wait_for(lambda: woken)  # the wake follows "ready"
+    assert flight.status() == {"state": "ready"} and woken == [None]
 
 
 @pytest.fixture

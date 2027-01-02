@@ -164,9 +164,15 @@ def resolve_threads(threads: list[dict], text: str, *, ranges=None) -> list[dict
     return updates
 
 
-def prepare_positions(artifact_id: str, text: str, db: sqlite3.Connection, *, ranges=None) -> list[dict]:
-    """Prepare file-coordinate offsets before the publisher's DB-only transaction."""
-    return resolve_threads(store.list_for_artifact(artifact_id, db=db), text, ranges=ranges)
+def prepare_positions(artifact_id: str, text: str, db: sqlite3.Connection, *,
+                      ranges=None) -> tuple[list[dict], set[str]]:
+    """Prepare file-coordinate offsets before the publisher's DB-only transaction.
+
+    Also the comments that have no place in ``text``, which is what the browser shows them as.
+    """
+    threads = store.list_for_artifact(artifact_id, db=db)
+    updates = resolve_threads(threads, text, ranges=ranges)
+    return updates, {comment["id"] for comment in threads if comment.get("orphaned")}
 
 
 def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
@@ -177,14 +183,6 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
     was skipped. A failed offset/context write also leaves the computed response
     valid; the next read retries persistence.
     """
-    if db is None:
-        from infra.database import get_db
-        owned = get_db()
-        try:
-            return anchored_threads(artifact_id, path, owned, text=text, persist=persist)
-        finally:
-            owned.close()
-
     from doceditor import comment_snapshots, snapshot_reanchor, typed_places
 
     supplied_text = text

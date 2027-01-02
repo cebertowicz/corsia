@@ -13,6 +13,7 @@ describe('usage limit transcript visibility', () => {
 		{ type: 'cc_error', cause_kind: 'usage_limit' },
 		{ type: 'llm_error', cause_kind: 'usage_limit' },
 		{ type: 'context_event', event_type: 'vendor_usage_limit_refusal' },
+		{ type: 'context_event', event_type: 'account_login_ended' },
 	])('hides %o', (metadata) => {
 		const message = row(metadata);
 		expect(isNeverDrawn(message)).toBe(true);

@@ -40,7 +40,7 @@ async def _stop(main_db, turn_id):
         return user["id"] == owner_id and thread_id == "main-1"
 
     return await do_stop(
-        {"id": owner_id}, "main-1", None, None, turn_id,
+        {"id": owner_id}, "main-1", turn_id,
         owns_thread_fn=owns_thread,
     )
 

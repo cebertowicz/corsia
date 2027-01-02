@@ -11,7 +11,8 @@ from infra.database import get_db
 from plans import admission, cross_plan, node_waits
 from tests.test_workflow_runs import Run, SHIP_BODY
 
-pytestmark = pytest.mark.asyncio
+# These tests read the queued wake. Driving it would start a real Turn that can outlive the test's event loop.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("held_wake_drives")]
 
 STEPS = (
     "    - {id: draft, required: true, check: Draft exists, difficulty: {default: routine}}\n"

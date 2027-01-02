@@ -14,14 +14,16 @@ async def test_consecutive_prewrite_refusals_drive_each_successor_on_its_own_tas
     from core.turn_core import TerminalResult, TerminalSettlement
     from subagents import cc_feed
     from subagents.cc_process_exit import _CommittedTerminalFailure
+    from subagents.live_registry import LiveRegistry
 
     count = 30
     tasks = []
     finished = asyncio.Event()
     session = SimpleNamespace(_terminal_driver=None, _proc=None, corsia_thread_id='thread')
     live = SimpleNamespace(session=session)
-    lock = asyncio.Lock()
-    registry = SimpleNamespace(get=lambda _: live, lock=lambda _: lock)
+    registry = LiveRegistry()
+    registry.put('thread', live)
+    lock = registry.lock('thread')
     transition = SimpleNamespace(
         thread_id='thread', held_lock=lock, require_idle=AsyncMock(return_value=live),
         require_direct_fit=lambda: None, replace_quarantined=AsyncMock(return_value=live),

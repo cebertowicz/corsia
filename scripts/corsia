@@ -464,15 +464,15 @@ case "${1:-status}" in
         require_no_extra_lifecycle_args stop "${stop_args[@]}" || exit 1
         echo "Stopping CORSIA..."
         if service_managed; then
-            service_stop   # drains internally
+            run_owned_restart_lifecycle service_stop   # drains internally
         elif [ "$STOP_LOCAL_MODEL" = true ] && [ "$(uname -s)" = Linux ]; then
-            stop_direct_backend
+            run_owned_restart_lifecycle stop_direct_backend
             echo "No local model runs on Linux; only the server is stopped."
         elif [ "$STOP_LOCAL_MODEL" = true ]; then
             fail "--stop-local-model needs the installed service"
             exit 1
         else
-            stop_direct_backend
+            run_owned_restart_lifecycle stop_direct_backend
         fi
         ;;
     restart)
@@ -502,7 +502,7 @@ case "${1:-status}" in
         case "${2:-status}" in
             install|uninstall|start|stop|restart)
                 [ -z "${3:-}" ] || { fail "Unexpected instance selector: $3"; exit 1; }
-                "service_$2"
+                run_owned_restart_lifecycle "service_$2"
                 ;;
             status)
                 [ -z "${3:-}" ] || { fail "Unexpected instance selector: $3"; exit 1; }

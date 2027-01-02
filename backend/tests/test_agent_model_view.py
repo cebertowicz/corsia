@@ -59,7 +59,7 @@ def _local(server: str, model: str, *, status="ready") -> dict:
 
 
 def _payload(models: list[dict], load: dict | None = None) -> dict:
-    return {"models": models, "active_local_threads": 0, "local_server_load": load or {}}
+    return {"models": models, "local_server_load": load or {}}
 
 
 def _size(view: dict) -> int:

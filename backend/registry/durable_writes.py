@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from core.workspace_layout import resolve_project_root, resolve_thread_working_root
+from core.workspace_layout import resolve_thread_working_root
 from doceditor import comment_snapshots
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry.shared_category_index import (
@@ -23,12 +23,12 @@ from registry.durable_write_inputs import source_claim, validate_publication_inp
 from registry.durable_write_preconditions import _publish_stage, checked_file_mode, restore_if_owned
 from registry.durable_write_recovery import recover_intents, recovery_shared_target, remove_created_parent
 from registry import models, registration_writer, service, write_preparation
-from registry.shared_principals import WriteAuthority
+from registry.shared_principals import WriteAuthority, project_roots, require_placed
 from registry.promote_recovery_notice import INTERRUPTED, announce_undone_promote, recovery_path
 from registry.shared_file_scan import similar_files
 from registry.shared_target import SharedTarget
 from registry.promoted_path import mark_carried, settle_promoted_source, write_authority_unless_promoted
-from registry.promotion_source import promotion_source
+from registry.promotion_source import checked_promotion
 from registry.shared_documents import _scope_root, resolve_shared_target as _shared_target
 from registry.shared_write_errors import DurableWritePolicyError, SuccessorHoldsComments
 from tools.filesystem_effects import (
@@ -267,11 +267,8 @@ def _validated_intent_paths(
         scope_root = category_root.parent.parent
         valid_scope = scope_root == workspace
         if not valid_scope:
-            project_rows = db.execute("SELECT id FROM projects").fetchall()
-            valid_scope = any(
-                resolve_project_root(workspace, project["id"], db=db) == scope_root
-                for project in project_rows
-            )
+            require_placed(target, workspace=workspace, db=db)
+            valid_scope = any(root == scope_root for root, _id in project_roots(workspace=workspace, db=db))
         if (
             row["operation"] != "write"
             or source is not None
@@ -562,29 +559,10 @@ def promote_file(
     if db.in_transaction:
         raise TransactionOwnershipError("durable promotion requires a clean connection")
     try:
-        scope_root, source_path = promotion_source(
-            source, category, thread_id=thread_id, project_id=project_id, workspace=workspace, db=db,
+        source_path, shared = checked_promotion(
+            source, category, thread_id=thread_id, project_id=project_id, workspace=workspace,
+            description=description, owner=owner, update_trigger=update_trigger, db=db,
         )
-        target = scope_root / "shared" / category / source_path.name
-        if target.exists():
-            raise DurableWritePolicyError(
-                f"Promotion destination already exists: {target}"
-            )
-        shared = _shared_target(
-            target,
-            workspace=workspace,
-            thread_id=thread_id,
-            project_id=project_id,
-            description=description,
-            direct_user=False,
-            db=db,
-            owner=owner,
-            update_trigger=update_trigger,
-        )
-        if shared is None:  # pragma: no cover - target is constructed under shared/
-            raise DurableWritePolicyError(
-                "Promotion destination is not durable shared scope."
-            )
         return _publish_bytes(
             shared,
             None,
