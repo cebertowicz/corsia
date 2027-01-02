@@ -20,7 +20,7 @@
 {#snippet problem(link: string)}{#if failed?.at === link}<div transition:clipFade><p class="error-text" role="alert">{failed.why}</p>{#if failed.reference}<ErrorReference reference={failed.reference} />{/if}</div>{/if}{/snippet}
 
 <li class="point" tabindex="-1" in:comes out:goes>
- <p class="made">{day}{item.agent_name ? ` · ${item.agent_name}` : ''} · <button class="link press-tint" type="button" data-opener={opener} aria-label={[place, item.agent_name, day].filter(Boolean).join(', ')} aria-disabled={opening !== null} onclick={(event) => onopen(event)}>{place}</button>{#if item.point !== null && (item.points ?? 1) > 1}{' '}· point {num(item.point)}{/if}{@render busy(opener)}</p>
+ <p class="made">{day}{item.agent_name ? ` · ${item.agent_name}` : ''} · <button class="link press-tint" type="button" data-opener={opener} aria-label={[place, item.agent_name, day].filter(Boolean).join(', ')} aria-disabled={opening !== null} onclick={(event) => onopen(event)}>{place}</button>{#if item.point !== null && (item.points ?? 1) > 1}{' '}· point {num(item.point)} of {num(item.points!)}{/if}{@render busy(opener)}</p>
  {@render problem(opener)}
  {#if item.private}<p class="muted">Open it to read it.</p>
  {:else if list === 'sorted'}

@@ -6,6 +6,8 @@ import { e2eModel, loginByUrl, TEST_TOKEN } from './corsia';
 import { isolatedDb, setDebugVersionOverlay } from './heldComments';
 import { seedMockResponses } from './mock';
 import type { About, Counts, ListId, Page as Page_, Point, Source } from '../../src/lib/components/correctedPoints';
+import { groupsOf, narrowed, overviewBody, overviewLists, trendBody, type Lists } from './corrected-overview-fixture';
+import { PURCHASING, RESEARCH, sampleAgentId, SCHEDULING, STANDARD, type Item } from './corrected-overview-sample';
 import { agentsBody, mockAveragePeriods, mockCostBody, mockPeriod, selectProjectScope, sizeCoverage } from './measurement-fixture';
 
 // Review frames for the read-only "Mistakes you corrected" section. The section's read does not exist in the
@@ -17,7 +19,7 @@ export const WRITER = 'Correspondence agent';
 type Doc = { artifact_id: string; path: string; title: string; comment_id?: string };
 type Said = { id: string; seq: number };
 type Target = { thread_id: string; node_id: string; step_id: string | null; step_title?: string | null };
-export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; subagentThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string };
+export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; subagentThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string; sampleFiles: Record<string, string> };
 /** What the person wrote to the agent: the correction a return from the chat shows. */
 export const CORRECTING = 'She signs as Sam Ortega. Use the name a client signs with, not the one on the account.';
 /** What the person wrote in the research chat. */
@@ -105,8 +107,20 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	const everywhere = await (await request.get('/api/files/tree', { params: { token: TEST_TOKEN } })).json();
 	const workspace = (everywhere.roots as typeof roots).find((item) => item.kind === 'workspace')!.path;
 	const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
-	const standard = path.relative(workspace, path.join(root, STANDARD.path));
-	write(path.join(workspace, standard), STANDARD_TEXT);
+	const sampleFiles = Object.fromEntries(Object.entries({
+		[STANDARD.path]: STANDARD_TEXT,
+		[SCHEDULING.path]: '# Visit scheduling\n\nCheck for overlapping visits, current opening hours and holiday closures before setting a rota.\n',
+		[PURCHASING.path]: '# Quote comparison\n\nInclude delivery and tax in every total. Count sample packs separately from the order.\n',
+		[RESEARCH.path]: '# Research reports\n\nCheck the page count before filing and name the source for each figure.\n',
+		[STOCK.path]: '# Stock reports\n\nInclude returns for each store in its stock report.\n',
+		[WORKFLOW]: '# Venue booking workflow\n\nCheck the room list and the venue terms before confirming a room or inviting guests.\n',
+		[LESSON]: '# Work review lessons\n\nCheck venue terms before committing a booking. When rounding a report, check the rules for totals.\n',
+	}).map(([file, text]) => {
+		const full = path.join(root, file);
+		write(full, text);
+		return [file, path.relative(workspace, full)];
+	}));
+	const standard = sampleFiles[STANDARD.path];
 	// And one this project's chats may not show.
 	const outside = 'standards/every-project.md';
 	write(path.join(workspace, outside), '# Every project\n');
@@ -152,7 +166,7 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	expect(helper.ok()).toBeTruthy();
 	const { thread_id: subagentThreadId } = await helper.json();
 	const tasks = seedTasks(writerThreadId, threadId, subagentThreadId);
-	return { project, threadId, writerThreadId, subagentThreadId, letter, quotes, said, tasks, standard, outside };
+	return { project, threadId, writerThreadId, subagentThreadId, letter, quotes, said, tasks, standard, outside, sampleFiles };
 }
 
 /** Leaves the subagent in a project of its own, as it is once its parent's chat has been moved to another one. */
@@ -164,23 +178,23 @@ export async function leaveSubagentBehind(request: APIRequestContext, seeded: Se
 
 // ---- the section's data ----
 
-type Item = Point & { doc?: 'letter' | 'quotes' };
-type Lists = Record<ListId, Item[]>;
 const day2 = (value: number) => `2026-12-${String(value).padStart(2, '0')}T17:20:00+00:00`;
 const task = (title: string | null, step: string | null = null, extra: Partial<About> = {}): About => ({ task_id: `task-${title}`, title, step_id: step ? `step-${step}` : null, step_title: step, ...extra });
 
 function made(id: string, date: number, agent: string, extra: Partial<Item> = {}): Item {
-	return { subject_key: id, point: 1, made_at: day2(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, ...extra };
+	return { subject_key: id, point: 1, made_at: day2(date), agent_id: sampleAgentId(agent), agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, missed: !!extra.cause, ...extra };
 }
-const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: agent, agent_name: agent, private: true });
-const STANDARD = { path: 'standards/client-letters.md', name: 'client-letters.md' };
+const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: sampleAgentId(agent), agent_name: agent, private: true });
+const STOCK = { path: 'standards/stock-reports.md', name: 'stock-reports.md' };
+const WORKFLOW = 'workflows/venue-booking.md';
+const LESSON = 'lessons/work-review.md';
 
 const idealSorted = (): Item[] => [
-	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, outcome: 'instruction' }),
-	made('letters', 18, WRITER, { doc: 'letter', point: 2, points: 2, went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], outcome: 'fixed' }),
-	made('sources', 15, AGENT, { went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')], outcome: null }),
+	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, cause: 'not_followed', went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, outcome: 'instruction' }),
+	made('letters', 18, WRITER, { doc: 'letter', point: 2, points: 2, cause: 'process_gap', went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], outcome: 'fixed' }),
+	made('sources', 15, AGENT, { cause: 'rule_gap', went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')], outcome: null }),
 	hidden('clinic', 12, AGENT),
-	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: STANDARD, outcome: 'instruction' }),
+	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: PURCHASING, outcome: 'instruction' }),
 	made('early', 5, WRITER, { outcome: 'fixed' }),
 ];
 const idealWaiting = (): Item[] => [
@@ -212,12 +226,14 @@ const manySorted = (count: number): Item[] => Array.from({ length: count }, (_, 
 	if (index % 11 === 4) return hidden(`m-${index}`, 21 - Math.floor((index * 18) / count), AGENT);
 	return made(`m-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, {
 		doc: index % 4 === 1 ? 'letter' : undefined, went_wrong: `I left the returns out of the stock report for the ${store} store.`,
-		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STANDARD : null, outcome: (['instruction', 'fixed', null] as const)[index % 3],
+		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STOCK : null, outcome: (['instruction', 'fixed', null] as const)[index % 3],
 	});
 });
 const manyWaiting = (count: number): Item[] => Array.from({ length: count }, (_, index) => made(`mw-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, { point: null, doc: index % 4 === 1 ? 'quotes' : undefined }));
 
 function listsFor(state: string): Lists {
+	const overview = overviewLists(state);
+	if (overview) return overview;
 	const ideal: Lists = { waiting: idealWaiting(), sorted: idealSorted(), set_aside: idealAside() };
 	if (state.startsWith('empty') || state === 'unasked') return { waiting: [], sorted: [], set_aside: [] };
 	if (state === 'first') return { waiting: [made('w-greeting', 21, WRITER, { point: null })], sorted: [], set_aside: [] };
@@ -231,31 +247,48 @@ function listsFor(state: string): Lists {
 
 /** Each correction opens in the chat of the agent its row names, and on a document that exists. */
 function placed(item: Item, seeded: Seeded): Point {
-	const { doc, ...point } = item;
+	const { doc, missed: _missed, cause: _cause, ...point } = item;
 	const thread = item.agent_name === AGENT ? seeded.threadId : seeded.writerThreadId;
 	const file = doc === 'letter' ? seeded.letter : doc === 'quotes' ? seeded.quotes : null;
 	const source: Source = item.source ? { ...item.source, thread_id: thread }
 		: file && item.private ? { kind: 'doc_comment', thread_id: thread, artifact_id: file.artifact_id, comment_id: file.comment_id }
 		: file ? { kind: 'doc_comment', thread_id: thread, ...file }
 		: { kind: 'message', thread_id: thread, message_id: seeded.said[thread].id, seq: seeded.said[thread].seq };
-	if (point.private) return { ...point, agent_id: thread, source };
+	if (point.private) {
+		const { ending_file: _ending, ...privatePoint } = point;
+		return { ...privatePoint, source };
+	}
 	// Work nothing was seeded for still reads as a link; what the walk presses is really there.
 	const about = point.about?.map((named) => named.private || named.plan_target !== undefined ? named : {
 		...named, plan_target: seeded.tasks[named.step_title ? `${named.title}/${named.step_title}` : named.title!] ?? { thread_id: thread, node_id: named.task_id, step_id: null },
 	}) ?? null;
-	const written = point.instruction_file === STANDARD ? { ...STANDARD, path: seeded.standard } : point.instruction_file;
-	return { ...point, agent_id: thread, source, about, instruction_file: written };
+	const filePath = point.instruction_file?.path;
+	const written = filePath && seeded.sampleFiles[filePath] ? { ...point.instruction_file!, path: seeded.sampleFiles[filePath] } : point.instruction_file;
+	const endingPath = point.outcome === 'workflow' ? WORKFLOW : point.outcome === 'lesson' ? LESSON : null;
+	const ending = endingPath && point.ending_file === undefined ? { ending_file: { path: seeded.sampleFiles[endingPath], name: path.basename(endingPath) } } : {};
+	return { ...point, ...ending, source, about, instruction_file: written };
 }
-export function countsBody(state: string): Counts {
-	const lists = listsFor(state);
+/** The counts reply of a test that answers the read itself: with the groups of that state's sorted rows. */
+export const withGroups = (state: string, counts: Counts) => ({ ...counts, groups: groupsOf(listsFor(state).sorted) });
+export function countsBody(state: string, lists: Lists = listsFor(state)): Counts {
 	const recorded = lists.waiting.length + lists.sorted.length + lists.set_aside.length > 0;
 	return {
-		since: recorded ? day2(state === 'first' ? 21 : 3) : null, waiting: lists.waiting.length, sorted_points: lists.sorted.length,
+		since: recorded ? (state === 'first' ? day2(21) : '2026-11-02T17:20:00+00:00') : null, waiting: lists.waiting.length, sorted_points: lists.sorted.length,
 		sorted_corrections: new Set(lists.sorted.map((item) => item.subject_key)).size, set_aside: lists.set_aside.length, any_recorded: recorded || state === 'unasked',
 	};
 }
+/** For the overview's states, an agent chosen in the walk narrows the sample to that agent's own points. */
+function scoped(state: string, seeded: Seeded, url: URL): { lists: Lists; narrowedTo: string | null } {
+	const lists = listsFor(state);
+	const chosen = url.searchParams.get('agent');
+	const name = chosen === seeded.threadId ? AGENT : chosen === seeded.writerThreadId ? WRITER : null;
+	if (!state.startsWith('ov-') || !name) return { lists, narrowedTo: null };
+	const theirs = (items: Item[]) => items.filter((item) => item.agent_name === name);
+	return { lists: { waiting: theirs(lists.waiting), sorted: theirs(lists.sorted), set_aside: theirs(lists.set_aside) }, narrowedTo: name };
+}
 export function listBody(state: string, seeded: Seeded, url: URL): Page_ {
-	const all = listsFor(state)[url.searchParams.get('list') as ListId];
+	const { lists } = scoped(state, seeded, url);
+	const all: Item[] = narrowed(lists, url) ?? lists[url.searchParams.get('list') as ListId];
 	const offset = Number(url.searchParams.get('offset'));
 	const end = offset + Number(url.searchParams.get('limit'));
 	return { items: all.slice(offset, end).map((item) => placed(item, seeded)), next_offset: end < all.length ? end : null };
@@ -305,6 +338,15 @@ function kpi(url: URL) {
 		kpi: { current: { start: '2026-12-21T07:00:00', end: '2026-12-22T07:00:00', from: '2026-12-14', to: '2026-12-20', tokens: tokens(8_400_000) }, previous: { start: '2026-12-20T07:00:00', end: '2026-12-21T07:00:00', from: '2026-12-07', to: '2026-12-13', tokens: tokens(7_900_000) } } };
 }
 
+/** For the frame on "too few to compare": the page's own words, "low n" and "new", on the neighbouring table. */
+function thinAgents(body: ReturnType<typeof agentsBody>, state: string) {
+	if (!/^ov-(19|20)-/.test(state)) return body;
+	const [row] = body.rows;
+	const cell = row.metrics.active_hours_per_outcome;
+	const other = (name: string, hours: object) => ({ ...row, agent: { ...row.agent, id: name, name }, metrics: { ...row.metrics, active_hours_per_outcome: hours } });
+	return { ...body, rows: [row, other(WRITER, { ...cell, value: null }), other('Scheduling agent', { ...cell, previous_value: null, previous_n: 4 })] as typeof body.rows };
+}
+
 /** What the server sends with a failed read. */
 export const REFERENCE = 'K7M4QX';
 export const FAILURE = { detail: 'Something went wrong in CORSIA. Try again.', reference: REFERENCE };
@@ -319,25 +361,36 @@ export async function serveMeasurement(page: Page, seeded: Seeded, state: string
 		const answer = await route.fetch();
 		await route.fulfill({ response: answer, body: (await answer.text()).replaceAll('Mock Test Model', 'Claude Sonnet') });
 	});
+	let trendReads = 0;
 	await page.route('**/api/measurement/**', async (route) => {
 		const url = new URL(route.request().url());
 		const path = url.pathname;
-		if (path.endsWith('/corrected-mistakes')) {
-			if (state === 'loading') return new Promise<void>(() => {});
+		if (path.endsWith('/corrected-mistakes/trend')) {
+			if (state === 'loading' || state.startsWith('ov-loading')) return new Promise<void>(() => {});
+			if (state === 'error' || state === 'ov-trend-failed') return route.fulfill({ status: 500, json: FAILURE });
+			// Fails once and then never answers, so the line said before Retry is offered stays on screen.
+			if (state === 'ov-trend-retrying') return ++trendReads > 1 ? new Promise<void>(() => {}) : route.fulfill({ status: 500, json: FAILURE });
+			const { lists, narrowedTo } = scoped(state, seeded, url);
+			return route.fulfill({ json: trendBody(narrowedTo && state !== 'ov-agent-late' ? 'ov-agent' : state, lists, url.searchParams.get('grain') === 'weeks' ? 'weeks' : 'days') });
+		}
+		if (path.endsWith('/corrected-mistakes/overview')) {
+			if (state === 'loading' || state.startsWith('ov-loading')) return new Promise<void>(() => {});
 			if (state === 'error') return route.fulfill({ status: 500, json: FAILURE });
 			if (held) { const answer = await held(); if (answer) return route.fulfill({ status: answer.status, json: FAILURE }); }
-			return route.fulfill({ json: countsBody(state) });
+			const { lists } = scoped(state, seeded, url);
+			return route.fulfill({ json: overviewBody(countsBody(state, lists), lists, state, url.searchParams.get('grain')) });
 		}
 		if (path.endsWith('/corrected-mistakes/list')) {
 			if (state === 'list-loading') return new Promise<void>(() => {});
-			if (state === 'list-error') return route.fulfill({ status: 500, json: FAILURE });
+			if (state === 'list-error' || (state === 'ov-group-failed' && url.searchParams.has('group'))) return route.fulfill({ status: 500, json: FAILURE });
 			return route.fulfill({ json: listBody(state, seeded, url) });
 		}
-		if (state === 'empty-page' || !around) return route.continue();
+		// The line that points to Workflows is drawn only when that table has rows, so its states serve them even alone.
+		if (state === 'empty-page' || (!around && !(state.startsWith('ov-workflows') && path.endsWith('/workflows')))) return route.continue();
 		const grain = url.searchParams.get('grain');
 		if (path.endsWith('/key-figures')) return route.fulfill({ json: kpi(url) });
 		if (path.endsWith('/cost')) return route.fulfill({ json: current(mockCostBody(grain)) });
-		if (path.endsWith('/agents')) return route.fulfill({ json: agentsBody(seeded.project, seeded.threadId, AGENT, url) });
+		if (path.endsWith('/agents')) return route.fulfill({ json: thinAgents(agentsBody(seeded.project, seeded.threadId, AGENT, url), state) });
 		if (path.endsWith('/models')) return route.fulfill({ json: { rows: [], min_tasks: 14, token_shares: [], unmatched_failed_turns: 0, unresolved_token_share: 0, total_spend_usd: 0 } });
 		if (path.endsWith('/where-to-look')) return route.continue();
 		if (path.endsWith('/workflows')) {
@@ -387,8 +440,10 @@ export async function enterMeasurement(page: Page, state: string) {
 	await loginByUrl(page, { waitForComposer: false });
 	await openSidebarLink(page);
 	await expect(section(page)).toBeVisible({ timeout: 20_000 });
-	if (state === 'empty-project') await selectProjectScope(page, PROJECT);
-	if (state === 'agent' || state === 'empty-agent') {
+	// Three of the overview's states behave as the list's state of the same name, on the design's sample.
+	const as = state.startsWith('ov-loading') ? 'loading' : state.replace(/^ov-(?=(agent|empty)$)/, '');
+	if (as === 'empty-project') await selectProjectScope(page, PROJECT);
+	if (as === 'agent' || as === 'empty-agent' || state === 'ov-agent-late') {
 		await selectProjectScope(page, PROJECT);
 		await page.getByRole('button', { name: /Showing:/ }).click();
 		await page.getByRole('combobox', { name: 'Search projects and agents' }).fill(AGENT);
@@ -398,8 +453,8 @@ export async function enterMeasurement(page: Page, state: string) {
 		error: 'Couldn’t load your corrections. Retry', empty: 'No corrections recorded.', 'empty-page': 'No corrections recorded.', 'empty-project': `No corrections recorded for ${PROJECT}.`,
 		'empty-agent': `No corrections recorded for ${AGENT}.`, unasked: 'No agent has been asked to sort a correction.',
 	};
-	if (state === 'loading') await expect(page.getByRole('status', { name: 'Loading mistakes you corrected' })).toBeVisible();
-	else await expect(section(page)).toContainText(says[state] ?? 'This counts the corrections CORSIA recognized.');
+	if (as === 'loading') await expect(page.getByRole('status', { name: 'Loading mistakes you corrected' })).toBeVisible();
+	else await expect(section(page)).toContainText(says[as] ?? 'This counts the corrections CORSIA recognized.');
 	// A change of project or agent reads again; the frame is of the settled screen.
 	await expect(section(page).locator('.refreshing.on')).toHaveCount(0);
 }

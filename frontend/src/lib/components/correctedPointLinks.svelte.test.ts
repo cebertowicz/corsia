@@ -67,7 +67,8 @@ async function listed(items: Point[]) {
 		if (url.pathname.endsWith('/status')) return answer(chat, chats[url.pathname.split('/').at(-2)!] ?? { project_id: 'home' });
 		if (url.pathname === '/api/files/tree') return answer(200, { roots: [{ kind: 'workspace', path: '/work', label: 'Workspace' }] });
 		if (url.pathname === '/api/files/revision') return answer(file.status, file.body);
-		return answer(200, url.pathname.endsWith('/list') ? { items, next_offset: null } : COUNTS);
+		if (url.pathname.endsWith('/trend')) return answer(200, { since: '2026-12-03', periods: [], pending: null, breaks: [] });
+		return answer(200, url.pathname.endsWith('/list') ? { items, next_offset: null } : { ...COUNTS, groups: { missed: 0, detail: 0, local: 0, cause: [], ended: [], agent: [] } });
 	}));
 	host = document.body.appendChild(document.createElement('div'));
 	component = mount(MeasurementCorrectedMistakes, { target: host });
@@ -108,6 +109,23 @@ describe('a name under a corrected point', () => {
 	it('is no link for a file in Local only work', async () => {
 		await listed([point({ about: [], instruction_file: { path: null, name: null, private: true } })]);
 		expect(links()).toEqual([]);
+	});
+
+	it('opens the matched workflow or lesson file from its Resolution', async () => {
+		await listed([point({ about: [], instruction_file: null, outcome: 'workflow', ending_file: { path: 'workflows/booking.md', name: 'booking.md' } })]);
+		link('Written into a workflow.').click();
+		await vi.waitFor(() => expect(openArtifactTab).toHaveBeenCalled());
+		expect(asked.find((url) => url.pathname === '/api/files/revision')!.searchParams.get('path')).toBe('/work/workflows/booking.md');
+	});
+	it.each([
+		['no unique match', { ending_file: null }],
+		['withheld file', { ending_file: { path: null, name: null, private: true } }],
+		['file outside the project', { ending_file: { path: 'workflows/booking.md', name: 'booking.md', outside_project: true } }],
+		['a Local only row', { private: true }],
+	] as [string, Partial<Point>][])('draws no resolution link for %s', async (_, extra) => {
+		await listed([point({ about: [], instruction_file: null, outcome: 'lesson', ...extra })]);
+		expect(links()).toEqual([]);
+		expect(host.querySelector('li.point')!.textContent!.includes('Saved as a lesson.')).toBe(!extra.private);
 	});
 
 	it('opens a task at its step in the plan that shows it', async () => {

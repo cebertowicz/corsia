@@ -101,6 +101,9 @@
 	const costNotCompared = $derived($measurementCost.data && $measurementCost.scopeKey === $measurementModels.scopeKey && $measurementCost.grain === $measurementModels.grain
 		? $measurementCost.data.notCompared : undefined);
 
+	/** Read by the Workflows section, and passed to "Mistakes you corrected" rather than read again. */
+	let workflowRows = $state(false);
+
 	function agentProjects(): Map<string, string | null> {
 		return new Map($threads.filter(isNavAgent).map((agent) => [agent.id, agent.project_id ?? null]));
 	}
@@ -152,14 +155,14 @@
 
 	{#if !noActivity}
 	<MeasurementOutcomeRates attention={panelState('attention')} asks={panelState('asks')} firstTry={panelState('first-try')} onRetry={(panel) => void loadMeasurementPanel(panel)} />
-	{/if}{#if scopeReady}<MeasurementCorrectedMistakes />{/if}{#if !noActivity}
+	{/if}{#if scopeReady}<MeasurementCorrectedMistakes workflows={workflowRows} />{/if}{#if !noActivity}
 	<MeasurementKeptPanels outcomes={panelState('outcomes')} alignment={panelState('alignment')} asks={panelState('asks')} rejections={panelState('rejections')} tokens={panelState('tokens')} onRetry={(panel) => void loadMeasurementPanel(panel)} />
 	{/if}
 
 	<MeasurementWhereToLook state={$measurementWhereToLook} onRetry={() => void loadMeasurementWhereToLook()}>
 		<MeasurementAgentsTable state={$measurementAgents} embedded />
 	</MeasurementWhereToLook>
-	{#if scopeReady}<MeasurementWorkflows />{/if}
+	{#if scopeReady}<MeasurementWorkflows onrows={(has) => (workflowRows = has)} />{/if}
 </div>
 
 <style>
