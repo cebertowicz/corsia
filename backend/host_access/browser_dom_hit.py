@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 
 from host_access import browser_cli
 from host_access.browser_cdp import RunCommand, protocol_int
@@ -78,6 +79,30 @@ async def read_box(run: RunCommand, selector: str) -> dict | None:
     if not isinstance(box, dict) or not all(isinstance(box.get(key), (int, float)) for key in ("x", "y", "width", "height")):
         return None
     return box
+
+
+_HOLD_OPTIONS = ("select", "datalist")
+
+
+class _Options(HTMLParser):
+    """Whether the markup inside an element has an <option> outside any <select> or <datalist> of its own."""
+
+    own, inside = False, 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.inside += tag in _HOLD_OPTIONS
+        self.own = self.own or (tag == "option" and not self.inside)
+
+    def handle_endtag(self, tag: str) -> None:
+        self.inside -= tag in _HOLD_OPTIONS
+
+
+def holds_options(markup: str) -> bool:
+    """Whether the element with this markup inside it is a dropdown with at least one option."""
+    options = _Options()
+    options.feed(markup)
+    options.close()
+    return options.own
 
 
 async def page_viewport(cdp: Session) -> dict:
