@@ -729,11 +729,15 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
     async def run_admitted(*_args, **_kwargs):
         return await ran(), False
 
+    async def dropdown(*_args):
+        return False
+
     async def finished(*_args):
         marked_at_finish.append(dict(capture._state(THREAD).marks))
 
     monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
     monkeypatch.setattr(browser_session_commands.browser_control, "check_page_access", check_page_access)
+    monkeypatch.setattr(browser_session_commands.browser_dom_write, "is_dropdown", dropdown)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "has_pane", lambda _thread: False)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "page_command_finished", finished)
     monkeypatch.setattr(browser_tab_script, "_evaluate", ran)
