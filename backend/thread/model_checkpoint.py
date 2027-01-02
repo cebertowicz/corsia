@@ -166,7 +166,6 @@ async def prepare_source_checkpoint(
         context.boundary,
         target=context.source_target,
         binary=context.source_binary,
-        reasoning_effort=context.reasoning_effort,
     )
     if warm_source is None:
         return None

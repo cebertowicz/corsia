@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
+from core.fork_cc_boundary_records import tool_prefix_from_stream
 from core import fork_cc_commands
 
 from core.checkpoint_types import CheckpointProviderForkRequest
@@ -93,8 +94,8 @@ def test_cc_tool_boundary_prefix_stops_before_the_current_step() -> None:
     durable_boundary = boundary.ClaudeTranscriptBoundary(
         role="tool", content="previous result", tool_call_id="toolu-old",
     )
-    prefix_bytes = boundary.cc_tool_boundary_prefix_bytes(
-        transcript, "toolu-current", durable_boundary,
+    prefix_bytes = tool_prefix_from_stream(
+        io.BytesIO(transcript), "toolu-current", durable_boundary,
     )
 
     assert prefix_bytes == len(
@@ -102,9 +103,9 @@ def test_cc_tool_boundary_prefix_stops_before_the_current_step() -> None:
     )
     assert b"toolu-old" in transcript[:prefix_bytes]
     assert b"toolu-current" not in transcript[:prefix_bytes]
-    assert boundary.cc_tool_boundary_prefix_bytes(
-        b"{malformed}\n", "toolu-current", durable_boundary,
-    ) is None
+    assert tool_prefix_from_stream(
+        io.BytesIO(b"{malformed}\n"), "toolu-current", durable_boundary,
+    ) == "current_call_not_found"
 
 
 def _cc_written_user(uuid: str, text: str) -> dict:
@@ -149,8 +150,8 @@ def test_cc_boundary_uses_exact_row_identity_not_duplicate_text() -> None:
         message_id="canonical-row",
     )
 
-    cut = boundary.cc_tool_boundary_prefix_bytes(
-        transcript,
+    cut = tool_prefix_from_stream(
+        io.BytesIO(transcript),
         "tool-current-2",
         exact,
         provider_session_id="live-session",
@@ -165,7 +166,6 @@ def test_cc_user_boundary_without_corsia_uuid_names_the_missing_row() -> None:
     """A frame sent without the anchor row id gets a Claude-assigned uuid, so
     the user boundary cannot be proved and the refusal says which check failed."""
     from core.fork_cc_boundary import ClaudeTranscriptBoundary
-    from core.fork_cc_boundary_records import tool_prefix_from_stream
 
     current = {
         "type": "assistant",
@@ -228,8 +228,8 @@ def test_cc_tool_boundary_uses_call_identity_not_projected_result_text() -> None
     }
     transcript = _rollout_bytes(provider_group, through, current)
 
-    cut = boundary.cc_tool_boundary_prefix_bytes(
-        transcript,
+    cut = tool_prefix_from_stream(
+        io.BytesIO(transcript),
         "tool-current",
         boundary.ClaudeTranscriptBoundary(
             role="tool",
@@ -290,8 +290,8 @@ def test_cc_tool_boundary_prefix_stops_before_all_records_of_current_message() -
     durable_boundary = boundary.ClaudeTranscriptBoundary(
         role="tool", content="previous result", tool_call_id="toolu-old",
     )
-    prefix_bytes = boundary.cc_tool_boundary_prefix_bytes(
-        transcript, "toolu-current", durable_boundary,
+    prefix_bytes = tool_prefix_from_stream(
+        io.BytesIO(transcript), "toolu-current", durable_boundary,
     )
 
     assert prefix_bytes == len(
@@ -309,10 +309,10 @@ def test_cc_tool_boundary_prefix_stops_before_all_records_of_current_message() -
         for record in (previous_result, current_tool, duplicate_tool)
     )
     assert (
-        boundary.cc_tool_boundary_prefix_bytes(
-            ambiguous_transcript, "toolu-current", durable_boundary,
+        tool_prefix_from_stream(
+            io.BytesIO(ambiguous_transcript), "toolu-current", durable_boundary,
         )
-        is None
+        == "current_call_not_found"
     )
 
 
@@ -406,8 +406,8 @@ def test_cc_tool_boundary_prefix_proves_every_durable_boundary_role(
     )
     role, content, tool_call_id, message_id = durable_boundary
 
-    prefix_bytes = boundary.cc_tool_boundary_prefix_bytes(
-        transcript,
+    prefix_bytes = tool_prefix_from_stream(
+        io.BytesIO(transcript),
         "toolu-current",
         boundary.ClaudeTranscriptBoundary(
             role, content, tool_call_id, message_id=message_id
@@ -1390,7 +1390,7 @@ async def test_codex_durable_capture_and_exact_rollout_resume(tmp_path, monkeypa
         lambda _thread: RegisteredRollout(provider_id, rollout, "high", receipt),
     )
     source = await codex.capture_warm_source(
-        "thread-1", _boundary(), target=_target("codex"), binary="codex"
+        "thread-1", _boundary(), target=_target("codex")
     )
     assert source is not None
     assert receipt is not None and source.vendor_account_receipt == receipt
@@ -1473,7 +1473,7 @@ async def test_codex_warm_capture_yields_during_rollout_discovery(
     timer = threading.Timer(0.5, release.set)
     timer.start()
     capture = asyncio.create_task(codex.capture_warm_source(
-        "thread-1", _boundary(), target=_target("codex"), binary="codex",
+        "thread-1", _boundary(), target=_target("codex"),
     ))
     try:
         while not started.is_set():

@@ -78,11 +78,9 @@ async def capture_warm_source(
     boundary: HistoryBoundary,
     *,
     target: ExecutionTarget,
-    binary: str,
     prefix_bytes: int | None = None,
 ) -> CodexWarmSource | None:
     """Freeze exactly the rollout prefix present at the safe boundary."""
-    del binary
     source = await capture_or_refusal(thread_id, boundary, target=target, prefix_bytes=prefix_bytes)
     return warm_capture_refused(thread_id, "codex", source) if isinstance(source, str) else source
 
@@ -145,7 +143,6 @@ async def _capture_tool_boundary_warm_source(
         context.boundary,
         target=context.target,
         binary=context.binary,
-        reasoning_effort=context.reasoning_effort,
         live=live,
         prefix_bytes=prefix_bytes,
     )

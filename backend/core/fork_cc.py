@@ -42,7 +42,6 @@ class CCWarmSource:
     transcript_sha256: str
     invocation: ClaudeInvocation
     claude_dir: str | None
-    restored_seed_text: str | None = None
     vendor_account_receipt: object | None = None
     #: The live session's tool list, re-advertised so the resumed prefix stays cached.
     tool_definitions: tuple[dict[str, Any], ...] | None = None
@@ -174,7 +173,6 @@ async def capture_or_refusal(
 
     if not all(map(launch_file_present, (invocation.seed_file, invocation.mcp_config))):
         return "launch_files_missing"
-    restored_seed_text = None
     return CCWarmSource(
         thread_id,
         boundary,
@@ -184,7 +182,6 @@ async def capture_or_refusal(
         hashlib.sha256(prefix).hexdigest(),
         invocation,
         claude_dir,
-        restored_seed_text,
         *identity[4:6],
     )
 
@@ -243,20 +240,14 @@ def _snapshot(source: CCWarmSource) -> tuple[str, Path]:
     return snapshot_id, snapshot
 
 
-def _warm_files(source: CCWarmSource, thread_id: str, made: list[Path]) -> tuple[CCWarmSource, str]:
-    """Blocking. Write the fork's transcript copy, and its restored seed if it has one.
+def _warm_files(source: CCWarmSource, made: list[Path]) -> str:
+    """Blocking. Write the fork's transcript copy and return its session id.
 
-    Each file is added to ``made`` once written, for the caller to delete. Returns the source
-    naming that seed, and the copy's session id.
+    The copy is added to ``made`` once written, for the caller to delete.
     """
-    from subagents.cc_runtime_helpers import _write_seed_file
-
-    if source.restored_seed_text is not None:
-        made.append(Path(_write_seed_file(thread_id, source.restored_seed_text)))
-        source = replace(source, invocation=replace(source.invocation, seed_file=str(made[0])))
     snapshot_id, snapshot = _snapshot(source)
     made.append(snapshot)
-    return source, snapshot_id
+    return snapshot_id
 
 
 def _delete_files(made: list[Path]) -> None:
@@ -317,7 +308,7 @@ async def _invoke_fork(
         else:
             made: list[Path] = []
             stack.push_async_callback(run_off_db, _delete_files, made)
-            source, snapshot_id = await run_off_db(_warm_files, source, request.thread_id, made)
+            snapshot_id = await run_off_db(_warm_files, source, made)
             argv = fork_cc_commands.warm_command(source, request, kind, snapshot_id)
             cwd = source.invocation.working_dir or request.working_dir
         spawned_at = time.monotonic()

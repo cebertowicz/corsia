@@ -781,7 +781,7 @@ def test_cc_warm_command_preserves_vetted_live_launch_files(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_cc_registered_warm_recreates_then_removes_seed(tmp_path, monkeypatch, vendor_thread):
+async def test_cc_registered_warm_runs_in_the_source_directory(tmp_path, monkeypatch, vendor_thread):
     from core import fork_cc as cc
     from subagents.cc_invocation import ClaudeInvocation
 
@@ -791,15 +791,14 @@ async def test_cc_registered_warm_recreates_then_removes_seed(tmp_path, monkeypa
         "thread-1", _boundary(), "source-session", str(transcript),
         transcript.stat().st_size, hashlib.sha256(transcript.read_bytes()).hexdigest(),
         ClaudeInvocation("claude", "bypassPermissions", working_dir="/work/source"),
-        default_home("claude-code"), "restored seed", vendor_account_receipt=default_receipt("claude-code"),
+        default_home("claude-code"), vendor_account_receipt=default_receipt("claude-code"),
     )
     observed = {}
 
     async def spawn(argv, **kwargs):
         from test_checkpoint_external_adapters import FakeProcess
 
-        seed = Path(argv[argv.index("--append-system-prompt-file") + 1])
-        observed.update(argv=argv, seed=seed, text=seed.read_text(), cwd=kwargs["cwd"])
+        observed.update(argv=argv, cwd=kwargs["cwd"])
         body = {"type": "result", "result": "checkpoint", "is_error": False}
         return FakeProcess((json.dumps(body) + "\n").encode(), stderr=b"", context_model="model-claude-code")
 
@@ -808,8 +807,6 @@ async def test_cc_registered_warm_recreates_then_removes_seed(tmp_path, monkeypa
     result = await cc.invoke_fork(request, asyncio.Event(), kind=CHECKPOINT_KIND)
 
     assert result.raw_body == "checkpoint"
-    assert observed["text"] == "restored seed"
-    assert not observed["seed"].exists()
     assert observed["cwd"] == "/work/source"
     argv = observed["argv"]
     assert argv[argv.index("--tools") + 1] == ""

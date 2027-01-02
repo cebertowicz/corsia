@@ -1237,7 +1237,7 @@ async def test_added_account_warm_checkpoint_reaches_a_disposable_launch(
     db.commit()
     source = await adapter.capture_warm_source('destination', HistoryBoundary(
         thread_id='destination', history_epoch=0, seq=1, message_id='synthetic'),
-        target=_target('codex'), binary='/synthetic/codex')
+        target=_target('codex'))
     assert source is not None, 'the account root resolution itself already finds the rollout'
     assert Path(source.sessions_root) == sessions
     request = admit_fork(CheckpointProviderForkRequest('checkpoint', 'destination', _target('codex'),
@@ -1345,12 +1345,14 @@ async def test_registered_old_login_source_refuses_new_default_before_copy_or_sp
         artifact_type = 'session'
         db.execute("INSERT INTO models(id,display_name,litellm_model,provider,provider_model_id,harness,created_at,updated_at) "
             "VALUES ('claude-code/test','Test','claude-code/test','claude-code','test','claude-code','t','t')")
+        capture_arguments = {'binary': '/synthetic/vendor'}
     else:
         from core import fork_codex as adapter
 
         path = home / 'sessions' / ('rollout-' + provider_id + '.jsonl')
         metadata = {'rollout_path': str(path), 'reasoning_effort': ''}
         artifact_type = 'thread'
+        capture_arguments = {}
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': provider_id, 'cwd': str(tmp_path)}}) + '\n')
     db.execute("UPDATE threads SET model=? WHERE id='destination'", (model,))
@@ -1367,7 +1369,7 @@ async def test_registered_old_login_source_refuses_new_default_before_copy_or_sp
     # The registry and transcript owners find A's durable source while A is current.
     source = await adapter.capture_warm_source('destination', HistoryBoundary(
         thread_id='destination', history_epoch=0, seq=1, message_id='synthetic'),
-        target=_target(provider), binary='/synthetic/vendor')
+        target=_target(provider), **capture_arguments)
     assert source is not None
     observe('B')
     current = capture_receipt(provider, account_id=identity, db=db)
