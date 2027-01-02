@@ -144,7 +144,7 @@ Pack: `host`
 | Tool | Description |
 |---|---|
 | `audit_read` | Read bounded caller-owned audit metrics without a host lease |
-| `log_read` | Conductors: read CORSIA's backend logs, or with `server` known lines from a CORSIA-run local model server's log, without a lease; other threads receive a final not_conductor refusal |
+| `log_read` | Conductors: read CORSIA's backend logs, or a local model server's (`server`), without a lease; other threads receive a final not_conductor refusal |
 | `release_host_access` | End this thread's host-access lease |
 | `request_host_access` | Request a reviewed, temporary host-access lease |
 

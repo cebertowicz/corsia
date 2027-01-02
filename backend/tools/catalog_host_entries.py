@@ -21,8 +21,9 @@ HOST_ACCESS_CATALOG_ENTRIES: dict[str, ToolCatalogEntry] = {
     "log_read": _Entry(
         "host_access", authority="coordination-log-read",
         summary=(
-            "Conductors: read CORSIA's backend logs without a lease; other "
-            "threads receive a final not_conductor refusal"
+            "Conductors: read CORSIA's backend logs, or a local model server's "
+            "(`server`), without a lease; other threads receive a final "
+            "not_conductor refusal"
         ),
         activity="Reading CORSIA logs",
     ),
