@@ -11,6 +11,11 @@ from tests.test_shared_document_ownership import ownership_scope as ownership_sc
 @pytest.mark.asyncio
 async def test_read_mode_and_validation(isolated_db):
     tool = ApprovalRecordTool()
+    named = {"mode": "read", "integration": "github", "type": "pull_request", "external_id": "1"}
+    assert tool.validate_params(named) == []
+    assert tool.validate_params({**named, "mode": "record"})
+    for missing in named:
+        assert tool.validate_params({key: value for key, value in named.items() if key != missing})
     assert await tool.execute() == 'Only mode "read" is available.'
     assert await tool.execute(mode="read", integration="github") == (
         "integration, type, and external_id are required strings."
@@ -24,7 +29,7 @@ async def test_read_mode_and_validation(isolated_db):
     finally:
         db.close()
     result = json.loads(await tool.execute(mode="read", integration="github", type="pull_request", external_id="unknown", _thread_id=thread))
-    assert result == {"read_status": "not registered", "tie_status": None, "owning_node": None, "artifacts": []}
+    assert result == {"read_status": "not registered", "tie_status": None, "owning_node": None, "artifacts": [], "withheld": 0}
 
 
 @pytest.mark.asyncio
@@ -75,7 +80,41 @@ async def test_script_channel_scopes_approved_documents(ownership_scope, monkeyp
         assert response['code'] == 0
         return json.loads(response['stdout'])
 
-    assert len((await call(scope['other']))['artifacts']) == 1
+    whole = await call(scope['other'])
+    assert (len(whole['artifacts']), whole['withheld']) == (1, 0)
     hidden = await call(outsider)
     assert hidden['artifacts'] == []
     assert hidden['tie_status'] == 'tied'  # withheld documents never read as "none tied"
+    assert hidden['withheld'] == 1
+    assert 'review.md' not in json.dumps(hidden) and artifact['id'] not in json.dumps(hidden)
+
+    # Part of the set withheld: the caller learns how many, and nothing else about them.
+    second = path.with_name('second.md')
+    second.write_text('approved too')
+    service.register_write_strict(scope['owner'], str(second), db=db)
+    other = service.find_file_identity(str(second), db=db)
+    record_approval(db, artifact_id=other['id'], node_id=node.id, source='bar', source_id='hold-2',
+                    copy_path="no-copy", doc_sha256='b' * 64, images=[])
+    db.commit()
+    from tools import filesystem_gate
+    real = filesystem_gate.resolve_path
+
+    def refusing(error):
+        def resolve(target, *args, **kwargs):
+            if str(target).endswith('second.md'):
+                raise error
+            return real(target, *args, **kwargs)
+        return resolve
+
+    for error in (PermissionError('no'), FileNotFoundError('absent here')):
+        monkeypatch.setattr(filesystem_gate, 'resolve_path', refusing(error))
+        partial = await call(scope['other'])
+        assert [item['artifact_id'] for item in partial['artifacts']] == [artifact['id']]
+        assert (partial['tie_status'], partial['withheld']) == ('tied', 1)
+        assert 'second.md' not in json.dumps(partial) and other['id'] not in json.dumps(partial)
+
+    # Any other failure keeps the one failed shape, never a partial or empty set.
+    monkeypatch.setattr(filesystem_gate, 'resolve_path', refusing(RuntimeError('database gone')))
+    assert await call(scope['other']) == {
+        'read_status': 'lookup failed', 'tie_status': None, 'owning_node': None,
+        'artifacts': [], 'withheld': 0}

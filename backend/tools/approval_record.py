@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from infra.db_async import run_in_db
@@ -19,18 +20,21 @@ class ApprovalRecordTool(Tool):
     @property
     def description(self) -> str:
         return ("Read the approved document versions tied to a pull request "
-                "(Quality Gate's stage script). Pass integration, type, and external_id.")
+                "(for a script that stages a review). "
+                'Pass mode "read", integration, type and external_id. '
+                "withheld counts tied documents you can't read.")
 
     @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
             "properties": {
-                "mode": {"type": "string"},
+                "mode": {"type": "string", "enum": ["read"]},
                 "integration": {"type": "string"},
                 "type": {"type": "string"},
                 "external_id": {"type": "string"},
             },
+            "required": ["mode", "integration", "type", "external_id"],
             "additionalProperties": False,
         }
 
@@ -62,11 +66,16 @@ class ApprovalRecordTool(Tool):
                                            actor_thread_id=thread_id, user_id=actor['user_id'],
                                            db=db, allow_register=False)
                         resolve_path(artifact['path'], thread_id=thread_id)
-                    except (PermissionError, ValueError):
+                    except (FileNotFoundError, PermissionError, ValueError):
                         continue
                     visible.append(artifact)
-                result['artifacts'] = visible
-                return result
+                # A count only: a partial set must not read as the whole one.
+                return {**result, 'artifacts': visible,
+                        'withheld': len(result['artifacts']) - len(visible)}
+            except Exception:
+                logging.getLogger(__name__).exception("Approved artifact access check failed")
+                return {"read_status": "lookup failed", "tie_status": None, "owning_node": None,
+                        "artifacts": [], "withheld": 0}
             finally:
                 db.close()
 

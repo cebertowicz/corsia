@@ -303,7 +303,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "approval_record": _Entry(
         "documents", status="substrate",
-        summary="Read the approved document versions tied to a pull request (Quality Gate's stage script)",
+        summary="Read the approved document versions tied to a pull request (for a script that stages a review)",
         activity="Reading approved versions",
     ),
     "doc_comments_list": _Entry(

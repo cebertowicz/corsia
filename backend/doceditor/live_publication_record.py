@@ -37,7 +37,7 @@ class Publication:
     decision: dict
     ranges: dict[str, tuple[int, int]] | None = None
     suggestion_accept: bool = False
-    #: The person made this write, so it makes a new approved version of a document that has one.
+    #: The person changed the text in this write, so it makes a new approved version of a document that has one.
     direct_user: bool = False
     #: The suggestions the write accepted.
     accepted: tuple[str, ...] = ()
