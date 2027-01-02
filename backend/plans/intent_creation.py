@@ -64,13 +64,16 @@ def inherited_node_id(connection, plan_id: str) -> str | None:
     return None if parent is None else canonical(connection, parent["id"])["id"]
 
 
-def detail(connection, node) -> dict:
+def detail(connection, node, *, reader: str | None) -> dict:
+    """``node``'s own goal, and the one it is read by; ``reader`` is the agent asking, None for a person."""
+    from plans.withheld_projection import for_plan
+
     result = {"intent": node["intent"], "requirements_revision": node["requirements_revision"]}
     if node["intent_node_id"] is not None:
         source = canonical(connection, node["id"])
-        result["canonical_intent"] = {
-            "node_id": source["id"], "title": source["title"], "intent": source["intent"],
-        }
+        named = {"node_id": source["id"], "title": source["title"], "intent": source["intent"]}
+        result["canonical_intent"] = named if reader is None else for_plan(
+            named, recipient=reader, plan_id=source["plan_id"], db=connection)
     return result
 
 
