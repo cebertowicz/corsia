@@ -76,18 +76,18 @@ def workspace(tmp_path, monkeypatch):
 
 async def _grep(ws: Path, search: str, monkeypatch, pattern: str, *, context: int = 0,
                 output_mode: str = "content", glob: str | None = None,
-                path: Path | None = None) -> str:
+                path: Path | None = None, max_results: int = 50) -> str:
     tool = GrepTool(workspace=ws)
     search_path = path or ws
     if search == "reviewed":
         return tool._search_reviewed(
-            pattern, search_path, glob, output_mode, False, context, 50, _CUR, False,
+            pattern, search_path, glob, output_mode, False, context, max_results, _CUR, False,
         )
     if search == "ripgrep" and not grep_mod._RG_AVAILABLE:
         pytest.skip("ripgrep not available")
     monkeypatch.setattr(grep_mod, "_RG_AVAILABLE", search == "ripgrep")
     return await tool.execute(
-        pattern=pattern, output_mode=output_mode, context=context, glob=glob,
+        pattern=pattern, output_mode=output_mode, context=context, glob=glob, max_results=max_results,
         path=str(path) if path else None, _thread_id=_CUR,
     )
 
@@ -99,9 +99,9 @@ async def _read_lines(ws: Path, relative: str) -> list[str]:
     return [line.split("\t", 1)[1] for line in rendered]
 
 
-def _parsed(output: str, relative: str, search: str) -> list[tuple[str, int, str]]:
+def _parsed(output: str, relative: str) -> list[tuple[str, int, str]]:
     """``(separator, number, text)`` for each output line of one file."""
-    tail = re.compile(r"(?P<sep>[:-])(?P<number>[0-9]+)(?P=sep)" + (" " if search == "python" else ""))
+    tail = re.compile(r"(?P<sep>[:-])(?P<number>[0-9]+)(?P=sep)")
     rows = []
     for line in output.splitlines():
         if not line.startswith(relative):
@@ -133,12 +133,11 @@ async def test_a_match_line_equals_the_same_line_of_read_file(workspace, monkeyp
     pattern = f"{_APIKEY}|{_API_KEY}|{_TOKEN}|fallback|MIIEvQ"
     output = await _grep(workspace, search, monkeypatch, pattern)
     read = await _read_lines(workspace, relative)
-    rows = _parsed(output, relative, search)
+    rows = _parsed(output, relative)
 
     assert rows, output
     for _sep, number, text in rows:
-        expected = read[number - 1].rstrip() if search == "python" else read[number - 1]
-        assert text == expected
+        assert text == read[number - 1]
     # The types are shown as written; the values are not shown at all.
     assert ": string | null;" in output or relative.endswith(".py")
     assert f"{_TOKEN}: str = fetch()" in output or not relative.endswith(".py")
@@ -165,9 +164,10 @@ async def test_single_file_lines_equal_read_file(workspace, monkeypatch, search,
 
 
 @pytest.mark.asyncio
-async def test_single_file_ripgrep_context_lines_are_faithful(workspace, monkeypatch):
+@pytest.mark.parametrize("search", _SEARCHES)
+async def test_single_file_context_lines_are_faithful(workspace, monkeypatch, search):
     output = await _grep(
-        workspace, "ripgrep", monkeypatch, "interface", context=1,
+        workspace, search, monkeypatch, "interface", context=1,
         path=workspace / "src" / "settings.ts",
     )
     rows = _parsed_single_file(output)
@@ -189,12 +189,12 @@ async def test_single_file_redacts_secret_values(workspace, monkeypatch, search)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("search", ["ripgrep", "reviewed"])
+@pytest.mark.parametrize("search", _SEARCHES)
 async def test_context_lines_and_separators_are_faithful(workspace, monkeypatch, search):
     relative = "a-1:b/x:y-2.ts"
     output = await _grep(workspace, search, monkeypatch, "interface|fallback", context=1)
     read = await _read_lines(workspace, relative)
-    rows = _parsed(output, relative, search)
+    rows = _parsed(output, relative)
 
     assert [(sep, number) for sep, number, _text in rows] == [
         (":", 1), ("-", 2), ("-", 4), (":", 5),
@@ -228,6 +228,113 @@ async def test_a_crlf_source_line_is_still_redacted(workspace, monkeypatch, sear
 
     assert "windows.ts" in output
     assert _VENDOR not in output
+
+
+def _write(ws: Path, relative: str, text: str) -> None:
+    (ws / relative).parent.mkdir(parents=True, exist_ok=True)
+    (ws / relative).write_bytes(text.encode("utf-8"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", _SEARCHES)
+async def test_separate_groups_print_exactly_with_line_ends_kept(workspace, monkeypatch, search):
+    _write(workspace, "notes/groups.txt", "hit\na  \nb\nc\nd\t\nhit \n")
+
+    output = await _grep(workspace, search, monkeypatch, "hit", context=1, glob="groups.txt")
+
+    name = "notes/groups.txt"
+    assert output == f"{name}:1:hit\n{name}-2-a  \n--\n{name}-5-d\t\n{name}:6:hit "
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", _SEARCHES)
+async def test_overlapping_windows_merge_into_one_group(workspace, monkeypatch, search):
+    output = await _grep(
+        workspace, search, monkeypatch, "interface|getKey", context=1, glob="settings.ts",
+    )
+
+    assert [(sep, number) for sep, number, _text in _parsed(output, "src/settings.ts")] == [
+        (":", 1), ("-", 2), ("-", 3), (":", 4), ("-", 5),
+    ]
+    assert "--" not in output.splitlines()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", _SEARCHES)
+async def test_the_cap_counts_context_lines_but_not_separators(workspace, monkeypatch, search):
+    _write(workspace, "notes/cap.txt", "hit\nx\ny\nz\nhit\nz\nz\nz\nhit\n")
+
+    output = await _grep(
+        workspace, search, monkeypatch, "hit", context=1, glob="cap.txt", max_results=3,
+    )
+
+    name = "notes/cap.txt"
+    assert output == f"{name}:1:hit\n{name}-2-x\n--\n{name}-4-z"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", _SEARCHES)
+async def test_the_cap_spans_files(workspace, monkeypatch, search):
+    for name in "abc":
+        _write(workspace, f"many/{name}.txt", "hit\nx\n")
+
+    output = await _grep(
+        workspace, search, monkeypatch, "hit", context=1, path=workspace / "many", max_results=5,
+    )
+
+    assert len([line for line in output.splitlines() if line != "--"]) == 5
+    assert output.splitlines().count("--") == 2
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_opens_no_file_once_the_cap_is_reached(workspace, monkeypatch):
+    for name in "abc":
+        _write(workspace, f"many/{name}.txt", "hit\nx\n")
+    opened: list[str] = []
+    read_text = Path.read_text
+
+    def _recording(path, *args, **kwargs):
+        opened.append(path.name)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _recording)
+
+    await _grep(
+        workspace, "python", monkeypatch, "hit", context=1, path=workspace / "many", max_results=2,
+    )
+
+    assert [name for name in opened if name.endswith(".txt")] == ["a.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", _SEARCHES)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("inside", ["\x0c", "\u2028"])
+async def test_a_break_character_inside_a_line_keeps_redaction(
+    workspace, monkeypatch, search, newline, inside,
+):
+    _write(workspace, "src/odd.ts", newline.join([
+        f"// page{inside}break",
+        f'const fallback = "{_VENDOR}";',
+        f'const a = "x{inside}y"; const fallback2 = "{_VENDOR}";',
+        "",
+    ]))
+    before = Counter(FALLBACKS)
+
+    output = await _grep(workspace, search, monkeypatch, "fallback", context=1, glob="odd.ts")
+
+    assert "fallback" in output
+    assert _VENDOR not in output
+    if search != "ripgrep":
+        # Numbered as read_file numbers them, so every line found its own text.
+        assert not _delta(before)
+        read = await _read_lines(workspace, "src/odd.ts")
+        numbered = [line for line in output.split("\n") if line.startswith("src/odd.ts")]
+        assert numbered
+        for line in numbered:
+            number, text = re.match(r"src/odd\.ts[:-]([0-9]+)[:-](.*)", line, re.S).groups()
+            # read_file leaves a CRLF source file to the text rules the registry applies.
+            assert text == sanitize_credential_text(read[int(number) - 1])
 
 
 @pytest.mark.asyncio

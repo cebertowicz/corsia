@@ -3,7 +3,6 @@
 import asyncio
 import re
 from copy import deepcopy
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,7 @@ from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.filesystem_effects import bound_path_kind, open_bound_text, walk_bound_files
 from tools.filesystem_gate import _resolve_path_for_action
-from tools.grep_content import SEPARATOR, GrepLine, SourceLines, context_ranges, no_matches, render
+from tools.grep_content import SEPARATOR, GrepLine, SourceLines, file_lines, no_matches, render
 from tools.grep_python import iter_python_files
 from tools.grep_ripgrep import search_ripgrep
 from tools.grep_schema import DESCRIPTION, PARAMETERS
@@ -27,14 +26,6 @@ from tools.search_scope import (
 
 _RG_AVAILABLE = ripgrep_program() is not None
 _MAX_SEARCH_FILE_BYTES = 10 * 1024 * 1024
-
-
-def _add_right_stripped(
-    results: list[GrepLine], safe: list[str | None], lines: list[GrepLine], faithful: list[str | None],
-) -> None:
-    """Add the fallback search's lines and their faithful text, right-stripped as it prints them."""
-    results.extend(replace(line, text=line.text.rstrip()) for line in lines)
-    safe.extend(None if text is None else text.rstrip() for text in faithful)
 
 
 def _render_reviewed(pattern, output_mode, max_results, counts, results, safe, output_cap):
@@ -249,34 +240,18 @@ class GrepTool(Tool):
             if size > _MAX_SEARCH_FILE_BYTES:
                 return
             rel = str(relative)
-            lines = content.splitlines()
-            matching_indexes = [
-                index for index, line in enumerate(lines) if regex.search(line)
-            ]
-            if not matching_indexes:
-                return
-            counts[rel] = len(regex.findall(content))
             if output_mode != "content":
+                if any(regex.search(line) for line in content.splitlines()):
+                    counts[rel] = len(regex.findall(content))
                 return
 
-            emitted: list[GrepLine] = []
-            for start, end in context_ranges(matching_indexes, context, len(lines)):
-                if content_result_count >= max_results:
-                    break
-                if context and (results or emitted):
-                    emitted.append(SEPARATOR)
-                for index in range(start, end):
-                    if content_result_count >= max_results:
-                        break
-                    separator = ":" if regex.search(lines[index]) else "-"
-                    emitted.append(GrepLine(
-                        f"{'' if kind == 'file' else rel + separator}{index + 1}{separator}", lines[index], index + 1,
-                    ))
-                    content_result_count += 1
+            emitted, faithful = file_lines(
+                source, relative.suffix, content, regex, context,
+                None if kind == "file" else rel, max_results - content_result_count, bool(results),
+            )
+            content_result_count += sum(line is not SEPARATOR for line in emitted)
             results.extend(emitted)
-            safe.extend(source.substitute(
-                relative.suffix, content, emitted, universal=True,
-            ))
+            safe.extend(faithful)
 
         scope = SearchScope(current_thread_id, all_threads, root_name=search_path.name, fence=fence)
         if kind == "file":
@@ -306,7 +281,7 @@ class GrepTool(Tool):
                         )
                     if output_mode != "content" and len(counts) >= max_results:
                         break
-                    if output_mode == "content" and len(results) >= max_results:
+                    if output_mode == "content" and content_result_count >= max_results:
                         break
 
         return _render_reviewed(pattern, output_mode, max_results, counts, results, safe, self.OUTPUT_CHAR_CAP)
@@ -349,9 +324,10 @@ class GrepTool(Tool):
         safe: list[str | None] = []
         source = SourceLines()
         files_matched = set()
+        content_result_count = 0
 
         for fpath, resolved_path in sorted(files):
-            if len(results) >= max_results:
+            if content_result_count >= max_results:
                 break
 
             try:
@@ -364,19 +340,19 @@ class GrepTool(Tool):
             except (PermissionError, OSError):
                 continue
 
-            lines = content.split("\n")
-            emitted: list[GrepLine] = []
-            for i, line in enumerate(lines, 1):
-                if regex.search(line):
-                    rel = str(fpath.relative_to(search_dir))
-                    files_matched.add(rel)
+            if output_mode != "content":
+                if any(regex.search(line) for line in content.split("\n")):
+                    files_matched.add(str(fpath.relative_to(search_dir)))
+                continue
 
-                    if output_mode == "content":
-                        emitted.append(GrepLine(f"{i}:" if fpath == search_dir else f"{rel}:{i}: ", line, i))
-                        if len(results) + len(emitted) >= max_results:
-                            break
-            faithful = source.substitute(resolved_path.suffix, content, emitted)
-            _add_right_stripped(results, safe, emitted, faithful)
+            emitted, faithful = file_lines(
+                source, resolved_path.suffix, content, regex, context,
+                None if fpath == search_dir else str(fpath.relative_to(search_dir)),
+                max_results - content_result_count, bool(results),
+            )
+            content_result_count += sum(line is not SEPARATOR for line in emitted)
+            results.extend(emitted)
+            safe.extend(faithful)
 
         if output_mode == "files":
             if not files_matched:

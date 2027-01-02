@@ -17,6 +17,7 @@ import bisect
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import time
 
 from host_access.credential_sanitizer import (
@@ -55,6 +56,32 @@ def context_ranges(matching: list[int], context: int, total: int) -> list[tuple[
         else:
             ranges.append((start, end))
     return ranges
+
+
+def file_lines(
+    source: SourceLines, suffix: str, content: str, regex: re.Pattern[str], context: int,
+    name: str | None, limit: int, follows: bool,
+) -> tuple[list[GrepLine], list[str | None]]:
+    """One file's matches and their context, at most ``limit`` lines, and their faithful text.
+
+    Lines are numbered by ``str.splitlines``, as ``read_file`` numbers them. ``name`` is
+    None for a single-file search; ``follows`` says lines are already printed above.
+    """
+    lines = content.splitlines()
+    matching = [index for index, line in enumerate(lines) if regex.search(line)]
+    emitted: list[GrepLine] = []
+    count = 0
+    for start, end in context_ranges(matching, context, len(lines)):
+        if count >= limit:
+            break
+        if context and (follows or emitted):
+            emitted.append(SEPARATOR)
+        for index in range(start, min(end, start + limit - count)):
+            separator = ":" if regex.search(lines[index]) else "-"
+            path = "" if name is None else name + separator
+            emitted.append(GrepLine(f"{path}{index + 1}{separator}", lines[index], index + 1))
+            count += 1
+    return emitted, source.substitute(suffix, content, emitted, universal=True)
 
 
 def read_source(path: Path) -> str | None:
