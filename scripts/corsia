@@ -161,6 +161,11 @@ fi
 if [ -n "${CORSIA_RESTART_BACKEND_PORT:-}" ]; then
     export CORSIA_RESTART_BACKEND_PORT="$BACKEND_PORT"
 fi
+# The API commands call CORSIA_API_BASE. Unless the person set it, that is this
+# install's own port, never whichever CORSIA holds the default one.
+export_api_base() {
+    export CORSIA_API_BASE="${CORSIA_API_BASE:-http://127.0.0.1:$BACKEND_PORT}"
+}
 
 # The machine bootstrap selects production's workspace and state. Only the
 # canonical checkout may inherit it: every other checkout must name its own
@@ -515,29 +520,34 @@ case "${1:-status}" in
         shift
         ensure_delegate_token "$@"
         export CORSIA_API_TOKEN_FILE="$API_TOKEN_FILE"
+        export_api_base
         exec "$PYTHON" "$BACKEND_DIR/scripts/delegate_cli.py" "$@"
         ;;
     doc)
         shift
         ensure_delegate_token "$@"
         export CORSIA_API_TOKEN_FILE="$API_TOKEN_FILE"
+        export_api_base
         exec "$PYTHON" "$BACKEND_DIR/scripts/doc_cli.py" "$@"
         ;;
     context)
         shift
         ensure_delegate_token "$@"
         export CORSIA_API_TOKEN_FILE="$API_TOKEN_FILE"
+        export_api_base
         exec "$PYTHON" "$BACKEND_DIR/scripts/context_cli.py" "$@"
         ;;
     providers)
         shift
         ensure_delegate_token "$@"
         export CORSIA_API_TOKEN_FILE="$API_TOKEN_FILE"
+        export_api_base
         exec "$PYTHON" "$BACKEND_DIR/scripts/providers_cli.py" "$@"
         ;;
     perf)
         ensure_delegate_token "$@"
         export CORSIA_API_TOKEN_FILE="$API_TOKEN_FILE"
+        export_api_base
         cd "$BACKEND_DIR" || exit 1
         exec "$PYTHON" -m cli "$@"
         ;;
@@ -597,6 +607,10 @@ case "${1:-status}" in
         ;;
     *)
         if is_app_mode; then
+            if [ "$1" = mcp ]; then
+                export_api_base
+                exec "$PYTHON" "$BACKEND_DIR/cli.py" "$@"
+            fi
             help_status=0
             case "$1" in
                 help|-h|--help) ;;

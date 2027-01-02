@@ -9,7 +9,9 @@ while [ -L "$source_path" ]; do
 done
 resources="$(CDPATH= cd -- "$(dirname -- "$source_path")/.." && pwd -P)"
 case "${1:-status}" in
-  init|setup|bind-host|remote-address|event|artifact|mcp) ;;
+  init|setup|bind-host|remote-address|event|artifact) ;;
+  # An app-only command that calls the running service: scripts/corsia knows its port.
+  mcp) exec "$resources/scripts/corsia" "$@" ;;
   *) exec "$resources/scripts/corsia" "$@" ;;
 esac
 export PATH="$resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"

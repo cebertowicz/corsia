@@ -12,7 +12,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `BACKEND_PORT` | — | Sets the backend port. | `backend/api/setup.py`, `backend/api/system_admin_helpers.py`, `backend/automation/update_schedule.py`, `backend/cli_sources.py`, `backend/connections/google/oauth.py`, `backend/infra/own_sites.py`, `backend/infra/service_log_rotation.py`, `backend/subagents/harness_tool_bridge.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh` |
 | `CORSIA_ANALYTICS_DISABLE` | `'0'` | Disables product analytics when set to 1. | `backend/infra/product_events.py` |
 | `CORSIA_ANALYTICS_PROJECT` | — | Sets the project identifier for product events. | `backend/infra/product_events.py` |
-| `CORSIA_API_BASE` | — | Sets the CORSIA API base URL for CLI clients. | `backend/cli_sources.py`, `backend/scripts/corsia_api.py` |
+| `CORSIA_API_BASE` | — | Sets the CORSIA API base URL for CLI clients. | `backend/cli_sources.py`, `backend/scripts/corsia_api.py`, `scripts/corsia` |
 | `CORSIA_API_TOKEN` | — | Supplies an API token to CLI clients. | `backend/scripts/corsia_api.py`, `scripts/corsia.d/delegate.sh` |
 | `CORSIA_API_TOKEN_FILE` | — | Selects the file containing the CLI API token. | `backend/scripts/corsia_api.py`, `scripts/corsia.d/delegate.sh` |
 | `CORSIA_BACKUP_FREE_FLOOR_BYTES` | — | Sets the free-space floor for migration backups. | `backend/infra/database_migrations.py` |

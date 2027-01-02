@@ -1,0 +1,1 @@
+- Terminal commands such as `corsia providers` and `corsia mcp` now reach your own CORSIA when it doesn't use the standard port.

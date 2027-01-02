@@ -26,7 +26,6 @@ import os
 import sys
 import uuid
 
-from corsia_api import DEFAULT_BASE as _DEFAULT_BASE
 from corsia_api import request as _request
 from corsia_api import resolve_base as _resolve_base
 from corsia_api import resolve_token as _resolve_token
@@ -237,7 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="corsia doc",
         description="Agent doc-collab — comment / reply / review / resolve / ack / read.")
     parser.add_argument("--token", help="API token (default: ~/.corsia/credentials/api-token)")
-    parser.add_argument("--base", help=f"API base URL (default: {_DEFAULT_BASE})")
+    parser.add_argument("--base", help="API base URL (default $CORSIA_API_BASE or local)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("comment", help="Anchored comment on a doc span")
