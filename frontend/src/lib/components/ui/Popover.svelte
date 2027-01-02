@@ -26,7 +26,7 @@
 		onPlace?: (card: HTMLElement) => void;
 		/** Keep the surface inside this element or live rectangle instead of anywhere in the window. */
 		bounds?: Anchor;
-		/** A live rectangle the card should clear vertically: always for a `bottom` placement, otherwise when it cannot fit beside its anchor. */
+		/** A live rectangle the card should clear vertically: always for a `bottom` placement, otherwise when it cannot fit beside its anchor. With `clearAnchor`, only a new comment's box at the canvas's foot clears it. */
 		avoidRect?: () => DOMRect | null;
 		/** Keep a thread's anchor visible while its contents grow. */
 		clearAnchor?: boolean;
@@ -55,6 +55,8 @@
 	let rememberedSide: Side | null = null;
 	let rememberedPointer: { right: boolean; below: boolean } | null = null;
 	let rememberedKey: unknown;
+	/** How far above the canvas's foot a new comment's box has been raised to clear `avoidRect`; held while open, so the box doesn't drop when that control goes. */
+	let raised = 0;
 	let anchorSeen: DOMRect | null | undefined;
 	let lastScrollInput = 0;
 	/** The area the surface may occupy: the viewport, or the part of `bounds` inside it. */
@@ -80,7 +82,8 @@
 		// While the person types in the card, a scroll counts as theirs only when a wheel or touch drove it; the document moving under them (an edit above, lines drawn) leaves the card in place.
 		const moved = (event?.type === 'resize' && !typing) || (event?.type === 'scroll' && (!typing || performance.now() - lastScrollInput < 500));
 		// Keep an active editor visible through viewport changes; a deliberate scroll can still hide it.
-		const engaged = !moved && active !== surface && surface.contains(active);
+		// Once hidden it holds no focus, though the browser takes the focus out a moment later: a placement in between must not show it again.
+		const engaged = !moved && !hidden && active !== surface && surface.contains(active);
 		if (!rect) { if (live && !engaged) hidden = true; return; }
 		const area = region();
 		if (!engaged && (rect.bottom < area.top || rect.top > area.bottom || rect.right < area.left || rect.left > area.right)) {
@@ -92,13 +95,22 @@
 		const capped = surface.style.maxWidth;
 		const heightCap = surface.style.maxHeight;
 		const scrolled = surface.scrollTop;
+		const padded = surface.style.paddingBlock;
 		surface.style.maxWidth = '';
 		surface.style.maxHeight = '';
+		surface.style.paddingBlock = '';
 		// Layout dimensions are unaffected by the entrance scale; a transformed rect would permanently shrink the width cap.
 		const naturalWidth = surface.offsetWidth;
 		const naturalHeight = surface.offsetHeight;
+		// A new comment's box is all composer, and its field scrolls inside it: the least it needs is itself without the rows that field can give up.
+		const field = clearAnchor ? surface.querySelector<HTMLElement>('[data-composer-field]') : null;
+		const least = field ? naturalHeight - Math.max(0, field.offsetHeight - (parseFloat(getComputedStyle(field).minHeight) || 0)) : 0;
+		// Shorter still, its quote goes too; below this the field or a button would be cut.
+		const floor = least - (field ? surface.querySelector<HTMLElement>('[data-composer-quote]')?.offsetHeight ?? 0 : 0);
+		const inset = field ? parseFloat(getComputedStyle(surface).paddingTop) || 0 : 0;
 		surface.style.maxWidth = capped;
 		surface.style.maxHeight = heightCap;
+		surface.style.paddingBlock = padded;
 		// Measuring at full height clamps the card's own scroll to 0; put it back so a caret scrolled into view stays there.
 		surface.scrollTop = scrolled;
 		const gap = 8;
@@ -108,7 +120,7 @@
 		const under = placement === 'bottom-end' || (placement === 'bottom' && rect.left + width > area.right - gap) ? rect.right - width : rect.left;
 		// A card placed below or above its anchor clears the avoided rectangle on that side too.
 		const vertical = placement === 'bottom' || placement === 'bottom-end';
-		const span = vertical && avoided ? { top: Math.min(rect.top, avoided.top), bottom: Math.max(rect.bottom, avoided.bottom) } : rect;
+		const span = vertical && avoided && !clearAnchor ? { top: Math.min(rect.top, avoided.top), bottom: Math.max(rect.bottom, avoided.bottom) } : rect;
 		const spots: Record<Side, [number, number]> = {
 			below: [under, span.bottom + gap],
 			above: [under, span.top - height - gap],
@@ -120,10 +132,12 @@
 		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
 		const key = sideKey ?? anchor;
 		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; }
-		// Clamping an editor whose anchor has scrolled out would cap it at zero height, taking Send with it: leave that surface to the placement below.
-		if (clearAnchor && !(engaged && (rect.bottom < area.top || rect.top > area.bottom)) && (placement === 'pointer' || placement === 'bottom' || placement === 'bottom-end' || (rect.right + gap + width > area.right - gap && rect.left - gap - width < area.left + gap))) {
-			const above = Math.max(0, rect.top - area.top - 2 * gap);
-			const below = Math.max(0, area.bottom - rect.bottom - 2 * gap);
+		// Clamping an editor whose anchor has scrolled out would cap it at zero height, taking Send with it: leave that surface to the placement below,
+		// which keeps it inside the canvas. A canvas too short for a new comment's box would cut it there, so that box takes the rule here, with no room beside its passage.
+		const away = engaged && (rect.bottom < area.top || rect.top > area.bottom);
+		if (clearAnchor && (!away || area.bottom - area.top - 2 * gap < least) && (placement === 'pointer' || placement === 'bottom' || placement === 'bottom-end' || (rect.right + gap + width > area.right - gap && rect.left - gap - width < area.left + gap))) {
+			const above = away ? 0 : Math.max(0, rect.top - area.top - 2 * gap);
+			const below = away ? 0 : Math.max(0, area.bottom - rect.bottom - 2 * gap);
 			// A card opened at a click keeps the pointer rule: below the line whenever it fits there.
 			rememberedSide ??= (placement === 'pointer' && height <= below) || below >= above ? 'below' : 'above';
 			const room = rememberedSide === 'above' ? above : below;
@@ -134,6 +148,28 @@
 			const pinned = engaged ? surface.querySelector<HTMLElement>('[data-reply-composer]') : null;
 			const need = pinned ? pinned.getBoundingClientRect().height + gap : 0;
 			const band = area.bottom - area.top - 2 * gap;
+			// A new comment's box holds from the moment it opens, focused or not. A passage that fills the canvas leaves no room
+			// beside it, so the box covers the passage's end instead: at the canvas's foot, above `avoidRect` while it fits there.
+			// A canvas too short for its field and buttons is the one case where it reaches past the canvas: down over what is under
+			// it, never up over the header, and never out of the window. When even that is short, its own padding gives first,
+			// down to 4 px (--space-1, the smallest step between a surface and what it holds), then the space around it; below that it scrolls.
+			// Short by no more than the padding under its buttons, it stays beside the passage and that padding gives.
+			const give = field ? Math.max(0, least - room) : 0;
+			if (give > inset) {
+				if (avoided) raised = Math.max(raised, area.bottom - avoided.top);
+				const foot = area.bottom - (band - raised >= floor ? raised : 0) - gap;
+				const view = window.visualViewport, windowBottom = (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight);
+				const reach = windowBottom - area.top;
+				const trim = Math.max(0, Math.min(inset - 4, (floor + 2 * gap - reach) / 2));
+				const edge = Math.max(0, Math.min(gap, (reach - floor + 2 * trim) / 2));
+				const cap = Math.max(Math.min(floor - 2 * trim, reach), foot - area.top - gap);
+				const left = Math.max(area.left + gap, Math.min(under, area.right - width - gap));
+				const shown = Math.min(naturalHeight - 2 * trim, cap);
+				const top = Math.max(area.top + edge, Math.min(windowBottom - edge - shown, foot - shown));
+				style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${cap}px);${trim ? ` padding-block: ${inset - trim}px;` : ''}`;
+				if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
+				return;
+			}
 			if (pinned && need > room && band > need) {
 				const cap = Math.max(need, height);
 				const fittedHeight = Math.min(naturalHeight, cap);
@@ -146,7 +182,7 @@
 			const fittedHeight = Math.min(height, room);
 			const top = rememberedSide === 'above' ? rect.top - gap - fittedHeight : rect.bottom + gap;
 			const left = Math.max(area.left + gap, Math.min(under, area.right - width - gap));
-			style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${room}px);`;
+			style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${room}px);${give ? ` padding-block: ${inset}px ${inset - give}px;` : ''}`;
 			if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 			return;
 		}
@@ -191,7 +227,7 @@
 		if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 	}
 	$effect(() => {
-		if (!open) { rememberedSide = null; rememberedPointer = null; return; }
+		if (!open) { rememberedSide = null; rememberedPointer = null; raised = 0; return; }
 		window.addEventListener(ANCHOR_MOVED, position);
 		const viewport = window.visualViewport;
 		viewport?.addEventListener('resize', position);

@@ -17,11 +17,11 @@
 	import ChatThreadSheet from './ChatThreadSheet.svelte';
 	import { placeHighlightDot } from './comments/highlightDot';
 	import { createChatSheetReveal } from '$lib/chatSheetReveal.svelte';
-	import { keepAboveSheet, transcriptBounds } from './chatCommentViewport';
+	import { keepAboveSheet, scrollArrowRect, transcriptBounds } from './chatCommentViewport';
 	import { readerPlaced } from './messageListScrollControl';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import type { MarginComposer } from '$lib/docMarginSource';
-	import { coarsePointer, selectionButtonPlace } from '$lib/selectionButtonPlace';
+	import { chatButtonPlace, coarsePointer } from '$lib/selectionButtonPlace';
 	import './commentAnchors.css';
 
 	let { threadId, onSendReply, surface, marginComments = false, selectedCommentId = $bindable(null), marginComposer = $bindable(null) }: { threadId: string | null; onSendReply: (reply: SendableChatComment) => Promise<void>; surface?: HTMLElement; /** The threads show as cards in the transcript's margin column, so a highlight picks its card instead of opening a popover. */ marginComments?: boolean; /** The thread whose margin card is picked, shared with the column. */ selectedCommentId?: string | null; /** The comment being written, drawn by the column as a card level with its text while the column is up. */ marginComposer?: MarginComposer | null } = $props();
@@ -53,7 +53,7 @@
 	const draftKey = $derived(threadId && draft ? chatCommentDrafts.rootKey(threadId, draft.messageId, draft.anchor) : '');
 	// A box on a draft that posted on its own closes, as when its own press posts.
 	$effect(() => { if (draftKey && chatCommentDrafts.postedOnItsOwn(draftKey)) untrack(() => { chatCommentDrafts.closedOn(draftKey); requestClose(); }); });
-	let buttonWidth = $state(0);
+	let buttonWidth = $state(0), buttonHeight = $state(0);
 	let narrow = $state(false);
 	const coarse = coarsePointer();
 	const open = $derived(!!draft);
@@ -63,7 +63,7 @@
 	let returnFocus: HTMLElement | null = null;
 	let closing = $state(false);
 	let afterClose: (() => void) | null = null;
-	const place = $derived(pick ? selectionButtonPlace(pick.rect, coarse) : null);
+	const place = $derived(pick ? chatButtonPlace(pick.rect, coarse, threadBounds(), buttonHeight) : null);
 	const left = $derived.by(() => {
 		if (!pick) return 0;
 		const bounds = messageRoot()?.getBoundingClientRect();
@@ -366,7 +366,7 @@
 </script>
 
 {#if pick && !open}
-	<button bind:offsetWidth={buttonWidth} class="sel-comment" class:above={place?.above} class:below={!place?.above} style="top:{place?.top}px; left:{left}px" onmousedown={event => event.preventDefault()} onclick={() => { draft = pick; if (draftKey) chatCommentDrafts.closedOn(draftKey); }}>
+	<button bind:offsetWidth={buttonWidth} bind:offsetHeight={buttonHeight} class="sel-comment" class:above={place?.above} class:below={!place?.above} style="top:{place?.top}px; left:{left}px" onmousedown={event => event.preventDefault()} onclick={() => { draft = pick; if (draftKey) chatCommentDrafts.closedOn(draftKey); }}>
 		<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>Comment
 	</button>
 {/if}
@@ -383,10 +383,10 @@
 	{#key target}
 		{#if narrow}
 			<AdaptiveDrawer bind:panel={sheet} keepsText fill ariaLabel={heading} {heading} doneLabel="Close" opaque followKeyboard open={!closing} onClose={requestClose} onClosed={closed}>
-				{@render composerBody()}
+				<div class="comment-dialog">{@render composerBody()}</div>
 			</AdaptiveDrawer>
 		{:else}
-			<Popover fill anchor={writingRect} bounds={threadBounds} placement="bottom" clearAnchor open={!closing} initialFocus="textarea" surfaceRole={null} onClose={requestClose} onClosed={closed}>
+			<Popover fill anchor={writingRect} bounds={threadBounds} avoidRect={() => scrollArrowRect(messageRoot())} placement="bottom" clearAnchor open={!closing} initialFocus="textarea" surfaceRole={null} onClose={requestClose} onClosed={closed}>
 				<div class="comment-dialog" role="dialog" aria-label={heading} use:focusTrap={{ autoFocus: false }}>
 					{@render composerBody()}
 				</div>

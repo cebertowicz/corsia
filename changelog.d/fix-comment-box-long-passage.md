@@ -1,0 +1,3 @@
+- Commenting on a passage that fills the chat now opens the whole comment box, with its Cancel and Comment buttons, over the end of the passage. Before, it opened squashed to a strip, with no buttons to press.
+- Selecting a passage longer than the chat window now keeps the Comment button in view. Before, it could sit off the screen, so the comment couldn't be started.
+- A comment box now always hides when you scroll its passage out of view. Before, it sometimes stayed open over other text.

@@ -33,6 +33,8 @@ async function autofill(field: Locator, text: string) {
 
 /** The field itself is what a tap at its centre reaches: nothing covers it. */
 async function expectUncovered(field: Locator) {
+	// A sheet still sliding up holds its field below the window for its first frames.
+	await expect.poll(() => field.page().evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity).length)).toBe(0);
 	expect(await field.evaluate((el) => {
 		const box = el.getBoundingClientRect();
 		const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);

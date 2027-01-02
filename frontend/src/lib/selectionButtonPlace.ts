@@ -23,4 +23,14 @@ export function keepInBand(place: { top: number; above: boolean }, band: { top: 
 	return Math.min(Math.max(place.top, least), most);
 }
 
+/**
+ * A chat's Comment button: where `selectionButtonPlace` puts it while the whole selection is in `band`, the part of the
+ * conversation the reader can see. A selection that runs past it keeps its button inside it, so a comment can always be started.
+ */
+export function chatButtonPlace(box: { top: number; bottom: number }, coarse: boolean, band: { top: number; bottom: number } | null, height: number): { top: number; above: boolean } {
+	const place = selectionButtonPlace(box, coarse);
+	if (!band || (box.top >= band.top && box.bottom <= band.bottom)) return place;
+	return { ...place, top: keepInBand(place, band, height, 8) };
+}
+
 export const coarsePointer = (): boolean => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;

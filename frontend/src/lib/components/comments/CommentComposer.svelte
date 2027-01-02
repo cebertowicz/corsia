@@ -79,9 +79,10 @@
 </script>
 
 <div class="composer" use:showsDraft={shownKey}>
-	<div class="quote-wrap"><CommentQuote {quote} {label} /></div>
+	<div class="quote-wrap" data-composer-quote><CommentQuote {quote} {label} /></div>
 	{#if mentions}<MentionPicker bind:this={picker} {input} {selectedTags} />{/if}
-	<div class="input-wrap">
+	<!-- The part that gives first when the box is short of room, then the quote; a popover reads from both the least height the box needs. -->
+	<div class="input-wrap" data-composer-field>
 		<Field variant="nested" hideLabel label={fieldLabel} labelFor={`${explanationId}-body`}>
 			<textarea use:keepTyped bind:this={input} id={`${explanationId}-body`} data-drawer-autofocus rows="1" {placeholder} readonly={pending} bind:value={text} use:autosize={text} onkeydown={onKey} oninput={saveSelection} onselect={saveSelection} onkeyup={saveSelection} onpointerup={saveSelection}></textarea>
 		</Field>
@@ -102,6 +103,16 @@
 	   The picker, the recipient line and the actions never shrink into what is beside them, so nothing overlaps. The picker sits at the composer's level, its top padding doing the gap the field's wrapper used to. */
 	.composer > :global(.mention-region) { flex: none; margin-bottom: calc(-1 * var(--space-2)); }
 	.input-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: var(--space-7); }
+	/* A chat's box in a window too short for it: once the field is down to one row the quote gives way too, so Cancel and Comment stay in view.
+	   It goes whole, with the gap under it, never as a cut line: in a wrapping column whose first item is empty, a quote that no longer fits moves
+	   to a second column, outside the clip. The last item is a pixel of slack, so the sliver it loses while the field gives doesn't move it. */
+	:global(.comment-dialog) .input-wrap { flex-shrink: 1000; }
+	:global(.comment-dialog) .quote-wrap { display: flex; flex-flow: column wrap; flex: 0 1 auto; min-height: 0; margin-bottom: -8px; overflow: clip; }
+	:global(.comment-dialog) .quote-wrap::before { content: ''; flex: none; width: 100%; }
+	:global(.comment-dialog) .quote-wrap::after { content: ''; flex: none; height: 1px; }
+	:global(.comment-dialog) .quote-wrap > :global(*) { box-sizing: border-box; flex: none; width: 100%; padding-bottom: 7px; }
+	/* A touch field is a full target (text-field.css), so its row stops shrinking there, before it runs into the buttons. */
+	@media (pointer: coarse) { .input-wrap { min-height: var(--touch-target); } }
 	.input-wrap :global(.field) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; align-items: stretch; }
 	.input-wrap :global(.c) { flex: 1 1 auto; flex-direction: column; min-height: 0; align-items: stretch; }
 	.input-wrap textarea { flex: 1 1 auto; min-height: 0; }

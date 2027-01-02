@@ -15,6 +15,18 @@ export function transcriptBounds(root: HTMLElement | null): DOMRect | null {
 	return new DOMRect(box.left, top, box.width, Math.max(0, bottom - top));
 }
 
+/** Where the chat's scroll arrow is drawn now, for a box at the transcript's foot to sit above; null while it isn't shown. */
+export function scrollArrowRect(root: HTMLElement | null): DOMRect | null {
+	return root?.closest('.chat-content')?.querySelector('.chat-scroll-control')?.getBoundingClientRect() ?? null;
+}
+
+/**
+ * The height the comment-writing sheet needs for its field and both buttons, from the styles that set each part. In a window too short for it at a
+ * sheet's usual share, the sheet takes this much. AdaptiveDrawer.svelte: 1 border, 22 grabber row (8 + 2 + 4 + 8), 50 heading row (44 Close + 6).
+ * CommentComposer.svelte: 44 field, 8 gap, 44 buttons. The body's padding under the buttons scrolls.
+ */
+const WRITING_SHEET_LEAST = 1 + 22 + 50 + 44 + 8 + 44;
+
 /**
  * Keeps the passage in view while a sheet (the comment-writing sheet, or an opened comment's) is open over the transcript: the one owner of
  * that for chat. `capText`, when it returns the pressed text (an opened comment's sheet), first caps the sheet's height to leave that text
@@ -24,6 +36,7 @@ export function transcriptBounds(root: HTMLElement | null): DOMRect | null {
  */
 export function keepAboveSheet(panel: HTMLElement | null, scroller: () => HTMLElement | null, passage: () => DOMRect | null, capText?: () => DOMRect | null): () => void {
 	let held: HTMLElement | null = null;
+	if (!capText) panel?.style.setProperty('--drawer-least', `${WRITING_SHEET_LEAST}px`);
 	const stop = onSheetMoved(panel, opening => {
 		const el = scroller(), text = passage();
 		if (!panel || !el || !text || sheetRaised(panel)) return;

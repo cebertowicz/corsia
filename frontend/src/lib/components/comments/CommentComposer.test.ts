@@ -42,6 +42,14 @@ describe('CommentComposer', () => {
 		expect(textarea.style.overflowY).toBe('auto');
 	});
 
+	it('marks the part a popover may shrink: the field, and never the buttons', () => {
+		const textarea = render();
+		const gives = host.querySelector('[data-composer-field]')!;
+		expect(gives.contains(textarea)).toBe(true);
+		expect(gives.querySelector('button')).toBeNull();
+		expect(host.querySelectorAll('.actions button')).toHaveLength(2);
+	});
+
 	it('keeps the mounted draft when its document has no artifact identity', async () => {
 		const ensureArtifactId = vi.fn().mockResolvedValue(null);
 		const addComment = vi.fn(async () => {});
