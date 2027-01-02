@@ -9,7 +9,12 @@ from loguru import logger
 
 from infra.input_admission import AcceptedInput, accept_thread_input
 from infra.passive_digest import build_digest, clock_event, digest_summary
-from infra.passive_relevant import agent_roster_scope_id, corsia_agent_contact_scope_id, relevant_changes
+from infra.passive_relevant import (
+    agent_roster_scope_id,
+    corsia_agent_contact_scope_id,
+    latest_plan_status,
+    relevant_changes,
+)
 from infra.queries import thread_is_available
 from infra.time import utc_now_iso
 
@@ -263,6 +268,7 @@ def materialize_pending_digest(
             clock=clock,
             roster_change=roster_change,
             roster_content=roster_content,
+            plan_status=latest_plan_status(db, thread_id, after=after, through=through) if overflow else None,
         )
         clock_suffix = f":{clock['created_at']}" if clock is not None else ""
         accepted = accept_thread_input(

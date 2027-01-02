@@ -1,0 +1,1 @@
+- An agent that missed more than 100 changes between turns is still told its own plan's current status. Before, newer changes could push it out, and it wasn't sent again until the plan changed.
