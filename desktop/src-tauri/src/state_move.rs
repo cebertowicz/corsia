@@ -30,13 +30,13 @@ pub const JOURNAL: &str = "state-move.json";
 const SERVICE_FILE: &str = "service.json";
 /// Where entries the person left beside the old state folder are kept.
 const EARLIER_FOLDER: &str = "earlier-app-folder";
-/// How long the stop is expected to take: it only paces the progress bar, the
-/// work runs to its own end. How long a stop may take is decided by
-/// `scripts/corsia stop`.
-const EXPECTED_STOP: Duration = Duration::from_secs(1800);
-/// How long proving the release is expected to take, on the same progress
-/// scale; the step's real limits are the timeouts in `release_proof.rs`.
-const EXPECTED_RELEASE: Duration = Duration::from_secs(55);
+/// Paces the progress bar while the service stops; it bounds nothing. It is the
+/// longest that `scripts/corsia stop` can be set to wait for running turns
+/// (`CORSIA_DRAIN_MAX_WAIT`, 60 s unless set), not how long a stop usually takes.
+const STOP_PACE: Duration = Duration::from_secs(1800);
+/// Paces the progress bar while the release is proved; it bounds nothing. It is
+/// the three waits in `release_proof::prove_released` added up.
+const RELEASE_PACE: Duration = Duration::from_secs(55);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -252,7 +252,7 @@ fn move_now(paths: &Paths, service: &mut dyn Service, progress: &mut Progress<'_
     write_journal(paths, Step::Stopping)?;
     checkpoint("stopping");
     progress(2);
-    if let Err(error) = timed(progress, 2, 70, EXPECTED_STOP, || service.stop()) {
+    if let Err(error) = timed(progress, 2, 70, STOP_PACE, || service.stop()) {
         return skip(paths, format!("could not stop the service: {error}"), told(SkipReason::Other, None, false));
     }
     if let Err(error) = service.unregister() {
@@ -268,7 +268,7 @@ fn move_now(paths: &Paths, service: &mut dyn Service, progress: &mut Progress<'_
         }
     };
     let other = told(SkipReason::Other, None, jobs_stopped);
-    if let Err(error) = timed(progress, 70, 85, EXPECTED_RELEASE, || service.prove_released(&paths.legacy)) {
+    if let Err(error) = timed(progress, 70, 85, RELEASE_PACE, || service.prove_released(&paths.legacy)) {
         return skip(paths, format!("the service did not let go of its data: {error}"), other);
     }
     let holders = match service.holders(&paths.legacy) {
@@ -619,16 +619,16 @@ fn read_if_present(file: &Path) -> Result<Option<String>, String> {
 }
 
 /// Run a step on this thread to its own end, advancing `progress` from `from`
-/// toward `to` by elapsed time over `expected`; it jumps to `to` once the step
-/// finishes. `expected` paces the bar only; it bounds nothing.
-fn timed<T>(progress: &mut Progress<'_>, from: u8, to: u8, expected: Duration, work: impl FnOnce() -> T) -> T {
+/// toward `to` by elapsed time over `pace`; it jumps to `to` once the step
+/// finishes. `pace` sets the bar's speed only; it bounds nothing.
+fn timed<T>(progress: &mut Progress<'_>, from: u8, to: u8, pace: Duration, work: impl FnOnce() -> T) -> T {
     let started = Instant::now();
     let (done, finished) = std::sync::mpsc::channel::<()>();
     let result = thread::scope(|scope| {
         let tick = &mut *progress;
         let ticker = scope.spawn(move || {
             while finished.recv_timeout(Duration::from_millis(250)).is_err() {
-                let share = started.elapsed().as_secs_f64() / expected.as_secs_f64();
+                let share = started.elapsed().as_secs_f64() / pace.as_secs_f64();
                 tick(from + ((f64::from(to - from) * share.min(1.0)) as u8).min(to - from - 1));
             }
         });
