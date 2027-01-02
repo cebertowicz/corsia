@@ -26,7 +26,7 @@ Auth (no env tokens): the API token is read from, in order —
        path with ``$CORSIA_API_TOKEN_FILE`` (tests use this); a file named
        there is the operator's choice and lies outside that closed folder.
 
-Base URL: ``--base`` / ``$CORSIA_API_BASE`` / the backend's default loopback URL (see ``infra.default_port``).
+Base URL: ``--base`` / ``$CORSIA_API_BASE``, which ``corsia`` sets to its own install's port / the default loopback URL (see ``infra.default_port``).
 
 No model literals here: the backend owns resolution. This CLI passes
 ``--model``/``--thread-kind`` through verbatim and prints what the backend
@@ -41,7 +41,6 @@ import os
 import sys
 
 # Shared auth + transport (one contract for delegate + doc CLIs — can't drift).
-from corsia_api import DEFAULT_BASE as _DEFAULT_BASE
 from corsia_api import request as _request
 from corsia_api import resolve_base as _resolve_base
 from corsia_api import resolve_token as _resolve_token
@@ -283,7 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Coordinator delegation — create threads, send turns, read status.",
     )
     parser.add_argument("--token", help="API token (default: ~/.corsia/credentials/api-token)")
-    parser.add_argument("--base", help=f"API base URL (default: {_DEFAULT_BASE})")
+    parser.add_argument("--base", help="API base URL (default $CORSIA_API_BASE or local)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     _add_create_thread_parser(sub)

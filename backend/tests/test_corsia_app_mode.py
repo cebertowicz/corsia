@@ -511,6 +511,22 @@ def test_app_mode_user_receives_configured_workspace_and_state(app):
     assert result.stdout.splitlines() == [str(workspace), str(state)]
 
 
+def test_packaged_mcp_calls_the_port_in_service_json(app):
+    entry = app.bundle / "Contents" / "Resources" / "bin" / "corsia"
+    entry.parent.mkdir(parents=True)
+    shutil.copy(REPO / "desktop" / "scripts" / "corsia", entry)
+    cli = app.bundle / "Contents" / "Resources" / "backend" / "cli.py"
+    cli.write_text('import os, sys\nprint([os.environ.get("CORSIA_API_BASE"), *sys.argv[1:]])\n')
+
+    own = app.run("mcp", "list", "--project", "a b", script=entry)
+    chosen = app.run("mcp", "list", script=entry, CORSIA_API_BASE="http://other.test:9")
+
+    assert own.returncode == 0, own.stdout + own.stderr
+    assert own.stdout.strip() == str([f"http://127.0.0.1:{PORT}", "mcp", "list", "--project", "a b"])
+    assert chosen.stdout.strip() == str(["http://other.test:9", "mcp", "list"])
+    assert not app.launchd_calls()
+
+
 def test_app_mode_keeps_bundled_tools_ahead_of_service_defaults(app):
     bundled_bin = app.bundle / "Contents" / "Resources" / "bin"
     service_bin = app.home / ".local" / "bin"

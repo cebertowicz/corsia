@@ -26,7 +26,7 @@ def launcher(tmp_path):
     return link, resources
 
 
-@pytest.mark.parametrize("args", [["status"], ["logs", "backend"], ["restart"], ["service", "status"], ["service", "install"], ["redeploy"], ["future-lifecycle"], ["start", "--open"], ["stop"], ["user"], ["token"], ["sources"], ["local"], ["agent"], ["perf"]])
+@pytest.mark.parametrize("args", [["status"], ["logs", "backend"], ["restart"], ["service", "status"], ["service", "install"], ["redeploy"], ["future-lifecycle"], ["start", "--open"], ["stop"], ["user"], ["token"], ["sources"], ["local"], ["agent"], ["perf"], ["mcp", "list"]])
 def test_lifecycle_commands_forward_arguments_and_exit_code(launcher, args):
     entry, _ = launcher
     result = subprocess.run([entry, *args], text=True, capture_output=True)
@@ -34,7 +34,7 @@ def test_lifecycle_commands_forward_arguments_and_exit_code(launcher, args):
     assert result.stdout.splitlines() == ["lifecycle", *[f"<{arg}>" for arg in args]]
 
 
-@pytest.mark.parametrize("verb", ["init", "setup", "bind-host", "remote-address", "event", "artifact", "mcp"])
+@pytest.mark.parametrize("verb", ["init", "setup", "bind-host", "remote-address", "event", "artifact"])
 def test_python_commands_still_reach_python(launcher, verb):
     entry, resources = launcher
     result = subprocess.run([entry, verb], text=True, capture_output=True)

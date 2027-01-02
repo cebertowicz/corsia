@@ -144,7 +144,7 @@ Manage workspace, project, and thread CTX bootloader files.
 | Argument | Description |
 |---|---|
 | `--token` | API token (default: ~/.corsia/credentials/api-token) |
-| `--base` | API base URL (default: http://127.0.0.1:1956) |
+| `--base` | API base URL (default $CORSIA_API_BASE or local) |
 
 ### `corsia context attach`
 
@@ -178,7 +178,7 @@ Coordinator delegation — create threads, send turns, read status.
 | Argument | Description |
 |---|---|
 | `--token` | API token (default: ~/.corsia/credentials/api-token) |
-| `--base` | API base URL (default: http://127.0.0.1:1956) |
+| `--base` | API base URL (default $CORSIA_API_BASE or local) |
 
 ### `corsia delegate create-thread`
 
@@ -246,7 +246,7 @@ Agent doc-collab — comment / reply / review / resolve / ack / read.
 | Argument | Description |
 |---|---|
 | `--token` | API token (default: ~/.corsia/credentials/api-token) |
-| `--base` | API base URL (default: http://127.0.0.1:1956) |
+| `--base` | API base URL (default $CORSIA_API_BASE or local) |
 
 ### `corsia doc accept`
 
