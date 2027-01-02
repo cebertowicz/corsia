@@ -61,6 +61,7 @@ async def _deliver_subagent_input(
             broadcast_input=False,
             touch_thread_on_insert=True,
             trim_content=False,
+            allow_empty_content=bool(attachments),
             native_mode="delegation",
             human_origin=True,
             on_admitted=receipt.publish_held,
@@ -105,7 +106,9 @@ async def handle_subagent_feed(
         delivery_intent = "apply_now"
     from infra.reply_context import has_comment_candidates
 
-    if not child_thread_id or (not content and not has_comment_candidates(reply_context)):
+    if not child_thread_id or not any(
+        (content, attachments, has_comment_candidates(reply_context)),
+    ):
         await _send_error(
             ws, child_thread_id or "", "Malformed subagent input",
             input_id=input_id,
