@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -347,6 +348,41 @@ async def test_delegate_task_refuses_another_project_before_creating_cc_child(
     assert refused.startswith(f"Error: read path {reviewed_dir} refused: ")
     spawn.assert_not_awaited()
     assert child_db.execute("SELECT COUNT(*) FROM threads").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_delegate_task_cc_start_reads_run_off_the_loop(monkeypatch):
+    import connections.models as cm
+    import infra.fresh_threads as fresh_threads
+    from subagents import cc_confinement, cc_runtime
+    from tools import delegate_task
+
+    read_on: dict[str, int] = {}
+
+    def recording(name, value):
+        def stand_in(*_args, **_kwargs):
+            read_on[name] = threading.get_ident()
+            return value
+
+        return stand_in
+
+    monkeypatch.setattr(cm, "get_connection", recording("connection", {"config": {}}))
+    monkeypatch.setattr(
+        delegate_task.delegation, "_resolve_cc_target", recording("target", cc_target("sonnet")),
+    )
+    monkeypatch.setattr(
+        fresh_threads, "resolve_spawn_working_dir", recording("working_dir", ("/w", None)),
+    )
+    monkeypatch.setattr(cc_confinement, "require_readable_dirs", lambda *_a, **_k: ("/w",))
+    monkeypatch.setattr(cc_runtime, "spawn", AsyncMock(return_value="child"))
+
+    started = await delegate_task._spawn_claude_code_child(
+        parent_thread_id="parent", task="review", title=None,
+        model_id="claude-code/sonnet", confinement="untrusted", read_paths=["/w"],
+    )
+    assert started["thread_id"] == "child"
+    assert set(read_on) == {"connection", "target", "working_dir"}
+    assert threading.get_ident() not in read_on.values()
 
 
 @pytest.mark.asyncio

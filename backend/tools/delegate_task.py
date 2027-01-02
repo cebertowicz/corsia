@@ -6,7 +6,6 @@ looked up through the module so one patch point serves every tool.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -18,6 +17,7 @@ from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
 from infra.tool_result_errors import ToolResultText
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
+from subagents.cc_confinement import ConfinementRefused, readable_dirs_or_refusal
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
 from tools.base import Tool
@@ -183,7 +183,7 @@ async def _spawn(
     if refusal:
         return refusal
     try:
-        requested_is_cc = delegation._is_cc_model(model)
+        requested_is_cc = await run_in_db(delegation._is_cc_model, model)
     except Exception as exc:
         return f"Error: requested model could not be resolved: {exc}"
     if not requested_is_cc and delegation._is_delisted(model):
@@ -200,7 +200,6 @@ async def _spawn(
         return {**started, **receipt} if isinstance(started, dict) else started
     if confinement == CONFINEMENT_UNTRUSTED and rule_start is None:
         from llm.resolution import resolve_execution_target
-        from subagents.cc_confinement import ConfinementRefused
         from subagents.codex_confinement import verify_version
 
         target = await run_in_db(resolve_execution_target, model)
@@ -275,15 +274,11 @@ async def _native_read_dirs(
     ``()`` when unconfined; every harness preserves the stored read boundary.
     """
     from infra.fresh_threads import resolve_spawn_working_dir
-    from subagents.cc_confinement import ConfinementRefused, require_readable_dirs
 
     if confinement == CONFINEMENT_NONE:
         return ()
     working_dir, _project = await run_in_db(resolve_spawn_working_dir, parent_thread_id)
-    try:
-        return await asyncio.to_thread(require_readable_dirs, read_paths, working_dir, thread_id=parent_thread_id)
-    except ConfinementRefused as e:
-        return f"Error: {e}"
+    return await readable_dirs_or_refusal(parent_thread_id, read_paths, working_dir)
 
 
 def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
@@ -334,36 +329,19 @@ async def _hand_over(
     return said()
 
 
-async def _spawn_claude_code_child(
-    *,
-    parent_thread_id: str,
-    task: str,
-    title: str | None,
-    model_id: str | None,
-    account_id: str | None = None,
-    confinement: str = CONFINEMENT_NONE,
-    read_paths: list[str] | None = None,
-    rule_start: RuleStart | None = None,
-    effort: str | None = None,
-    max_turns: int | None = None,
-) -> dict[str, Any] | str:
-    """Spawn a Claude Code child."""
+def _cc_start_inputs(
+    parent_thread_id: str, model_id: str,
+) -> tuple[str, Any, str, str | None] | str:
+    """One DB job: a Claude Code start's binary, target, working folder and project id, or the refusal."""
     from connections.models import get_connection
-    from subagents.cc_confinement import ConfinementRefused, require_readable_dirs
-    from subagents import cc_runtime
-    from subagents.cc_runtime_helpers import CCWorkingDirMissing
     from infra.fresh_threads import resolve_spawn_working_dir
 
     conn = get_connection("claude-code")
     if not conn:
         return "Error: Claude Code connection is not configured."
-    cfg = conn.get("config") or {}
-    binary = cfg.get("binary", "claude")
-    selected = model_id or cfg.get("model")
-    if not selected:
-        return "Error: Claude Code delegation requires an explicit or configured model."
+    binary = (conn.get("config") or {}).get("binary", "claude")
     try:
-        target = delegation._resolve_cc_target(str(selected))
+        target = delegation._resolve_cc_target(model_id)
     except Exception as exc:
         return f"Error: Claude Code delegation blocked: {exc}"
     if not target.available:
@@ -372,14 +350,35 @@ async def _spawn_claude_code_child(
             f"{target.catalog_id} is unavailable ({target.availability_reason})"
         )
     working_dir, project_id = resolve_spawn_working_dir(parent_thread_id)
-    read_dirs: tuple[str, ...] = ()
+    return binary, target, working_dir, project_id
+
+
+async def _spawn_claude_code_child(
+    *,
+    parent_thread_id: str,
+    task: str,
+    title: str | None,
+    model_id: str,
+    account_id: str | None = None,
+    confinement: str = CONFINEMENT_NONE,
+    read_paths: list[str] | None = None,
+    rule_start: RuleStart | None = None,
+    effort: str | None = None,
+    max_turns: int | None = None,
+) -> dict[str, Any] | str:
+    """Spawn a Claude Code child."""
+    from subagents import cc_runtime
+    from subagents.cc_runtime_helpers import CCWorkingDirMissing
+
+    inputs = await run_in_db(_cc_start_inputs, parent_thread_id, model_id)
+    if isinstance(inputs, str):
+        return inputs
+    binary, target, working_dir, project_id = inputs
+    read_dirs: tuple[str, ...] | str = ()
     if confinement != CONFINEMENT_NONE:
-        try:
-            read_dirs = await asyncio.to_thread(
-                require_readable_dirs, read_paths or [], working_dir, thread_id=parent_thread_id,
-            )
-        except ConfinementRefused as e:
-            return f"Error: {e}"
+        read_dirs = await readable_dirs_or_refusal(parent_thread_id, read_paths or [], working_dir)
+        if isinstance(read_dirs, str):
+            return read_dirs
     try:
         child_id = await cc_runtime.spawn(
             parent_thread_id,

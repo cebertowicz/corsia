@@ -9,6 +9,7 @@ process keeps only the mode and working directory it was launched with.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from subagents.cc_invocation import CONFINEMENT_NONE, UNCONFINED, LaunchConfinement
@@ -56,6 +57,16 @@ def require_readable_dirs(paths: list[str], workspace: str | None, thread_id: st
             raise ConfinementRefused(f"read path {raw} refused: not a directory")
         resolved.append(str(path))
     return tuple(dict.fromkeys(resolved))
+
+
+async def readable_dirs_or_refusal(
+    parent_thread_id: str, read_paths: list[str], working_dir: str,
+) -> tuple[str, ...] | str:
+    """``read_paths`` checked as the parent's reads from ``working_dir``, or the refusal an agent reads."""
+    try:
+        return await asyncio.to_thread(require_readable_dirs, read_paths, working_dir, thread_id=parent_thread_id)
+    except ConfinementRefused as e:
+        return f"Error: {e}"
 
 
 def drop_untrusted_credentials(env: dict[str, str]) -> None:
