@@ -164,3 +164,47 @@ describe('the draft’s one client id', () => {
 		expect(sent[1]).not.toBe(sent[0]);
 	});
 });
+
+describe('an answer set aside, its draft replaced while the post was out', () => {
+	const press = (page: Page, text: string) => {
+		let answer!: Record<'stored' | 'refused' | 'lost', () => void>;
+		const posted = page.chat.chatCommentDrafts.postRoot('chat-1', 'message-1', passage, text, () => new Promise<void>((resolve, reject) => {
+			answer = { stored: resolve, refused: () => reject(new Error('refused')), lost: () => reject(new TypeError('Failed to fetch')) };
+		}));
+		return { posted, answer };
+	};
+	const shown = (page: Page) => page.chat.chatCommentDrafts.root('chat-1', 'message-1', passage);
+
+	it.each(['stored', 'refused', 'lost'] as const)('by another window’s words: once it is %s, those words stay and can be edited', async (late) => {
+		const page = await open();
+		rootDraft(page, 'First words');
+		const { posted, answer } = press(page, 'First words');
+		const name = stored()[0];
+		const newValue = JSON.stringify({ ...JSON.parse(localStorage.getItem(name)!), body: 'Words from the other window', clientId: 'other-window', send: undefined });
+		localStorage.setItem(name, newValue);
+		window.dispatchEvent(new StorageEvent('storage', { key: name, newValue }));
+		answer[late]();
+		expect(await posted).toBe(false);
+		expect(shown(page)).toEqual({ text: 'Words from the other window' });
+		expect(page.chat.chatCommentDrafts.posting()).toBe(false);
+	});
+
+	it.each(['stored', 'refused', 'lost'] as const)('by a newer press still out: once it is %s, the newer one still shows as posting and closes on its own answer', async (late) => {
+		const page = await open();
+		const { chatCommentDrafts } = page.chat;
+		rootDraft(page, 'First words');
+		const first = press(page, 'First words');
+		// Another try of the first is stored.
+		const key = chatCommentDrafts.rootKey('chat-1', 'message-1', passage);
+		page.kept.keptCommentDrafts.forget(key);
+		chatCommentDrafts.wentOnItsOwn(key);
+		rootDraft(page, 'New words');
+		const second = press(page, 'New words');
+		first.answer[late]();
+		expect(await first.posted).toBe(false);
+		expect(shown(page)).toEqual({ text: 'New words', posting: true });
+		second.answer.stored();
+		expect(await second.posted).toBe(true);
+		expect(shown(page)).toBeUndefined();
+	});
+});
