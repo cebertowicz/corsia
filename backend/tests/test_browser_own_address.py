@@ -118,8 +118,8 @@ def _frontend(backend: int) -> subprocess.Popen:
                             env={"CORSIA_BACKEND_URL": f"http://127.0.0.1:{backend}"})
 
 
-def test_a_frontend_in_front_of_this_backend_is_found_and_another_is_not(monkeypatch):
-    monkeypatch.setattr(own, "_frontend_scan", (float("-inf"), frozenset()))
+def test_a_frontend_started_after_an_earlier_look_is_found_and_another_backends_is_not():
+    own._frontend_ports({SERVING})
     ours, theirs = _frontend(SERVING), _frontend(SERVING + 7)
     try:
         ours_port, theirs_port = (int(item.stdout.readline()) for item in (ours, theirs))
@@ -154,6 +154,12 @@ def test_only_page_ports_are_cleared_not_the_measure_receivers(monkeypatch, serv
     origins = own._serving_origins()
     assert f"http://localhost:{SERVING}" in origins and "https://mac.tail1234.ts.net" in origins
     assert not any(origin.endswith(":47921") for origin in origins)
+
+
+def test_a_sign_in_made_on_the_devices_listener_is_cleared_too(serving):
+    origins = own._serving_origins()
+    for port in (DEFAULT_PORT, *FALLBACK_PORTS):
+        assert f"https://localhost:{port}" in origins and f"http://localhost:{port}" not in origins
 
 
 class _Browser:

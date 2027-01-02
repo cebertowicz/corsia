@@ -8,7 +8,8 @@ host name, ``anything.localhost``, a public name that resolves to 127.0.0.1). So
 Tailscale addresses at any port, and the saved outside address (any name the person reaches CORSIA by from
 another device, such as a Tailscale name or their own domain) at its port only, 443 unless it names one.
 Chrome applies these rules to every network request of every process: navigation, redirect, frame, popup,
-fetch, XHR, WebSocket, worker.
+fetch, XHR, WebSocket, worker. They are read once, when Chrome starts: an outside address saved later, or a frontend
+dev server started later, is refused when typed but not behind a link until that browser starts again.
 
 CORSIA keeps its sign-in in the page origin's ``localStorage``, never in a cookie, so launch also clears
 the stored data of each origin that serves its pages; origins are scheme, name and port, so no other port
@@ -18,7 +19,7 @@ is touched.
 on this computer counts. Here only the instance this backend belongs to does, so that an agent can still open a
 test instance it started.
 
-``serving_ports`` can scan every process on the machine, so async callers run these checks in a thread.
+``serving_ports`` scans every process on the machine, so async callers run these checks in a thread.
 """
 from __future__ import annotations
 
@@ -29,7 +30,6 @@ import logging
 import os
 import re
 import socket
-import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -45,9 +45,7 @@ _WELL_KNOWN = frozenset({80, 443})  # a wildcard here would close the whole web;
 _SCHEME_PORT = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
 _TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
-_SCAN_TTL = 30.0  # how long a dev server started later can go unnoticed; the scan reads every process
 _STORED_DATA = "local_storage,indexeddb,service_workers,cache_storage,file_systems"  # never cookies: per host
-_frontend_scan: tuple[float, frozenset[int]] = (-_SCAN_TTL, frozenset())
 
 
 def _listening(process: psutil.Process) -> set[int]:
@@ -75,10 +73,6 @@ def _backend_ports() -> set[int]:
 
 def _frontend_ports(backend_ports: set[int]) -> frozenset[int]:
     """Ports of a separate frontend dev server in front of this backend (its environment names the backend)."""
-    global _frontend_scan
-    stamp, found = _frontend_scan
-    if time.monotonic() - stamp < _SCAN_TTL:
-        return found
     ports: set[int] = set()
     for process in psutil.process_iter():
         try:
@@ -86,8 +80,7 @@ def _frontend_ports(backend_ports: set[int]) -> frozenset[int]:
                 ports |= _listening(process)
         except (psutil.Error, OSError, ValueError):
             continue
-    _frontend_scan = (time.monotonic(), frozenset(ports))
-    return _frontend_scan[1]
+    return frozenset(ports)
 
 
 def serving_ports() -> frozenset[int]:
@@ -163,12 +156,15 @@ def is_own_address(url: str) -> bool:
 def _serving_origins() -> list[str]:
     """Every scheme, name and port the serving instance's pages could have stored data under.
 
-    Only ports that serve pages: the measure receiver's candidates take logs and never hold a sign-in.
+    Only ports that serve pages: the measure receiver's candidates take logs and never hold a sign-in. The devices
+    listener serves the same pages, over https only, on the first free port of its range.
     """
+    from infra.devices_listener import DEFAULT_PORT, FALLBACK_PORTS
     ports = {_page_port()} | _frontend_ports(_backend_ports())
+    pages = {(scheme, port) for scheme in ("http", "https") for port in ports}
+    pages |= {("https", port) for port in (DEFAULT_PORT, *FALLBACK_PORTS)}
     tailnet = {_in_url(host) for host in tailnet_addresses()}
-    origins = [f"{scheme}://{host}:{port}" for scheme in ("http", "https")
-               for host in _machine_hosts() | tailnet for port in ports]
+    origins = [f"{scheme}://{host}:{port}" for host in _machine_hosts() | tailnet for scheme, port in pages]
     origins += [f"https://{host}" for host in tailnet]
     if (outside := outside_endpoint()) is not None:
         host, port = outside
