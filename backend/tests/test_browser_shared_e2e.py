@@ -190,10 +190,11 @@ COVERED = """<!doctype html><title>Covered fixture</title>
 <button id=cb>Secret button text</button><div style="position:absolute;inset:0;background:white"></div></div>"""
 
 
-# Fields a hit test has trouble with: a dropdown far down a page that scrolls smoothly, and one under a cover beside a text field
-# under one.
+# Fields a hit test has trouble with: a dropdown far down a page that scrolls smoothly, one under a cover beside a text field
+# under one, and one under a cover of exactly its own size.
 HARD_FILLS = """<!doctype html><title>Hard fills fixture</title><style>html{scroll-behavior:smooth}.c{position:absolute;inset:0;background:white}</style>
 <div style="position:relative"><select id=under><option value=a>Ay</option><option value=b>Bee</option></select><input id=text value=old><div class=c></div></div>
+<div style="position:relative;display:inline-block"><select id=same aria-label=Same><option value=a>Ay</option><option value=b>Bee</option></select><div class=c></div></div>
 <div style="height:4000px"></div><select id=far><option value=a>Ay</option><option value=b>Bee</option></select><div style="height:2000px"></div>"""
 
 
@@ -957,13 +958,18 @@ async def test_a_fill_on_a_dropdown_with_no_pane_chooses_its_option():
             typed = await cdp_value(owner, thread_id, "document.querySelector('#user').value")
             await owner.run(thread_id, ("open", f"{origin}/hard-fills.html"), session="existing")
             hard = {target: await owner.run(thread_id, ("fill", target, "Bee"), session="existing") for target in ("#under", "#text", "#far")}
-            held = await cdp_value(owner, thread_id, "['#under', '#text', '#far'].map(field => document.querySelector(field).value).join()")
+            # A ref is matched by its box alone, which a cover of the same size shares.
+            snapshot = await owner.run(thread_id, ("snapshot", "-i"), session="existing")
+            same = re.search(r"Same[^\n]*?ref=(e\d+)", snapshot)
+            assert same, snapshot
+            hard["#same"] = await owner.run(thread_id, ("fill", "@" + same[1], "Bee"), session="existing")
+            held = await cdp_value(owner, thread_id, "['#under', '#text', '#far', '#same'].map(field => document.querySelector(field).value).join()")
         assert (chosen_by_label, chosen_by_value, typed) == ("b", "a", "agent")
         assert "filled" not in by_label and "Bee" in by_label, by_label
         assert "filled" not in by_value and not by_value.startswith("Error:"), by_value
         assert "filled" in text, text
-        assert held == "b,Bee,b", (held, hard)
-        assert ["filled" in hard[target] for target in ("#under", "#text", "#far")] == [False, True, False], hard
+        assert held == "b,Bee,b,b", (held, hard)
+        assert ["filled" in hard[target] for target in ("#under", "#text", "#far", "#same")] == [False, True, False, False], hard
     finally:
         await owner.close_thread(thread_id)
 

@@ -48,9 +48,14 @@ def ask(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name, dropdown", [("SELECT", True), ("INPUT", False)])
-async def test_an_element_that_is_found_is_told_by_its_name(ask, name, dropdown):
-    assert await ask(found=name, markup=OPTIONS) == (dropdown, [])
+async def test_a_dropdown_that_is_found_is_told_by_its_name(ask):
+    assert await ask(found="SELECT") == (True, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("markup, dropdown", [(OPTIONS, True), ("", False)], ids=["cover of the same size", "text field"])
+async def test_anything_else_found_is_told_by_what_the_target_holds(ask, markup, dropdown):
+    assert await ask(found="DIV", markup=markup) == (dropdown, [("get", "html", "@e1")])
 
 
 @pytest.mark.asyncio

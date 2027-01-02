@@ -1,1 +1,1 @@
-- When an agent fills in a dropdown that is covered, inside a frame or far down the page, the option is now chosen, or the agent is told it wasn't. Before, the dropdown could be left with nothing chosen while the agent was told it was filled.
+- When an agent fills in a dropdown that is covered, inside a frame or far down the page, the option is now chosen. Before, the dropdown could be left with nothing chosen while the agent was told it was filled.

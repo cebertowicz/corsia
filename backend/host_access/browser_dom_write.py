@@ -149,8 +149,9 @@ async def locate_target(run: RunCommand, page: CdpClient, selector: str, *, by_l
 async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
     """Whether an agent's ref or CSS selector names a native <select>, found the way a write finds its target.
 
-    One that can't be hit-tested (covered, still moving, no box) is told by what agent-browser says it holds: only a
-    dropdown holds options of its own. It reads no value, and a page that has crashed fails the check.
+    Unless that finds a <select>, the target is told by what agent-browser says it holds: only a dropdown holds options
+    of its own. It may not be found (covered, still moving, no box), and a ref is matched by its box alone, which a
+    cover of the same size shares. It reads no value, and a page that has crashed fails the check.
     """
     async with CdpClient(endpoint) as page:
         try:
@@ -158,7 +159,8 @@ async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
             found = (await _locate(run, page, selector))[0]
             if found is not None:
                 described = await found.cdp.call("DOM.describeNode", backendNodeId=found.node)
-                return described.get("node", {}).get("nodeName") == "SELECT"
+                if described.get("node", {}).get("nodeName") == "SELECT":
+                    return True
         except PageCrashed:
             raise
         except BrowserSessionError:
