@@ -64,7 +64,7 @@ def _switch_preparation(db, monkeypatch):
         source_runtime_owner=None, history_epoch=0, sealed_boundary=None,
         destructive_version=destructive_boundary_version(db, "thread-1"),
         transcript_version=_model_switch_transcript_version(db, "thread-1"),
-        source_active_turn_id=None, projection_mode="exact",
+        projection_mode="exact",
         projection_proof=ModelSwitchProjectionProof(
             mode="exact", checkpoint_id=None, checkpoint_boundary=None,
         ),
