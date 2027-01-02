@@ -143,6 +143,8 @@ async def test_the_stop_decides_what_happens_to_the_message_and_the_chat_goes_on
     if stop is _person_stop:
         assert call.result().startswith(NOT_DELIVERED), call.result()
         assert _hello(main_db)["delivery_state"] == "cancelled"
+        # A Stop can answer before its clean-up releases the stopped start; a message sent in between is held.
+        await _until(lambda: "main-1" not in _LIVE)
         chat = dict(main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone())
         await asyncio.wait_for(
             send_thread_input("main-1", chat, "next", input_id="next", native_mode="event"), HANG_GUARD)
