@@ -8,6 +8,7 @@ from functools import partial
 from typing import Any
 
 from infra import thread_updates
+from infra.chat_comment_answers import shared_answer_cids
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import insert_message
@@ -15,7 +16,7 @@ from infra.send_broadcast import broadcast_message_rows
 from infra.time import utc_now_iso
 from tools.artifact_tool_helpers import causal_turn_id
 from tools.base import Tool
-from tools.post_update_text import replacement_args, refuse, result_text
+from tools.post_update_text import one_answer_each, replacement_args, refuse, result_text
 from tools.catalog_entries import POST_UPDATE_ATTENTION_GUIDANCE, POST_UPDATE_SUMMARY
 
 log = logging.getLogger(__name__)
@@ -184,6 +185,9 @@ def _persist_update(thread_id, text, node_id, idempotency_key, turn_id, replace=
                 if prior is not None:
                     saved = replay_result(db, prior, text, node_id, replace, replace_reason)
                     return str(prior["id"]), True, user_id, saved
+            if shared := shared_answer_cids(text):  # After the retry check: an older saved update stays saved.
+                log.warning("post_update refused an answer naming %d comments, thread %s", len(shared), thread_id)
+                raise ValueError(one_answer_each(shared))
             if node_id is not None and not _own_plan_node(db, thread_id, node_id):
                 raise ValueError("node_id is not a node in your plan; omit it or use a node from plan_read.")
             live = stack.enter_context(snapshot(user_id, thread_id))

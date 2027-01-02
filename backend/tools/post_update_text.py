@@ -1,4 +1,6 @@
 """Shared replacement guidance and exact tool result/refusal text."""
+from core.reply_context import SAME_QUESTION
+
 FOLLOW_UP = "post a new update that says only what changed"
 SEEN_FOLLOW_UP = "Post a new update with only what changed, without repeating the rest"
 REPLACE_RULE = (
@@ -19,6 +21,14 @@ REASONS = {"presence_at_post": "presence at post", "visit": "chat opened",
 def refuse(message):
     """One rollback prefix shared by every validation/refusal branch."""
     return f"Error: Nothing was saved. {message}"
+
+
+def one_answer_each(cids):
+    """Refuse an answer that names several comments, and say how to send it."""
+    named = "".join(f"[{cid}]" for cid in cids)
+    return (f"An answer shows in one comment's thread, so it starts with one comment id; this one starts with {named}. "
+            "Send a post_update for each comment, starting with its id and holding only its own answer. "
+            f"{SAME_QUESTION}")
 
 
 def local_time(stamp):

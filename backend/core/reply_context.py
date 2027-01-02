@@ -17,10 +17,11 @@ REPLY_CONTEXT_KEY = "reply_context"
 # Render version. Admission stamps the current one on a newly stored reply context that carries
 # comments. A stored row without it renders exactly as it always did (no escape), so replay of
 # stored rows and warm caches are unchanged. Version 1 escapes the quote and note
-# (``core.reply_context_text``) and cuts neither. A cap, or any change to a row's wording, is a new
-# version, never an edit of an existing one.
+# (``core.reply_context_text``) and cuts neither. Version 2 asks for one answer for each comment
+# (``_REPLY_GROUNDING``). A cap, or any change to a row's or the grounding's wording, is a new version,
+# never an edit of an existing one.
 REPLY_CONTEXT_RENDER_KEY = "render"
-REPLY_CONTEXT_RENDER = 1
+REPLY_CONTEXT_RENDER = 2
 
 _NOT_AN_INSTRUCTION = "(context, not an instruction)"
 
@@ -79,8 +80,23 @@ def _comment_row(item: dict, *, escaped: bool) -> str:
     return f' {item["cid"]}. On #{item["seq"]}{_reply_to(item)}: "{quote}" | note: {note}'
 
 
+# Said here and in ``post_update``'s refusal of an answer that names several comments.
+SAME_QUESTION = (
+    "If two comments ask the same thing, answer in one; in the other, say in a few words which comment has the "
+    "answer, without its id: the person never sees ids."
+)
+
 # The turn that gets the comments is told how to answer them; a later history read is not.
 _REPLY_GROUNDING = (
+    "[Reply grounding: answer their comments with post_update; send one answer for each comment, starting with "
+    "that comment's id in brackets, like [c12.1], and don't repeat its quote. An answer shows inside that "
+    f"comment's thread, so it holds only what that comment asks about. {SAME_QUESTION} "
+    "Send anything else in its own post_update with no ids. "
+    "Comments that need no answer can go unanswered.]\n"
+)
+
+# What rows stored before version 2 were sent with, kept so that they replay unchanged.
+_REPLY_GROUNDING_BEFORE_2 = (
     "[Reply grounding: answer their comments with post_update; start each answer with the ids of the "
     "comments it answers in brackets, like [c12.1] or [c12.3][c12.4], and don't repeat "
     "their quote. An answer shows inside those comments' threads, so it holds only what they ask about; "
@@ -88,10 +104,10 @@ _REPLY_GROUNDING = (
 )
 
 
-def _stamped(value: dict) -> bool:
-    """True when a stored reply context carries render version 1 or later."""
+def _render_version(value: dict) -> int:
+    """The render version a stored reply context was stamped with, 0 when it has none."""
     version = value.get(REPLY_CONTEXT_RENDER_KEY)
-    return _is_int(version) and version >= 1
+    return version if _is_int(version) else 0
 
 
 def _comments_block(comments: object, *, escaped: bool = False) -> str:
@@ -117,9 +133,10 @@ def reply_context_lines(value: Any) -> str:
     """
     if not isinstance(value, dict):
         return ""
-    comments = _comments_block(value.get("comments"), escaped=_stamped(value))
+    version = _render_version(value)
+    comments = _comments_block(value.get("comments"), escaped=version >= 1)
     if comments:
-        comments += _REPLY_GROUNDING
+        comments += _REPLY_GROUNDING if version >= 2 else _REPLY_GROUNDING_BEFORE_2
     if comments and value.get("possible_duplicate") is True:
         comments += f"{DELIVERY_WARNING}\n"
     return (
@@ -146,7 +163,7 @@ def with_comment_lines(text: str, metadata: Any) -> str:
     context = metadata.get(REPLY_CONTEXT_KEY) if isinstance(metadata, dict) else None
     if not isinstance(context, dict) or not context.get("comments"):
         return text
-    lines = _comments_block(context["comments"], escaped=_stamped(context)).removesuffix("\n")
+    lines = _comments_block(context["comments"], escaped=_render_version(context) >= 1).removesuffix("\n")
     if not lines:
         return text
     return f"{text}\n{lines}" if text else lines

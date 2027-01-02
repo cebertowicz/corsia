@@ -133,6 +133,36 @@ async def test_post_update_rejects_empty_and_too_long_text_without_writing(deleg
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["[c12.3][c12.4] Both are fixed.", "Done.\n\n[c12.3] [c12.4] Both are fixed."])
+async def test_an_answer_naming_two_comments_is_refused_with_the_way_to_send_it(deleg_db, caplog, text):
+    from tools.post_update import PostUpdateTool
+
+    result = await PostUpdateTool().execute(_thread_id="sender-self", text=text, _host_access_turn_identity=TURN)
+
+    assert result == (
+        "Error: Nothing was saved. An answer shows in one comment's thread, so it starts with one comment id; "
+        "this one starts with [c12.3][c12.4]. Send a post_update for each comment, starting with its id and holding "
+        "only its own answer. If two comments ask the same thing, answer in one; in the other, say in a few words which "
+        "comment has the answer, without its id: the person never sees ids."
+    )
+    assert "post_update refused an answer naming 2 comments, thread sender-self" in caplog.text
+    assert deleg_db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='sender-self'").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "[c12.3] Fixed.", "[c12.3] Fixed.\n\n[c12.4] Not yet.", "[c12.3][c12.3] Fixed.", "Fixed, as [c12.3][c12.4] asked.",
+])
+async def test_answers_naming_one_comment_each_are_sent(deleg_db, monkeypatch, text):
+    from tools.post_update import PostUpdateTool
+
+    monkeypatch.setattr("tools.post_update.broadcast_message_rows", AsyncMock())
+    result = await PostUpdateTool().execute(_thread_id="sender-self", text=text, _host_access_turn_identity=TURN)
+
+    assert result.startswith("Update saved as message ")
+
+
+@pytest.mark.asyncio
 async def test_post_update_rejects_a_foreign_plan_node_without_writing(deleg_db):
     from tools.post_update import PostUpdateTool
 
@@ -172,6 +202,23 @@ async def test_post_update_retry_key_reuses_the_durable_message(deleg_db, monkey
     assert first == second
     assert deleg_db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
     broadcast.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_of_an_older_saved_answer_to_two_comments_returns_its_receipt(deleg_db):
+    from infra.queries import insert_message
+    from tools.post_update import PostUpdateTool
+
+    text = "[c12.3][c12.4] Both are fixed."
+    insert_message("sender-self", "assistant", text,
+                   {"for_user": True, "turn_id": "turn-1", "post_update_idempotency_key": "both"},
+                   msg_id="saved-before", db=deleg_db, created_at="2026-01-01")
+    deleg_db.commit()
+
+    result = await PostUpdateTool().execute(
+        _thread_id="sender-self", text=text, idempotency_key="both", _host_access_turn_identity=TURN)
+
+    assert result == "Update saved as message saved-before."
 
 
 def test_post_update_catalog_summary_stays_short_while_description_keeps_guidance():

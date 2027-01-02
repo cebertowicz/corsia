@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 
 from infra.chat_comment_ids import CID_PATTERN, could_start_cid, parse_cid
 from infra.db_async import run_read
+
+log = logging.getLogger(__name__)
 
 _TAGGED = re.compile(rf"(?:\A|\r?\n[ \t]*\r?\n)([ \t]*(?:\[{CID_PATTERN}\][ \t]*)+)")
 _TAG = re.compile(rf"\[({CID_PATTERN})\]")
@@ -66,14 +69,27 @@ class VisibleAnswerStream:
         return step.feed(chunk) if step.shown else chunk
 
 
+def _section_cids(text: str) -> list[list[str]]:
+    """The distinct comment ids each answer section opens with, in the order written."""
+    return [list(dict.fromkeys(_TAG.findall(match.group(1)))) for match in _TAGGED.finditer(text)]
+
+
+def shared_answer_cids(text: str) -> list[str]:
+    """The ids of the first answer section that names more than one comment; empty when none does."""
+    return next((cids for cids in _section_cids(text) if len(cids) > 1), [])
+
+
 def parse_answers(text: str, message_id: str) -> dict[str, list[dict[str, str]]]:
-    """Return each tagged section for every comment it names."""
+    """Return each tagged section for every comment it names.
+
+    A new answer is placed in one thread (``place_answers``); a saved one may be in several, and is read here.
+    """
     matches = list(_TAGGED.finditer(text))
     answers: dict[str, list[dict[str, str]]] = {}
-    for index, match in enumerate(matches):
+    for index, (match, cids) in enumerate(zip(matches, _section_cids(text))):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         answer = text[match.end():end].strip()
-        for cid in dict.fromkeys(_TAG.findall(match.group(1))):
+        for cid in cids:
             answers.setdefault(cid, []).append({"text": answer, "assistant_message_id": message_id})
     return answers
 
@@ -202,6 +218,20 @@ def reaches_the_person(db: sqlite3.Connection | None, metadata: dict | None) -> 
     return bool(isinstance(metadata, dict) and metadata.get("for_user")) or not focus_mode_on(db)
 
 
+def _comment_input(db: sqlite3.Connection, thread_id: str, cid: str, before_seq: int) -> str | None:
+    """The earlier user message that carries this comment, or None when no such comment was sent."""
+    parsed = parse_cid(cid)
+    if parsed is None:
+        return None
+    row = db.execute(
+        "SELECT id, metadata, seq FROM messages WHERE thread_id=? AND input_order=? AND role='user'",
+        (thread_id, parsed[0]),
+    ).fetchone()
+    if row is None or row[2] is None or row[2] >= before_seq or not has_comment_cid(row[1], cid):
+        return None
+    return str(row[0])
+
+
 def place_answers(
     db: sqlite3.Connection, message_id: str, thread_id: str, role: str, content: str, seq: int, created_at: str,
     metadata: dict | None = None,
@@ -210,6 +240,9 @@ def place_answers(
 
     A comment is answered only by words the person is shown: a ``post_update`` message, or a message
     the Focus fallback turns into one (``place_flipped_answers``). Other closing text places nothing.
+    An answer shows in one comment's thread. ``post_update`` refuses one that names several. In words that never
+    went through it, no two comments that share a section are placed: the section goes to the one that has an answer
+    of its own, else to the first it names, and a section left with no comment to go to stays in chat.
 
     This is the one stamper of ``metadata.chat_drawn``; the appender clears it (``assistant_step_tool_append``).
     A step that placed answers and has nothing left for chat is stamped ``false`` here, in the transaction
@@ -217,23 +250,25 @@ def place_answers(
     """
     if role != "assistant" or "[c" not in content or not reaches_the_person(db, metadata):
         return
-    placed = []
-    for cid in parse_answers(content, message_id):
-        parsed = parse_cid(cid)
-        if parsed is None:
-            continue
-        row = db.execute(
-            "SELECT id, metadata, seq FROM messages WHERE thread_id=? AND input_order=? AND role='user'",
-            (thread_id, parsed[0]),
-        ).fetchone()
-        if row is None or row[2] is None or row[2] >= seq:
-            continue
-        if has_comment_cid(row[1], cid):
-            db.execute(
-                "INSERT OR IGNORE INTO chat_comment_answers VALUES (?,?,?,?,?)",
-                (thread_id, row[0], cid, message_id, created_at),
-            )
-            placed.append(cid)
+    sections = _section_cids(content)
+    placed: list[str] = []
+    shares_a_section: set[str] = set()  # With a placed comment: placing it too would show those words twice.
+    for cids in sorted(sections, key=len):
+        for cid in cids:
+            user_message_id = None if cid in shares_a_section else _comment_input(db, thread_id, cid, seq)
+            if user_message_id is not None:
+                db.execute(
+                    "INSERT OR IGNORE INTO chat_comment_answers VALUES (?,?,?,?,?)",
+                    (thread_id, user_message_id, cid, message_id, created_at),
+                )
+                placed.append(cid)
+                shares_a_section.update(other for names in sections if cid in names for other in names if other != cid)
+                break
+    if shares_a_section:
+        log.warning(
+            "an answer outside post_update named several comments; ids not placed: %d, thread %s message %s",
+            len(shares_a_section), thread_id, message_id,
+        )
     if placed:
         visible = visible_answer_content(content, placed)
         save_visible_content(db, message_id, thread_id, visible)
