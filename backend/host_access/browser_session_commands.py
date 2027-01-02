@@ -146,7 +146,8 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
             args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
         await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
         browser_grant_cleanup.require_unfenced(runtime, pane=pane)
-        reviewed = await browser_script_review.admit(args, runtime.record, allowed=not (pane or trusted_navigation or _script_config(config)))
+        reviewed = runtime.record.saved_sign_in and await browser_script_review.admit(
+            args, runtime.record, allowed=not (pane or trusted_navigation or _script_config(config)))
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()

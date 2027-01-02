@@ -98,13 +98,13 @@ def application(script: str) -> dict[str, Any]:
 
 
 async def admit(args: Sequence[str], record: BrowserSessionRecord, *, allowed: bool) -> bool:
-    """Whether ``args`` is an agent's eval of one script text, the one script form a saved sign-in admits, reviewed here.
+    """Whether ``args``, in a saved sign-in, is an agent's eval of one script text, the one script form it admits, reviewed here.
 
     ``allowed`` is False for the pane, CORSIA's own navigation and launch-time script configuration. Those, other eval
     forms (a base64 or stdin script, extra arguments) and a session with a saved fill get no review and no admission.
     The caller asks before it takes the action lock: a review can take tens of seconds, and the person's pane shares it.
     """
-    if not (allowed and record.saved_sign_in and len(args) == 2 and args[0] == "eval" and not args[1].startswith("-")):
+    if not (allowed and len(args) == 2 and args[0] == "eval" and not args[1].startswith("-")):
         return False
     if browser_saved_fills.saved_fill_session(record.thread_id, record.session):
         return False
