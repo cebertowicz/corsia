@@ -8,8 +8,11 @@ import { failureAction } from './setupConnect.svelte';
 export type LocalRowState = ModelSource;
 export type LocalRowInput = {
 	source?: LocalRowState; pick: LocalPick | null; eligible: boolean; downloading: boolean; ready: boolean;
-	/** The pre-start is under way (oMLX installing, starting, picking, then starting the download): progress, never a Download button. */
-	preparing?: boolean; settingUp?: boolean; startError: string; startFix?: string; startReference?: string; freeDisk?: number;
+	/** A start is under way, setup's own or the one a press of the switch or a button asked for: progress, never a Download button. */
+	preparing?: boolean;
+	/** The model is being got ready other than by the switch of a row that reads Off (setup's own install, start, pick and download, or a Retry), so a server that isn't answering yet is not off. */
+	settingUp?: boolean;
+	startError: string; startFix?: string; startReference?: string; freeDisk?: number;
 	/** A cloud model works, so the local one is no longer the only way through setup and may be turned off. */
 	cloudReady?: boolean;
 	/** The person turned the switch off mid-download and is being asked to confirm. */
@@ -66,8 +69,9 @@ export function setupLocalRow(input: LocalRowInput): LocalRow {
 		return { ...at('downloading'), meta, toggle, detail: stopFailed ? localStopFailed(stopFailed.reference) : undefined, error: Boolean(stopFailed), metaIsStatus: true, reference: stopFailed?.reference, reportable: Boolean(stopFailed) };
 	}
 	// Downloaded, and its server was turned off: the switch turns it back on. While setup is still getting it
-	// ready on its own or checking the model, a server that isn't answering yet reads the same way, and that is not off.
-	if (!settingUp && source?.reason_code === 'not_running' && source.local_state === 'stopped') {
+	// ready on its own or checking the model, or after a start that failed, a server that isn't answering reads the
+	// same way, and that is not off.
+	if (!settingUp && !startError && source?.reason_code === 'not_running' && source.local_state === 'stopped') {
 		return { ...at('off'), meta: `${model} · Off`, toggle: { on: false, run: (next) => { if (next) start(); } } };
 	}
 	// The download finished: the model is being listed and loaded, never offered for download again;

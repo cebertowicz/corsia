@@ -57,6 +57,8 @@
 	let localStartError = $state<'other' | ''>(''), localStartReference = $state(''), startFix = $state<string | undefined>(), localBusy = $state(false);
 	// The pre-start (pick, then start) is under way, so the local row shows progress instead of a Download button.
 	let localPreparing = $state(false);
+	/** The start under way was asked for while the row read Off, so it reads Off until it is answered. */
+	let startedFromOff = $state(false);
 	let finishing = $state(false), showAdd = $state(false), openProvider = $state<HostProvider | null>(null);
 	// The subscriptions answer; null until answered (or skipped, or a resumed setup), when every CLI row shows.
 	// toolsOff: tools turned off from a row before the question was answered; nothing is recorded for them.
@@ -98,7 +100,7 @@
 			meta: localFailed ? [localStartError ? startFix : local?.fix, local?.detail].filter(Boolean).join(' ') : local?.local_state === 'starting' ? 'Starting the local model…' : [`Downloading ${local?.download_percent ?? 0}%`, measuredDownloadTime(local?.download_eta_seconds)].filter(Boolean).join(' · '), accentMeta: !localFailed && local?.local_state !== 'starting' }] : []),
 		...(accountBusy ? [{ label: 'Starting CORSIA', state: 'busy' as const }] : []),
 	]);
-	const localRow = $derived(setupLocalRow({ source: local, pick: localPick.pick, eligible, downloading, preparing: localPreparing || localBusy || localPick.pick?.state === 'checking', settingUp: localPreparing || localPick.pick?.state === 'checking', ready: localReady, startError: localStartError, startFix, startReference: localStartReference, freeDisk: status.free_disk_gb,
+	const localRow = $derived(setupLocalRow({ source: local, pick: localPick.pick, eligible, downloading, preparing: localPreparing || localBusy || localPick.pick?.state === 'checking', settingUp: localPreparing || localPick.pick?.state === 'checking' || (localBusy && !startedFromOff), ready: localReady, startError: localStartError, startFix, startReference: localStartReference, freeDisk: status.free_disk_gb,
 		cloudReady, confirmingStop: confirmLocalStop, turnOffFailed: localOffFailed, stopFailed: localStopFailed, start: () => void startLocal(), stop: () => void stopLocal(true), check: () => void checkLocal(),
 		confirmStop: (next) => { confirmLocalStop = next; if (next) localStopFailed = undefined; }, turnOff: () => void turnOffLocal() }));
 	const aiRows = $derived.by((): AiRow[] => {
@@ -212,6 +214,7 @@
 	async function readLocalProgress() { preauthLocal = (await readPreauthLocal()) ?? preauthLocal; }
 	async function startLocal() {
 		if (!eligible || localBusy) return;
+		startedFromOff = localRow.phase === 'off';
 		localBusy = true; localStopFailed = undefined; localStartError = ''; localStartReference = ''; startFix = undefined;
 		try {
 			const current = get(token);
@@ -234,8 +237,8 @@
 		if (!current) return;
 		const stopped = await stopLocalServer().catch(() => ({ ok: false, ref: undefined }));
 		localOffFailed = stopped.ok ? undefined : { reference: stopped.ref };
-		// It did stop: known before the check, so a check that fails keeps it off.
-		if (stopped.ok) { sources = withLocalOff(sources); catalog = catalog.filter((row) => row.connection !== 'omlx'); }
+		// It did stop: known before the check, so a check that fails keeps it off. An earlier failed start is no longer why it isn't running.
+		if (stopped.ok) { localStartError = ''; localStartReference = ''; startFix = undefined; sources = withLocalOff(sources); catalog = catalog.filter((row) => row.connection !== 'omlx'); }
 		await refreshSources();
 	}
 	async function connectToAnotherComputer() {

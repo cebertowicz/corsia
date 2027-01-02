@@ -93,4 +93,56 @@ describe('Local model row while setup is still getting it ready', () => {
 		expect(host.textContent).toContain('Turn on the local model');
 		expect(host.textContent).not.toContain('finishes downloading');
 	});
+
+	it('keeps a failed start on the row, never Off, through Retry, and reads Off once it is turned off', async () => {
+		let answer: () => Promise<Response> = async () => { throw new TypeError('Failed to fetch'); };
+		let ready = false;
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input), method = init?.method ?? 'GET';
+			if (url === '/api/setup/progress' && method === 'GET') return json({ setup_completed: false, status: { local_eligible: true, local_started: true, work_folder: '~/CORSIA' } });
+			if (url === '/api/providers/local/setup' && method === 'POST') return answer();
+			if (url.startsWith('/api/providers/sources')) return json({ sources: [{ source: 'codex', name: 'Codex', state: 'ready' }, { source: 'omlx', name: 'Local model', corsia_omlx: true, ...(ready
+				? { state: 'ready', local_state: 'stopped' }
+				: { state: 'needs_setup', reason_code: 'not_running', local_state: 'stopped' }) }] });
+			if (url.startsWith('/api/models')) return json({ models: [...(ready ? [{ id: 'omlx/local', litellm_model: 'omlx/local', name: 'Local', connection: 'omlx', status: 'ready' }] : []),
+				{ id: 'codex/vendor-default', litellm_model: 'codex/vendor-default', name: 'Vendor default', connection: 'codex', provider: 'codex', backend: 'api', status: 'ready', is_default: true, runs_on: [{ account_id: 'account-1', selected: true, status: 'ready' }] }] });
+			if (url.startsWith('/api/corsia-agent')) return json({ target: { thread_id: 'corsia-thread' } });
+			if (url === '/api/settings/network-servers') return json({ servers: [{ id: 'local', provider: 'omlx', status: 'ready' }] });
+			if (url.includes('/cli/')) return json({ state: 'running', reason: null, ref: null, path_shadowed_by: null });
+			return json({ ok: true });
+		}));
+		token.set(crypto.randomUUID());
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(SetupScreen, { target: host, props: { onExistingAccount: vi.fn(), onAccountCreated: vi.fn(), onFinished: vi.fn(), resume: true } });
+		flushSync();
+		await settle(); await settle();
+
+		const row = () => host.querySelector('section.item[aria-label="Local model"]') as HTMLElement;
+		const toggle = () => row().querySelector<HTMLElement>('button[aria-pressed]');
+		const failed = () => {
+			expect(button('Retry'), row().textContent ?? '').toBeTruthy();
+			expect(row().textContent).not.toContain('Off');
+			expect(toggle()).toBeNull();
+		};
+		toggle()!.click(); await settle(); await settle();
+		failed();
+
+		// Retry is under way: the row that said why never falls back to Off.
+		let refuse = () => {};
+		answer = () => new Promise<Response>((_done, reject) => (refuse = () => reject(new TypeError('Failed to fetch'))));
+		button('Retry')!.click(); await settle();
+		expect(row().textContent).toContain('Getting the local model ready…');
+		expect(row().textContent).not.toContain('Off');
+		refuse(); await settle(); await settle();
+		failed();
+
+		// It came up by itself later and the person turned it off: that is Off, not the old failure.
+		ready = true;
+		window.dispatchEvent(new Event('focus'));
+		await vi.waitFor(() => expect(row().textContent).toContain('Ready'));
+		ready = false;
+		toggle()!.click();
+		await vi.waitFor(() => expect(row().textContent).toContain('Local model · Off'));
+		expect(button('Retry')).toBeUndefined();
+	});
 });
