@@ -207,7 +207,7 @@ class _Read:
         self.timed_out = False
         self.headerless = 0  # lines with no header, waiting for the header above them
 
-    def commit(self) -> None:
+    def close_moment(self) -> None:
         moment, self.moment = self.moment, None
         if moment is None:
             return
@@ -222,7 +222,7 @@ class _Read:
 
     def take(self, line: bytes, too_long: bool, us: int, header: re.Match[bytes]) -> None:
         if self.moment is None or self.moment.us != us:
-            self.commit()
+            self.close_moment()
             self.moment = _Moment(us)
         moment = self.moment
         if self.headerless:
@@ -283,7 +283,7 @@ class _Read:
                     self.headerless = 0
                     continue
                 self.take(line, too_long, us, header)
-        self.commit()
+        self.close_moment()
         if self.headerless:
             self.left_out["other"] = self.left_out.get("other", 0) + self.headerless
 
